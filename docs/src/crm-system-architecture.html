@@ -12,7 +12,7 @@
   <section class="cover">
     <div class="cover__top">
       <img class="cover__logo" src="../assets/images/c23-studio-orange-vector-logo.png" alt="C2B Studio" />
-      <span class="cover__ref">Confidential · Document 2 of 4</span>
+      <span class="cover__ref">Confidential · Document 2 of 5</span>
     </div>
 
     <div class="cover__body">
@@ -64,7 +64,7 @@
         <li><strong>Event-driven inside.</strong> Every change emits a domain event (contact created, message received, deal moved). Workflows, timelines, webhooks, search and analytics all consume the same events.</li>
         <li><strong>API-first.</strong> The web app, mobile app, public API and integrations all use the same versioned REST API. Nothing is reachable only through the interface.</li>
         <li><strong>Usage is metered and billable.</strong> Every message, AI call and file stored is recorded as a usage event, so resold usage and agency rebilling are exact.</li>
-        <li><strong>Lean and portable.</strong> Free tiers and startup credits first, managed services where they save time. Only standard tools (TypeScript, PostgreSQL, Redis, Docker, S3-compatible storage), so the platform can move to any provider without rewrites.</li>
+        <li><strong>Lean and portable.</strong> Free tiers and startup credits first, managed services where they save time. Only standard tools (TypeScript, PostgreSQL, Docker, S3-compatible storage), so the platform can move to any provider without rewrites. No Redis at launch: PostgreSQL also runs the job queue, rate limits and live-update signals.</li>
         <li><strong>Fast by default.</strong> Servers and database in Mumbai, an edge network in front, caching, connection pooling and background jobs. Spending less never means a slower product: the speed targets in section 11 are release checks.</li>
       </ol>
     </div>
@@ -97,14 +97,14 @@
         </div></div>
         <div class="layer"><div class="layer__name">Async</div><div class="layer__boxes">
           <span class="box box--accent">Workflow engine<small>durable runs</small></span>
-          <span class="box">Job workers<small>BullMQ</small></span>
+          <span class="box">Job workers<small>pg-boss on PostgreSQL</small></span>
           <span class="box">Outbox relay<small>events → queues</small></span>
           <span class="box">Scheduler<small>waits · reminders</small></span>
           <span class="box">AI service<small>LLM gateway</small></span>
         </div></div>
         <div class="layer"><div class="layer__name">Data</div><div class="layer__boxes">
           <span class="box box--accent">PostgreSQL<small>managed · Mumbai · RLS</small></span>
-          <span class="box">Redis<small>queues · cache · on app server</small></span>
+          <span class="box">In-memory cache<small>per process · LISTEN/NOTIFY invalidation</small></span>
           <span class="box">Cloudflare R2<small>files · no egress fees</small></span>
           <span class="box box--muted">OpenSearch<small>at scale</small></span>
           <span class="box box--muted">ClickHouse<small>analytics at scale</small></span>
@@ -146,7 +146,7 @@
           <tr><td>Mobile</td><td>Installable web app (PWA) with push notifications. React Native with Expo once revenue allows</td><td>No app-store fees or second codebase at the start. Same API either way</td></tr>
           <tr><td>API</td><td>Node.js with NestJS on the Fastify adapter, REST with OpenAPI</td><td>Clear module structure, one of the fastest Node.js HTTP layers, generated API docs and SDKs</td></tr>
           <tr><td>Database</td><td>PostgreSQL managed by Supabase in Mumbai, with connection pooling, Drizzle ORM</td><td>Free while building, about $25–40 a month at launch with backups. Standard PostgreSQL, so it can move to Amazon RDS with a dump and restore</td></tr>
-          <tr><td>Queues &amp; cache</td><td>Redis with BullMQ, on the app server at launch</td><td>Sub-millisecond and free. Moves to managed Redis at the Growth stage</td></tr>
+          <tr><td>Queues &amp; cache</td><td>pg-boss job queue on PostgreSQL; in-memory LRU cache; PostgreSQL LISTEN/NOTIFY for invalidation and live updates</td><td>No extra service to run or pay for. Redis or Valkey only when several API servers need a shared cache (Document 5)</td></tr>
           <tr><td>Search</td><td>PostgreSQL full-text and trigram indexes</td><td>Fast up to millions of contacts with no extra service. OpenSearch only at scale</td></tr>
           <tr><td>Files</td><td>Cloudflare R2, signed URLs</td><td>10 GB free and no download (egress) fees. S3-compatible. Private by default</td></tr>
           <tr><td>Documents</td><td>HTML templates rendered to PDF by headless Chromium</td><td>Same approach C2B already uses for its PDFs. Pixel-perfect quotes and invoices</td></tr>
@@ -276,7 +276,7 @@
         <div>          move deal · assign · create task · webhook · AI step (V2)</div>
         <div>          goal reached → exit</div>
         <div><span class="k">  ↓</span></div>
-        <div><span class="k">Executor</span>  BullMQ job per step · retries with back-off · idempotency key per run + step</div>
+        <div><span class="k">Executor</span>  pg-boss job per step · retries with back-off · idempotency key per run + step</div>
       </div>
       <ul class="list">
         <li><strong>Transactional outbox.</strong> Events are written in the same database transaction as the change that caused them, so no event is lost if a process crashes.</li>
@@ -363,9 +363,9 @@
       <table>
         <thead><tr><th style="width:20%">Stage</th><th style="width:20%">Scale</th><th>Architecture changes</th></tr></thead>
         <tbody>
-          <tr><td>Launch</td><td>Up to 500 workspaces, 5M contacts</td><td>One Graviton server (web, API, workers, Redis) with automatic instance recovery, managed PostgreSQL in Mumbai, Cloudflare in front</td></tr>
-          <tr><td>Growth</td><td>Up to 5,000 workspaces, 50M contacts</td><td>Separate web/API and worker servers behind a load balancer, managed Redis, a read replica for reports, point-in-time recovery</td></tr>
-          <tr><td>Scale</td><td>5,000+ workspaces</td><td>Managed containers with autoscaling, OpenSearch, ClickHouse for analytics, workflow engine on Temporal, dedicated databases for large agencies</td></tr>
+          <tr><td>Launch</td><td>Up to 500 workspaces, 5M contacts</td><td>One Graviton server (web, API, workers) with automatic instance recovery, managed PostgreSQL in Mumbai, Cloudflare in front</td></tr>
+          <tr><td>Growth</td><td>Up to 5,000 workspaces, 50M contacts</td><td>Separate web/API and worker servers behind a load balancer, a read replica for reports, point-in-time recovery</td></tr>
+          <tr><td>Scale</td><td>5,000+ workspaces</td><td>Managed containers with autoscaling, Redis or Valkey for shared cache and rate limits, OpenSearch, ClickHouse for analytics, workflow engine on Temporal, dedicated databases for large agencies</td></tr>
         </tbody>
       </table>
       <ul class="list">
@@ -398,10 +398,10 @@
         <tbody>
           <tr><td>Compute (web, API, workers)</td><td class="num">$0</td><td class="num">$25</td><td class="num">$150</td><td class="num">$1,200</td></tr>
           <tr><td>PostgreSQL</td><td class="num">$0</td><td class="num">$40</td><td class="num">$110</td><td class="num">$800</td></tr>
-          <tr><td>Redis</td><td class="num">$0</td><td class="num">$0</td><td class="num">$30</td><td class="num">$200</td></tr>
+          <tr><td>Redis or Valkey (scale stage only)</td><td class="num">$0</td><td class="num">$0</td><td class="num">$0</td><td class="num">$200</td></tr>
           <tr><td>Storage, CDN, email</td><td class="num">$0</td><td class="num">$5</td><td class="num">$60</td><td class="num">$300</td></tr>
           <tr><td>Monitoring and tools</td><td class="num">$0</td><td class="num">$0</td><td class="num">$50</td><td class="num">$300</td></tr>
-          <tr class="total"><td>Total</td><td class="num">$0</td><td class="num">≈ $70</td><td class="num">≈ $400</td><td class="num">≈ $2,800</td></tr>
+          <tr class="total"><td>Total</td><td class="num">$0</td><td class="num">≈ $70</td><td class="num">≈ $370</td><td class="num">≈ $2,800</td></tr>
         </tbody>
       </table>
       <ul class="list">

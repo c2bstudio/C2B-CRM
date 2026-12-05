@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CRM Technical Design Specification — C2B Studio</title>
+  <meta name="author" content="C2B Studio (Code2Build)" />
+  <link rel="stylesheet" href="template.css" />
+  <style>@page { @top-right { content: 'CRM Technical Design'; } }</style>
+</head>
+<body>
+
+  <section class="cover">
+    <div class="cover__top">
+      <img class="cover__logo" src="../assets/images/c23-studio-orange-vector-logo.png" alt="C2B Studio" />
+      <span class="cover__ref">Confidential · Document 5 of 5</span>
+    </div>
+
+    <div class="cover__body">
+      <div class="cover__rule"></div>
+      <p class="cover__eyebrow">C2B CRM · Technical Design Specification</p>
+      <h1 class="cover__title">One server at launch, <b>fast for every user, ready to grow.</b></h1>
+      <p class="cover__lede">The complete build specification: deployment on a single server, application design, caching, rate limiting and background jobs without Redis, the API, security, operations, and hosting providers compared with their alternatives.</p>
+    </div>
+
+    <dl class="cover__meta">
+      <div><dt>Launch server</dt><dd>1 × 2 vCPU · 4 GB<br />Mumbai</dd></div>
+      <div><dt>Data</dt><dd>PostgreSQL only<br />no Redis</dd></div>
+      <div><dt>Launch cost</dt><dd>≈ $55–70 a month<br />mostly credits</dd></div>
+      <div><dt>Status</dt><dd>Build specification<br />December 2026</dd></div>
+    </dl>
+  </section>
+
+  <section class="toc">
+    <div class="section__head">
+      <span class="section__num">—</span>
+      <div><span class="section__kicker">Overview</span><h2>Contents</h2></div>
+    </div>
+    <ol>
+      <li><span class="n">01</span><span>Goals &amp; requirements</span><span class="d">Targets, limits, constraints</span></li>
+      <li><span class="n">02</span><span>System context</span><span class="d">Users and outside systems</span></li>
+      <li><span class="n">03</span><span>Deployment: one server</span><span class="d">Topology, processes, memory</span></li>
+      <li><span class="n">04</span><span>Application design</span><span class="d">Modules, layers, request flow</span></li>
+      <li><span class="n">05</span><span>No Redis: what replaces it</span><span class="d">Queue, cache, limits, realtime</span></li>
+      <li><span class="n">06</span><span>Caching</span><span class="d">Layers, lifetimes, invalidation</span></li>
+      <li><span class="n">07</span><span>Rate limiting &amp; abuse control</span><span class="d">Edge, sign-in, API, sends</span></li>
+      <li><span class="n">08</span><span>Data layer</span><span class="d">Schema, isolation, pooling, backups</span></li>
+      <li><span class="n">09</span><span>API specification</span><span class="d">Conventions, endpoints, webhooks</span></li>
+      <li><span class="n">10</span><span>Security</span><span class="d">Threats, identity, data, server</span></li>
+      <li><span class="n">11</span><span>Performance &amp; user experience</span><span class="d">Budgets and techniques</span></li>
+      <li><span class="n">12</span><span>Growing beyond one server</span><span class="d">Triggers and steps</span></li>
+      <li><span class="n">13</span><span>Hosting providers compared</span><span class="d">Servers, databases, services</span></li>
+      <li><span class="n">14</span><span>Operations</span><span class="d">Deploys, monitoring, recovery</span></li>
+      <li><span class="n">15</span><span>Cost summary &amp; sources</span><span class="d">Monthly spend by stage</span></li>
+    </ol>
+  </section>
+
+  <!-- 01 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">01</span>
+      <div><span class="section__kicker">Goals &amp; requirements</span><h2>What the system must do, and within what limits</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="kpis">
+        <div><span class="v">&lt; 300 ms</span><span class="l">API response, 95th percentile, reads</span></div>
+        <div><span class="v">&lt; 2 s</span><span class="l">Page ready on a 4G phone in India</span></div>
+        <div><span class="v">99.9%</span><span class="l">Monthly uptime, about 43 minutes of downtime</span></div>
+        <div><span class="v">≤ 1 h</span><span class="l">Data loss in a disaster at launch, 4 h to recover</span></div>
+      </div>
+      <table>
+        <thead><tr><th style="width:26%">Requirement</th><th>Target</th></tr></thead>
+        <tbody>
+          <tr><td>Speed</td><td>API reads under 300 ms and writes under 500 ms at the 95th percentile. Inbound messages in the inbox within 2 seconds. Workflow trigger to first step within 10 seconds</td></tr>
+          <tr><td>Capacity at launch</td><td>500 workspaces, 1,500 active users, 5 million contacts, 50 requests a second at peak, on one server</td></tr>
+          <tr><td>Isolation</td><td>No workspace can ever read another's data, enforced in the database, tested on every release</td></tr>
+          <tr><td>Data residency</td><td>Customer data stored in India (Mumbai) for the Digital Personal Data Protection Act</td></tr>
+          <tr><td>Cost</td><td>About $55–70 a month at launch, paid mostly from startup credits. No spend on capacity that is not yet needed</td></tr>
+          <tr><td>Operability</td><td>One person can deploy, monitor and recover the whole system, with written runbooks</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>Three constraints shape every choice.</strong> One developer builds and runs it. One application server at launch, made bigger before adding more. No Redis: PostgreSQL and the application's own memory cover queues, caching, rate limits and live updates until real load needs more.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">02</span>
+      <div><span class="section__kicker">System context</span><h2>Who uses the system and what it connects to</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:24%">Actor or system</th><th style="width:40%">Uses</th><th>Through</th></tr></thead>
+        <tbody>
+          <tr><td>Agency and workspace users</td><td>CRM, inbox, workflows, invoices, settings</td><td>Web app at app.&lt;domain&gt; or the agency's white-label domain</td></tr>
+          <tr><td>Client portal users</td><td>Their own projects, files, invoices, approvals</td><td>portal.&lt;agency-domain&gt;</td></tr>
+          <tr><td>Public visitors</td><td>Forms, booking pages, invoice payment pages</td><td>Embeds and public pages, cached at the edge</td></tr>
+          <tr><td>Developers and apps</td><td>REST API and webhooks</td><td>api.&lt;domain&gt;/v1 with API keys</td></tr>
+          <tr><td>Messaging providers</td><td>WhatsApp Cloud API, Amazon SES, DLT SMS provider</td><td>Outgoing calls from workers, incoming signed webhooks</td></tr>
+          <tr><td>Payment providers</td><td>Razorpay (India), Stripe (international)</td><td>Payment links, subscriptions, signed webhooks</td></tr>
+          <tr><td>Google and Microsoft</td><td>Calendar, Meet, Gmail and Outlook sync</td><td>OAuth tokens, encrypted at rest</td></tr>
+          <tr><td>Claude API</td><td>Reply drafts, summaries, lead scoring</td><td>Internal AI gateway with metering and caps</td></tr>
+          <tr><td>C2B Studio website</td><td>Sends leads and bookings</td><td>Existing Vercel function, pointed at the CRM's lead endpoint</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 03 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">03</span>
+      <div><span class="section__kicker">Deployment: one server</span><h2>Everything the product runs, on one machine</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="layers">
+        <div class="layer"><div class="layer__name">Users</div><div class="layer__boxes">
+          <span class="box">Browsers &amp; PWA</span>
+          <span class="box">API clients</span>
+          <span class="box">Provider webhooks</span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Edge</div><div class="layer__boxes">
+          <span class="box box--accent">Cloudflare (free)<small>DNS · CDN · TLS · WAF · DDoS · 1 rate rule · Turnstile</small></span>
+          <span class="box">Cloudflare Tunnel<small>no open inbound ports</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Server</div><div class="layer__boxes">
+          <span class="box">kamal-proxy<small>routing · zero-downtime swaps</small></span>
+          <span class="box box--accent">web<small>Next.js</small></span>
+          <span class="box box--accent">api<small>NestJS on Fastify · WebSockets</small></span>
+          <span class="box box--accent">worker<small>pg-boss jobs · scheduler · PDFs</small></span>
+          <span class="box">In-memory cache<small>per process</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Managed</div><div class="layer__boxes">
+          <span class="box box--accent">PostgreSQL<small>Supabase · Mumbai · pooler</small></span>
+          <span class="box">Cloudflare R2<small>files · backups</small></span>
+          <span class="box">Amazon SES<small>email</small></span>
+          <span class="box">AWS KMS<small>key wrapping</small></span>
+        </div></div>
+      </div>
+      <h3>The server</h3>
+      <ul class="list">
+        <li><strong>Machine.</strong> AWS EC2 <code>t4g.medium</code> in Mumbai (2 ARM vCPU, 4 GB memory, 40 GB disk), Ubuntu 24.04 LTS, Docker. "Unlimited" CPU mode so bursts are never throttled. Section 13 compares alternatives.</li>
+        <li><strong>Three containers from one codebase.</strong> <code>web</code> serves pages, <code>api</code> serves the REST API and WebSockets, <code>worker</code> runs background jobs. They can move to separate servers later with no code change.</li>
+        <li><strong>No open ports.</strong> Cloudflare Tunnel makes an outbound connection from the server, so the firewall allows no inbound traffic at all. Admin access over Tailscale or AWS Session Manager, never public SSH.</li>
+      </ul>
+      <table>
+        <thead><tr><th style="width:28%">Memory budget (4 GB)</th><th class="num" style="width:16%">Limit</th><th>Notes</th></tr></thead>
+        <tbody>
+          <tr><td>System, Docker, proxy, tunnel</td><td class="num">650 MB</td><td>Plus a 2 GB swap file as a safety net, not for normal use</td></tr>
+          <tr><td>web (Next.js)</td><td class="num">700 MB</td><td>Rendered pages cached in memory and at the edge</td></tr>
+          <tr><td>api (NestJS)</td><td class="num">900 MB</td><td>Includes up to 150 MB of in-memory cache</td></tr>
+          <tr><td>worker</td><td class="num">900 MB</td><td>Includes headless Chromium for PDFs, at most 2 at once</td></tr>
+          <tr class="total"><td>Headroom</td><td class="num">≈ 850 MB</td><td>Alert at 75% use, resize before it is needed (section 12)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 04 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">Application design</span><h2>A modular monolith with strict boundaries</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Modules.</strong> Identity, tenancy, CRM core, activities, conversations, automation, capture and scheduling, projects and client portal, commerce, documents, marketing, reporting, billing and usage.</li>
+          <li><strong>Layers in each module.</strong> Controller (HTTP and validation) → service (business rules) → repository (SQL through Drizzle). Modules talk through services or events, never each other's tables.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Shared types.</strong> Zod schemas define every request and response once and generate the OpenAPI document, the TypeScript SDK and form validation.</li>
+          <li><strong>Events.</strong> Each change writes a row to an <code>outbox</code> table in the same transaction. The worker turns outbox rows into jobs, timeline entries, webhooks and live updates.</li>
+        </ul>
+      </div>
+      <h3>Request lifecycle: a user moves a deal</h3>
+      <div class="flow flow--pre">
+        <div><span class="k">1</span>  Browser   PATCH /v1/deals/:id {stage}      UI moves the card at once (optimistic)</div>
+        <div><span class="k">2</span>  Edge      Cloudflare → tunnel → kamal-proxy → api</div>
+        <div><span class="k">3</span>  api       rate limit · session (memory cache) · permission check · Zod validation</div>
+        <div><span class="k">4</span>  DB        BEGIN · SET LOCAL app.workspace_id · UPDATE deal · INSERT outbox · COMMIT</div>
+        <div><span class="k">5</span>  api       200 OK with the updated deal, about 40 ms on the server</div>
+        <div><span class="k">6</span>  worker    outbox → workflows · timeline · webhooks · NOTIFY "realtime"</div>
+        <div><span class="k">7</span>  api       LISTEN "realtime" → WebSocket push to teammates viewing the board</div>
+      </div>
+      <h3>Repository layout</h3>
+      <div class="flow flow--pre">
+        <div>apps/web        Next.js app: CRM, portal, public pages</div>
+        <div>apps/api        NestJS modules, REST, WebSockets, webhooks in</div>
+        <div>apps/worker     pg-boss handlers, scheduler, PDF rendering, outbox relay</div>
+        <div>packages/db     Drizzle schema, migrations, RLS policies, seed data</div>
+        <div>packages/core   Zod schemas, domain types, permissions, plan limits</div>
+        <div>packages/ui     Shared components (shadcn/ui based)</div>
+        <div>packages/sdk    Generated TypeScript API client</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">05</span>
+      <div><span class="section__kicker">No Redis: what replaces it</span><h2>PostgreSQL and memory do Redis's jobs at launch</h2></div>
+    </div>
+    <div class="section__body">
+      <p>Redis is usually added for queues, caching, rate limits, sessions and live updates. On one server, each of these has a simpler replacement that costs nothing and adds no moving part.</p>
+      <table>
+        <thead><tr><th style="width:20%">Need</th><th style="width:40%">Replacement</th><th>Why it is enough</th></tr></thead>
+        <tbody>
+          <tr><td>Job queue and retries</td><td><strong>pg-boss</strong> on PostgreSQL: delayed jobs, retries with back-off, priorities, dead-letter queues, singleton jobs</td><td>Uses <code>SKIP LOCKED</code>, handles hundreds of jobs a second, far above launch needs. Jobs commit in the same transaction as the data</td></tr>
+          <tr><td>Scheduled work</td><td>pg-boss cron schedules plus <code>next_step_at</code> on workflow runs</td><td>Survives restarts and deploys. One scheduler even with several workers</td></tr>
+          <tr><td>Cache</td><td>In-process LRU cache with size and time limits, HTTP caching, Cloudflare edge cache, materialized views</td><td>Memory reads take microseconds. Section 06 covers lifetimes and invalidation</td></tr>
+          <tr><td>Cache invalidation</td><td>PostgreSQL <code>LISTEN/NOTIFY</code> on a <code>cache_invalidate</code> channel</td><td>Every process, and every future server, drops stale entries within milliseconds</td></tr>
+          <tr><td>Rate limiting</td><td>In-memory token buckets (rate-limiter-flexible) plus PostgreSQL-backed limits for sign-in and sends</td><td>One API process means one memory store. The same library switches to a PostgreSQL store when a second process arrives</td></tr>
+          <tr><td>Sessions</td><td>Sessions table in PostgreSQL, looked up through the memory cache for 60 seconds</td><td>Durable, revocable, and one database read per user per minute</td></tr>
+          <tr><td>Live updates</td><td>WebSockets in the api process, fed by <code>LISTEN/NOTIFY</code> from the worker</td><td>Notification payloads carry only IDs, well under the 8 KB limit</td></tr>
+          <tr><td>Locks</td><td>PostgreSQL advisory locks</td><td>Prevent double-running a job or a workflow step</td></tr>
+          <tr><td>Idempotency</td><td><code>idempotency_keys</code> table with a unique index, kept 24 hours</td><td>A retried request returns the first response instead of acting twice</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>When to add Redis (or Valkey).</strong> Only when there are several API servers and a shared cache or shared rate-limit store is needed, or when the job queue regularly passes about 300 jobs a second. Section 12 lists the triggers. Every component above is behind an interface, so the switch is a configuration change.</p>
+      </div>
+      <h3>Background jobs</h3>
+      <table>
+        <thead><tr><th style="width:26%">Queue</th><th style="width:34%">Work</th><th>Policy</th></tr></thead>
+        <tbody>
+          <tr><td><code>outbox</code></td><td>Turn events into jobs, timeline, webhooks, live updates</td><td>Every second, in batches of 100</td></tr>
+          <tr><td><code>send-message</code></td><td>WhatsApp, email and SMS sends</td><td>5 retries over 30 minutes, per-workspace concurrency 5</td></tr>
+          <tr><td><code>workflow-step</code></td><td>Run one step of one workflow run</td><td>Idempotency key = run + step, 5 retries</td></tr>
+          <tr><td><code>webhook-delivery</code></td><td>Send signed webhooks to customers</td><td>Back-off for 24 hours, then dead-letter</td></tr>
+          <tr><td><code>render-pdf</code></td><td>Quotes, invoices, proposals</td><td>Concurrency 2 to protect memory</td></tr>
+          <tr><td><code>import-csv</code> · <code>export</code></td><td>Bulk import and export</td><td>One at a time per workspace, progress over WebSocket</td></tr>
+          <tr><td><code>mail-sync</code></td><td>Gmail and Outlook inbox sync</td><td>Every 2 minutes per connected mailbox, push where supported</td></tr>
+          <tr><td><code>maintenance</code></td><td>Refresh report views, purge old data, hourly backup</td><td>Cron schedules</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 06 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">06</span>
+      <div><span class="section__kicker">Caching</span><h2>Five cache layers, each with a clear lifetime</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:26%">What is cached</th><th style="width:22%">Where</th><th style="width:16%">Lifetime</th><th>How it is refreshed</th></tr></thead>
+        <tbody>
+          <tr><td>JavaScript, CSS, fonts, images</td><td>Browser and Cloudflare edge</td><td>1 year</td><td>File names change with content on each deploy</td></tr>
+          <tr><td>Public pages: forms, booking, portal sign-in</td><td>Cloudflare edge</td><td>5 minutes, serve stale while refreshing</td><td>Purged through the Cloudflare API when edited</td></tr>
+          <tr><td>Session, user and permissions</td><td>api memory</td><td>60 seconds</td><td><code>NOTIFY</code> on role change, sign-out or revoke</td></tr>
+          <tr><td>Workspace settings, plan limits, pipelines, field definitions, templates</td><td>api and worker memory</td><td>5 minutes</td><td><code>NOTIFY</code> on every change</td></tr>
+          <tr><td>Dashboard and report numbers</td><td>Materialized views, then memory</td><td>5 minutes</td><td>Refreshed by a scheduled job, concurrently</td></tr>
+          <tr><td>API reads</td><td>Browser, with <code>ETag</code></td><td>Revalidate each time</td><td>Unchanged data returns <code>304</code> with no body</td></tr>
+          <tr><td>Screen data in the app</td><td>Browser (TanStack Query)</td><td>Until changed</td><td>Updated by mutations and WebSocket events</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Bounded.</strong> The memory cache has a hard size cap (150 MB in api) and evicts the least recently used entries, so it can never exhaust the server.</li>
+        <li><strong>No stampedes.</strong> When many requests miss the same key, only one loads it and the rest wait for that result (single-flight).</li>
+        <li><strong>Tenant-safe keys.</strong> Every key starts with the workspace ID, for example <code>ws:42:pipelines</code>, so cached data can never leak across workspaces.</li>
+        <li><strong>Never cached.</strong> Message bodies, invoices being edited, wallet balances and anything financial are always read from the database.</li>
+        <li><strong>Measured.</strong> Hit rate, size and evictions are exported as metrics. Below 80% hit rate on settings, lifetimes are reviewed.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 07 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">07</span>
+      <div><span class="section__kicker">Rate limiting &amp; abuse control</span><h2>Limits that stop abuse without slowing real users</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:24%">Where</th><th style="width:22%">Scope</th><th style="width:30%">Limit</th><th>Store</th></tr></thead>
+        <tbody>
+          <tr><td>Cloudflare rule (free plan: 1 rule)</td><td>Per IP on <code>/auth/*</code></td><td>30 requests a minute, then blocked for 10 minutes</td><td>Edge</td></tr>
+          <tr><td>Sign-in and password reset</td><td>Per account and per IP</td><td>5 failures in 15 minutes, then growing delays and an email alert</td><td>PostgreSQL</td></tr>
+          <tr><td>App API (signed-in users)</td><td>Per user</td><td>600 a minute, bursts of 100</td><td>Memory</td></tr>
+          <tr><td>Public API keys</td><td>Per key and per workspace</td><td>120 a minute per key, 600 per workspace</td><td>Memory</td></tr>
+          <tr><td>Public forms and booking</td><td>Per IP and per form</td><td>10 a minute, honeypot field, Cloudflare Turnstile when suspicious</td><td>Memory</td></tr>
+          <tr><td>Outgoing messages</td><td>Per workspace</td><td>Plan limits per hour and day, WhatsApp quality tier, quiet hours</td><td>PostgreSQL</td></tr>
+          <tr><td>Imports, exports, AI</td><td>Per workspace</td><td>One import or export at a time, monthly AI cap by plan</td><td>pg-boss · PostgreSQL</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Generous for people, strict for scripts.</strong> A person clicking through the app makes about 1–3 requests a second. Limits sit far above that, so real users never see them.</li>
+        <li><strong>Clear responses.</strong> Status <code>429</code> with <code>Retry-After</code> and <code>RateLimit</code> headers and a readable error. The app waits and retries quietly.</li>
+        <li><strong>Webhooks from providers are never limited.</strong> They are verified by signature and queued, so a burst from WhatsApp is absorbed rather than rejected.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 08 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">08</span>
+      <div><span class="section__kicker">Data layer</span><h2>PostgreSQL as the single source of truth</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>IDs.</strong> UUID version 7: unique across systems, sortable by time, safe to expose.</li>
+          <li><strong>Every tenant table</strong> has <code>workspace_id</code>, <code>created_at</code>, <code>updated_at</code> and, where users can restore, <code>deleted_at</code>.</li>
+          <li><strong>Custom fields</strong> in a <code>custom</code> JSONB column, with expression indexes on fields marked "indexed".</li>
+          <li><strong>Large tables</strong> (activities, messages, usage events, audit logs) partitioned by month.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Search.</strong> Full-text <code>tsvector</code> columns and trigram indexes for names, emails and phone numbers.</li>
+          <li><strong>Pagination.</strong> Keyset (cursor) pagination on indexed columns, never <code>OFFSET</code>, so page 500 is as fast as page 1.</li>
+          <li><strong>Migrations.</strong> Drizzle migrations, always backward compatible: add, backfill, switch, then remove in a later release.</li>
+          <li><strong>Pooling.</strong> Supavisor in transaction mode. Pools: api 15, worker 8, web 5 connections.</li>
+        </ul>
+      </div>
+      <h3>Tenant isolation with row-level security</h3>
+      <div class="flow flow--pre">
+        <div>ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;</div>
+        <div>CREATE POLICY tenant_isolation ON contacts</div>
+        <div>  USING (workspace_id = current_setting('app.workspace_id')::uuid);</div>
+        <div></div>
+        <div>-- every request, inside its transaction:</div>
+        <div>SET LOCAL app.workspace_id = '0193…';   -- cleared automatically at COMMIT</div>
+      </div>
+      <ul class="list">
+        <li><strong>Least privilege.</strong> The application connects as a role without <code>BYPASSRLS</code>. Only migrations use the owner role.</li>
+        <li><strong>Portal users</strong> get their own policies: rows must match the client's company and the projects granted in <code>portal_access</code>.</li>
+        <li><strong>Tested.</strong> An automated suite creates two workspaces and tries every read and write across them on every release.</li>
+      </ul>
+      <h3>Backups and recovery</h3>
+      <table>
+        <thead><tr><th style="width:30%">Layer</th><th style="width:36%">What</th><th>Recovery</th></tr></thead>
+        <tbody>
+          <tr><td>Managed daily backups</td><td>Supabase Pro, kept 7 days</td><td>Restore the whole database to a day</td></tr>
+          <tr><td>Hourly logical dumps</td><td><code>pg_dump</code>, encrypted, to R2 in a different region, kept 30 days</td><td>Data loss at most 1 hour</td></tr>
+          <tr><td>Files</td><td>R2 object versioning, kept 30 days</td><td>Undo deletes and overwrites</td></tr>
+          <tr><td>Monthly restore test</td><td>Restore the latest dump to a scratch database and run checks</td><td>Proves backups work</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 09 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">09</span>
+      <div><span class="section__kicker">API specification</span><h2>One versioned REST API for the app, partners and integrations</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:24%">Convention</th><th>Rule</th></tr></thead>
+        <tbody>
+          <tr><td>Base URL and version</td><td><code>https://api.&lt;domain&gt;/v1</code>. Breaking changes only in a new version, with 12 months' notice</td></tr>
+          <tr><td>Authentication</td><td>Web app: secure session cookie. Integrations: <code>Authorization: Bearer &lt;api-key&gt;</code>. Third-party apps: OAuth 2.0 (V1)</td></tr>
+          <tr><td>Format</td><td>JSON, field names in <code>snake_case</code>, times in ISO 8601 UTC, money in minor units with a currency code</td></tr>
+          <tr><td>Lists</td><td><code>?limit=50&amp;cursor=…</code> (maximum 200), <code>filter[field]=value</code>, <code>sort=-created_at</code>. Response includes <code>next_cursor</code></td></tr>
+          <tr><td>Writes</td><td><code>Idempotency-Key</code> header on every POST, honoured for 24 hours</td></tr>
+          <tr><td>Concurrency</td><td><code>If-Match</code> with the record's <code>ETag</code> prevents overwriting a teammate's change (<code>412</code>)</td></tr>
+          <tr><td>Errors</td><td>RFC 9457 problem details: <code>type</code>, <code>title</code>, <code>status</code>, <code>detail</code>, field-level <code>errors</code>, and a <code>request_id</code></td></tr>
+          <tr><td>Documentation</td><td>OpenAPI 3.1 generated from the Zod schemas, published with examples and a TypeScript SDK</td></tr>
+        </tbody>
+      </table>
+      <h3>Example: create a contact</h3>
+      <div class="flow flow--pre">
+        <div>POST /v1/contacts</div>
+        <div>Authorization: Bearer c2b_live_••••   Idempotency-Key: 7f3a…</div>
+        <div>{ "name": "Asha Rao", "phone": "+919800000000", "source": "website",</div>
+        <div>  "custom": { "budget": 150000 } }</div>
+        <div></div>
+        <div>201 Created   ETag: "v1"   RateLimit: limit=120, remaining=118, reset=42</div>
+        <div>{ "id": "0193…", "name": "Asha Rao", "stage": "new", "created_at": "2026-12-05T09:30:00Z" }</div>
+        <div></div>
+        <div>422  { "type": ".../validation", "title": "Invalid request", "status": 422,</div>
+        <div>       "errors": [{ "field": "phone", "message": "Use international format" }],</div>
+        <div>       "request_id": "req_01J…" }</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">09</span>
+      <div><span class="section__kicker">API specification, continued</span><h2>Endpoint catalogue</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:20%">Area</th><th>Endpoints</th></tr></thead>
+        <tbody>
+          <tr><td>Identity</td><td><code>POST /auth/sign-up · /auth/sign-in · /auth/sign-out · /auth/2fa/verify · /auth/password/reset</code> · <code>GET /v1/me</code></td></tr>
+          <tr><td>Workspaces</td><td><code>GET POST /v1/workspaces</code> · <code>PATCH /v1/workspaces/:id</code> · <code>POST /v1/workspaces/:id/invitations</code> · <code>GET /v1/members</code></td></tr>
+          <tr><td>Contacts &amp; companies</td><td><code>GET POST /v1/contacts</code> · <code>GET PATCH DELETE /v1/contacts/:id</code> · <code>GET /v1/contacts/:id/timeline</code> · <code>POST /v1/contacts/import</code> · same shape for <code>/v1/companies</code></td></tr>
+          <tr><td>Pipelines &amp; deals</td><td><code>GET POST /v1/pipelines</code> · <code>GET POST /v1/deals</code> · <code>PATCH /v1/deals/:id</code> (stage, value, owner)</td></tr>
+          <tr><td>Tasks &amp; notes</td><td><code>GET POST /v1/tasks</code> · <code>PATCH /v1/tasks/:id</code> · <code>POST /v1/notes</code></td></tr>
+          <tr><td>Inbox</td><td><code>GET /v1/conversations</code> · <code>GET /v1/conversations/:id/messages</code> · <code>POST /v1/conversations/:id/messages</code> · <code>PATCH /v1/conversations/:id</code> (assign, close)</td></tr>
+          <tr><td>Automation</td><td><code>GET POST /v1/workflows</code> · <code>POST /v1/workflows/:id/publish</code> · <code>GET /v1/workflows/:id/runs</code></td></tr>
+          <tr><td>Capture</td><td><code>GET POST /v1/forms · /v1/booking-pages</code> · public: <code>POST /p/forms/:slug</code> · <code>GET /p/booking/:slug/slots</code> · <code>POST /p/booking/:slug</code></td></tr>
+          <tr><td>Projects &amp; portal</td><td><code>GET POST /v1/projects</code> · <code>POST /v1/projects/:id/milestones</code> · <code>POST /v1/portal-users</code> (create login) · <code>POST /v1/portal-users/:id/revoke</code></td></tr>
+          <tr><td>Portal (client side)</td><td><code>GET /portal/v1/projects</code> · <code>GET /portal/v1/projects/:id</code> · <code>POST /portal/v1/approvals/:id</code> · <code>POST /portal/v1/comments</code></td></tr>
+          <tr><td>Commerce</td><td><code>POST /v1/quotes · /v1/invoices</code> · <code>POST /v1/invoices/:id/payment-link</code> · <code>GET /v1/invoices/:id/pdf</code></td></tr>
+          <tr><td>Billing &amp; usage</td><td><code>GET /v1/billing/subscription</code> · <code>POST /v1/billing/wallet/top-up</code> · <code>GET /v1/usage</code></td></tr>
+          <tr><td>Webhooks out</td><td><code>GET POST /v1/webhook-endpoints</code> · <code>GET /v1/webhook-deliveries</code> · <code>POST /v1/webhook-deliveries/:id/replay</code></td></tr>
+          <tr><td>Webhooks in</td><td><code>POST /hooks/whatsapp · /hooks/razorpay · /hooks/stripe · /hooks/ses · /hooks/leads/:token</code></td></tr>
+          <tr><td>Live updates</td><td><code>GET /v1/realtime</code> (WebSocket): <code>message.received</code>, <code>deal.updated</code>, <code>task.due</code>, <code>job.progress</code></td></tr>
+        </tbody>
+      </table>
+      <h3>Webhooks</h3>
+      <ul class="list">
+        <li><strong>Outgoing.</strong> Body signed with HMAC-SHA256 in a <code>C2B-Signature</code> header with a timestamp, so receivers can reject replays older than 5 minutes. Retries with back-off for 24 hours, then the endpoint is paused and the owner emailed.</li>
+        <li><strong>Incoming.</strong> Each provider's signature is verified before anything is stored (Meta <code>X-Hub-Signature-256</code>, Razorpay and Stripe signatures, SES through SNS). The handler stores the event and returns <code>200</code> in under a second, then processes it in the worker.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 10 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">10</span>
+      <div><span class="section__kicker">Security</span><h2>Threats and how each is handled</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:26%">Threat</th><th>Controls</th></tr></thead>
+        <tbody>
+          <tr><td>Account takeover</td><td>Argon2id password hashing, breached-password check, sign-in limits, 2FA (TOTP) required for owners and admins, new-device emails, passkeys later</td></tr>
+          <tr><td>Cross-tenant data access</td><td>Row-level security in the database, tenant-prefixed cache keys, isolation tests on every release</td></tr>
+          <tr><td>Privilege escalation</td><td>Role checks in one permission service, deny by default, audit log for every role change</td></tr>
+          <tr><td>Cross-site scripting</td><td>React output encoding, strict Content-Security-Policy with nonces, user files served from a separate domain</td></tr>
+          <tr><td>Cross-site request forgery</td><td><code>SameSite=Lax</code> cookies plus a CSRF token on every state-changing request</td></tr>
+          <tr><td>Injection</td><td>Parameterised queries only (Drizzle), Zod validation of every input, no string-built SQL</td></tr>
+          <tr><td>Server-side request forgery</td><td>Customer webhook URLs must be public HTTPS; private and metadata IP ranges blocked after DNS lookup; short timeouts</td></tr>
+          <tr><td>Malicious uploads</td><td>Direct-to-R2 signed uploads with size and type limits, content sniffing, downloads through short-lived signed links</td></tr>
+          <tr><td>Leaked secrets</td><td>No secrets in code; GitHub secret scanning; provider tokens encrypted with per-agency keys wrapped by AWS KMS</td></tr>
+          <tr><td>Denial of service</td><td>Cloudflare DDoS protection, rate limits (section 07), request size limits, timeouts, no public ports</td></tr>
+          <tr><td>Vulnerable dependencies</td><td>Dependabot and <code>npm audit</code> in CI, lockfiles, weekly updates, minimal base images</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">10</span>
+      <div><span class="section__kicker">Security, continued</span><h2>Identity, data and server protection</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Sessions.</strong> Random 256-bit IDs stored hashed, <code>__Host-</code> cookies (<code>HttpOnly</code>, <code>Secure</code>, <code>SameSite=Lax</code>). Idle timeout 7 days, absolute 30 days, renewed on privilege change.</li>
+          <li><strong>API keys.</strong> Shown once, stored as SHA-256 hashes, prefixed (<code>c2b_live_</code>) so leaks are easy to spot, scoped, revocable, last-used date shown.</li>
+          <li><strong>Portal users.</strong> Separate table, separate cookie on the portal domain, no access to any workspace endpoint.</li>
+          <li><strong>Headers.</strong> HSTS with preload, CSP, <code>X-Content-Type-Options</code>, <code>Referrer-Policy</code>, <code>Permissions-Policy</code>, <code>frame-ancestors</code> limited to embed routes.</li>
+          <li><strong>Encryption.</strong> TLS 1.2+ everywhere (Cloudflare to tunnel to app, app to database). Database, backups and files encrypted at rest.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Server.</strong> Ubuntu LTS with automatic security updates, no inbound ports, admin over Tailscale or Session Manager only, containers as non-root users with memory limits.</li>
+          <li><strong>Secrets.</strong> Kept in GitHub Actions secrets and AWS Systems Manager Parameter Store, injected at deploy, never written to the image.</li>
+          <li><strong>Audit log.</strong> Sign-ins, exports, permission changes, deletions, portal approvals and API key use, kept one year.</li>
+          <li><strong>Privacy (DPDP Act 2023).</strong> Data in Mumbai, consent records, access, correction and erasure requests from the interface, a data processing agreement for customers.</li>
+          <li><strong>Incidents.</strong> Written response plan: contain, assess, notify affected customers and the Data Protection Board as required, review.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- 11 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">11</span>
+      <div><span class="section__kicker">Performance &amp; user experience</span><h2>Fast on a mid-range phone on 4G</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:30%">Budget</th><th style="width:20%">Target</th><th>Checked by</th></tr></thead>
+        <tbody>
+          <tr><td>Largest Contentful Paint</td><td>&lt; 2.0 s</td><td>Lighthouse CI on every pull request</td></tr>
+          <tr><td>Interaction to Next Paint</td><td>&lt; 200 ms</td><td>Real-user monitoring</td></tr>
+          <tr><td>JavaScript per route</td><td>&lt; 180 KB compressed</td><td>Bundle size check in CI</td></tr>
+          <tr><td>API reads, 95th percentile</td><td>&lt; 300 ms</td><td>Tracing and a load test before major releases</td></tr>
+          <tr><td>Database queries</td><td>&lt; 50 ms each</td><td>Slow-query log, <code>pg_stat_statements</code></td></tr>
+        </tbody>
+      </table>
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Close to users.</strong> Server and database in Mumbai, about 1–2 ms apart. Static files from Cloudflare locations across India.</li>
+          <li><strong>Feels instant.</strong> Optimistic updates, skeleton screens, prefetching on hover, server-rendered first paint.</li>
+          <li><strong>Slow work off the request.</strong> Sends, PDFs, imports and webhooks run in the worker, with progress shown live.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Efficient queries.</strong> Indexes for every list filter, keyset pagination, no N+1 queries (checked in tests).</li>
+          <li><strong>Compression.</strong> Brotli at the edge, AVIF and WebP images, fonts subset and preloaded.</li>
+          <li><strong>Graceful failure.</strong> If a provider is down, sends queue and retry. The PWA keeps recent screens readable offline.</li>
+        </ul>
+      </div>
+      <p class="note">Capacity estimate: a person working in a CRM averages well under one request a second, so 1,500 active users at launch produce about 20–50 requests a second at peak. A single tuned Node.js API process on 2 vCPU typically serves several hundred simple requests a second. The real figure is confirmed with a load test (k6) before paid launch.</p>
+    </div>
+  </section>
+
+  <!-- 12 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">12</span>
+      <div><span class="section__kicker">Growing beyond one server</span><h2>Add capacity when measurements say so, not before</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:30%">Signal (sustained for a week)</th><th>Action</th></tr></thead>
+        <tbody>
+          <tr><td>CPU above 60%, or CPU credits draining</td><td>Move to a bigger server (next row of the table below)</td></tr>
+          <tr><td>Memory above 75%</td><td>Move to a bigger server</td></tr>
+          <tr><td>API 95th percentile above 250 ms</td><td>Profile and fix slow queries first, then resize</td></tr>
+          <tr><td>Job wait time above 30 seconds</td><td>Move the worker to its own server</td></tr>
+          <tr><td>Database CPU or connections above 70%</td><td>Larger database compute; read replica for reports</td></tr>
+          <tr><td>Two or more API servers needed</td><td>Add a load balancer and Redis/Valkey for shared cache and rate limits</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th style="width:18%">Step</th><th style="width:26%">Server</th><th style="width:22%">Rough capacity</th><th>Change</th></tr></thead>
+        <tbody>
+          <tr><td>Launch</td><td>1 × 2 vCPU · 4 GB</td><td>≈ 500 workspaces</td><td>As in section 03</td></tr>
+          <tr><td>Bigger</td><td>1 × 2 vCPU · 8 GB, then 4 vCPU · 16 GB</td><td>≈ 1,500–3,000</td><td>Resize only. More API processes; limits move to PostgreSQL store</td></tr>
+          <tr><td>Split</td><td>web + api server, worker server</td><td>≈ 5,000</td><td>Second server, same images</td></tr>
+          <tr><td>Scale out</td><td>2+ api servers, load balancer, Redis/Valkey</td><td>5,000+</td><td>Managed containers with autoscaling</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Resizing without downtime: start the bigger server, connect it to the same Cloudflare Tunnel, check health, then stop the old one. Users notice nothing.</p>
+    </div>
+  </section>
+
+  <!-- 13 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">13</span>
+      <div><span class="section__kicker">Hosting providers compared</span><h2>The server: India region, price and trade-offs</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:20%">Provider</th><th style="width:14%">India region</th><th style="width:16%">2 vCPU · 4 GB</th><th style="width:25%">Strengths</th><th>Weaknesses</th></tr></thead>
+        <tbody>
+          <tr><td><strong>AWS EC2</strong> t4g.medium</td><td>Mumbai, Hyderabad</td><td>≈ $16 + disk and IP ≈ $23</td><td>Activate credits, SES and KMS in one account, clear path to managed containers</td><td>More settings to learn; bandwidth billed separately</td></tr>
+          <tr><td>AWS Lightsail</td><td>Mumbai</td><td>≈ $24, transfer included</td><td>Simple fixed price, snapshots, can use AWS credits</td><td>Mumbai gets half the usual transfer allowance; fewer options</td></tr>
+          <tr><td>Vultr</td><td>Mumbai, Bangalore, Delhi</td><td>≈ $20</td><td>Three Indian cities, simple pricing</td><td>Smaller ecosystem, no credits for self-funded startups</td></tr>
+          <tr><td>DigitalOcean</td><td>Bangalore</td><td>≈ $24</td><td>Very simple, good docs, managed databases in the same region</td><td>One Indian region; credits mainly through partners</td></tr>
+          <tr><td>Akamai (Linode)</td><td>Mumbai, Chennai</td><td>Similar to DigitalOcean (check)</td><td>Strong network, two Indian regions</td><td>Fewer managed services</td></tr>
+          <tr><td>Hostinger VPS (KVM 2)</td><td>India</td><td>₹779 intro, ≈ ₹1,199 on renewal, with 8 GB</td><td>Cheapest, rupee and UPI billing, more memory</td><td>Intro prices rise; fewer cloud features; you run more yourself</td></tr>
+          <tr><td>Google Cloud, Azure</td><td>Mumbai, Delhi · Pune, Chennai</td><td>Higher than above</td><td>Large ecosystems, startup credits</td><td>Costlier for small servers, more complex</td></tr>
+          <tr><td>Hetzner</td><td>None (Singapore)</td><td>Low, but raised in 2026</td><td>Excellent price-performance</td><td>No India region, data outside India, limited availability notice in 2026</td></tr>
+          <tr><td>Oracle Cloud Always Free</td><td>Mumbai, Hyderabad</td><td>Free ARM allowance</td><td>Good for staging and experiments</td><td>Allowance reportedly cut in 2026, scarce capacity in India; not for production</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>Recommendation: AWS EC2 t4g.medium in Mumbai.</strong> About $23 a month, so $1,000 of Activate credits covers the server for more than two years together with email and backups. Same account for SES and KMS, and a direct path to managed containers. <strong>Budget alternative:</strong> Vultr or DigitalOcean in India. <strong>Lowest cash:</strong> Hostinger KVM 2 with PostgreSQL on the same machine, if you accept running backups and updates yourself.</p>
+      </div>
+      <p class="note">Prices in US dollars per month, checked December 2026 from provider pages and price trackers. "Check" means the figure could not be confirmed. Prices change, so confirm before buying.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">13</span>
+      <div><span class="section__kicker">Hosting providers, continued</span><h2>Database and supporting services</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:22%">Database option</th><th style="width:16%">Region</th><th style="width:16%">Cost</th><th>Trade-off</th></tr></thead>
+        <tbody>
+          <tr><td><strong>Supabase</strong> (recommended)</td><td>Mumbai</td><td>Free while building, $25 Pro + compute</td><td>Managed backups, pooling and dashboards. Standard PostgreSQL, easy to move</td></tr>
+          <tr><td>Amazon RDS</td><td>Mumbai</td><td>Small instance plus storage (check calculator)</td><td>Same account as the server, can use credits. More setup</td></tr>
+          <tr><td>DigitalOcean Managed</td><td>Bangalore</td><td>From about $15</td><td>Simple; best paired with a DigitalOcean server</td></tr>
+          <tr><td>Self-hosted on the server</td><td>Same machine</td><td>$0</td><td>Fastest and cheapest, but you own backups, upgrades and failures; shares server memory</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th style="width:18%">Service</th><th style="width:30%">Choice</th><th>Alternatives</th></tr></thead>
+        <tbody>
+          <tr><td>Edge and DNS</td><td>Cloudflare free: CDN, TLS, WAF, DDoS, Tunnel, Turnstile</td><td>Amazon CloudFront (paid per use), Bunny CDN</td></tr>
+          <tr><td>Files</td><td>Cloudflare R2: 10 GB free, no download fees</td><td>Amazon S3 (pays per download), Supabase Storage</td></tr>
+          <tr><td>Email sending</td><td>Amazon SES from credits, $0.10 per 1,000</td><td>Resend, Postmark, Brevo (simpler, costlier at volume)</td></tr>
+          <tr><td>Error tracking</td><td>Sentry free tier</td><td>GlitchTip (self-hosted), Highlight</td></tr>
+          <tr><td>Metrics, logs, traces</td><td>Grafana Cloud free tier with OpenTelemetry</td><td>Better Stack, New Relic free tier</td></tr>
+          <tr><td>Uptime and status page</td><td>Better Stack or UptimeRobot free</td><td>Instatus</td></tr>
+          <tr><td>Product analytics</td><td>PostHog free tier</td><td>Plausible (paid), Umami (self-hosted)</td></tr>
+          <tr><td>Code and CI</td><td>GitHub private repository and Actions</td><td>GitLab</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 14 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">14</span>
+      <div><span class="section__kicker">Operations</span><h2>Deploying, watching and recovering, by one person</h2></div>
+    </div>
+    <div class="section__body">
+      <h3>Delivery pipeline</h3>
+      <div class="flow flow--pre">
+        <div><span class="k">1</span>  Pull request   lint · type check · unit and integration tests · isolation tests</div>
+        <div>                  Lighthouse budget · bundle size · migration safety check</div>
+        <div><span class="k">2</span>  Merge to main  build one ARM image · push to registry · tag with commit</div>
+        <div><span class="k">3</span>  Deploy         run migrations · Kamal starts new containers · health check</div>
+        <div><span class="k">4</span>  Switch         kamal-proxy moves traffic · old containers stop · no downtime</div>
+        <div><span class="k">5</span>  Watch          errors and latency for 15 minutes · one command to roll back</div>
+      </div>
+      <table>
+        <thead><tr><th style="width:32%">Alert</th><th style="width:28%">Threshold</th><th>Goes to</th></tr></thead>
+        <tbody>
+          <tr><td>Site or API down</td><td>2 failed checks in a row</td><td>Phone call and message</td></tr>
+          <tr><td>Error rate</td><td>Above 1% for 5 minutes</td><td>Message</td></tr>
+          <tr><td>API latency, 95th percentile</td><td>Above 400 ms for 10 minutes</td><td>Message</td></tr>
+          <tr><td>Memory or disk</td><td>Above 85%</td><td>Message</td></tr>
+          <tr><td>Job wait time or dead-letter jobs</td><td>Above 60 seconds, or any dead letter</td><td>Message</td></tr>
+          <tr><td>Backup missing</td><td>No successful dump in 2 hours</td><td>Message</td></tr>
+          <tr><td>Credits and spend</td><td>AWS budget at 50%, 80%, 100%</td><td>Email</td></tr>
+        </tbody>
+      </table>
+      <h3>Runbooks kept in the repository</h3>
+      <ul class="list">
+        <li>Deploy and roll back · Resize or replace the server · Restore the database from a dump · Rotate a leaked secret · Provider outage (WhatsApp, SES, Razorpay) · Suspected data breach.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 15 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">15</span>
+      <div><span class="section__kicker">Cost summary &amp; sources</span><h2>Monthly spend by stage</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:34%">USD per month</th><th class="num">Build</th><th class="num">Launch</th><th class="num">Bigger</th><th class="num">Split</th></tr></thead>
+        <tbody>
+          <tr><td>Server(s)</td><td class="num">$0</td><td class="num">$23</td><td class="num">$45–90</td><td class="num">$150</td></tr>
+          <tr><td>PostgreSQL (Supabase)</td><td class="num">$0</td><td class="num">$25–40</td><td class="num">$60–110</td><td class="num">$110–200</td></tr>
+          <tr><td>Files, email, KMS</td><td class="num">$0</td><td class="num">$3–5</td><td class="num">$15</td><td class="num">$60</td></tr>
+          <tr><td>Monitoring and tools</td><td class="num">$0</td><td class="num">$0</td><td class="num">$0–25</td><td class="num">$50</td></tr>
+          <tr class="total"><td>Total</td><td class="num">$0</td><td class="num">≈ $55–70</td><td class="num">≈ $120–240</td><td class="num">≈ $370–460</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Excludes messaging and AI usage, which customers prepay through the usage wallet. No Redis cost until the scale-out step.</p>
+      <ol class="sources">
+        <li>AWS EC2 t4g.medium Mumbai rate: <a href="https://aws-pricing.com/t4g.medium.html">aws-pricing.com</a>, <a href="https://cloudprice.net/aws/ec2/instances/t4g.medium">cloudprice.net</a></li>
+        <li>AWS Lightsail bundles and Mumbai transfer allowance: <a href="https://docs.aws.amazon.com/lightsail/latest/userguide/amazon-lightsail-bundles.html">docs.aws.amazon.com</a>, <a href="https://aws.amazon.com/lightsail/pricing">aws.amazon.com/lightsail/pricing</a></li>
+        <li>DigitalOcean droplet pricing: <a href="https://www.digitalocean.com/pricing/droplets">digitalocean.com/pricing/droplets</a></li>
+        <li>Vultr India locations and pricing: <a href="https://blogs.vultr.com/Vultr-expands-in-India-now-available-in-Bangalore-and-Delhi-NCR">blogs.vultr.com</a>, <a href="https://valebyte.com/en/vps/india/?provider=vultr">valebyte.com</a></li>
+        <li>Hostinger VPS India: <a href="https://www.hostinger.com/in/pricing/vps-hosting">hostinger.com/in/pricing/vps-hosting</a>, <a href="https://zoutons.com/news/hostinger-vps-price-india-2026">zoutons.com</a></li>
+        <li>Hetzner Singapore and 2026 price changes: <a href="https://www.hetzner.com/cloud-singapore/">hetzner.com</a>, <a href="https://docs.hetzner.com/general/infrastructure-and-availability/price-adjustment/">docs.hetzner.com</a></li>
+        <li>Oracle Always Free: <a href="https://docs.oracle.com/iaas/Content/FreeTier/resourceref.htm">docs.oracle.com</a>, <a href="https://infoq.com/news/2026/07/oracle-cloud-free-tier-limits/">infoq.com</a></li>
+        <li>Supabase regions and pricing: <a href="https://supabase.com/docs/guides/platform/regions">supabase.com/docs/guides/platform/regions</a>, <a href="https://supabase.com/pricing">supabase.com/pricing</a></li>
+        <li>Cloudflare rate limiting rules by plan: <a href="https://developers.cloudflare.com/waf/rate-limiting-rules/">developers.cloudflare.com</a></li>
+        <li>AWS Activate credits: <a href="https://aws.amazon.com/startups/credits">aws.amazon.com/startups/credits</a></li>
+      </ol>
+    </div>
+
+    <div class="closing">
+      <div>
+        <p class="closing__title">Start on one server, <b>grow on evidence.</b></p>
+        <p>Read with Documents 1–4: market analysis, system architecture, valuation &amp; business plan, and implementation plan.</p>
+      </div>
+      <div class="closing__contact">
+        C2B Studio · Code2Build<br />
+        <span class="accent">code-to-build-dun.vercel.app</span>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>
