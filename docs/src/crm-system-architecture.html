@@ -1,0 +1,438 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CRM System Architecture &amp; Technical Design — C2B Studio</title>
+  <meta name="author" content="C2B Studio (Code2Build)" />
+  <link rel="stylesheet" href="template.css" />
+  <style>@page { @top-right { content: 'CRM System Architecture'; } }</style>
+</head>
+<body>
+
+  <section class="cover">
+    <div class="cover__top">
+      <img class="cover__logo" src="../assets/images/c23-studio-orange-vector-logo.png" alt="C2B Studio" />
+      <span class="cover__ref">Confidential · Document 2 of 4</span>
+    </div>
+
+    <div class="cover__body">
+      <div class="cover__rule"></div>
+      <p class="cover__eyebrow">C2B CRM · System Architecture &amp; Technical Design</p>
+      <h1 class="cover__title">A multi-tenant CRM platform, <b>designed to scale from one studio to thousands of agencies.</b></h1>
+      <p class="cover__lede">How C2B CRM is structured: tenancy, services, data model, workflow engine, messaging, security and infrastructure. Designed for one developer to build and run on free tiers and startup credits, without giving up speed or reliability.</p>
+    </div>
+
+    <dl class="cover__meta">
+      <div><dt>Architecture</dt><dd>Modular monolith<br />plus workers</dd></div>
+      <div><dt>Stack</dt><dd>TypeScript · Next.js<br />NestJS · PostgreSQL</dd></div>
+      <div><dt>Hosting</dt><dd>Mumbai · free tiers<br />+ startup credits</dd></div>
+      <div><dt>Status</dt><dd>Proposed<br />for review</dd></div>
+    </dl>
+  </section>
+
+  <section class="toc">
+    <div class="section__head">
+      <span class="section__num">—</span>
+      <div><span class="section__kicker">Overview</span><h2>Contents</h2></div>
+    </div>
+    <ol>
+      <li><span class="n">01</span><span>Architecture principles</span><span class="d">Decisions that shape everything</span></li>
+      <li><span class="n">02</span><span>High-level architecture</span><span class="d">Layers &amp; components</span></li>
+      <li><span class="n">03</span><span>Technology stack</span><span class="d">Choices &amp; reasons</span></li>
+      <li><span class="n">04</span><span>Multi-tenancy &amp; client portal</span><span class="d">Agencies, workspaces, client logins</span></li>
+      <li><span class="n">05</span><span>Domain modules</span><span class="d">Thirteen bounded contexts</span></li>
+      <li><span class="n">06</span><span>Data model</span><span class="d">Core entities &amp; custom fields</span></li>
+      <li><span class="n">07</span><span>Workflow engine</span><span class="d">Triggers, steps, durability</span></li>
+      <li><span class="n">08</span><span>Messaging &amp; channels</span><span class="d">WhatsApp, email, SMS, usage</span></li>
+      <li><span class="n">09</span><span>API &amp; integrations</span><span class="d">REST, webhooks, apps</span></li>
+      <li><span class="n">10</span><span>Security &amp; compliance</span><span class="d">Access, data, DPDP, GDPR</span></li>
+      <li><span class="n">11</span><span>Scalability &amp; reliability</span><span class="d">SLOs &amp; growth stages</span></li>
+      <li><span class="n">12</span><span>Infrastructure, DevOps &amp; cost</span><span class="d">Free tiers, pipeline, spend</span></li>
+      <li><span class="n">13</span><span>Engineering standards</span><span class="d">Building solo without shortcuts</span></li>
+    </ol>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">01</span>
+      <div><span class="section__kicker">Architecture principles</span><h2>Seven decisions that shape the system</h2></div>
+    </div>
+    <div class="section__body">
+      <ol class="list">
+        <li><strong>Modular monolith first.</strong> One deployable API with strict module boundaries, plus background workers. One developer can build, deploy and debug it. Modules can become separate services later without rewrites.</li>
+        <li><strong>Multi-tenant from day one.</strong> Every row belongs to a workspace, and PostgreSQL row-level security enforces isolation in the database itself, not only in application code.</li>
+        <li><strong>Event-driven inside.</strong> Every change emits a domain event (contact created, message received, deal moved). Workflows, timelines, webhooks, search and analytics all consume the same events.</li>
+        <li><strong>API-first.</strong> The web app, mobile app, public API and integrations all use the same versioned REST API. Nothing is reachable only through the interface.</li>
+        <li><strong>Usage is metered and billable.</strong> Every message, AI call and file stored is recorded as a usage event, so resold usage and agency rebilling are exact.</li>
+        <li><strong>Lean and portable.</strong> Free tiers and startup credits first, managed services where they save time. Only standard tools (TypeScript, PostgreSQL, Redis, Docker, S3-compatible storage), so the platform can move to any provider without rewrites.</li>
+        <li><strong>Fast by default.</strong> Servers and database in Mumbai, an edge network in front, caching, connection pooling and background jobs. Spending less never means a slower product: the speed targets in section 11 are release checks.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">02</span>
+      <div><span class="section__kicker">High-level architecture</span><h2>Layers and components</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="layers">
+        <div class="layer"><div class="layer__name">Clients</div><div class="layer__boxes">
+          <span class="box">Web app<small>Next.js</small></span>
+          <span class="box">Mobile<small>installable PWA · native later</small></span>
+          <span class="box">White-label domains<small>agency brands</small></span>
+          <span class="box">Embeds<small>forms · chat · booking</small></span>
+          <span class="box">Public API<small>REST · webhooks</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Edge</div><div class="layer__boxes">
+          <span class="box">Cloudflare (free)<small>CDN · WAF · TLS · custom hostnames</small></span>
+          <span class="box">Reverse proxy<small>Kamal proxy · zero-downtime deploys</small></span>
+          <span class="box">Rate limiting<small>per tenant · per key</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Application</div><div class="layer__boxes">
+          <span class="box box--accent">Core API<small>NestJS modular monolith</small></span>
+          <span class="box">Realtime gateway<small>WebSockets</small></span>
+          <span class="box">Channel webhooks<small>WhatsApp · email · SMS · payments</small></span>
+          <span class="box">Public pages<small>forms · booking · invoices</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Async</div><div class="layer__boxes">
+          <span class="box box--accent">Workflow engine<small>durable runs</small></span>
+          <span class="box">Job workers<small>BullMQ</small></span>
+          <span class="box">Outbox relay<small>events → queues</small></span>
+          <span class="box">Scheduler<small>waits · reminders</small></span>
+          <span class="box">AI service<small>LLM gateway</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Data</div><div class="layer__boxes">
+          <span class="box box--accent">PostgreSQL<small>managed · Mumbai · RLS</small></span>
+          <span class="box">Redis<small>queues · cache · on app server</small></span>
+          <span class="box">Cloudflare R2<small>files · no egress fees</small></span>
+          <span class="box box--muted">OpenSearch<small>at scale</small></span>
+          <span class="box box--muted">ClickHouse<small>analytics at scale</small></span>
+        </div></div>
+        <div class="layer"><div class="layer__name">Providers</div><div class="layer__boxes">
+          <span class="box">WhatsApp Cloud API</span>
+          <span class="box">Amazon SES</span>
+          <span class="box">DLT SMS provider</span>
+          <span class="box">Razorpay · Stripe</span>
+          <span class="box">Google · Microsoft</span>
+          <span class="box">Claude API</span>
+        </div></div>
+      </div>
+
+      <h3>Request flow: a WhatsApp message arrives</h3>
+      <div class="flow flow--pre">
+        <div><span class="k">1</span>  Meta → POST /webhooks/whatsapp      verify signature · find workspace</div>
+        <div><span class="k">2</span>  Store message + upsert contact      one transaction · outbox row "message.received"</div>
+        <div><span class="k">3</span>  Outbox relay → event bus            fan out to consumers</div>
+        <div class="sub">→ realtime gateway   push to the inbox of assigned users</div>
+        <div class="sub">→ workflow engine    start matching workflows (e.g. "new WhatsApp lead")</div>
+        <div class="sub">→ timeline · search · webhooks · usage meter</div>
+        <div><span class="k">4</span>  Return 200 to Meta in under 1 s     all heavy work happens asynchronously</div>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">03</span>
+      <div><span class="section__kicker">Technology stack</span><h2>Choices and the reason for each</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:18%">Layer</th><th style="width:32%">Choice</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Language</td><td>TypeScript everywhere</td><td>One language for web, API, workers and mobile. Shared types and validation (Zod) across the stack</td></tr>
+          <tr><td>Web app</td><td>Next.js (React), Tailwind CSS, shared component library</td><td>Server rendering, code splitting and edge-cached public pages. C2B already uses React</td></tr>
+          <tr><td>Mobile</td><td>Installable web app (PWA) with push notifications. React Native with Expo once revenue allows</td><td>No app-store fees or second codebase at the start. Same API either way</td></tr>
+          <tr><td>API</td><td>Node.js with NestJS on the Fastify adapter, REST with OpenAPI</td><td>Clear module structure, one of the fastest Node.js HTTP layers, generated API docs and SDKs</td></tr>
+          <tr><td>Database</td><td>PostgreSQL managed by Supabase in Mumbai, with connection pooling, Drizzle ORM</td><td>Free while building, about $25–40 a month at launch with backups. Standard PostgreSQL, so it can move to Amazon RDS with a dump and restore</td></tr>
+          <tr><td>Queues &amp; cache</td><td>Redis with BullMQ, on the app server at launch</td><td>Sub-millisecond and free. Moves to managed Redis at the Growth stage</td></tr>
+          <tr><td>Search</td><td>PostgreSQL full-text and trigram indexes</td><td>Fast up to millions of contacts with no extra service. OpenSearch only at scale</td></tr>
+          <tr><td>Files</td><td>Cloudflare R2, signed URLs</td><td>10 GB free and no download (egress) fees. S3-compatible. Private by default</td></tr>
+          <tr><td>Documents</td><td>HTML templates rendered to PDF by headless Chromium</td><td>Same approach C2B already uses for its PDFs. Pixel-perfect quotes and invoices</td></tr>
+          <tr><td>Auth</td><td>Self-hosted auth (Better Auth), TOTP 2FA, SAML SSO later</td><td>Works on agency custom domains. No per-user auth fees</td></tr>
+          <tr><td>AI</td><td>Claude API through an internal AI gateway</td><td>A small, fast model for summaries and classification, a larger one for drafting. Prompt caching and batch processing cut cost. Usage billed through the wallet</td></tr>
+          <tr><td>Infrastructure</td><td>AWS Mumbai: one Graviton (ARM) server running Docker, deployed with Kamal. Cloudflare in front</td><td>Indian latency at about $25 a month, paid from AWS credits. Moves to managed containers (ECS) without code changes</td></tr>
+          <tr><td>Observability</td><td>OpenTelemetry with the free tiers of Sentry, Grafana Cloud and PostHog</td><td>Errors, traces, metrics and product analytics at no cost until real scale</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">Multi-tenancy &amp; client portal</span><h2>Platform, agencies, workspaces, users and clients</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="flow">
+        <div><span class="k">Platform</span>          C2B CRM · plans, billing, global settings</div>
+        <div class="sub">└ <span class="k">Agency</span>      branding · custom domain · SaaS plans · usage wallet · snapshots</div>
+        <div class="sub">&nbsp;&nbsp;&nbsp;└ <span class="k">Workspace</span>   one business: contacts, deals, inbox, workflows, invoices</div>
+        <div class="sub">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;├ <span class="k">Users</span>    roles: owner · admin · manager · member · read-only</div>
+        <div class="sub">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;└ <span class="k">Client portal users</span>   see only their own projects</div>
+      </div>
+      <ul class="list">
+        <li><strong>Shared database, isolated rows.</strong> Every tenant-owned table has a <code>workspace_id</code>. Each request sets <code>app.workspace_id</code> on its database connection, and row-level security policies hide every other workspace's rows.</li>
+        <li><strong>Direct customers are agencies of one.</strong> A business that signs up directly gets an agency with a single workspace, so there is one code path.</li>
+        <li><strong>Noisy-neighbour protection.</strong> Per-workspace limits on API requests, queue concurrency, workflow runs and bulk sends.</li>
+        <li><strong>Enterprise option.</strong> A dedicated database for large customers, using the same schema and migrations.</li>
+      </ul>
+
+      <h3>Client portal: how an agency gives a client access</h3>
+      <div class="flow flow--pre">
+        <div><span class="k">1</span>  Agency opens the client's company → "Create portal login"</div>
+        <div><span class="k">2</span>  Enters name and email · picks projects · sets rights</div>
+        <div>     view · comment · approve deliverables · pay invoices</div>
+        <div><span class="k">3</span>  Credentials are created in one of two ways</div>
+        <div class="sub">→ invite link by email or WhatsApp (valid 72 h), client sets own password</div>
+        <div class="sub">→ temporary password set by the agency, must be changed at first sign-in</div>
+        <div><span class="k">4</span>  Client signs in at portal.&lt;agency-domain&gt; and sees only their projects</div>
+      </div>
+      <ul class="list">
+        <li><strong>A separate kind of user.</strong> Portal users are not workspace members. They cannot open contacts, deals, the inbox or settings. Every portal query is limited to the client's company and the projects granted, enforced by row-level security for the portal role.</li>
+        <li><strong>What the client sees.</strong> Overall progress from milestones, a timeline of updates, tasks marked visible to the client, deliverables and files, invoices with UPI payment links, approval requests and a comment thread.</li>
+        <li><strong>Notifications.</strong> Email or WhatsApp when a milestone is completed, a file is shared, an approval is needed or an invoice is due.</li>
+        <li><strong>Safety.</strong> Passwords hashed with Argon2id, optional 2FA, sign-in rate limits, instant revoke by the agency, and every portal sign-in and approval written to the audit log.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">05</span>
+      <div><span class="section__kicker">Domain modules</span><h2>Thirteen modules with clear boundaries</h2></div>
+    </div>
+    <div class="section__body">
+      <p>Each module owns its tables and exposes a service interface. Modules never read each other's tables directly. They call services or react to events.</p>
+      <table>
+        <thead><tr><th style="width:22%">Module</th><th>Responsibility</th></tr></thead>
+        <tbody>
+          <tr><td>Identity &amp; access</td><td>Sign-in, 2FA, sessions, invitations, roles, permissions, API keys</td></tr>
+          <tr><td>Tenancy &amp; agency</td><td>Agencies, workspaces, white-label branding, custom domains, snapshots</td></tr>
+          <tr><td>CRM core</td><td>Contacts, companies, deals, pipelines, stages, tags, custom fields and custom objects</td></tr>
+          <tr><td>Activities</td><td>Timeline, notes, tasks, reminders, calls log</td></tr>
+          <tr><td>Conversations</td><td>Unified inbox, channels, threads, assignment, templates, opt-in status</td></tr>
+          <tr><td>Automation</td><td>Workflow definitions, versions, runs, triggers, actions</td></tr>
+          <tr><td>Capture &amp; scheduling</td><td>Forms, chat widget, booking calendars, availability, meeting links</td></tr>
+          <tr><td>Projects &amp; client portal</td><td>Projects, milestones, tasks, deliverables, approvals, portal users and access grants, client notifications</td></tr>
+          <tr><td>Commerce</td><td>Products, quotes, GST invoices, payment links, subscriptions, receipts</td></tr>
+          <tr><td>Documents</td><td>Templates, PDF generation, proposals, e-signatures</td></tr>
+          <tr><td>Marketing</td><td>Segments, broadcasts, campaigns, landing pages (V1)</td></tr>
+          <tr><td>Reporting</td><td>Dashboards, pipeline and source reports, attribution</td></tr>
+          <tr><td>Billing &amp; usage</td><td>Plans, subscriptions, usage wallet, agency rebilling, platform invoices</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">06</span>
+      <div><span class="section__kicker">Data model</span><h2>Core entities</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:22%">Entity</th><th>Key fields</th></tr></thead>
+        <tbody>
+          <tr><td>agencies</td><td>id, name, brand (logo, colours), custom_domain, plan_id, wallet_balance, status</td></tr>
+          <tr><td>workspaces</td><td>id, agency_id, name, timezone, currency, gstin, settings, status</td></tr>
+          <tr><td>users · memberships</td><td>user: id, email, name, 2fa. Membership: user_id, workspace_id, role, permissions</td></tr>
+          <tr><td>contacts</td><td>id, workspace_id, name, email, phone_e164, whatsapp_opt_in, owner_id, source, utm, score, custom (JSONB)</td></tr>
+          <tr><td>companies</td><td>id, workspace_id, name, domain, gstin, industry, custom (JSONB)</td></tr>
+          <tr><td>pipelines · stages · deals</td><td>deal: id, pipeline_id, stage_id, contact_id, value, currency, expected_close, status, lost_reason</td></tr>
+          <tr><td>activities</td><td>id, workspace_id, subject_type, subject_id, type, payload (JSONB), actor_id, occurred_at. Partitioned by month</td></tr>
+          <tr><td>conversations · messages</td><td>message: id, conversation_id, channel, direction, body, media, provider_id, status, sent_at</td></tr>
+          <tr><td>workflows · runs · steps</td><td>workflow: id, version, trigger, graph (JSONB), status. Run: id, contact_id, state, next_step_at</td></tr>
+          <tr><td>projects · milestones · project_tasks</td><td>project: id, company_id, name, status, start, due, progress. Task: milestone_id, title, assignee, due, client_visible, status</td></tr>
+          <tr><td>portal_users · portal_access</td><td>portal user: id, email, name, password_hash, must_change_password, 2fa. Access: portal_user_id, company_id, project_ids, rights, granted_by, revoked_at</td></tr>
+          <tr><td>quotes · invoices · payments</td><td>number, line items, tax lines (CGST, SGST, IGST), totals, status, payment_link, provider_ref</td></tr>
+          <tr><td>field_definitions</td><td>id, workspace_id, object, key, label, type, options, required, indexed</td></tr>
+          <tr><td>usage_events</td><td>id, agency_id, workspace_id, kind, quantity, unit_cost, price, occurred_at</td></tr>
+          <tr><td>audit_logs</td><td>id, workspace_id, actor_id, action, entity, before, after, ip, at</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Custom fields</strong> are stored in a <code>custom</code> JSONB column, validated against <code>field_definitions</code>. Fields marked "indexed" get expression indexes for fast filtering.</li>
+        <li><strong>Custom objects</strong> (V1) use a generic records table keyed by object definition, with the same field system.</li>
+        <li><strong>Large tables</strong> (activities, messages, usage events) are partitioned by month to keep queries and backups fast.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">07</span>
+      <div><span class="section__kicker">Workflow engine</span><h2>Durable automation that never runs twice or gets lost</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="flow flow--pre">
+        <div><span class="k">Trigger</span>   form submitted · message received · stage changed</div>
+        <div>          tag added · date reached · incoming webhook</div>
+        <div><span class="k">  ↓</span></div>
+        <div><span class="k">Run</span>       one row per contact per workflow version · state stored in PostgreSQL</div>
+        <div><span class="k">  ↓</span></div>
+        <div><span class="k">Steps</span>     send WhatsApp/email/SMS · wait · if/else · update field</div>
+        <div>          move deal · assign · create task · webhook · AI step (V2)</div>
+        <div>          goal reached → exit</div>
+        <div><span class="k">  ↓</span></div>
+        <div><span class="k">Executor</span>  BullMQ job per step · retries with back-off · idempotency key per run + step</div>
+      </div>
+      <ul class="list">
+        <li><strong>Transactional outbox.</strong> Events are written in the same database transaction as the change that caused them, so no event is lost if a process crashes.</li>
+        <li><strong>Idempotent steps.</strong> Each step has a key (run id and step id). A retried step never sends a second message or charges twice.</li>
+        <li><strong>Long waits.</strong> "Wait 3 days" stores <code>next_step_at</code> in the database. A scheduler picks up due runs, so waits survive deployments.</li>
+        <li><strong>Versioned workflows.</strong> Editing a workflow creates a new version. Running contacts finish on the version they started.</li>
+        <li><strong>Guardrails.</strong> Loop detection, per-workspace sending limits, quiet hours and WhatsApp 24-hour window checks before every send.</li>
+        <li><strong>At scale.</strong> If run volume outgrows this design, the step executor can move to Temporal without changing workflow definitions.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">08</span>
+      <div><span class="section__kicker">Messaging &amp; channels</span><h2>Channels, compliance and metered usage</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:16%">Channel</th><th style="width:34%">Provider</th><th>Rules handled in the product</th></tr></thead>
+        <tbody>
+          <tr><td>WhatsApp</td><td>Meta WhatsApp Cloud API, embedded sign-up as a Tech Provider</td><td>Opt-in tracking, approved templates outside the 24-hour window, quality rating monitoring</td></tr>
+          <tr><td>Email</td><td>Amazon SES for sending. Gmail and Outlook OAuth for personal inbox sync</td><td>Per-workspace sending domain with SPF, DKIM and DMARC, bounce and complaint handling, unsubscribe links</td></tr>
+          <tr><td>SMS</td><td>DLT-registered Indian provider. Twilio for other countries</td><td>TRAI DLT entity and template IDs, sender headers, quiet hours</td></tr>
+          <tr><td>Web chat</td><td>Built-in widget over WebSockets</td><td>Visitor identification, hand-off to WhatsApp or email</td></tr>
+          <tr><td>Calls (V2)</td><td>Exotel in India, Twilio elsewhere</td><td>Click-to-call, recording consent, call logs on the timeline</td></tr>
+        </tbody>
+      </table>
+      <p><strong>Usage wallet.</strong> Agencies and direct customers top up a prepaid wallet. Each send records a usage event with the provider cost and the resale price, typically cost plus 20–30%. Spend caps and low-balance alerts prevent surprise bills, a common complaint about GoHighLevel. Agencies in SaaS mode set their own markup for their clients.</p>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">09</span>
+      <div><span class="section__kicker">API &amp; integrations</span><h2>An open platform</h2></div>
+    </div>
+    <div class="section__body">
+      <ul class="list">
+        <li><strong>REST API v1.</strong> Resource-based endpoints for every object, cursor pagination, filtering on custom fields, OpenAPI documentation and generated TypeScript SDK.</li>
+        <li><strong>Authentication.</strong> Workspace API keys for scripts, OAuth 2.0 for third-party apps (V1), with scopes such as <code>contacts.read</code> and <code>messages.send</code>.</li>
+        <li><strong>Outgoing webhooks.</strong> Signed with HMAC-SHA256, retried with back-off for 24 hours, with a delivery log customers can replay.</li>
+        <li><strong>Native integrations.</strong> Google Calendar and Meet, Zoom, Gmail, Outlook, Meta lead ads, Google Ads conversions, Razorpay, Stripe, Zapier and n8n.</li>
+        <li><strong>Rate limits.</strong> Per key and per workspace, with standard <code>RateLimit</code> headers.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">10</span>
+      <div><span class="section__kicker">Security &amp; compliance</span><h2>Built in, not added later</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Access.</strong> Role-based permissions with record ownership rules, 2FA for every admin, SAML SSO on Enterprise. Client portal users are limited to their own projects.</li>
+          <li><strong>Isolation.</strong> Row-level security in PostgreSQL. Automated tests try cross-tenant reads on every release.</li>
+          <li><strong>Encryption.</strong> TLS 1.2+ in transit, AES-256 at rest. Provider tokens encrypted with a separate data key per agency, wrapped by one AWS KMS key.</li>
+          <li><strong>Audit log.</strong> Every sign-in, export, permission change and deletion, kept for one year.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>India DPDP Act 2023.</strong> Data stored in Mumbai, consent records, data-principal requests (access, correction, erasure) from the interface.</li>
+          <li><strong>GDPR readiness.</strong> Data processing agreement, export and delete per contact, EU region option later.</li>
+          <li><strong>Backups.</strong> Managed daily backups plus hourly encrypted dumps to R2 in another region at launch (recovery point under 1 hour). Point-in-time recovery from the Growth stage (under 5 minutes). Restores tested monthly.</li>
+          <li><strong>Assurance.</strong> Yearly penetration test from V1, SOC 2 Type II and ISO 27001 roadmap when enterprise demand appears.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">11</span>
+      <div><span class="section__kicker">Scalability &amp; reliability</span><h2>Service levels and growth stages</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="kpis">
+        <div><span class="v">99.9%</span><span class="l">Monthly uptime target for the app and API</span></div>
+        <div><span class="v">&lt; 300 ms</span><span class="l">API p95 latency for reads</span></div>
+        <div><span class="v">&lt; 2 s</span><span class="l">Inbound message to inbox, p95</span></div>
+        <div><span class="v">&lt; 10 s</span><span class="l">Workflow trigger to first step, p95</span></div>
+      </div>
+      <table>
+        <thead><tr><th style="width:20%">Stage</th><th style="width:20%">Scale</th><th>Architecture changes</th></tr></thead>
+        <tbody>
+          <tr><td>Launch</td><td>Up to 500 workspaces, 5M contacts</td><td>One Graviton server (web, API, workers, Redis) with automatic instance recovery, managed PostgreSQL in Mumbai, Cloudflare in front</td></tr>
+          <tr><td>Growth</td><td>Up to 5,000 workspaces, 50M contacts</td><td>Separate web/API and worker servers behind a load balancer, managed Redis, a read replica for reports, point-in-time recovery</td></tr>
+          <tr><td>Scale</td><td>5,000+ workspaces</td><td>Managed containers with autoscaling, OpenSearch, ClickHouse for analytics, workflow engine on Temporal, dedicated databases for large agencies</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Graceful degradation.</strong> If a provider such as WhatsApp or SES is down, sends queue and retry. The rest of the CRM keeps working.</li>
+        <li><strong>Each stage starts on a measurement, not a guess.</strong> Upgrade when CPU stays above 60%, database connections above 70% or p95 latency approaches its target, so money is spent only when speed needs it.</li>
+        <li><strong>Status page and incident process.</strong> Free public status page and uptime checks with alerts to the founder's phone. An on-call rotation once the team grows. Written post-incident reviews.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">12</span>
+      <div><span class="section__kicker">Infrastructure, DevOps &amp; cost</span><h2>Free tiers first, paid only when speed needs it</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:22%">Service</th><th style="width:44%">Free tier or credit used</th><th>Paid when</th></tr></thead>
+        <tbody>
+          <tr><td>Cloudflare</td><td>DNS, CDN, TLS, DDoS protection, basic WAF. Custom hostnames for agency domains, with a free allowance</td><td>Per extra agency hostname, or advanced WAF rules</td></tr>
+          <tr><td>Supabase</td><td>Free project for development and staging</td><td>Pro plan at paid launch</td></tr>
+          <tr><td>AWS</td><td>Activate credits for the Mumbai server, SES email and KMS</td><td>When credits run out (about $30 a month at launch)</td></tr>
+          <tr><td>Cloudflare R2</td><td>10 GB storage, no egress fees</td><td>Above 10 GB, at low per-GB rates</td></tr>
+          <tr><td>GitHub</td><td>Private repository, Actions minutes for tests and deploys</td><td>When builds exceed the free minutes</td></tr>
+          <tr><td>Sentry · Grafana · PostHog</td><td>Free tiers for errors, metrics, logs, traces and product analytics</td><td>At the Growth stage</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th style="width:30%">Monthly infrastructure (USD)</th><th class="num">Build</th><th class="num">Launch</th><th class="num">Growth</th><th class="num">Scale</th></tr></thead>
+        <tbody>
+          <tr><td>Compute (web, API, workers)</td><td class="num">$0</td><td class="num">$25</td><td class="num">$150</td><td class="num">$1,200</td></tr>
+          <tr><td>PostgreSQL</td><td class="num">$0</td><td class="num">$40</td><td class="num">$110</td><td class="num">$800</td></tr>
+          <tr><td>Redis</td><td class="num">$0</td><td class="num">$0</td><td class="num">$30</td><td class="num">$200</td></tr>
+          <tr><td>Storage, CDN, email</td><td class="num">$0</td><td class="num">$5</td><td class="num">$60</td><td class="num">$300</td></tr>
+          <tr><td>Monitoring and tools</td><td class="num">$0</td><td class="num">$0</td><td class="num">$50</td><td class="num">$300</td></tr>
+          <tr class="total"><td>Total</td><td class="num">$0</td><td class="num">≈ $70</td><td class="num">≈ $400</td><td class="num">≈ $2,800</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Environments.</strong> Local (Docker Compose), staging on the same server as a separate app with its own free database, production.</li>
+        <li><strong>Pipeline.</strong> GitHub Actions runs lint, type checks, tests and a performance check, builds the image, runs migrations and deploys with Kamal. Zero downtime, automatic rollback on failed health checks.</li>
+        <li><strong>Releases.</strong> Feature flags stored in the database. Migrations are backward compatible so deploys never need downtime.</li>
+      </ul>
+      <p class="note">Estimates, excluding pass-through messaging and AI usage, which customers pay for through the usage wallet. At launch, about $0.15 per workspace per month.</p>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">13</span>
+      <div><span class="section__kicker">Engineering standards</span><h2>Building solo without cutting corners</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Monorepo.</strong> pnpm workspaces and Turborepo with <code>apps/web</code>, <code>apps/api</code>, <code>apps/worker</code> and shared <code>packages/</code> for types, UI and SDK.</li>
+          <li><strong>AI-assisted, human-owned.</strong> An AI coding assistant writes and reviews code. Every change still goes through a pull request with green checks.</li>
+          <li><strong>Testing.</strong> Unit tests for domain logic, integration tests against a real PostgreSQL, end-to-end tests (Playwright) for key flows, tenant-isolation tests on every release.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Performance budgets.</strong> Lighthouse checks on key pages and a load test before each major release. A release that misses section 11's targets does not ship.</li>
+          <li><strong>Written down.</strong> Short decision records and runbooks for deploys, restores and incidents, so the first hire can take over quickly.</li>
+          <li><strong>Release rhythm.</strong> Small daily deploys behind flags rather than large risky releases.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CRM Implementation Plan — C2B Studio</title>
+  <meta name="author" content="C2B Studio (Code2Build)" />
+  <link rel="stylesheet" href="template.css" />
+  <style>@page { @top-right { content: 'CRM Implementation Plan'; } }</style>
+</head>
+<body>
+
+  <section class="cover">
+    <div class="cover__top">
+      <img class="cover__logo" src="../assets/images/c23-studio-orange-vector-logo.png" alt="C2B Studio" />
+      <span class="cover__ref">Confidential · Document 4 of 4 · Revised</span>
+    </div>
+
+    <div class="cover__body">
+      <div class="cover__rule"></div>
+      <p class="cover__eyebrow">C2B CRM · Implementation Plan</p>
+      <h1 class="cover__title">From C2B Studio's own CRM to <b>a standalone SaaS, in five phases.</b></h1>
+      <p class="cover__lede">The revised plan: the founder builds C2B's CRM alone, on free tiers and startup credits, as the first customer of a multi-tenant platform, then opens it to businesses and agencies. Phases, exit criteria, the cut-over from today's lead pipeline, and the decisions needed in the next two weeks.</p>
+    </div>
+
+    <dl class="cover__meta">
+      <div><dt>Timeline</dt><dd>MVP month 6<br />Paid launch month 9</dd></div>
+      <div><dt>Built by</dt><dd>The founder, solo<br />≈ ₹3 lakh cash</dd></div>
+      <div><dt>Replaces</dt><dd>Sheets-based<br />CRM plan</dd></div>
+      <div><dt>Status</dt><dd>Proposed<br />for approval</dd></div>
+    </dl>
+  </section>
+
+  <section class="toc">
+    <div class="section__head">
+      <span class="section__num">—</span>
+      <div><span class="section__kicker">Overview</span><h2>Contents</h2></div>
+    </div>
+    <ol>
+      <li><span class="n">01</span><span>What changed from the previous plan</span><span class="d">Why one platform, not two</span></li>
+      <li><span class="n">02</span><span>Until the MVP: keep today's pipeline</span><span class="d">Interim operations</span></li>
+      <li><span class="n">03</span><span>Roadmap at a glance</span><span class="d">Five phases, exit criteria</span></li>
+      <li><span class="n">04</span><span>Phase 0: foundations</span><span class="d">Weeks 1–4</span></li>
+      <li><span class="n">05</span><span>Phase 1: MVP sprints</span><span class="d">Weeks 5–22</span></li>
+      <li><span class="n">06</span><span>C2B cut-over</span><span class="d">From Apps Script to C2B CRM</span></li>
+      <li><span class="n">07</span><span>Phases 2–4: beta, launch, agency mode</span><span class="d">Months 6–15</span></li>
+      <li><span class="n">08</span><span>Working solo &amp; first hires</span><span class="d">Weekly rhythm, hiring triggers</span></li>
+      <li><span class="n">09</span><span>Success metrics</span><span class="d">What to measure</span></li>
+      <li><span class="n">10</span><span>Decisions for the next two weeks</span><span class="d">Long lead-time items</span></li>
+    </ol>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">01</span>
+      <div><span class="section__kicker">What changed from the previous plan</span><h2>Build once: C2B Studio becomes customer number one</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:22%"></th><th style="width:39%">Previous plan</th><th>Revised plan</th></tr></thead>
+        <tbody>
+          <tr><td>Goal</td><td>Internal CRM for C2B Studio only</td><td>Standalone SaaS, with C2B Studio as the first workspace</td></tr>
+          <tr><td>Backend</td><td>Google Sheets and Apps Script</td><td>PostgreSQL, NestJS API and workers, hosted in Mumbai</td></tr>
+          <tr><td>Interface</td><td>Password-protected <code>/crm</code> page on the website</td><td>Separate web app on its own domain, with roles and 2FA</td></tr>
+          <tr><td>Can be sold</td><td>No: single user, no tenant isolation</td><td>Yes: multi-tenant, white-label, billing built in</td></tr>
+          <tr><td>Built by</td><td>—</td><td>The founder, solo, with an AI coding assistant</td></tr>
+          <tr><td>Cost</td><td>$0 per month</td><td>$0 while building, about $70 a month at launch, mostly paid from startup credits (Document 2)</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Why not build the Sheets version first.</strong> It would be thrown away. Sheets cannot isolate customers, handle concurrent users or scale, so every hour spent on it is spent twice.</li>
+        <li><strong>What carries over.</strong> The eight workflows from the previous plan (lead capture and scoring, Meet links and reminders, follow-up sequence, stagnation alerts, closed-won onboarding, outbound audits, inbox assistant, WhatsApp) become built-in <strong>workflow templates</strong>. The six client documents (quotation, invoice, proposal, welcome notice, contract, handover certificate) become <strong>document templates</strong>.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">02</span>
+      <div><span class="section__kicker">Until the MVP</span><h2>Keep today's lead pipeline running, unchanged</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="flow">
+        <div>Website form / booking → <span class="k">/api/lead-webhook</span> (Vercel) → <span class="k">Apps Script</span> → Sheet · Calendar + Meet · email</div>
+      </div>
+      <ul class="list">
+        <li><strong>It works and is secured.</strong> Secret-protected, rate-limited, validated and tested end to end in December 2026. It stays live until the cut-over in section 06.</li>
+        <li><strong>Remove the unused placeholders.</strong> The empty <code>api/crm.js</code> and <code>src/pages/CrmPage.jsx</code> in the website repository belong to the old plan. Delete them, because the CRM gets its own repository.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">03</span>
+      <div><span class="section__kicker">Roadmap at a glance</span><h2>Five phases, each with a clear exit test</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:20%">Phase</th><th style="width:12%">When</th><th style="width:36%">Delivers</th><th>Exit criteria</th></tr></thead>
+        <tbody>
+          <tr><td>0 · Foundations</td><td>Weeks 1–4</td><td>Repository, infrastructure, sign-in, tenancy, design system, delivery pipeline</td><td>A user can sign up, create a workspace and invite a colleague on staging</td></tr>
+          <tr><td>1 · MVP</td><td>Weeks 5–22</td><td>CRM core, pipelines, inbox (email, WhatsApp, chat), forms, booking, workflows, GST quotes and invoices</td><td>C2B Studio runs all of its sales in C2B CRM for two weeks without the old system</td></tr>
+          <tr><td>2 · Private beta</td><td>Months 6–8</td><td>Projects &amp; client portal (client logins, progress, files, invoices, approvals), onboarding, snapshots, usage wallet, billing</td><td>10 design partners active weekly. C2B's own clients sign in to track their projects</td></tr>
+          <tr><td>3 · Paid launch</td><td>Months 9–10</td><td>Self-serve sign-up, free plan and four paid plans, marketing site, SMS (DLT), landing pages</td><td>First 100 paying accounts, under 2% of payments failing</td></tr>
+          <tr><td>4 · Agency &amp; SaaS mode</td><td>Months 10–15</td><td>Sub-accounts, white-label domains, rebilling, installable mobile app, AI assistant, public API</td><td>10 agencies reselling, 400 paying accounts (base case)</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Timeline assumes one founder working about 30–35 hours a week on the CRM alongside C2B Studio's service work, with an AI coding assistant. More hours bring it forward; fewer push it back.</p>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">Phase 0 · Weeks 1–4</span><h2>Foundations</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>Repository.</strong> New private repository under <code>c2bstudio</code>: Turborepo with web, API, worker and shared packages.</li>
+          <li><strong>Infrastructure.</strong> Docker Compose locally, a free Supabase project, Cloudflare for domains. The paid Mumbai server starts only at beta, on credits.</li>
+          <li><strong>Pipeline.</strong> GitHub Actions with tests and zero-downtime Kamal deploys.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Identity and tenancy.</strong> Sign-up, sign-in, 2FA, invitations, roles. Agencies, workspaces and row-level security with automated isolation tests.</li>
+          <li><strong>Design system.</strong> An open-source component library (shadcn/ui) adapted to the brand, instead of designing every component from scratch.</li>
+          <li><strong>Observability.</strong> Error tracking, tracing and uptime checks on free tiers from the first deploy.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">05</span>
+      <div><span class="section__kicker">Phase 1 · Weeks 5–22</span><h2>MVP in six three-week sprints</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:14%">Sprint</th><th style="width:16%">Weeks</th><th>Scope</th></tr></thead>
+        <tbody>
+          <tr><td>1</td><td>5–7</td><td>Contacts and companies, custom fields, tags, CSV import, contact timeline</td></tr>
+          <tr><td>2</td><td>8–10</td><td>Pipelines, stages, deals, Kanban board, tasks and reminders. Projects and milestones for won deals</td></tr>
+          <tr><td>3</td><td>11–13</td><td>Unified inbox: email (SES and Gmail sync), web chat widget, assignment, real-time updates</td></tr>
+          <tr><td>4</td><td>14–16</td><td>WhatsApp Cloud API: embedded sign-up, templates, 24-hour window, opt-in. Forms and booking calendars with Meet links</td></tr>
+          <tr><td>5</td><td>17–19</td><td>Workflow builder: triggers, waits, conditions and actions. The eight workflow templates</td></tr>
+          <tr><td>6</td><td>20–22</td><td>GST quotes and invoices, Razorpay payment links, the six document templates, dashboards. Hardening and C2B cut-over</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">06</span>
+      <div><span class="section__kicker">C2B cut-over</span><h2>Moving C2B Studio from Apps Script to C2B CRM</h2></div>
+    </div>
+    <div class="section__body">
+      <ol class="list">
+        <li><strong>Import history.</strong> Export the Leads sheet and import it into the C2B workspace, keeping source, UTM, score and booking fields.</li>
+        <li><strong>Point the website at the CRM.</strong> Change <code>N8N_WEBHOOK_URL</code> on Vercel to the CRM's inbound endpoint. The website's honeypot, rate limits and validation stay as they are.</li>
+        <li><strong>Move booking.</strong> Replace the website's booking slots with the CRM's booking calendar (connected to the same Google Calendar), so availability and Meet links come from one place.</li>
+        <li><strong>Run both for two weeks.</strong> Keep Apps Script deployed as a fallback, compare every lead in both systems, then switch it off.</li>
+        <li><strong>Retire.</strong> Archive the Apps Script deployment and keep the Sheet read-only as history.</li>
+      </ol>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">07</span>
+      <div><span class="section__kicker">Phases 2–4 · Months 6–15</span><h2>Beta, paid launch and agency mode</h2></div>
+    </div>
+    <div class="section__body">
+      <h3>Phase 2 · Private beta (months 6–8)</h3>
+      <ul class="list">
+        <li><strong>Ten design partners.</strong> C2B Studio clients and friendly agencies, free in exchange for weekly feedback calls.</li>
+        <li><strong>Client portal.</strong> Agency users create a login for each client (invite link, or a temporary password changed at first sign-in). Clients see only their own projects: progress, milestones, files, invoices and approvals.</li>
+        <li><strong>Onboarding.</strong> Guided setup, industry snapshots (clinic, real estate, coaching, agency), sample data.</li>
+        <li><strong>Billing.</strong> Free plan, paid plans from ₹499, annual billing, Razorpay and Stripe subscriptions, usage wallet with spend caps.</li>
+      </ul>
+      <h3>Phase 3 · Paid launch (months 9–10)</h3>
+      <ul class="list">
+        <li><strong>Go to market.</strong> Product website, pricing page, help centre, launch to C2B's network, LinkedIn and Instagram. Founder-led demos, little paid advertising.</li>
+        <li><strong>Product.</strong> SMS through a DLT-registered provider, landing pages and funnels, segments and drip campaigns.</li>
+        <li><strong>Support.</strong> In-app chat (run on C2B CRM itself), response-time targets, public status page.</li>
+      </ul>
+      <h3>Phase 4 · Agency &amp; SaaS mode (months 10–15)</h3>
+      <ul class="list">
+        <li><strong>Agency features.</strong> Sub-account management, white-label domains and branding (including the client portal), snapshots across clients, rebilling with agency markup.</li>
+        <li><strong>Platform.</strong> Public API, webhooks, Zapier and n8n apps, AI assistant (reply drafts, summaries, lead scoring), installable mobile app with push notifications. Native apps once revenue allows.</li>
+        <li><strong>Partner programme.</strong> Agency partner tiers, affiliate commissions, onboarding certification.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">08</span>
+      <div><span class="section__kicker">Working solo &amp; first hires</span><h2>One founder, a steady rhythm, and clear hiring triggers</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:24%">Area</th><th style="width:46%">How the founder covers it</th><th>Hand over when</th></tr></thead>
+        <tbody>
+          <tr><td>Product scope</td><td>Founder, with weekly calls with design partners</td><td>Stays with the founder</td></tr>
+          <tr><td>Code</td><td>Founder with an AI coding assistant. Every change through a pull request with tests</td><td>First engineer at ₹6 lakh monthly revenue</td></tr>
+          <tr><td>Design</td><td>Open-source components with C2B's brand</td><td>Freelance designer for larger features</td></tr>
+          <tr><td>Support</td><td>Help centre, in-app chat, agencies supporting their own clients</td><td>Support hire at ₹3 lakh monthly revenue</td></tr>
+          <tr><td>Infrastructure, security</td><td>Managed services, automated backups, alerts, written runbooks</td><td>First engineer</td></tr>
+          <tr><td>Sales and partners</td><td>Founder-led, starting with C2B's network</td><td>Partner manager in year 2</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Weekly rhythm.</strong> Four days building, one day with customers, partners and sales. A short weekly review of progress against the sprint.</li>
+        <li><strong>Scope guard.</strong> Anything outside the current phase goes to a backlog. One feature at a time, finished and tested before the next.</li>
+        <li><strong>Never trade speed for savings.</strong> If a free tier slows the product, upgrade that one service. The performance targets in Document 2 are release checks.</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">09</span>
+      <div><span class="section__kicker">Success metrics</span><h2>What to measure from the first beta user</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:30%">Metric</th><th style="width:40%">Definition</th><th>Target</th></tr></thead>
+        <tbody>
+          <tr><td>Activation</td><td>Pipeline set up and one channel connected within 24 hours of sign-up</td><td>60% of new workspaces</td></tr>
+          <tr><td>Weekly active workspaces</td><td>At least one user active on 3+ days a week</td><td>70% of paying accounts</td></tr>
+          <tr><td>Automation adoption</td><td>Workspaces with one or more live workflows</td><td>50% by day 30</td></tr>
+          <tr><td>Trial to paid</td><td>Trials that convert within 30 days</td><td>15–20%</td></tr>
+          <tr><td>Monthly churn</td><td>Paying accounts lost per month</td><td>Under 3.5%</td></tr>
+          <tr><td>Net revenue retention</td><td>Revenue from last year's customers this year</td><td>Above 100% (agency growth)</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">10</span>
+      <div><span class="section__kicker">Decisions for the next two weeks</span><h2>Start the long lead-time items now</h2></div>
+    </div>
+    <div class="section__body">
+      <div class="checklist">
+        <div>
+          <h4>Decide</h4>
+          <ul>
+            <li>Approve the revised solo plan</li>
+            <li>Product name, domain and trademark search</li>
+            <li>Fix weekly CRM hours alongside C2B service work</li>
+            <li>Choose ten design partners</li>
+          </ul>
+        </div>
+        <div>
+          <h4>Start applications (weeks of lead time)</h4>
+          <ul>
+            <li>Meta Business verification and WhatsApp Tech Provider</li>
+            <li>TRAI DLT entity registration for SMS</li>
+            <li>Razorpay and Stripe business accounts</li>
+            <li>AWS Activate, Microsoft and Google startup credits</li>
+            <li>Cloudflare, Supabase, private GitHub repository</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+
+    <div class="closing">
+      <div>
+        <p class="closing__title">One platform, <b>proven on ourselves first.</b></p>
+        <p>Read with Documents 1–3: market analysis, system architecture, and valuation &amp; business plan.</p>
+      </div>
+      <div class="closing__contact">
+        C2B Studio · Code2Build<br />
+        <span class="accent">code-to-build-dun.vercel.app</span>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>
