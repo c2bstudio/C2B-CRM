@@ -256,6 +256,50 @@ export interface BusinessProfile {
   timezone: string; currency: string; createdAt: string;
 }
 
+// Companies ---------------------------------------------------------------------
+/** A web domain such as acme.in; a pasted address ("https://www.acme.in/about") is cut down to it. */
+export const domain = z.string().check(
+  z.trim(), z.toLowerCase(),
+  z.overwrite((v) => v.replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '')),
+  z.regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, 'Enter a domain, like acme.in'),
+);
+const companyName = z.string().check(z.trim(), z.minLength(1, 'Enter the company name'), z.maxLength(200, 'Keep the name under 200 characters'));
+const nullable = <T extends z.ZodMiniType>(t: T) => z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(t))));
+
+export const createCompanyInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same company. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: companyName,
+  domain: nullable(domain),
+  phone: nullable(phone),
+  gstin: nullable(gstin),
+  address: z.optional(address),
+  ownerId: optionalRef,
+});
+export type CreateCompanyInput = z.infer<typeof createCompanyInput>;
+
+export const updateCompanyInput = z.object({
+  name: z.optional(companyName),
+  domain: nullable(domain),
+  phone: nullable(phone),
+  gstin: nullable(gstin),
+  address: z.optional(address),
+  ownerId: optionalRef,
+});
+export type UpdateCompanyInput = z.infer<typeof updateCompanyInput>;
+
+export const listCompaniesQuery = listContactsQuery;
+export type ListCompaniesQuery = ListContactsQuery;
+
+export interface Company {
+  id: string; name: string; domain: string | null; phone: string | null; gstin: string | null;
+  address: Record<string, string>; ownerId: string | null;
+  /** How many contacts work there. */
+  contactCount: number;
+  createdAt: string; updatedAt: string;
+}
+export interface CompanyPage { items: Company[]; nextCursor: string | null }
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 
