@@ -119,7 +119,7 @@ export default function InvitePage() {
           { name: 'token', label: 'Invitation', type: 'hidden', defaultValue: token ?? '', readOnly: true },
           { name: 'email', label: 'Email', defaultValue: preview.email, readOnly: true },
           { name: 'name', label: 'Your name', autoComplete: 'name' },
-          { name: 'password', label: 'Password (10+ characters)', type: 'password', autoComplete: 'new-password' },
+          { name: 'password', label: 'Password', type: 'password', autoComplete: 'new-password' },
         ]}
         submit={async (body) => {
           await api('/v1/invitations/accept-new', { method: 'POST', body });

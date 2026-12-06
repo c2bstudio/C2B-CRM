@@ -20,7 +20,7 @@ export default function SignUpPage() {
           { name: 'name', label: 'Your name', autoComplete: 'name' },
           { name: 'workspaceName', label: 'Business or agency name', autoComplete: 'organization' },
           { name: 'email', label: 'Work email', type: 'email', autoComplete: 'email' },
-          { name: 'password', label: 'Password (10+ characters)', type: 'password', autoComplete: 'new-password' },
+          { name: 'password', label: 'Password', type: 'password', autoComplete: 'new-password' },
         ]}
         footer={{ text: 'Already have an account?', href: '/sign-in', link: 'Sign in' }}
       />

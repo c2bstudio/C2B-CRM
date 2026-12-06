@@ -89,6 +89,56 @@ export interface SessionIssued { token: string; expiresAt: string; invite?: Invi
 /** Sign-in either issues a session or asks for the second factor. */
 export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
 
+// Contacts ----------------------------------------------------------------------
+/** E.164, after removing spaces, dashes, dots and brackets people type. */
+export const phone = z.string().check(
+  z.overwrite((v) => v.replace(/[\s().-]/g, '')),
+  z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
+);
+const contactName = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200));
+/** Optional text: blank means "none". */
+const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
+const optionalEmail = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(email))));
+const optionalPhone = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(phone))));
+const optionalRef = z.optional(z.nullable(z.uuid({ version: 'v7', error: 'Pick from the list' })));
+
+export const createContactInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same contact instead of a second one. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: contactName,
+  email: optionalEmail,
+  phone: optionalPhone,
+  companyId: optionalRef,
+  ownerId: optionalRef,
+  source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
+});
+export type CreateContactInput = z.infer<typeof createContactInput>;
+
+export const updateContactInput = z.object({
+  name: z.optional(contactName),
+  email: optionalEmail,
+  phone: optionalPhone,
+  companyId: optionalRef,
+  ownerId: optionalRef,
+  source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
+});
+export type UpdateContactInput = z.infer<typeof updateContactInput>;
+
+export const listContactsQuery = z.object({
+  q: z.optional(z.string().check(z.trim(), z.maxLength(100))),
+  /** Opaque, from the previous page's nextCursor. */
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
+});
+export type ListContactsQuery = z.infer<typeof listContactsQuery>;
+
+export interface Contact {
+  id: string; name: string; email: string | null; phone: string | null;
+  companyId: string | null; ownerId: string | null; source: string | null;
+  createdAt: string; updatedAt: string;
+}
+export interface ContactPage { items: Contact[]; nextCursor: string | null }
+
 // Profile -----------------------------------------------------------------------
 export const dateFormat = z.enum(['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd']);
 export type DateFormat = z.infer<typeof dateFormat>;
@@ -103,21 +153,15 @@ export function isTimeZone(v: string): boolean {
   }
 }
 
-/** Blank text means "none". */
-const blankAsNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
-
 export const updateProfileInput = z.object({
   name: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120))),
   jobTitle: z.optional(z.nullable(z.pipe(
-    z.transform(blankAsNull),
+    z.transform(blankToNull),
     z.nullable(z.string().check(z.trim(), z.maxLength(100, 'Keep the job title under 100 characters'))),
   ))),
   phone: z.optional(z.nullable(z.pipe(
-    z.transform(blankAsNull),
-    z.nullable(z.string().check(
-      z.overwrite((v) => v.replace(/[\s().-]/g, '')),
-      z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
-    )),
+    z.transform(blankToNull),
+    z.nullable(phone),
   ))),
   /** null: use the workspace's time zone. */
   timezone: z.optional(z.nullable(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list')))),
