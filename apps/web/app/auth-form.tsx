@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import type { Validator } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
@@ -37,6 +37,12 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // These pages are served as static HTML. Until the script runs, submitting
+  // would be the browser's own, sending the password to this page: the button
+  // stays disabled (which also stops Enter) and the form says POST, so a
+  // password never lands in an address, the history or a server log.
+  const [ready, setReady] = useState(false);
+  useEffect(() => setReady(true), []);
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -54,7 +60,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
 
   return (
     <>
-      <form onSubmit={onSubmit} className="mt-8 grid gap-4" noValidate>
+      <form method="post" onSubmit={onSubmit} className="mt-8 grid gap-4" noValidate>
         {fields.map((f, i) => f.type === 'hidden' ? (
           <input key={f.name} type="hidden" name={f.name} value={f.defaultValue ?? ''} />
         ) : (
@@ -64,7 +70,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
           </Field>
         ))}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        <Button type="submit" size="lg" disabled={busy} className="w-full">{busy ? 'Please wait…' : submitLabel}</Button>
+        <Button type="submit" size="lg" disabled={!ready || busy} className="w-full">{busy ? 'Please wait…' : submitLabel}</Button>
       </form>
       {footer && (
         <p className="mt-6 text-sm text-muted-foreground">

@@ -117,7 +117,7 @@ function DetailsCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Prof
   }
   return (
     <Card>
-      <form onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><UserRound className="size-5 text-muted-foreground" aria-hidden /> Personal details</CardTitle>
           <CardDescription>How colleagues in your workspaces see you.</CardDescription>
@@ -168,7 +168,7 @@ function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: 
   }
   return (
     <Card>
-      <form onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><SlidersHorizontal className="size-5 text-muted-foreground" aria-hidden /> Preferences</CardTitle>
           <CardDescription>Used for reminders, meeting times and every date you see.</CardDescription>
@@ -209,7 +209,7 @@ function PasswordCard() {
   }
   return (
     <Card>
-      <form onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><KeyRound className="size-5 text-muted-foreground" aria-hidden /> Password</CardTitle>
           <CardDescription>Changing it signs you out on every other device.</CardDescription>

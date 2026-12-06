@@ -108,7 +108,7 @@ export default function SecurityPage() {
                 <summary className="cursor-pointer">Can&apos;t scan? Enter this key</summary>
                 <code className="mt-1 block break-all font-mono text-foreground">{setup.secret.match(/.{1,4}/g)?.join(' ')}</code>
               </details>
-              <form onSubmit={(e) => void submitCode(e, 'enable')} noValidate className="flex items-end gap-2">
+              <form method="post" onSubmit={(e) => void submitCode(e, 'enable')} noValidate className="flex items-end gap-2">
                 <Field label="Code" htmlFor="enable-code" error={error}>
                   <Input id="enable-code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="w-32 font-mono tracking-widest" />
                 </Field>
@@ -120,7 +120,7 @@ export default function SecurityPage() {
 
         {me.mfaEnabled && (
           <CardContent>
-            <form onSubmit={(e) => void submitCode(e, 'disable')} noValidate className="flex items-end gap-2">
+            <form method="post" onSubmit={(e) => void submitCode(e, 'disable')} noValidate className="flex items-end gap-2">
               <Field label="To turn it off, enter a current code or a recovery code" htmlFor="disable-code" error={error}>
                 <Input id="disable-code" name="code" autoComplete="one-time-code" className="w-48 font-mono" />
               </Field>
