@@ -1,0 +1,197 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Building2, Plus, Search } from 'lucide-react';
+import type { Company, CompanyPage, Member } from '@c2b/schemas';
+import { Alert, AlertTitle } from '@c2b/ui/alert';
+import { Button } from '@c2b/ui/button';
+import { Card } from '@c2b/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
+import { Input } from '@c2b/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
+import { api } from '@/lib/api';
+import { initials } from '@/lib/initials';
+import { errorMessage } from '@/lib/save';
+import { useSession } from '@/lib/session';
+import { uuidv7 } from '@/lib/uuid';
+import { CompanyForm } from './company-form';
+
+export default function CompaniesPage() {
+  const { me } = useSession();
+  // A new workspace starts the page afresh: nothing from the last one shows.
+  return <Companies key={me.workspace.id} />;
+}
+
+function Companies() {
+  const { me } = useSession();
+  const canWrite = me.role !== 'viewer';
+  const [query, setQuery] = useState('');
+  const [q, setQ] = useState('');
+  const [items, setItems] = useState<Company[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [adding, setAdding] = useState<string | null>(null); // the new company's id while the dialog is open
+  const [reload, setReload] = useState(0);
+  /**
+   * Bumped by every new search and every reload. An answer checks it on
+   * arrival and is dropped if anything newer started meanwhile, so one
+   * search's pages and cursor never mix with another's.
+   */
+  const gen = useRef(0);
+
+  // Wait for a pause in typing before searching.
+  useEffect(() => {
+    const t = setTimeout(() => setQ(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    const g = ++gen.current;
+    // The old search's cursor would skip matches in the new one: no paging until this page arrives.
+    setNext(null);
+    setMore(false);
+    const params = new URLSearchParams({ limit: '50', ...(q && { q }) });
+    api<CompanyPage>(`/v1/companies?${params}`).then(
+      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
+      (err) => { if (g === gen.current) setError(errorMessage(err)); },
+    );
+  }, [q, reload]);
+
+  useEffect(() => {
+    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+  }, []);
+
+  const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
+
+  async function loadMore() {
+    if (!next) return;
+    const g = gen.current;
+    setMore(true);
+    try {
+      const params = new URLSearchParams({ limit: '50', cursor: next, ...(q && { q }) });
+      const page = await api<CompanyPage>(`/v1/companies?${params}`);
+      if (g !== gen.current) return;
+      setItems((list) => [...(list ?? []), ...page.items]);
+      setNext(page.nextCursor);
+    } catch (err) {
+      if (g === gen.current) setError(errorMessage(err));
+    } finally {
+      if (g === gen.current) setMore(false);
+    }
+  }
+
+  const searching = q !== '';
+  return (
+    <div className="grid gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Companies</h1>
+          <p className="text-sm text-muted-foreground">The businesses your contacts work for.</p>
+        </div>
+        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add company</Button>}
+      </header>
+
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+
+      <Card className="gap-0 py-0">
+        <div className="flex items-center gap-2 border-b p-3">
+          <Search className="size-4 text-muted-foreground" aria-hidden />
+          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or domain"
+            aria-label="Search companies" className="h-8" />
+        </div>
+
+        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading companies…</p>}
+
+        {items?.length === 0 && (
+          searching
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No companies match “{q}”.</p>
+            : (
+              <div className="grid justify-items-center gap-3 p-10 text-center">
+                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><Building2 className="size-6" aria-hidden /></span>
+                <div>
+                  <p className="font-medium">No companies yet</p>
+                  <p className="text-sm text-muted-foreground">Add the businesses you work with, then link their people to them.</p>
+                </div>
+                {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add your first company</Button>}
+              </div>
+            )
+        )}
+
+        {items && items.length > 0 && (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead className="hidden md:table-cell">Contacts</TableHead>
+                <TableHead className="hidden lg:table-cell">Owner</TableHead>
+                <TableHead className="hidden sm:table-cell">Added</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((c) => (
+                <TableRow key={c.id} className="relative">
+                  <TableCell>
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-sm font-semibold">{initials(c.name)}</span>
+                      <div className="min-w-0">
+                        {/* The link covers the whole row. */}
+                        <Link href={`/companies/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link>
+                        {c.domain && <div className="truncate text-xs text-muted-foreground">{c.domain}</div>}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden text-sm tabular-nums md:table-cell">{c.contactCount}</TableCell>
+                  <TableCell className="hidden text-sm lg:table-cell">{(c.ownerId && owners.get(c.ownerId)) ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="hidden text-sm text-muted-foreground sm:table-cell">{new Date(c.createdAt).toLocaleDateString()}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+
+        {next && (
+          <div className="border-t p-3 text-center">
+            <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
+          </div>
+        )}
+      </Card>
+
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add a company</DialogTitle>
+            <DialogDescription>Only the name is needed; add the rest when you have it.</DialogDescription>
+          </DialogHeader>
+          {adding && (
+            <CompanyForm
+              members={members}
+              defaultOwner={me.user.id}
+              submitLabel="Add company"
+              onSubmit={async (data) => {
+                // The same id on every try: a retry after a lost answer finds the company already made.
+                const id = adding;
+                let created = await api<Company>('/v1/companies', { method: 'POST', body: { ...data, id } });
+                // A retry after a lost answer gets back the company as first saved: apply edits made since.
+                const fields = ['name', 'domain', 'phone', 'gstin', 'ownerId'] as const;
+                if (fields.some((k) => k in data && (data[k] ?? null) !== created[k])) {
+                  created = await api<Company>(`/v1/companies/${id}`, { method: 'PATCH', body: data });
+                }
+                // Show it at once in the full list; a search asks the server again,
+                // which also outdates any list request that started before the save.
+                if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                setReload((r) => r + 1);
+                // Close only this dialog: the user may have cancelled and opened another meanwhile.
+                setAdding((open) => (open === id ? null : open));
+              }}
+            >
+              <Button type="button" variant="ghost" onClick={() => setAdding(null)}>Cancel</Button>
+            </CompanyForm>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
