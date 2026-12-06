@@ -83,7 +83,7 @@ function ContactView({ id }: { id: string }) {
           <h1 className="truncate text-2xl font-semibold">{contact.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">
             {contact.source && <Badge variant="secondary">{contact.source}</Badge>}
-            <Badge variant="outline">{owner ? `Owner: ${owner}` : 'No owner'}</Badge>
+            <Badge variant="outline">{!contact.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
           </div>
         </div>
         <div className="flex gap-2">
