@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
-import type { Contact, ContactPage, Member } from '@c2b/schemas';
+import type { Contact, ContactPage, CreateContactInput, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -41,6 +41,8 @@ function Contacts() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
+  /** What each add dialog (by its contact id) first sent, so a retry can tell what the user changed since. */
+  const lastSent = useRef(new Map<string, CreateContactInput>());
 
   // Wait for a pause in typing before searching.
   useEffect(() => {
@@ -173,7 +175,20 @@ function Contacts() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the contact already made.
                 const id = adding;
-                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                // Compared against the first try until a save of these edits is
+                // confirmed: if the follow-up save fails, the next retry sends them again.
+                const before = lastSent.current.get(id);
+                if (!before) lastSent.current.set(id, data);
+                let created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                // A retry after a lost answer gets back the stored contact. Apply only
+                // what the user changed since the last try: a teammate may have edited
+                // the contact meanwhile, and the server's copy is not ours to undo.
+                if (before) {
+                  const fields = ['name', 'email', 'phone', 'ownerId', 'source'] as const;
+                  const edits = Object.fromEntries(fields.filter((k) => (data[k] ?? null) !== (before[k] ?? null)).map((k) => [k, data[k] ?? null]));
+                  if (Object.keys(edits).length) created = await api<Contact>(`/v1/contacts/${id}`, { method: 'PATCH', body: edits });
+                }
+                lastSent.current.delete(id);
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
