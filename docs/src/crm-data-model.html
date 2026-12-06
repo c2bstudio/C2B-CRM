@@ -1,0 +1,1540 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>CRM Data Model &amp; Tech Stack — C2B Studio</title>
+  <meta name="author" content="C2B Studio (Code2Build)" />
+  <link rel="stylesheet" href="template.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&amp;family=Geist:wght@400;500;600&amp;family=Geist+Mono:wght@400;500;600&amp;display=swap" rel="stylesheet" />
+  <style>
+    @page { @top-right { content: 'CRM Data Model & Tech Stack'; } }
+    @page wide { size: A4 landscape; margin: 18mm 16mm 16mm 16mm; }
+    .wide { page: wide; break-before: page; }
+    .wide .section__head { margin-bottom: 3mm; }
+    .wide h2 { font-size: 13pt; }
+    .fig { margin: 0; }
+    .fig svg { display: block; width: 100%; height: auto; max-height: 150mm; }
+    .fig--tall svg { max-height: 152mm; }
+    .figcap { font-size: 7pt; color: var(--ink-2); margin-top: 2mm; }
+    table.dict tbody td { padding: 2mm 3.5mm 2mm 0; }
+    table.dict td:first-child { white-space: nowrap; }
+    table.dict td code { white-space: normal; background: none; padding: 0; }
+    table.dict .cols { font-family: var(--mono); font-size: 6.6pt; line-height: 1.55; color: var(--ink-2); }
+    table.dict .cols b { color: var(--ink); font-weight: 600; }
+    pre.sql {
+      font-family: var(--mono); font-size: 7pt; line-height: 1.5;
+      background: var(--tint); border-left: 0.6mm solid var(--accent);
+      padding: 3mm 4mm; margin: 0 0 4mm; white-space: pre-wrap; break-inside: avoid;
+    }
+    pre.tree {
+      font-family: var(--mono); font-size: 7.2pt; line-height: 1.55;
+      background: var(--tint); padding: 3mm 4mm; margin: 0 0 4mm; white-space: pre; break-inside: avoid;
+    }
+    tr { break-inside: avoid; }
+  </style>
+</head>
+<body>
+
+  <section class="cover">
+    <div class="cover__top">
+      <img class="cover__logo" src="../assets/images/c23-studio-orange-vector-logo.png" alt="C2B Studio" />
+      <span class="cover__ref">Confidential · Document 6 of 6</span>
+    </div>
+
+    <div class="cover__body">
+      <div class="cover__rule"></div>
+      <p class="cover__eyebrow">C2B CRM · Data Model &amp; Tech Stack Reference</p>
+      <h1 class="cover__title">Every table, every link, <b>every layer of the build.</b></h1>
+      <p class="cover__lede">The database design for the C2B CRM, drawn and written out in full: the tenancy model, all tables with their columns and rules, how one workspace is kept apart from another, how records link and what happens when they are deleted, and the complete technology stack for the web app, the installable PWA and the mobile app.</p>
+    </div>
+
+    <dl class="cover__meta">
+      <div><dt>Database</dt><dd>PostgreSQL 17<br />Supabase · Mumbai</dd></div>
+      <div><dt>Tables</dt><dd>57 tables in 9 groups<br />50 tenant-scoped</dd></div>
+      <div><dt>Apps</dt><dd>Web · PWA<br />iOS · Android (Expo)</dd></div>
+      <div><dt>Status</dt><dd>Build reference<br />December 2026</dd></div>
+    </dl>
+  </section>
+
+  <section class="toc">
+    <div class="section__head">
+      <span class="section__num">—</span>
+      <div><span class="section__kicker">Overview</span><h2>Contents</h2></div>
+    </div>
+    <ol>
+      <li><span class="n">01</span><span>Design rules for the database</span><span class="d">Keys, tenancy, money, time, naming</span></li>
+      <li><span class="n">02</span><span>Data model overview</span><span class="d">Diagram and table groups</span></li>
+      <li><span class="n">03</span><span>Tenancy &amp; identity</span><span class="d">Diagram and 9 tables</span></li>
+      <li><span class="n">04</span><span>CRM, projects &amp; client portal</span><span class="d">Diagram and 20 tables</span></li>
+      <li><span class="n">05</span><span>Inbox, automation &amp; capture</span><span class="d">Diagram and 11 tables</span></li>
+      <li><span class="n">06</span><span>Commerce, billing &amp; usage</span><span class="d">10 tables</span></li>
+      <li><span class="n">07</span><span>Platform tables</span><span class="d">Audit, outbox, webhooks, jobs</span></li>
+      <li><span class="n">08</span><span>Keeping workspaces apart</span><span class="d">Row-level security, roles, portal</span></li>
+      <li><span class="n">09</span><span>Every link and its delete rule</span><span class="d">Foreign key catalogue</span></li>
+      <li><span class="n">10</span><span>Indexes, partitions &amp; retention</span><span class="d">Speed and storage over time</span></li>
+      <li><span class="n">11</span><span>Tech stack</span><span class="d">Diagram, choices, alternatives, cost</span></li>
+      <li><span class="n">12</span><span>The mobile app</span><span class="d">Expo, shared code, release path</span></li>
+      <li><span class="n">13</span><span>Code layout &amp; migrations</span><span class="d">Monorepo and schema changes</span></li>
+    </ol>
+  </section>
+
+  <!-- 01 -->
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">01</span>
+      <div><span class="section__kicker">Design rules for the database</span><h2>Ten rules every table follows</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:24%">Rule</th><th>What it means in practice</th></tr></thead>
+        <tbody>
+          <tr><td>Primary keys</td><td><code>id uuid</code>, generated in the application as UUID v7. They are time-ordered, so inserts stay fast and index pages stay compact, and they can be created before the row is saved (useful for offline mobile writes and idempotent retries)</td></tr>
+          <tr><td>Tenant column</td><td>Every table that holds customer data carries <code>workspace_id uuid not null</code>, even when a parent row already implies it. Row-level security filters on it (section 08), and it is the first column of almost every index</td></tr>
+          <tr><td>Timestamps</td><td><code>created_at</code> and <code>updated_at timestamptz not null default now()</code>. All times are stored in UTC; the workspace's time zone is applied only for display, reminders and booking slots</td></tr>
+          <tr><td>Money</td><td>Whole paise (or cents) in <code>bigint</code> with a <code>currency char(3)</code> column. Never floating point. Tax rates in basis points (<code>1800</code> = 18%)</td></tr>
+          <tr><td>Soft delete</td><td><code>deleted_at timestamptz</code> on users, contacts, companies and deals, so mistakes can be undone for 30 days. A nightly job hard-deletes after that, which also serves erasure requests under the DPDP Act</td></tr>
+          <tr><td>Status values</td><td><code>text</code> with a <code>CHECK</code> constraint instead of Postgres enums: adding a value is a one-line migration with no table lock</td></tr>
+          <tr><td>Custom fields</td><td>A <code>custom jsonb</code> column on contacts, companies and deals, validated in the API against <code>field_definitions</code>. Fields used in filters get an expression index</td></tr>
+          <tr><td>Secrets</td><td>Tokens, MFA secrets and channel credentials are encrypted in the application with a data key wrapped by AWS KMS, and stored as <code>bytea</code>. Passwords use argon2id. API keys and session tokens are stored only as SHA-256 hashes</td></tr>
+          <tr><td>Naming</td><td>snake_case, plural table names, foreign keys named <code>&lt;thing&gt;_id</code>, indexes named <code>idx_&lt;table&gt;_&lt;columns&gt;</code>, unique indexes <code>uq_…</code></td></tr>
+          <tr><td>Schemas</td><td>Application tables in <code>public</code>; the job queue in <code>pgboss</code>, managed by the pg-boss library. Supabase's own <code>auth</code> and <code>storage</code> schemas are not used</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>Why one database is enough.</strong> PostgreSQL holds the data, the job queue, sessions, rate-limit counters and idempotency keys, and pushes change events through LISTEN/NOTIFY. One system to back up, monitor and secure is the right trade for a one-person team until load proves otherwise.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 02 diagram -->
+  <section class="section wide">
+    <div class="section__head">
+      <span class="section__num">02</span>
+      <div><span class="section__kicker">Data model overview</span><h2>The core entities and how they relate</h2></div>
+    </div>
+    <figure class="fig fig--tall">
+<!-- svg:01 -->
+<svg viewBox="0 0 1080 780" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="overview-title overview-desc">
+      <title id="overview-title">C2B CRM · core data model</title>
+      <desc id="overview-desc">Entity-relationship overview of the C2B CRM. An agency owns workspaces; the workspace is the tenant boundary that every table is scoped to by row-level security. Users join workspaces through memberships. Contacts sit in a workspace and have conversations, deals and projects; a won deal can become a project, and client portal users get access to projects.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+      <!-- Relationship lines (drawn first) -->
+      <line x1="280" y1="140" x2="420" y2="140" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="660" y1="140" x2="800" y2="140" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="540" y1="212" x2="540" y2="300" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="420" y1="380" x2="280" y2="380" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="660" y1="380" x2="800" y2="380" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="540" y1="452" x2="540" y2="540" stroke="#3d3d3b" stroke-width="1"/>
+      <path d="M 920,452 V 608 Q 920,616 912,616 H 660" fill="none" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="280" y1="616" x2="420" y2="616" stroke="#3d3d3b" stroke-width="1"/>
+      <!-- Cardinality -->
+      <text x="292" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="408" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="672" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="788" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="528" y="228" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="528" y="294" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="408" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="292" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="672" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="788" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="528" y="468" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="528" y="534" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="932" y="468" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="680" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">0..1</text>
+      <text x="292" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="408" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <!-- Relationship labels -->
+      <rect x="332" y="149" width="36" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="159" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">OWNS</text>
+      <rect x="692" y="149" width="76" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="730" y="159" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">MEMBERSHIPS</text>
+      <rect x="560" y="249" width="40" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="580" y="259" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">HOLDS</text>
+      <rect x="324" y="389" width="52" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="399" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">THREADS</text>
+      <rect x="702" y="389" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="730" y="399" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">PIPELINE</text>
+      <rect x="556" y="489" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="584" y="499" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">DELIVERS</text>
+      <rect x="762" y="625" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="790" y="635" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">WON DEAL</text>
+      <rect x="308" y="625" width="84" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="635" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">PORTAL ACCESS</text>
+      <!-- Entity: Agency -->
+      <rect x="40" y="60" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="60" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="92" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="100" x2="280" y2="100" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="76" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · PLATFORM</text>
+      <text x="56" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Agency</text>
+      <text x="56" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="264" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="56" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">plan</text>
+      <text x="264" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="56" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">billing_ref</text>
+      <text x="264" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <!-- Entity: Workspace -->
+      <rect x="420" y="60" width="240" height="152" rx="6" fill="rgba(217,56,0,0.04)" stroke="#cc3500" stroke-width="1"/>
+      <rect x="420" y="60" width="240" height="40" rx="6" fill="rgba(217,56,0,0.10)" stroke="none"/>
+      <rect x="420" y="92" width="240" height="8" fill="rgba(217,56,0,0.10)"/>
+      <line x1="420" y1="100" x2="660" y2="100" stroke="rgba(204,53,0,0.40)" stroke-width="1"/>
+      <text x="436" y="76" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · TENANT BOUNDARY</text>
+      <text x="436" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Workspace</text>
+      <text x="436" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ agency_id</text>
+      <text x="644" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="644" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="436" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">slug</text>
+      <text x="644" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text · unique</text>
+      <text x="436" y="200" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">timezone</text>
+      <text x="644" y="200" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <!-- Entity: User -->
+      <rect x="800" y="60" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="800" y="60" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="800" y="92" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="800" y1="100" x2="1040" y2="100" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="816" y="76" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="816" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">User</text>
+      <text x="816" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="1024" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">email</text>
+      <text x="1024" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">citext · unique</text>
+      <text x="816" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="1024" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="816" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">mfa_enabled</text>
+      <text x="1024" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">bool</text>
+      <!-- Entity: Conversation -->
+      <rect x="40" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="340" x2="280" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="56" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Conversation</text>
+      <text x="56" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="264" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">channel</text>
+      <text x="264" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">wa · mail · sms</text>
+      <text x="56" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">status</text>
+      <text x="264" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="56" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">last_message_at</text>
+      <text x="264" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Entity: Contact -->
+      <rect x="420" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="420" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="420" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="420" y1="340" x2="660" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="436" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="436" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Contact</text>
+      <text x="436" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ workspace_id</text>
+      <text x="644" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ company_id</text>
+      <text x="644" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="644" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="436" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">custom</text>
+      <text x="644" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <!-- Entity: Deal -->
+      <rect x="800" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="800" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="800" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="800" y1="340" x2="1040" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="816" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="816" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Deal</text>
+      <text x="816" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="1024" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="1024" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ stage_id</text>
+      <text x="1024" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">value_paise</text>
+      <text x="1024" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">bigint</text>
+      <text x="816" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ owner_id</text>
+      <text x="1024" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <!-- Entity: PortalUser -->
+      <rect x="40" y="540" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="540" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="572" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="580" x2="280" y2="580" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="556" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · CLIENT LOGIN</text>
+      <text x="56" y="572" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">PortalUser</text>
+      <text x="56" y="600" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="600" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="620" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="264" y="620" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="640" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">email</text>
+      <text x="264" y="640" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">citext · unique</text>
+      <text x="56" y="660" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">last_login_at</text>
+      <text x="264" y="660" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Entity: Project -->
+      <rect x="420" y="540" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="420" y="540" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="420" y="572" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="420" y1="580" x2="660" y2="580" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="436" y="556" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="436" y="572" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Project</text>
+      <text x="436" y="600" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="600" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="620" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="644" y="620" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="640" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ deal_id</text>
+      <text x="644" y="640" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid · null</text>
+      <text x="436" y="660" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">status</text>
+      <text x="644" y="660" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="436" y="680" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">progress</text>
+      <text x="644" y="680" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">smallint</text>
+      <line x1="40" y1="728" x2="1040" y2="728" stroke="rgba(20,20,20,0.1)" stroke-width="0.8"/>
+      <text x="40" y="744" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+      <rect x="40" y="760" width="14" height="10" rx="2" fill="rgba(217,56,0,0.04)" stroke="#cc3500" stroke-width="1"/>
+      <text x="60" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Tenant boundary · RLS key</text>
+      <rect x="200" y="760" width="14" height="10" rx="2" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <text x="220" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Entity</text>
+      <text x="288" y="768" fill="#141414" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">#</text>
+      <text x="304" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Primary key</text>
+      <text x="392" y="768" fill="#141414" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">→</text>
+      <text x="408" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Foreign key</text>
+      <text x="500" y="768" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">1 / N</text>
+      <text x="536" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Cardinality</text>
+
+    </svg>
+<!-- /svg:01 -->
+    </figure>
+  </section>
+
+  <!-- 02 text -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">02</span>
+      <div><span class="section__kicker">Data model overview</span><h2>Nine groups of tables</h2></div>
+    </div>
+    <div class="section__body">
+      <p>The workspace is the centre of the model. An <strong>agency</strong> owns one or more workspaces; a business that signs up directly gets an agency of its own with a single workspace, so there is only one code path. <strong>Users</strong> are people who log in to work, and join workspaces through memberships. <strong>Portal users</strong> are an agency's clients: a separate table, a separate login, and access only to the projects they are given.</p>
+      <table>
+        <thead><tr><th style="width:24%">Group</th><th style="width:46%">Tables</th><th>Purpose</th></tr></thead>
+        <tbody>
+          <tr><td>Tenancy &amp; identity</td><td><code>agencies</code> <code>agency_members</code> <code>workspaces</code> <code>users</code> <code>memberships</code> <code>invitations</code> <code>sessions</code> <code>api_keys</code> <code>oauth_connections</code></td><td>Who owns what, who can log in, and with what role</td></tr>
+          <tr><td>CRM core</td><td><code>companies</code> <code>contacts</code> <code>field_definitions</code> <code>tags</code> <code>contact_tags</code> <code>pipelines</code> <code>stages</code> <code>deals</code> <code>activities</code> <code>tasks</code> <code>notes</code></td><td>People, businesses, the sales pipeline and the timeline</td></tr>
+          <tr><td>Projects &amp; client portal</td><td><code>projects</code> <code>milestones</code> <code>project_tasks</code> <code>project_updates</code> <code>files</code> <code>approvals</code> <code>portal_users</code> <code>portal_access</code> <code>portal_sessions</code></td><td>Delivery after a deal is won, and what the client sees</td></tr>
+          <tr><td>Inbox</td><td><code>channels</code> <code>conversations</code> <code>messages</code> <code>message_templates</code></td><td>WhatsApp, email and SMS in one inbox</td></tr>
+          <tr><td>Automation</td><td><code>workflows</code> <code>workflow_runs</code> <code>workflow_run_steps</code></td><td>Triggers and multi-step follow-ups</td></tr>
+          <tr><td>Capture &amp; scheduling</td><td><code>forms</code> <code>form_submissions</code> <code>booking_pages</code> <code>bookings</code></td><td>Lead capture and meeting booking</td></tr>
+          <tr><td>Commerce</td><td><code>products</code> <code>quotes</code> <code>invoices</code> <code>invoice_items</code> <code>payments</code></td><td>Quotes, GST invoices and payments from clients</td></tr>
+          <tr><td>Platform billing &amp; usage</td><td><code>subscriptions</code> <code>usage_events</code> <code>usage_daily</code> <code>credit_ledger</code> <code>devices</code></td><td>What C2B charges customers, metered usage, push devices</td></tr>
+          <tr><td>Platform</td><td><code>audit_logs</code> <code>outbox</code> <code>webhook_endpoints</code> <code>webhook_deliveries</code> <code>idempotency_keys</code> <code>rate_limits</code> <code>notifications</code> + <code>pgboss.*</code></td><td>Audit trail, reliable events, webhooks, safety</td></tr>
+        </tbody>
+      </table>
+      <p class="note">The diagrams show the tables that carry each subsystem's relationships, within the five-table limit that keeps a diagram readable. The tables in sections 03 to 07 are the complete list, and section 09 lists every link.</p>
+    </div>
+  </section>
+
+  <!-- 03 diagram -->
+  <section class="section wide">
+    <div class="section__head">
+      <span class="section__num">03</span>
+      <div><span class="section__kicker">Tenancy &amp; identity</span><h2>Agencies, workspaces, users and sessions</h2></div>
+    </div>
+    <figure class="fig">
+<!-- svg:02 -->
+<svg viewBox="0 0 1080 648" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="tenancy-title tenancy-desc">
+      <title id="tenancy-title">Tenancy and identity · physical tables</title>
+      <desc id="tenancy-desc">Database schema for tenancy and identity: agencies, workspaces, users, memberships and sessions, with column-level foreign keys. Deleting a workspace cascades into its memberships; users are soft-deleted, so memberships restrict user deletion, and sessions cascade when a user row is removed.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <!-- FK connectors (drawn before tables) -->
+      <path d="M 400,124 H 348 Q 340,124 340,116 V 108 Q 340,100 332,100 H 280" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 640,404 H 672 Q 680,404 680,396 V 108 Q 680,100 672,100 H 640" fill="none" stroke="#cc3500" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+      <path d="M 640,428 H 712 Q 720,428 720,420 V 108 Q 720,100 728,100 H 760" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 1000,404 H 1032 Q 1040,404 1040,396 V 108 Q 1040,100 1032,100 H 1000" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <!-- FK labels -->
+      <rect x="280" y="82" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="306" y="91" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RESTRICT</text>
+      <rect x="624" y="290" width="48" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="648" y="299" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CASCADE</text>
+      <rect x="728" y="290" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="754" y="299" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RESTRICT</text>
+      <rect x="984" y="290" width="48" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="1008" y="299" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CASCADE</text>
+      <!-- Table: agencies -->
+      <rect x="40" y="60" width="240" height="148" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="88" x2="280" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="52" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">agencies</text>
+      <rect x="228" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="248" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="40" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="164" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="268" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="164" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">plan</text>
+      <rect x="164" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="52" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">billing_ref</text>
+      <rect x="164" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <text x="268" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">created_at</text>
+      <rect x="164" y="192" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="201" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: workspaces -->
+      <rect x="400" y="60" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="400" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="400" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="400" y1="88" x2="640" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="412" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">workspaces</text>
+      <rect x="588" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="608" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="400" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="524" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="628" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">agency_id</text>
+      <rect x="524" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="400" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="524" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="412" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">slug</text>
+      <rect x="524" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <rect x="548" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="400" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">timezone</text>
+      <rect x="524" y="192" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="201" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="412" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">settings</text>
+      <rect x="524" y="216" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="225" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <rect x="400" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">created_at</text>
+      <rect x="524" y="240" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="249" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: users -->
+      <rect x="760" y="60" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="760" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="760" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="760" y1="88" x2="1000" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="772" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">users</text>
+      <rect x="948" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="968" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="760" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="884" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="988" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="772" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">email</text>
+      <rect x="884" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <rect x="908" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">citext</text>
+      <rect x="760" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="884" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="772" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">password_hash</text>
+      <text x="988" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="760" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">mfa_secret</text>
+      <text x="988" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">bytea</text>
+      <text x="772" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">last_login_at</text>
+      <text x="988" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <rect x="760" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">deleted_at</text>
+      <text x="988" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: memberships -->
+      <rect x="400" y="340" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="400" y="340" width="240" height="28" rx="6" fill="rgba(217,56,0,0.08)" stroke="none"/>
+      <rect x="400" y="360" width="240" height="8" fill="rgba(217,56,0,0.08)"/>
+      <line x1="400" y1="368" x2="640" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="412" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">memberships</text>
+      <rect x="588" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="608" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="400" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="524" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="628" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">workspace_id</text>
+      <rect x="524" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="400" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">user_id</text>
+      <rect x="524" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">role</text>
+      <rect x="524" y="448" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="457" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="400" y="464" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="480" fill="#141414" font-size="12" font-family="'Geist', sans-serif">created_at</text>
+      <rect x="524" y="472" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="481" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="480" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <line x1="400" y1="488" x2="640" y2="488" stroke="rgba(20,20,20,0.12)" stroke-width="0.8"/>
+      <text x="412" y="502" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INDEXES</text>
+      <text x="412" y="520" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace">uq_memberships_ws_user</text>
+      <!-- Table: sessions -->
+      <rect x="760" y="340" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="760" y="340" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="760" y="360" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="760" y1="368" x2="1000" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="772" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">sessions</text>
+      <rect x="948" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="968" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="760" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="884" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="988" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="772" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">user_id</text>
+      <rect x="884" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="908" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="760" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">expires_at</text>
+      <rect x="884" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <text x="772" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">ip</text>
+      <text x="988" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">inet</text>
+      <rect x="760" y="464" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="480" fill="#141414" font-size="12" font-family="'Geist', sans-serif">user_agent</text>
+      <text x="988" y="480" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <line x1="760" y1="488" x2="1000" y2="488" stroke="rgba(20,20,20,0.12)" stroke-width="0.8"/>
+      <text x="772" y="502" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INDEXES</text>
+      <text x="772" y="520" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace">idx_sessions_expires_at</text>
+      <line x1="40" y1="584" x2="1040" y2="584" stroke="rgba(20,20,20,0.1)" stroke-width="0.8"/>
+      <text x="40" y="600" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND · LABELS ARE ON DELETE ACTIONS · WORKSPACE_ID AND TIMESTAMPS NOT SHOWN</text>
+      <rect x="40" y="616" width="20" height="12" rx="2" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <text x="68" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Table</text>
+      <rect x="140" y="616" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="150" y="625" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="168" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Constraint chip (PK · FK · UQ · NN)</text>
+      <line x1="360" y1="622" x2="380" y2="622" stroke="#3d3d3b" stroke-width="1"/>
+      <text x="388" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Foreign key, column to column</text>
+      <line x1="560" y1="622" x2="580" y2="622" stroke="#cc3500" stroke-width="1.2"/>
+      <text x="588" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Destructive delete (focal cascade)</text>
+
+    </svg>
+<!-- /svg:02 -->
+    </figure>
+  </section>
+
+  <!-- 03 text -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">03</span>
+      <div><span class="section__kicker">Tenancy &amp; identity</span><h2>Tables, columns and rules</h2></div>
+    </div>
+    <div class="section__body">
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>agencies</code></td><td class="cols"><b>id</b> uuid · name text · plan text · status text · billing_ref text · white_label jsonb (domain, logo, colours, sender email) · created_at · updated_at</td><td>uq billing_ref. One per paying customer; direct sign-ups get one too</td></tr>
+          <tr><td><code>agency_members</code></td><td class="cols"><b>id</b> · agency_id → agencies · user_id → users · role text (owner, admin) · created_at</td><td>uq (agency_id, user_id). Agency staff see all its workspaces</td></tr>
+          <tr><td><code>workspaces</code></td><td class="cols"><b>id</b> · agency_id → agencies · name · slug · timezone · locale · currency char(3) · settings jsonb · created_at · updated_at · deleted_at</td><td>uq slug. The tenant boundary and the RLS key</td></tr>
+          <tr><td><code>users</code></td><td class="cols"><b>id</b> · email citext · name · password_hash text (argon2id, null for Google sign-in) · mfa_secret bytea (KMS) · mfa_enabled bool · last_login_at · created_at · deleted_at</td><td>uq email. Not tenant-scoped: one person, many workspaces</td></tr>
+          <tr><td><code>memberships</code></td><td class="cols"><b>id</b> · workspace_id → workspaces · user_id → users · role text (owner, admin, member, viewer) · permissions jsonb · created_at</td><td>uq (workspace_id, user_id). Cascade on workspace delete</td></tr>
+          <tr><td><code>invitations</code></td><td class="cols"><b>id</b> · workspace_id · email citext · role · token_hash · invited_by → users · expires_at · accepted_at</td><td>uq token_hash. Links expire after 7 days</td></tr>
+          <tr><td><code>sessions</code></td><td class="cols"><b>id</b> text (SHA-256 of the cookie token) · user_id → users · workspace_id (active) · expires_at · ip inet · user_agent · created_at · last_seen_at</td><td>idx expires_at. Sliding 14-day expiry; swept hourly by a job</td></tr>
+          <tr><td><code>api_keys</code></td><td class="cols"><b>id</b> · workspace_id · name · prefix text (first 8 characters, shown in the UI) · key_hash · scopes text[] · created_by · last_used_at · revoked_at</td><td>uq key_hash. The full key is shown once at creation</td></tr>
+          <tr><td><code>oauth_connections</code></td><td class="cols"><b>id</b> · workspace_id · user_id · provider (google, microsoft) · scopes text[] · tokens_enc bytea · expires_at · created_at</td><td>uq (user_id, provider). For calendar and mail sync</td></tr>
+        </tbody>
+      </table>
+      <ul class="list">
+        <li><strong>Roles.</strong> Owner can do everything including billing and deletion; admin manages users and settings; member works with records; viewer reads only. <code>permissions</code> holds per-member exceptions, such as "sees only own deals".</li>
+        <li><strong>Sign-in safety.</strong> Failed attempts are counted in <code>rate_limits</code> per email and per IP; after 5 failures in 15 minutes the account requires a Turnstile check, after 20 it locks for an hour and the owner is emailed.</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- 04 diagram -->
+  <section class="section wide">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">CRM, projects &amp; client portal</span><h2>Contacts, deals, projects and what clients can see</h2></div>
+    </div>
+    <figure class="fig">
+<!-- svg:03 -->
+<svg viewBox="0 0 1080 648" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="crm-title crm-desc">
+      <title id="crm-title">CRM, projects and client portal · physical tables</title>
+      <desc id="crm-desc">Database schema for contacts, deals, projects, portal users and portal access, with column-level foreign keys. Deals and projects restrict contact deletion; deleting a deal sets the project deal_id to null; deleting a project cascades into its portal access grants.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <!-- FK connectors (drawn before tables) -->
+      <path d="M 400,124 H 348 Q 340,124 340,116 V 108 Q 340,100 332,100 H 280" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 40,404 H 32 Q 24,404 24,396 V 108 Q 24,100 32,100 H 40" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 400,148 H 368 Q 360,148 360,156 V 372 Q 360,380 352,380 H 280" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 640,404 H 672 Q 680,404 680,396 V 108 Q 680,100 672,100 H 640" fill="none" stroke="#cc3500" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+      <path d="M 640,428 H 712 Q 720,428 720,420 V 108 Q 720,100 728,100 H 760" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <!-- FK labels -->
+      <rect x="280" y="82" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="306" y="91" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RESTRICT</text>
+      <rect x="32" y="306" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="58" y="315" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RESTRICT</text>
+      <rect x="300" y="306" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="326" y="315" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SET NULL</text>
+      <rect x="624" y="290" width="48" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="648" y="299" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CASCADE</text>
+      <rect x="728" y="290" width="48" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="752" y="299" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CASCADE</text>
+      <!-- Table: contacts -->
+      <rect x="40" y="60" width="240" height="220" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="88" x2="280" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="52" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">contacts</text>
+      <rect x="228" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="248" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="40" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="164" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="268" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">workspace_id</text>
+      <rect x="164" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="40" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">company_id</text>
+      <rect x="164" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <text x="268" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="164" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">email</text>
+      <text x="268" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">citext</text>
+      <text x="52" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">phone</text>
+      <text x="268" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">custom</text>
+      <rect x="164" y="240" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="249" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <text x="52" y="272" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace">+ 6 more columns</text>
+      <!-- Table: projects -->
+      <rect x="400" y="60" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="400" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="400" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="400" y1="88" x2="640" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="412" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">projects</text>
+      <rect x="588" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="608" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="400" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="524" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="628" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">contact_id</text>
+      <rect x="524" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="400" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">deal_id</text>
+      <rect x="524" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <text x="628" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="524" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="400" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="524" y="192" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="201" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="412" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">progress</text>
+      <rect x="524" y="216" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="225" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">smallint</text>
+      <rect x="400" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">due_on</text>
+      <text x="628" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">date</text>
+      <!-- Table: portal_users -->
+      <rect x="760" y="60" width="240" height="148" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="760" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="760" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="760" y1="88" x2="1000" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="772" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">portal_users</text>
+      <rect x="948" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="968" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="760" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="884" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="988" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="772" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">contact_id</text>
+      <rect x="884" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="908" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="760" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">email</text>
+      <rect x="884" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <rect x="908" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">citext</text>
+      <text x="772" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">password_hash</text>
+      <text x="988" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="760" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">last_login_at</text>
+      <text x="988" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: deals -->
+      <rect x="40" y="340" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="340" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="360" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="368" x2="280" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="52" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">deals</text>
+      <rect x="228" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="248" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="40" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="164" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="268" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">contact_id</text>
+      <rect x="164" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="40" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">stage_id</text>
+      <rect x="164" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">value_paise</text>
+      <rect x="164" y="448" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="457" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">bigint</text>
+      <rect x="40" y="464" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="480" fill="#141414" font-size="12" font-family="'Geist', sans-serif">owner_id</text>
+      <rect x="164" y="472" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="481" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <text x="268" y="480" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="504" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="164" y="496" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="505" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="504" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="512" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="528" fill="#141414" font-size="12" font-family="'Geist', sans-serif">closed_at</text>
+      <text x="268" y="528" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: portal_access -->
+      <rect x="400" y="340" width="240" height="172" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="400" y="340" width="240" height="28" rx="6" fill="rgba(217,56,0,0.08)" stroke="none"/>
+      <rect x="400" y="360" width="240" height="8" fill="rgba(217,56,0,0.08)"/>
+      <line x1="400" y1="368" x2="640" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="412" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">portal_access</text>
+      <rect x="588" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="608" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="400" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="524" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="628" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">project_id</text>
+      <rect x="524" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="400" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">portal_user_id</text>
+      <rect x="524" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">can_comment</text>
+      <rect x="524" y="448" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="457" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">boolean</text>
+      <line x1="400" y1="464" x2="640" y2="464" stroke="rgba(20,20,20,0.12)" stroke-width="0.8"/>
+      <text x="412" y="478" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INDEXES</text>
+      <text x="412" y="496" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace">uq_portal_access_pair</text>
+      <line x1="40" y1="584" x2="1040" y2="584" stroke="rgba(20,20,20,0.1)" stroke-width="0.8"/>
+      <text x="40" y="600" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND · LABELS ARE ON DELETE ACTIONS · WORKSPACE_ID AND TIMESTAMPS NOT SHOWN</text>
+      <rect x="40" y="616" width="20" height="12" rx="2" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <text x="68" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Table</text>
+      <rect x="140" y="616" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="150" y="625" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="168" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Constraint chip (PK · FK · UQ · NN)</text>
+      <line x1="360" y1="622" x2="380" y2="622" stroke="#3d3d3b" stroke-width="1"/>
+      <text x="388" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Foreign key, column to column</text>
+      <line x1="560" y1="622" x2="580" y2="622" stroke="#cc3500" stroke-width="1.2"/>
+      <text x="588" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Destructive delete (focal cascade)</text>
+
+    </svg>
+<!-- /svg:03 -->
+    </figure>
+  </section>
+
+  <!-- 04 text -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">CRM core</span><h2>Tables, columns and rules</h2></div>
+    </div>
+    <div class="section__body">
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>companies</code></td><td class="cols"><b>id</b> · workspace_id · name · domain · phone · gstin · address jsonb · owner_id → users · custom jsonb · created_at · updated_at · deleted_at</td><td>idx (workspace_id, domain)</td></tr>
+          <tr><td><code>contacts</code></td><td class="cols"><b>id</b> · workspace_id · company_id → companies · name · email citext · phone text (E.164) · custom jsonb · owner_id → users · source text · consent jsonb (channel, opted_in_at, method) · created_at · updated_at · deleted_at</td><td>uq (workspace_id, email) and (workspace_id, phone) where not deleted; trigram index on name for search</td></tr>
+          <tr><td><code>field_definitions</code></td><td class="cols"><b>id</b> · workspace_id · entity (contact, company, deal) · key · label · type (text, number, date, select, multi, bool) · options jsonb · required bool · position int</td><td>uq (workspace_id, entity, key). Plan limits cap the count</td></tr>
+          <tr><td><code>tags</code></td><td class="cols"><b>id</b> · workspace_id · name · colour</td><td>uq (workspace_id, name)</td></tr>
+          <tr><td><code>contact_tags</code></td><td class="cols"><b>contact_id</b> → contacts · <b>tag_id</b> → tags · workspace_id · created_at</td><td>Primary key (contact_id, tag_id); cascades from both sides</td></tr>
+          <tr><td><code>pipelines</code></td><td class="cols"><b>id</b> · workspace_id · name · position int · created_at</td><td>Several pipelines per workspace (sales, renewals)</td></tr>
+          <tr><td><code>stages</code></td><td class="cols"><b>id</b> · workspace_id · pipeline_id → pipelines · name · position · kind (open, won, lost) · win_probability smallint</td><td>uq (pipeline_id, position)</td></tr>
+          <tr><td><code>deals</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · company_id → companies · pipeline_id · stage_id → stages · title · value_paise bigint · currency · owner_id → users · status (open, won, lost) · lost_reason · expected_close_on date · closed_at · created_at · updated_at · deleted_at</td><td>idx (workspace_id, stage_id, position) for the board; idx (workspace_id, owner_id, status)</td></tr>
+          <tr><td><code>activities</code></td><td class="cols"><b>id</b> · workspace_id · contact_id · deal_id · type (call, email, whatsapp, note, stage_change, form, booking, payment) · actor_type · actor_id · payload jsonb · occurred_at</td><td>Partitioned by month on occurred_at. idx (workspace_id, contact_id, occurred_at desc). Append-only timeline</td></tr>
+          <tr><td><code>tasks</code></td><td class="cols"><b>id</b> · workspace_id · contact_id · deal_id · assignee_id → users · title · priority smallint · due_at · reminder_at · done_at · created_by · created_at</td><td>idx (workspace_id, assignee_id, due_at) where done_at is null</td></tr>
+          <tr><td><code>notes</code></td><td class="cols"><b>id</b> · workspace_id · contact_id · deal_id · author_id → users · body text · pinned bool · created_at · updated_at</td><td>Also written to activities for the timeline</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="section">
+    <div class="section__head">
+      <span class="section__num">04</span>
+      <div><span class="section__kicker">Projects &amp; client portal</span><h2>Delivery after the deal, and the client's view</h2></div>
+    </div>
+    <div class="section__body">
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>projects</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · deal_id → deals · name · status (planning, active, on_hold, done) · progress smallint 0–100 · start_on · due_on · created_at · updated_at</td><td>Created automatically when a deal is won, if the workspace turns that on. Progress is recalculated from milestones</td></tr>
+          <tr><td><code>milestones</code></td><td class="cols"><b>id</b> · workspace_id · project_id → projects · name · position · weight smallint · due_on · done_at · client_visible bool</td><td>Cascade with project. Weights drive progress</td></tr>
+          <tr><td><code>project_tasks</code></td><td class="cols"><b>id</b> · workspace_id · project_id · milestone_id → milestones · title · assignee_id → users · status · due_on · client_visible bool · position</td><td>Cascade with project; milestone delete sets null</td></tr>
+          <tr><td><code>project_updates</code></td><td class="cols"><b>id</b> · workspace_id · project_id · author_id · body · client_visible bool · created_at</td><td>The status posts clients read in the portal</td></tr>
+          <tr><td><code>files</code></td><td class="cols"><b>id</b> · workspace_id · entity_type · entity_id · r2_key · name · mime · size_bytes · client_visible bool · uploaded_by_type · uploaded_by · created_at</td><td>Bytes live in Cloudflare R2, reached by short-lived signed links</td></tr>
+          <tr><td><code>approvals</code></td><td class="cols"><b>id</b> · workspace_id · project_id · file_id → files · title · requested_by → users · status (pending, approved, changes) · decided_by → portal_users · decided_at · comment</td><td>Clients approve designs and documents in the portal</td></tr>
+          <tr><td><code>portal_users</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · email citext · password_hash · invited_at · last_login_at · disabled_at</td><td>uq (workspace_id, email). Separate from staff users by design</td></tr>
+          <tr><td><code>portal_access</code></td><td class="cols"><b>id</b> · workspace_id · project_id → projects · portal_user_id → portal_users · can_comment bool · can_approve bool · granted_by → users · created_at</td><td>uq (project_id, portal_user_id). The only path from a client to data</td></tr>
+          <tr><td><code>portal_sessions</code></td><td class="cols"><b>id</b> text (hash) · portal_user_id → portal_users · workspace_id · expires_at · ip · user_agent · created_at</td><td>Cookie scoped to the portal domain only</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>What a client sees.</strong> A portal user signs in at the agency's own portal domain and sees only projects listed for them in <code>portal_access</code>, and inside those only rows marked <code>client_visible</code>: milestones, tasks, updates, files, approvals and the project's invoices. Section 08 shows how the database enforces this, not just the screens.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 05 diagram -->
+  <section class="section wide">
+    <div class="section__head">
+      <span class="section__num">05</span>
+      <div><span class="section__kicker">Inbox, automation &amp; capture</span><h2>Conversations, workflows and invoices</h2></div>
+    </div>
+    <figure class="fig">
+<!-- svg:04 -->
+<svg viewBox="0 0 1080 648" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="inbox-title inbox-desc">
+      <title id="inbox-title">Inbox, automation and billing · physical tables</title>
+      <desc id="inbox-desc">Database schema for conversations, messages, workflows, workflow runs and invoices. Deleting a conversation cascades into its messages; workflow runs restrict workflow deletion and set conversation_id to null when the conversation is removed. Invoices sit in a separate billing group and reference contacts.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <rect x="388" y="44" width="264" height="252" rx="8" fill="rgba(20,20,20,0.02)" stroke="rgba(20,20,20,0.2)" stroke-width="0.8" stroke-dasharray="4,4"/>
+      <text x="400" y="58" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">BILLING</text>
+      <!-- FK connectors (drawn before tables) -->
+      <path d="M 40,404 H 32 Q 24,404 24,396 V 108 Q 24,100 32,100 H 40" fill="none" stroke="#cc3500" stroke-width="1.2" marker-end="url(#arrow-accent)"/>
+      <path d="M 1000,404 H 1032 Q 1040,404 1040,396 V 108 Q 1040,100 1032,100 H 1000" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <path d="M 760,428 H 732 Q 724,428 724,420 V 332 Q 724,324 716,324 H 328 Q 320,324 320,316 V 108 Q 320,100 312,100 H 280" fill="none" stroke="#3d3d3b" stroke-width="1" marker-end="url(#arrow)"/>
+      <!-- FK labels -->
+      <rect x="32" y="298" width="48" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="56" y="307" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">CASCADE</text>
+      <rect x="980" y="290" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="1006" y="299" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">RESTRICT</text>
+      <rect x="494" y="306" width="52" height="12" rx="2" fill="#f6f4ef"/>
+      <text x="520" y="315" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.06em">SET NULL</text>
+      <!-- Table: conversations -->
+      <rect x="40" y="60" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="88" x2="280" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="52" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">conversations</text>
+      <rect x="228" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="248" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="40" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="164" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="268" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">workspace_id</text>
+      <rect x="164" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="40" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">contact_id</text>
+      <rect x="164" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">channel</text>
+      <rect x="164" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="164" y="192" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="201" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="52" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">assignee_id</text>
+      <rect x="164" y="216" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="225" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <text x="268" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="40" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">last_msg_at</text>
+      <text x="268" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: invoices -->
+      <rect x="400" y="76" width="240" height="220" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="400" y="76" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="400" y="96" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="400" y1="104" x2="640" y2="104" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="412" y="94" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">invoices</text>
+      <rect x="588" y="84" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="608" y="93" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="400" y="104" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="120" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="524" y="112" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="121" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="628" y="120" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="412" y="144" fill="#141414" font-size="12" font-family="'Geist', sans-serif">contact_id</text>
+      <rect x="524" y="136" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="145" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="548" y="136" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="145" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="144" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="400" y="152" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="168" fill="#141414" font-size="12" font-family="'Geist', sans-serif">number</text>
+      <rect x="524" y="160" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="169" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <rect x="548" y="160" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="558" y="169" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="168" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="412" y="192" fill="#141414" font-size="12" font-family="'Geist', sans-serif">amount_paise</text>
+      <rect x="524" y="184" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="193" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="192" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">bigint</text>
+      <rect x="400" y="200" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="216" fill="#141414" font-size="12" font-family="'Geist', sans-serif">currency</text>
+      <rect x="524" y="208" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="217" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="216" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">char(3)</text>
+      <text x="412" y="240" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="524" y="232" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="241" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="628" y="240" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="400" y="248" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="412" y="264" fill="#141414" font-size="12" font-family="'Geist', sans-serif">gateway_ref</text>
+      <rect x="524" y="256" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="534" y="265" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">UQ</text>
+      <text x="628" y="264" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="412" y="288" fill="#141414" font-size="12" font-family="'Geist', sans-serif">due_on</text>
+      <text x="628" y="288" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">date</text>
+      <!-- Table: workflows -->
+      <rect x="760" y="60" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="760" y="60" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="760" y="80" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="760" y1="88" x2="1000" y2="88" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="772" y="78" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">workflows</text>
+      <rect x="948" y="68" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="968" y="77" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="760" y="88" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="104" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="884" y="96" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="105" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="988" y="104" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="772" y="128" fill="#141414" font-size="12" font-family="'Geist', sans-serif">workspace_id</text>
+      <rect x="884" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="908" y="120" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="129" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="128" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="760" y="136" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="152" fill="#141414" font-size="12" font-family="'Geist', sans-serif">name</text>
+      <rect x="884" y="144" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="153" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="152" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="772" y="176" fill="#141414" font-size="12" font-family="'Geist', sans-serif">trigger</text>
+      <rect x="884" y="168" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="177" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="176" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <rect x="760" y="184" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="200" fill="#141414" font-size="12" font-family="'Geist', sans-serif">graph</text>
+      <rect x="884" y="192" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="201" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="200" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <text x="772" y="224" fill="#141414" font-size="12" font-family="'Geist', sans-serif">version</text>
+      <rect x="884" y="216" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="225" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="224" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">integer</text>
+      <rect x="760" y="232" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="248" fill="#141414" font-size="12" font-family="'Geist', sans-serif">is_active</text>
+      <rect x="884" y="240" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="249" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="248" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">boolean</text>
+      <!-- Table: messages -->
+      <rect x="40" y="340" width="240" height="196" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="340" width="240" height="28" rx="6" fill="rgba(217,56,0,0.08)" stroke="none"/>
+      <rect x="40" y="360" width="240" height="8" fill="rgba(217,56,0,0.08)"/>
+      <line x1="40" y1="368" x2="280" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="52" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">messages</text>
+      <rect x="228" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="248" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="40" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="164" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="268" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="52" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">conversation_id</text>
+      <rect x="164" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="188" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="198" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="40" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">direction</text>
+      <rect x="164" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="52" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">body</text>
+      <text x="268" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="464" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="480" fill="#141414" font-size="12" font-family="'Geist', sans-serif">provider_id</text>
+      <text x="268" y="480" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="52" y="504" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="164" y="496" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="505" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="504" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="40" y="512" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="52" y="528" fill="#141414" font-size="12" font-family="'Geist', sans-serif">sent_at</text>
+      <rect x="164" y="520" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="174" y="529" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="268" y="528" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Table: workflow_runs -->
+      <rect x="760" y="340" width="240" height="220" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="760" y="340" width="240" height="28" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="760" y="360" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="760" y1="368" x2="1000" y2="368" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="772" y="358" fill="#141414" font-size="12" font-weight="600" font-family="'Geist', sans-serif">workflow_runs</text>
+      <rect x="948" y="348" width="40" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.4)" stroke-width="0.8"/>
+      <text x="968" y="357" fill="#141414" opacity="0.8" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.08em">TABLE</text>
+      <rect x="760" y="368" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="384" fill="#141414" font-size="12" font-family="'Geist', sans-serif">id</text>
+      <rect x="884" y="376" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="385" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="988" y="384" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="772" y="408" fill="#141414" font-size="12" font-family="'Geist', sans-serif">workflow_id</text>
+      <rect x="884" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <rect x="908" y="400" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="918" y="409" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="408" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <rect x="760" y="416" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="432" fill="#141414" font-size="12" font-family="'Geist', sans-serif">conversation_id</text>
+      <rect x="884" y="424" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="433" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">FK</text>
+      <text x="988" y="432" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="772" y="456" fill="#141414" font-size="12" font-family="'Geist', sans-serif">status</text>
+      <rect x="884" y="448" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="457" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="456" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <rect x="760" y="464" width="240" height="24" fill="rgba(20,20,20,0.02)"/>
+      <text x="772" y="480" fill="#141414" font-size="12" font-family="'Geist', sans-serif">step_index</text>
+      <rect x="884" y="472" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="481" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="480" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">integer</text>
+      <text x="772" y="504" fill="#141414" font-size="12" font-family="'Geist', sans-serif">started_at</text>
+      <rect x="884" y="496" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="894" y="505" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">NN</text>
+      <text x="988" y="504" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <line x1="760" y1="512" x2="1000" y2="512" stroke="rgba(20,20,20,0.12)" stroke-width="0.8"/>
+      <text x="772" y="526" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INDEXES</text>
+      <text x="772" y="544" fill="#3d3d3b" font-size="9" font-family="'Geist Mono', monospace">idx_runs_status_started</text>
+      <line x1="40" y1="584" x2="1040" y2="584" stroke="rgba(20,20,20,0.1)" stroke-width="0.8"/>
+      <text x="40" y="600" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND · LABELS ARE ON DELETE ACTIONS · WORKSPACE_ID AND TIMESTAMPS NOT SHOWN</text>
+      <rect x="40" y="616" width="20" height="12" rx="2" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <text x="68" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Table</text>
+      <rect x="140" y="616" width="20" height="12" rx="2" fill="none" stroke="rgba(20,20,20,0.35)" stroke-width="0.8"/>
+      <text x="150" y="625" fill="#141414" opacity="0.75" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle">PK</text>
+      <text x="168" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Constraint chip (PK · FK · UQ · NN)</text>
+      <line x1="360" y1="622" x2="380" y2="622" stroke="#3d3d3b" stroke-width="1"/>
+      <text x="388" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Foreign key, column to column</text>
+      <line x1="560" y1="622" x2="580" y2="622" stroke="#cc3500" stroke-width="1.2"/>
+      <text x="588" y="625" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Destructive delete (focal cascade)</text>
+
+    </svg>
+<!-- /svg:04 -->
+    </figure>
+  </section>
+
+  <!-- 05 text -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">05</span>
+      <div><span class="section__kicker">Inbox, automation &amp; capture</span><h2>Tables, columns and rules</h2></div>
+    </div>
+    <div class="section__body">
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>channels</code></td><td class="cols"><b>id</b> · workspace_id · kind (whatsapp, email, sms) · external_id (phone number id, domain) · display_name · config_enc bytea · status · created_at</td><td>uq (kind, external_id): routes inbound webhooks to a workspace</td></tr>
+          <tr><td><code>conversations</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · channel_id → channels · status (open, snoozed, closed) · assignee_id → users · unread_count int · last_msg_at · window_expires_at</td><td>idx (workspace_id, status, last_msg_at desc). window_expires_at tracks WhatsApp's 24-hour reply window</td></tr>
+          <tr><td><code>messages</code></td><td class="cols"><b>id</b> · workspace_id · conversation_id → conversations · direction (in, out) · body · media jsonb · template_id → message_templates · provider_id · status (queued, sent, delivered, read, failed) · error · sent_at</td><td>Partitioned by month on sent_at. idx (conversation_id, sent_at desc). Duplicate webhooks stopped by idempotency_keys</td></tr>
+          <tr><td><code>message_templates</code></td><td class="cols"><b>id</b> · workspace_id · channel_id · name · language · category (marketing, utility, auth) · body · variables jsonb · status (pending, approved, rejected)</td><td>Mirrors Meta's template approval state</td></tr>
+          <tr><td><code>workflows</code></td><td class="cols"><b>id</b> · workspace_id · name · trigger jsonb (event and filters) · graph jsonb (steps and branches) · version int · is_active bool · created_by · updated_at</td><td>Editing creates a new version; running versions finish on the old graph</td></tr>
+          <tr><td><code>workflow_runs</code></td><td class="cols"><b>id</b> · workspace_id · workflow_id → workflows · workflow_version · contact_id · conversation_id → conversations · status (running, waiting, done, failed, cancelled) · step_index · next_run_at · started_at · finished_at · error</td><td>idx (status, started_at). A pg-boss job advances each run</td></tr>
+          <tr><td><code>workflow_run_steps</code></td><td class="cols"><b>id</b> · workspace_id · run_id → workflow_runs · step_key · attempt smallint · status · input jsonb · output jsonb · started_at · finished_at</td><td>Kept 90 days; the history panel in the workflow editor</td></tr>
+          <tr><td><code>forms</code></td><td class="cols"><b>id</b> · workspace_id · name · fields jsonb · settings jsonb (redirect, Turnstile, notify) · published_at · created_at</td><td>Public embed served from the edge cache</td></tr>
+          <tr><td><code>form_submissions</code></td><td class="cols"><b>id</b> · workspace_id · form_id → forms · contact_id → contacts · data jsonb · ip_hash · utm jsonb · created_at</td><td>Creates or updates the contact and fires workflows</td></tr>
+          <tr><td><code>booking_pages</code></td><td class="cols"><b>id</b> · workspace_id · slug · owner_id → users · title · duration_min · buffer_min · availability jsonb · oauth_connection_id · created_at</td><td>uq slug</td></tr>
+          <tr><td><code>bookings</code></td><td class="cols"><b>id</b> · workspace_id · booking_page_id → booking_pages · contact_id · owner_id · starts_at · ends_at · status (booked, cancelled, no_show) · meet_url · external_event_id</td><td>Exclusion constraint on (owner_id, time range) so two bookings can never overlap</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 06 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">06</span>
+      <div><span class="section__kicker">Commerce, billing &amp; usage</span><h2>Money in from clients, and what C2B charges</h2></div>
+    </div>
+    <div class="section__body">
+      <p>Two kinds of billing live side by side. <strong>Commerce</strong> is what a workspace charges its own clients: quotes, GST invoices and payments. <strong>Platform billing</strong> is what C2B Studio charges agencies and businesses for their plan, plus metered usage such as WhatsApp conversations and AI.</p>
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>products</code></td><td class="cols"><b>id</b> · workspace_id · name · description · price_paise · currency · tax_rate_bp int · hsn_sac text · active bool</td><td>Catalogue for quotes and invoices</td></tr>
+          <tr><td><code>quotes</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · deal_id → deals · number · status (draft, sent, accepted, declined) · items jsonb · total_paise · valid_until · accepted_at</td><td>uq (workspace_id, number). Accepting can create the invoice</td></tr>
+          <tr><td><code>invoices</code></td><td class="cols"><b>id</b> · workspace_id · contact_id → contacts · project_id → projects · quote_id → quotes · number · status (draft, sent, paid, void) · subtotal_paise · tax_paise · amount_paise · currency · gateway_ref · due_on · issued_at · paid_at · pdf_r2_key</td><td>uq (workspace_id, number) and uq gateway_ref. Numbers are sequential per workspace and financial year, as GST requires</td></tr>
+          <tr><td><code>invoice_items</code></td><td class="cols"><b>id</b> · workspace_id · invoice_id → invoices · product_id → products · description · qty numeric(10,2) · unit_paise · tax_rate_bp · total_paise · position</td><td>Cascade with invoice while it is a draft; issued invoices cannot be deleted</td></tr>
+          <tr><td><code>payments</code></td><td class="cols"><b>id</b> · workspace_id · invoice_id → invoices · gateway (razorpay, stripe) · gateway_payment_id · amount_paise · fee_paise · status · paid_at · raw jsonb</td><td>uq gateway_payment_id, which makes payment webhooks idempotent</td></tr>
+          <tr><td><code>subscriptions</code></td><td class="cols"><b>id</b> · agency_id → agencies · plan (free, starter, growth, pro, agency) · status (trialing, active, past_due, cancelled) · gateway · gateway_sub_id · seats · extra_workspaces · current_period_end · cancel_at</td><td>uq gateway_sub_id. Drives feature limits through a cached plan lookup</td></tr>
+          <tr><td><code>usage_events</code></td><td class="cols"><b>id</b> · workspace_id · meter (wa_conversation, email, sms, ai_tokens, storage_mb) · quantity bigint · ref · occurred_at</td><td>Partitioned by month; raw rows kept 13 months</td></tr>
+          <tr><td><code>usage_daily</code></td><td class="cols"><b>workspace_id</b> · <b>meter</b> · <b>day</b> date · quantity bigint</td><td>Primary key (workspace_id, meter, day). Rolled up hourly; plan-limit checks read this</td></tr>
+          <tr><td><code>credit_ledger</code></td><td class="cols"><b>id</b> · workspace_id · delta_paise bigint · reason (top_up, wa_charge, sms_charge, refund) · ref · balance_after_paise · created_at</td><td>Append-only prepaid wallet for pass-through messaging costs</td></tr>
+          <tr><td><code>devices</code></td><td class="cols"><b>id</b> · user_id → users · platform (ios, android, web) · push_token · app_version · last_seen_at · created_at</td><td>uq push_token. Mobile and PWA push notifications</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 07 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">07</span>
+      <div><span class="section__kicker">Platform tables</span><h2>Audit, reliable events, webhooks and safety</h2></div>
+    </div>
+    <div class="section__body">
+      <table class="dict">
+        <thead><tr><th style="width:18%">Table</th><th style="width:52%">Columns</th><th>Keys, indexes, notes</th></tr></thead>
+        <tbody>
+          <tr><td><code>audit_logs</code></td><td class="cols"><b>id</b> · workspace_id · actor_type (user, portal_user, api_key, system) · actor_id · action · entity_type · entity_id · diff jsonb · ip inet · created_at</td><td>Partitioned by month. The app role may insert but never update or delete</td></tr>
+          <tr><td><code>outbox</code></td><td class="cols"><b>id</b> bigint identity · workspace_id · topic · payload jsonb · created_at · published_at</td><td>Written in the same transaction as the change; a relay turns rows into jobs and webhooks, so no event is lost</td></tr>
+          <tr><td><code>webhook_endpoints</code></td><td class="cols"><b>id</b> · workspace_id · url · secret_enc bytea · events text[] · disabled_at · created_at</td><td>Outgoing webhooks for customers' own systems</td></tr>
+          <tr><td><code>webhook_deliveries</code></td><td class="cols"><b>id</b> · workspace_id · endpoint_id → webhook_endpoints · event_id · status · attempts smallint · last_status_code · next_attempt_at · created_at</td><td>Retries with backoff for 24 hours, then disables the endpoint and emails the owner</td></tr>
+          <tr><td><code>idempotency_keys</code></td><td class="cols"><b>workspace_id</b> · <b>scope</b> (api, wa_webhook, ses_webhook, payment) · <b>key</b> · request_hash · response jsonb · created_at · expires_at</td><td>Primary key (workspace_id, scope, key). Kept 48 hours</td></tr>
+          <tr><td><code>rate_limits</code></td><td class="cols"><b>key</b> text (for example login:email:…) · count int · window_start timestamptz</td><td>Durable counters for sign-in and sending; in-memory limits handle the rest</td></tr>
+          <tr><td><code>notifications</code></td><td class="cols"><b>id</b> · workspace_id · user_id → users · kind · payload jsonb · read_at · created_at</td><td>The bell menu; also pushed over WebSocket and to devices</td></tr>
+          <tr><td><code>pgboss.*</code></td><td class="cols">job · schedule · archive · version (created and migrated by pg-boss)</td><td>The job queue: sends, workflow steps, imports, PDFs, sweeps</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Count: 9 tenancy, 11 CRM, 9 projects and portal, 4 inbox, 3 automation, 4 capture, 5 commerce, 5 billing and usage, 7 platform: 57 tables in total, 50 of them tenant-scoped (all but agencies, agency_members, users, sessions, devices, subscriptions and rate_limits), plus the pg-boss schema.</p>
+    </div>
+  </section>
+
+  <!-- 08 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">08</span>
+      <div><span class="section__kicker">Keeping workspaces apart</span><h2>Isolation enforced by the database itself</h2></div>
+    </div>
+    <div class="section__body">
+      <p>Every request runs inside a transaction that first sets who is asking. Row-level security policies then hide every row from any other workspace, even if a query in the code forgets a filter. <code>SET LOCAL</code> lasts only for the transaction, which is what makes it safe with Supavisor's transaction pooling.</p>
+<pre class="sql">-- At the start of every request transaction (done by one database helper, never by hand)
+BEGIN;
+SET LOCAL ROLE app_user;                          -- or portal_user for the client portal
+SELECT set_config('app.workspace_id', $1, true);  -- true = local to this transaction
+SELECT set_config('app.actor_id',     $2, true);
+
+-- Applied to every tenant table by a migration helper
+ALTER TABLE contacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE contacts FORCE ROW LEVEL SECURITY;
+CREATE POLICY tenant_isolation ON contacts
+  USING      (workspace_id = current_setting('app.workspace_id', true)::uuid)
+  WITH CHECK (workspace_id = current_setting('app.workspace_id', true)::uuid);</pre>
+      <p><strong>Client portal policies</strong> are narrower: the portal role can read a project only through <code>portal_access</code>, and child rows only when they are marked for the client.</p>
+<pre class="sql">CREATE POLICY portal_projects ON projects FOR SELECT TO portal_user
+  USING (workspace_id = current_setting('app.workspace_id', true)::uuid
+         AND id IN (SELECT project_id FROM portal_access
+                    WHERE portal_user_id = current_setting('app.actor_id', true)::uuid));
+
+CREATE POLICY portal_milestones ON milestones FOR SELECT TO portal_user
+  USING (client_visible AND project_id IN (SELECT id FROM projects));  -- projects is already filtered</pre>
+      <table>
+        <thead><tr><th style="width:22%">Database role</th><th style="width:38%">Used by</th><th>Can do</th></tr></thead>
+        <tbody>
+          <tr><td><code>migrator</code></td><td>Schema migrations in CI only</td><td>Owns the tables; never used by the running app</td></tr>
+          <tr><td><code>app_user</code></td><td>API and worker, for staff requests and jobs</td><td>Read and write tenant tables within the current workspace; insert-only on audit_logs</td></tr>
+          <tr><td><code>portal_user</code></td><td>API, for client portal requests</td><td>Read the client's projects and visible rows; write comments and approvals</td></tr>
+          <tr><td><code>platform_admin</code></td><td>C2B's internal admin tools</td><td>Bypasses RLS for support; every use is written to audit_logs</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Isolation is tested on every release: an automated suite creates two workspaces and tries to read, update and delete each other's rows through every API route. Any row that comes back fails the build.</p>
+    </div>
+  </section>
+
+  <!-- 09 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">09</span>
+      <div><span class="section__kicker">Every link and its delete rule</span><h2>Foreign key catalogue</h2></div>
+    </div>
+    <div class="section__body">
+      <p>Restrict is the default: a record that others depend on cannot be removed by accident. Cascade is used only for rows that have no meaning without their parent. Set null is used where the child should survive.</p>
+      <table>
+        <thead><tr><th style="width:38%">From</th><th style="width:30%">To</th><th>On delete</th></tr></thead>
+        <tbody>
+          <tr><td><code>workspaces.agency_id</code></td><td><code>agencies.id</code></td><td>Restrict</td></tr>
+          <tr><td><code>agency_members.agency_id / user_id</code></td><td><code>agencies.id</code> / <code>users.id</code></td><td>Cascade / Restrict</td></tr>
+          <tr><td><code>memberships.workspace_id</code></td><td><code>workspaces.id</code></td><td><strong>Cascade</strong></td></tr>
+          <tr><td><code>memberships.user_id</code></td><td><code>users.id</code></td><td>Restrict (users are soft-deleted)</td></tr>
+          <tr><td><code>invitations.workspace_id</code></td><td><code>workspaces.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>sessions.user_id</code>, <code>devices.user_id</code></td><td><code>users.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>api_keys.workspace_id</code>, <code>oauth_connections.user_id</code></td><td><code>workspaces.id</code>, <code>users.id</code></td><td>Cascade</td></tr>
+          <tr><td>Every other <code>*.workspace_id</code></td><td><code>workspaces.id</code></td><td>Restrict: a workspace is closed through a deletion job that exports, then removes data in order</td></tr>
+          <tr><td><code>contacts.company_id</code>, <code>deals.company_id</code></td><td><code>companies.id</code></td><td>Set null</td></tr>
+          <tr><td><code>contact_tags.contact_id / tag_id</code></td><td><code>contacts.id</code> / <code>tags.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>stages.pipeline_id</code></td><td><code>pipelines.id</code></td><td>Cascade (only allowed when no deals remain)</td></tr>
+          <tr><td><code>deals.stage_id</code>, <code>deals.contact_id</code></td><td><code>stages.id</code>, <code>contacts.id</code></td><td>Restrict</td></tr>
+          <tr><td><code>*.owner_id</code>, <code>*.assignee_id</code></td><td><code>users.id</code></td><td>Set null</td></tr>
+          <tr><td><code>activities / tasks / notes .contact_id, .deal_id</code></td><td><code>contacts.id</code>, <code>deals.id</code></td><td>Cascade (purged with the contact on erasure)</td></tr>
+          <tr><td><code>projects.contact_id</code></td><td><code>contacts.id</code></td><td>Restrict</td></tr>
+          <tr><td><code>projects.deal_id</code></td><td><code>deals.id</code></td><td>Set null</td></tr>
+          <tr><td><code>milestones / project_tasks / project_updates / approvals .project_id</code></td><td><code>projects.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>project_tasks.milestone_id</code></td><td><code>milestones.id</code></td><td>Set null</td></tr>
+          <tr><td><code>portal_access.project_id</code></td><td><code>projects.id</code></td><td><strong>Cascade</strong></td></tr>
+          <tr><td><code>portal_access.portal_user_id</code>, <code>portal_sessions.portal_user_id</code></td><td><code>portal_users.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>portal_users.contact_id</code></td><td><code>contacts.id</code></td><td>Restrict</td></tr>
+          <tr><td><code>conversations.contact_id</code>, <code>conversations.channel_id</code></td><td><code>contacts.id</code>, <code>channels.id</code></td><td>Cascade (erasure), Restrict</td></tr>
+          <tr><td><code>messages.conversation_id</code></td><td><code>conversations.id</code></td><td><strong>Cascade</strong></td></tr>
+          <tr><td><code>workflow_runs.workflow_id</code></td><td><code>workflows.id</code></td><td>Restrict (workflows are deactivated, not deleted, once they have run)</td></tr>
+          <tr><td><code>workflow_runs.conversation_id</code></td><td><code>conversations.id</code></td><td>Set null</td></tr>
+          <tr><td><code>workflow_run_steps.run_id</code></td><td><code>workflow_runs.id</code></td><td>Cascade</td></tr>
+          <tr><td><code>form_submissions.form_id</code>, <code>bookings.booking_page_id</code></td><td><code>forms.id</code>, <code>booking_pages.id</code></td><td>Restrict</td></tr>
+          <tr><td><code>invoices.contact_id</code>, <code>payments.invoice_id</code></td><td><code>contacts.id</code>, <code>invoices.id</code></td><td>Restrict (financial records are kept 8 years)</td></tr>
+          <tr><td><code>invoice_items.invoice_id</code></td><td><code>invoices.id</code></td><td>Cascade (drafts only; issued invoices are voided)</td></tr>
+          <tr><td><code>webhook_deliveries.endpoint_id</code></td><td><code>webhook_endpoints.id</code></td><td>Cascade</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Erasure requests under the DPDP Act: contacts with invoices cannot be fully deleted, because tax law requires keeping the invoice. Their personal fields are anonymised instead and the invoice keeps the billing name only.</p>
+    </div>
+  </section>
+
+  <!-- 10 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">10</span>
+      <div><span class="section__kicker">Indexes, partitions &amp; retention</span><h2>Staying fast as the data grows</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:26%">Screen or job</th><th style="width:44%">Index</th><th>Why</th></tr></thead>
+        <tbody>
+          <tr><td>Contact list and search</td><td><code>(workspace_id, created_at desc)</code>, trigram GIN on <code>name</code>, <code>(workspace_id, lower(email))</code></td><td>Lists and type-ahead under 100 ms at 1 million contacts</td></tr>
+          <tr><td>Deal board</td><td><code>(workspace_id, pipeline_id, stage_id, position)</code></td><td>One index scan per column of the board</td></tr>
+          <tr><td>Contact timeline</td><td><code>activities (workspace_id, contact_id, occurred_at desc)</code></td><td>Newest-first paging within one partition</td></tr>
+          <tr><td>Inbox</td><td><code>conversations (workspace_id, status, last_msg_at desc)</code>, <code>messages (conversation_id, sent_at desc)</code></td><td>The inbox list and the open thread</td></tr>
+          <tr><td>My tasks</td><td><code>tasks (workspace_id, assignee_id, due_at) WHERE done_at IS NULL</code></td><td>Partial index stays small</td></tr>
+          <tr><td>Workflow engine</td><td><code>workflow_runs (status, next_run_at)</code></td><td>Finds waiting runs to wake</td></tr>
+          <tr><td>Custom field filters</td><td>Expression index per filtered field, for example <code>((custom-&gt;&gt;'city'))</code></td><td>Added when a workspace filters on a field often</td></tr>
+        </tbody>
+      </table>
+      <table>
+        <thead><tr><th style="width:26%">Table</th><th style="width:28%">Partitioning</th><th>Retention</th></tr></thead>
+        <tbody>
+          <tr><td><code>messages</code></td><td>By month on <code>sent_at</code></td><td>Kept while the workspace exists; partitions older than 24 months move to a cheaper tablespace or R2 export at scale</td></tr>
+          <tr><td><code>activities</code></td><td>By month on <code>occurred_at</code></td><td>Kept while the workspace exists</td></tr>
+          <tr><td><code>audit_logs</code></td><td>By month on <code>created_at</code></td><td>90 days on Free and Starter, 2 years on Pro and Agency</td></tr>
+          <tr><td><code>usage_events</code></td><td>By month on <code>occurred_at</code></td><td>13 months; <code>usage_daily</code> kept for good</td></tr>
+          <tr><td><code>workflow_run_steps</code></td><td>None at launch</td><td>90 days, deleted nightly in batches</td></tr>
+          <tr><td>sessions, idempotency_keys, rate_limits</td><td>None</td><td>Swept hourly once expired</td></tr>
+        </tbody>
+      </table>
+      <p class="note">Partitions are created 3 months ahead by a scheduled pg-boss job. Supabase's 8 GB on the Pro plan comfortably holds the first few hundred workspaces; messages and activities are the tables to watch on the monthly size report.</p>
+    </div>
+  </section>
+
+  <!-- 11 diagram -->
+  <section class="section wide">
+    <div class="section__head">
+      <span class="section__num">11</span>
+      <div><span class="section__kicker">Tech stack</span><h2>From the user's screen down to the server</h2></div>
+    </div>
+    <figure class="fig">
+<!-- svg:05 -->
+<svg viewBox="0 0 1000 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="stack-title stack-desc">
+      <title id="stack-title">C2B CRM · tech stack, top to bottom</title>
+      <desc id="stack-desc">Layer stack of the C2B CRM technology, from clients to infrastructure: a Next.js web app and PWA plus an Expo mobile app; Cloudflare at the edge; a NestJS API and worker on one server as the focal layer; Supabase Postgres, R2 and KMS for data; WhatsApp, SES, Razorpay and Claude as services; and EC2 with Kamal, Sentry and PostHog for hosting.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+      <text x="44" y="68" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">REQUEST</text>
+      <line x1="80" y1="80" x2="80" y2="456" stroke="rgba(20,20,20,0.3)" stroke-width="1"/>
+      <polygon points="76,456 84,456 80,464" fill="#3d3d3b"/>
+      <text x="48" y="480" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">METAL</text>
+      <line x1="120" y1="80" x2="960" y2="80" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <line x1="120" y1="464" x2="960" y2="464" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <rect x="120" y="80" width="840" height="64" fill="#ffffff"/>
+      <line x1="120" y1="144" x2="960" y2="144" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="110" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L6</text>
+      <text x="140" y="124" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">CLIENTS</text>
+      <text x="240" y="118" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Web app, PWA and mobile app</text>
+      <text x="940" y="118" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">Next.js PWA · Expo iOS + Android · portal</text>
+      <rect x="120" y="144" width="840" height="64" fill="#f6f4ef"/>
+      <text x="140" y="174" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L5</text>
+      <text x="140" y="188" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">EDGE</text>
+      <text x="240" y="182" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Cloudflare edge</text>
+      <text x="940" y="182" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">CDN · WAF · Turnstile · Tunnel · rate rule</text>
+      <rect x="120" y="208" width="840" height="64" fill="rgba(217,56,0,0.08)"/>
+      <rect x="120" y="208" width="840" height="64" fill="none" stroke="#cc3500" stroke-width="1"/>
+      <text x="140" y="238" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em" font-weight="600">L4</text>
+      <text x="140" y="252" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">APP</text>
+      <text x="240" y="246" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">API and worker on one server</text>
+      <text x="940" y="246" fill="#cc3500" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">NestJS + Fastify · Zod · Drizzle · pg-boss</text>
+      <rect x="120" y="272" width="840" height="64" fill="#ece9e1"/>
+      <line x1="120" y1="336" x2="960" y2="336" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="302" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L3</text>
+      <text x="140" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">DATA</text>
+      <text x="240" y="310" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Postgres, files and keys</text>
+      <text x="940" y="310" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">Supabase Mumbai · RLS · R2 · AWS KMS</text>
+      <rect x="120" y="336" width="840" height="64" fill="#f6f4ef"/>
+      <line x1="120" y1="400" x2="960" y2="400" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="366" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L2</text>
+      <text x="140" y="380" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">SERVICES</text>
+      <text x="240" y="374" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Messaging, payments and AI</text>
+      <text x="940" y="374" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">WhatsApp Cloud · SES · Razorpay · Claude</text>
+      <rect x="120" y="400" width="840" height="64" fill="#ece9e1"/>
+      <text x="140" y="430" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L1</text>
+      <text x="140" y="444" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INFRA</text>
+      <text x="240" y="438" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Host, deploy and observe</text>
+      <text x="940" y="438" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">EC2 t4g.medium · Kamal · Sentry · PostHog</text>
+      <text x="120" y="512" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">FOCAL LAYER</text>
+      <text x="240" y="512" fill="#3d3d3b" font-size="14" font-family="'Instrument Serif', serif" font-style="italic">One t4g.medium runs the API, the worker and the in-process cache; add servers only when a scaling trigger fires.</text>
+      <text x="120" y="536" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">SHARED CODE</text>
+      <text x="240" y="536" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace">TypeScript monorepo: web, Expo app and API share packages/db, packages/schemas (Zod) and packages/api-client</text>
+
+    </svg>
+<!-- /svg:05 -->
+    </figure>
+  </section>
+
+  <!-- 11 text -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">11</span>
+      <div><span class="section__kicker">Tech stack</span><h2>Every choice, why, and what else was considered</h2></div>
+    </div>
+    <div class="section__body">
+      <table>
+        <thead><tr><th style="width:15%">Part</th><th style="width:30%">Choice</th><th style="width:33%">Why</th><th>Alternative</th></tr></thead>
+        <tbody>
+          <tr><td>Language</td><td>TypeScript everywhere, Node.js 24 LTS</td><td>One language for web, mobile, API and worker; shared types end to end</td><td>Go or Python for the API</td></tr>
+          <tr><td>Web app</td><td>Next.js (App Router), React, Tailwind CSS, shadcn/ui</td><td>Fast first load with server rendering; large component ecosystem</td><td>Remix, SvelteKit</td></tr>
+          <tr><td>Web data</td><td>TanStack Query, React Hook Form, Zod</td><td>Caching, optimistic updates, same validation as the API</td><td>SWR, Formik</td></tr>
+          <tr><td>PWA</td><td>Serwist service worker, web app manifest, Web Push</td><td>Installable on phones from day one with no store review</td><td>Native apps only</td></tr>
+          <tr><td>Mobile app</td><td>Expo (React Native), Expo Router, NativeWind, EAS Build</td><td>One codebase for iOS and Android, sharing types and API client with web</td><td>Flutter, native Swift and Kotlin</td></tr>
+          <tr><td>API</td><td>NestJS on the Fastify adapter, nestjs-zod, OpenAPI</td><td>Clear module structure for a large domain; Fastify keeps it fast</td><td>Plain Fastify, Hono</td></tr>
+          <tr><td>Database access</td><td>Drizzle ORM and drizzle-kit migrations, node-postgres</td><td>SQL-shaped, typed, light; easy to drop to raw SQL for RLS</td><td>Prisma, Kysely</td></tr>
+          <tr><td>Background jobs</td><td>pg-boss in a separate worker process</td><td>Durable jobs, retries and cron in Postgres; no Redis to run</td><td>BullMQ with Redis</td></tr>
+          <tr><td>Cache</td><td>lru-cache in each process, invalidated by LISTEN/NOTIFY</td><td>Microsecond reads, nothing extra to host</td><td>Redis or Valkey at scale</td></tr>
+          <tr><td>Live updates</td><td>WebSockets on the API, fed by Postgres NOTIFY</td><td>Inbox and board update instantly</td><td>Supabase Realtime, Pusher</td></tr>
+          <tr><td>Auth</td><td>Own auth in the API: argon2id, TOTP, Postgres sessions, Google sign-in</td><td>Full control of staff, portal and API-key logins; no per-user fees</td><td>Clerk, Supabase Auth</td></tr>
+          <tr><td>Database</td><td>Supabase PostgreSQL 17, Mumbai, Supavisor pooler</td><td>Managed backups and pooling, Indian data residency</td><td>AWS RDS, Neon</td></tr>
+          <tr><td>Files</td><td>Cloudflare R2 with signed URLs</td><td>No charge for downloads</td><td>AWS S3</td></tr>
+          <tr><td>Edge</td><td>Cloudflare: DNS, CDN, WAF, Turnstile, Tunnel</td><td>Free tier covers launch; hides the server</td><td>AWS CloudFront and WAF</td></tr>
+          <tr><td>Email · WhatsApp · SMS</td><td>Amazon SES · WhatsApp Cloud API · DLT-registered SMS provider</td><td>Lowest cost per message; direct Meta API with no reseller margin</td><td>Postmark, Gupshup, Twilio</td></tr>
+          <tr><td>Payments</td><td>Razorpay (India), Stripe (international)</td><td>UPI and Indian cards; global cards and subscriptions</td><td>Cashfree, Paddle</td></tr>
+          <tr><td>AI</td><td>Claude API: Haiku 5.5 for scoring and summaries, Sonnet 5.5 for reply drafts</td><td>Cheap model for volume, stronger one where quality shows</td><td>Other model providers</td></tr>
+          <tr><td>Server &amp; deploys</td><td>AWS EC2 t4g.medium, Docker, Kamal, GitHub Actions, GHCR</td><td>One server, zero-downtime deploys, paid from AWS credits</td><td>Vultr, DigitalOcean (Doc 5 §13)</td></tr>
+          <tr><td>Observability</td><td>Sentry, Grafana Cloud, PostHog, an uptime checker</td><td>Errors, logs and metrics, product analytics; free tiers at launch</td><td>Datadog, New Relic</td></tr>
+          <tr><td>Quality</td><td>pnpm, Turborepo, Vitest, Playwright, k6, ESLint</td><td>Fast cached builds; unit, browser and load tests</td><td>Nx, Jest, Cypress</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- 12 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">12</span>
+      <div><span class="section__kicker">The mobile app</span><h2>Building it as an app without a second backend</h2></div>
+    </div>
+    <div class="section__body">
+      <p>The product ships in three forms that all use the same API: the <strong>web app</strong> in the browser, the same web app <strong>installed as a PWA</strong> on phones and desktops, and a <strong>native app</strong> for iOS and Android built with Expo. The client portal stays on the web (and installable as a PWA), because clients open it from a link rather than an app store.</p>
+      <div class="cols-2">
+        <ul class="list">
+          <li><strong>What the app does first.</strong> Inbox with WhatsApp and email replies, contacts and their timeline, the deal board, today's tasks, booking notifications, and quick capture of a lead or note.</li>
+          <li><strong>Sign-in.</strong> The same accounts. The app receives a session token stored in the device keychain (Expo SecureStore) and sends it as a bearer token; sessions appear and can be revoked in Settings.</li>
+          <li><strong>Notifications.</strong> Expo push service to Apple and Google; tokens kept in <code>devices</code>. New messages, task reminders and bookings.</li>
+        </ul>
+        <ul class="list">
+          <li><strong>Offline.</strong> Recent conversations, contacts and tasks are cached on the device so the app opens instantly and reads work without signal; writes queue and send when back online, using UUID v7 ids and idempotency keys so nothing is duplicated.</li>
+          <li><strong>Updates.</strong> EAS Update ships JavaScript fixes without a store review; store builds only for native changes.</li>
+          <li><strong>Cost.</strong> Expo's free tier for builds at the start, Apple Developer $99 a year, Google Play $25 once.</li>
+        </ul>
+      </div>
+      <table>
+        <thead><tr><th style="width:22%">Step</th><th style="width:24%">When (Doc 4 timeline)</th><th>What ships</th></tr></thead>
+        <tbody>
+          <tr><td>Responsive web + PWA</td><td>With the MVP, month 6</td><td>Every screen works on a phone; installable; web push</td></tr>
+          <tr><td>Native app beta</td><td>After paid launch, months 10–11</td><td>Inbox, contacts, deals, tasks, push; TestFlight and Play internal testing</td></tr>
+          <tr><td>Store release</td><td>Month 12</td><td>App Store and Play Store, listed on the pricing page for all paid plans</td></tr>
+          <tr><td>White-label app</td><td>Year 2, Agency plan add-on</td><td>Agencies' own app name and icon, built from the same code with EAS</td></tr>
+        </tbody>
+      </table>
+      <div class="callout">
+        <p><strong>Why the app is cheap to add.</strong> The API, the Zod schemas and the typed API client are shared packages. The app is a new set of screens on top of work that already exists, estimated at about six weeks for one developer.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- 13 -->
+  <section class="section section--break">
+    <div class="section__head">
+      <span class="section__num">13</span>
+      <div><span class="section__kicker">Code layout &amp; migrations</span><h2>One repository for web, app, API and worker</h2></div>
+    </div>
+    <div class="section__body">
+<pre class="tree">C2B-CRM/
+├─ apps/
+│  ├─ web/          Next.js web app, PWA and client portal (portal.* routes)
+│  ├─ mobile/       Expo app for iOS and Android
+│  ├─ api/          NestJS on Fastify: REST API, WebSockets, webhooks in
+│  └─ worker/       pg-boss jobs: sends, workflows, imports, PDFs, sweeps
+├─ packages/
+│  ├─ db/           Drizzle schema, migrations, RLS policies, the withTenant() helper
+│  ├─ schemas/      Zod request and response schemas, shared by every app
+│  ├─ api-client/   Typed client generated from the OpenAPI document
+│  ├─ ui/           Shared design tokens and web components
+│  └─ config/       TypeScript, ESLint and test configuration
+├─ infra/           Kamal deploy files, Cloudflare Tunnel config, backup scripts
+└─ docs/            These documents, diagrams and their sources</pre>
+      <ul class="list">
+        <li><strong>Schema changes.</strong> Every change is a reviewed SQL migration generated by drizzle-kit and run by the <code>migrator</code> role in GitHub Actions before the new code deploys. New tables cannot merge without RLS enabled; a CI check queries <code>pg_tables</code> for any tenant table without a policy.</li>
+        <li><strong>Expand, then contract.</strong> Columns are added first, code is deployed, data is backfilled in batches by a job, and old columns are removed in a later release. No migration takes a lock long enough to be noticed.</li>
+        <li><strong>Seed data.</strong> A seed script builds two demo workspaces with contacts, deals, a project and a portal user, used for local development, demos and the isolation tests.</li>
+        <li><strong>Backups.</strong> Supabase daily backups plus an hourly logical dump to R2 (Doc 5 §08); a restore into a scratch database is tested every month.</li>
+      </ul>
+    </div>
+
+    <div class="closing">
+      <div>
+        <p class="closing__title">One model, one stack, <b>web and app from day one.</b></p>
+        <p>Read with Documents 1–5: market analysis, system architecture, valuation &amp; business plan, implementation plan, and technical design.</p>
+      </div>
+      <div class="closing__contact">
+        C2B Studio · Code2Build<br />
+        <span class="accent">code-to-build-dun.vercel.app</span>
+      </div>
+    </div>
+  </section>
+
+</body>
+</html>

@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>C2B CRM · core data model · C2B CRM</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper: #f6f4ef;
+      --color-ink: #141414;
+      --color-muted: #3d3d3b;
+      --color-soft: #6b665d;
+      --color-accent: #cc3500;
+      --font-sans: 'Geist', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', serif;
+      --font-mono: 'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+    .frame { max-width: 1240px; width: 100%; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      margin-bottom: 1.5rem;
+    }
+    svg { width: 100%; min-width: 960px; display: block; }
+    .caption {
+      margin-top: 1.25rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid rgba(20,20,20,0.12);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      line-height: 1.6;
+      color: var(--color-soft);
+      max-width: 72ch;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Data model · 1 of 4 · Overview</p>
+    <h1>C2B CRM · core data model</h1>
+
+    <svg viewBox="0 0 1080 780" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="overview-title overview-desc">
+      <title id="overview-title">C2B CRM · core data model</title>
+      <desc id="overview-desc">Entity-relationship overview of the C2B CRM. An agency owns workspaces; the workspace is the tenant boundary that every table is scoped to by row-level security. Users join workspaces through memberships. Contacts sit in a workspace and have conversations, deals and projects; a won deal can become a project, and client portal users get access to projects.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+      <!-- Relationship lines (drawn first) -->
+      <line x1="280" y1="140" x2="420" y2="140" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="660" y1="140" x2="800" y2="140" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="540" y1="212" x2="540" y2="300" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="420" y1="380" x2="280" y2="380" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="660" y1="380" x2="800" y2="380" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="540" y1="452" x2="540" y2="540" stroke="#3d3d3b" stroke-width="1"/>
+      <path d="M 920,452 V 608 Q 920,616 912,616 H 660" fill="none" stroke="#3d3d3b" stroke-width="1"/>
+      <line x1="280" y1="616" x2="420" y2="616" stroke="#3d3d3b" stroke-width="1"/>
+      <!-- Cardinality -->
+      <text x="292" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="408" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="672" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="788" y="130" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="528" y="228" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="528" y="294" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="408" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="292" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="672" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="788" y="370" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="528" y="468" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="528" y="534" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="932" y="468" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">1</text>
+      <text x="680" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">0..1</text>
+      <text x="292" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <text x="408" y="606" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="middle" font-weight="600">N</text>
+      <!-- Relationship labels -->
+      <rect x="332" y="149" width="36" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="159" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">OWNS</text>
+      <rect x="692" y="149" width="76" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="730" y="159" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">MEMBERSHIPS</text>
+      <rect x="560" y="249" width="40" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="580" y="259" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">HOLDS</text>
+      <rect x="324" y="389" width="52" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="399" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">THREADS</text>
+      <rect x="702" y="389" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="730" y="399" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">PIPELINE</text>
+      <rect x="556" y="489" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="584" y="499" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">DELIVERS</text>
+      <rect x="762" y="625" width="56" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="790" y="635" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">WON DEAL</text>
+      <rect x="308" y="625" width="84" height="14" rx="2" fill="#f6f4ef"/>
+      <text x="350" y="635" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" text-anchor="middle" letter-spacing="0.12em">PORTAL ACCESS</text>
+      <!-- Entity: Agency -->
+      <rect x="40" y="60" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="60" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="92" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="100" x2="280" y2="100" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="76" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · PLATFORM</text>
+      <text x="56" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Agency</text>
+      <text x="56" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="264" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="56" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">plan</text>
+      <text x="264" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="56" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">billing_ref</text>
+      <text x="264" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <!-- Entity: Workspace -->
+      <rect x="420" y="60" width="240" height="152" rx="6" fill="rgba(217,56,0,0.04)" stroke="#cc3500" stroke-width="1"/>
+      <rect x="420" y="60" width="240" height="40" rx="6" fill="rgba(217,56,0,0.10)" stroke="none"/>
+      <rect x="420" y="92" width="240" height="8" fill="rgba(217,56,0,0.10)"/>
+      <line x1="420" y1="100" x2="660" y2="100" stroke="rgba(204,53,0,0.40)" stroke-width="1"/>
+      <text x="436" y="76" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · TENANT BOUNDARY</text>
+      <text x="436" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Workspace</text>
+      <text x="436" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ agency_id</text>
+      <text x="644" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="644" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="436" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">slug</text>
+      <text x="644" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text · unique</text>
+      <text x="436" y="200" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">timezone</text>
+      <text x="644" y="200" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <!-- Entity: User -->
+      <rect x="800" y="60" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="800" y="60" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="800" y="92" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="800" y1="100" x2="1040" y2="100" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="816" y="76" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="816" y="92" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">User</text>
+      <text x="816" y="120" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="1024" y="120" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="140" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">email</text>
+      <text x="1024" y="140" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">citext · unique</text>
+      <text x="816" y="160" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="1024" y="160" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="816" y="180" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">mfa_enabled</text>
+      <text x="1024" y="180" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">bool</text>
+      <!-- Entity: Conversation -->
+      <rect x="40" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="340" x2="280" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="56" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Conversation</text>
+      <text x="56" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="264" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">channel</text>
+      <text x="264" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">wa · mail · sms</text>
+      <text x="56" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">status</text>
+      <text x="264" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="56" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">last_message_at</text>
+      <text x="264" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Entity: Contact -->
+      <rect x="420" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="420" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="420" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="420" y1="340" x2="660" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="436" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="436" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Contact</text>
+      <text x="436" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ workspace_id</text>
+      <text x="644" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ company_id</text>
+      <text x="644" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">name</text>
+      <text x="644" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">text</text>
+      <text x="436" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">custom</text>
+      <text x="644" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">jsonb</text>
+      <!-- Entity: Deal -->
+      <rect x="800" y="300" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="800" y="300" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="800" y="332" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="800" y1="340" x2="1040" y2="340" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="816" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="816" y="332" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Deal</text>
+      <text x="816" y="360" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="1024" y="360" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="380" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="1024" y="380" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="400" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ stage_id</text>
+      <text x="1024" y="400" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="816" y="420" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">value_paise</text>
+      <text x="1024" y="420" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">bigint</text>
+      <text x="816" y="440" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ owner_id</text>
+      <text x="1024" y="440" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <!-- Entity: PortalUser -->
+      <rect x="40" y="540" width="240" height="132" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="40" y="540" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="40" y="572" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="40" y1="580" x2="280" y2="580" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="56" y="556" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY · CLIENT LOGIN</text>
+      <text x="56" y="572" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">PortalUser</text>
+      <text x="56" y="600" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="264" y="600" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="620" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="264" y="620" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="56" y="640" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">email</text>
+      <text x="264" y="640" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">citext · unique</text>
+      <text x="56" y="660" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">last_login_at</text>
+      <text x="264" y="660" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">timestamptz</text>
+      <!-- Entity: Project -->
+      <rect x="420" y="540" width="240" height="152" rx="6" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <rect x="420" y="540" width="240" height="40" rx="6" fill="rgba(20,20,20,0.04)" stroke="none"/>
+      <rect x="420" y="572" width="240" height="8" fill="rgba(20,20,20,0.04)"/>
+      <line x1="420" y1="580" x2="660" y2="580" stroke="rgba(20,20,20,0.22)" stroke-width="1"/>
+      <text x="436" y="556" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">ENTITY</text>
+      <text x="436" y="572" fill="#141414" font-size="14" font-weight="600" font-family="'Geist', sans-serif">Project</text>
+      <text x="436" y="600" fill="#141414" font-size="10" font-family="'Geist Mono', monospace"># id</text>
+      <text x="644" y="600" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="620" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ contact_id</text>
+      <text x="644" y="620" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid</text>
+      <text x="436" y="640" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">→ deal_id</text>
+      <text x="644" y="640" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">uuid · null</text>
+      <text x="436" y="660" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">status</text>
+      <text x="644" y="660" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">enum</text>
+      <text x="436" y="680" fill="#141414" font-size="10" font-family="'Geist Mono', monospace">progress</text>
+      <text x="644" y="680" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end">smallint</text>
+      <line x1="40" y1="728" x2="1040" y2="728" stroke="rgba(20,20,20,0.1)" stroke-width="0.8"/>
+      <text x="40" y="744" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">LEGEND</text>
+      <rect x="40" y="760" width="14" height="10" rx="2" fill="rgba(217,56,0,0.04)" stroke="#cc3500" stroke-width="1"/>
+      <text x="60" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Tenant boundary · RLS key</text>
+      <rect x="200" y="760" width="14" height="10" rx="2" fill="#ffffff" stroke="#141414" stroke-width="1"/>
+      <text x="220" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Entity</text>
+      <text x="288" y="768" fill="#141414" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">#</text>
+      <text x="304" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Primary key</text>
+      <text x="392" y="768" fill="#141414" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">→</text>
+      <text x="408" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Foreign key</text>
+      <text x="500" y="768" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" font-weight="600">1 / N</text>
+      <text x="536" y="768" fill="#3d3d3b" font-size="8.5" font-family="'Geist', sans-serif">Cardinality</text>
+
+    </svg>
+    <p class="caption">Workspace is the tenant boundary: every table below it carries workspace_id and Postgres row-level security filters on SET LOCAL app.workspace_id. Workflows, invoices and the audit, usage and job tables are left out here to keep the map readable; diagrams 2 to 4 show the physical tables.</p>
+  </div>
+</body>
+</html>
