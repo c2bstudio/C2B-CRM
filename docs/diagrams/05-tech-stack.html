@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>C2B CRM · tech stack, top to bottom · C2B CRM</title>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --color-paper: #f6f4ef;
+      --color-ink: #141414;
+      --color-muted: #3d3d3b;
+      --color-soft: #6b665d;
+      --color-accent: #cc3500;
+      --font-sans: 'Geist', system-ui, sans-serif;
+      --font-serif: 'Instrument Serif', serif;
+      --font-mono: 'Geist Mono', ui-monospace, monospace;
+    }
+    body {
+      font-family: var(--font-sans);
+      background: var(--color-paper);
+      color: var(--color-ink);
+      min-height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 3rem 2rem;
+    }
+    .frame { max-width: 1240px; width: 100%; }
+    .eyebrow {
+      font-family: var(--font-mono);
+      font-size: 0.66rem;
+      font-weight: 500;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      color: var(--color-muted);
+      margin-bottom: 0.5rem;
+    }
+    h1 {
+      font-family: var(--font-serif);
+      font-size: clamp(1.5rem, 2.4vw + 0.75rem, 2rem);
+      font-weight: 400;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+      margin-bottom: 1.5rem;
+    }
+    svg { width: 100%; min-width: 960px; display: block; }
+    .caption {
+      margin-top: 1.25rem;
+      padding-top: 0.75rem;
+      border-top: 1px solid rgba(20,20,20,0.12);
+      font-family: var(--font-mono);
+      font-size: 0.72rem;
+      line-height: 1.6;
+      color: var(--color-soft);
+      max-width: 72ch;
+    }
+  </style>
+</head>
+<body>
+  <div class="frame">
+    <p class="eyebrow">Tech stack · Web, PWA and mobile app</p>
+    <h1>C2B CRM · tech stack, top to bottom</h1>
+
+    <svg viewBox="0 0 1000 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="stack-title stack-desc">
+      <title id="stack-title">C2B CRM · tech stack, top to bottom</title>
+      <desc id="stack-desc">Layer stack of the C2B CRM technology, from clients to infrastructure: a Next.js web app and PWA plus an Expo mobile app; Cloudflare at the edge; a NestJS API and worker on one server as the focal layer; Supabase Postgres, R2 and KMS for data; WhatsApp, SES, Razorpay and Claude as services; and EC2 with Kamal, Sentry and PostHog for hosting.</desc>
+      <defs>
+        <pattern id="dots" width="22" height="22" patternUnits="userSpaceOnUse">
+          <circle cx="1" cy="1" r="0.9" fill="rgba(20,20,20,0.1)"/>
+        </pattern>
+        <marker id="arrow" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#3d3d3b"/></marker>
+        <marker id="arrow-accent" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#cc3500"/></marker>
+        <marker id="arrow-link" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto"><polygon points="0 0, 8 3, 0 6" fill="#2e5aa8"/></marker>
+      </defs>
+
+      <rect width="100%" height="100%" fill="#f6f4ef"/>
+      <rect width="100%" height="100%" fill="url(#dots)" opacity="0.55"/>
+      <text x="44" y="68" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">REQUEST</text>
+      <line x1="80" y1="80" x2="80" y2="456" stroke="rgba(20,20,20,0.3)" stroke-width="1"/>
+      <polygon points="76,456 84,456 80,464" fill="#3d3d3b"/>
+      <text x="48" y="480" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">METAL</text>
+      <line x1="120" y1="80" x2="960" y2="80" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <line x1="120" y1="464" x2="960" y2="464" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <rect x="120" y="80" width="840" height="64" fill="#ffffff"/>
+      <line x1="120" y1="144" x2="960" y2="144" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="110" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L6</text>
+      <text x="140" y="124" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">CLIENTS</text>
+      <text x="240" y="118" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Web app, PWA and mobile app</text>
+      <text x="940" y="118" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">Next.js PWA · Expo iOS + Android · portal</text>
+      <rect x="120" y="144" width="840" height="64" fill="#f6f4ef"/>
+      <text x="140" y="174" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L5</text>
+      <text x="140" y="188" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">EDGE</text>
+      <text x="240" y="182" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Cloudflare edge</text>
+      <text x="940" y="182" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">CDN · WAF · Turnstile · Tunnel · rate rule</text>
+      <rect x="120" y="208" width="840" height="64" fill="rgba(217,56,0,0.08)"/>
+      <rect x="120" y="208" width="840" height="64" fill="none" stroke="#cc3500" stroke-width="1"/>
+      <text x="140" y="238" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em" font-weight="600">L4</text>
+      <text x="140" y="252" fill="#cc3500" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">APP</text>
+      <text x="240" y="246" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">API and worker on one server</text>
+      <text x="940" y="246" fill="#cc3500" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">NestJS + Fastify · Zod · Drizzle · pg-boss</text>
+      <rect x="120" y="272" width="840" height="64" fill="#ece9e1"/>
+      <line x1="120" y1="336" x2="960" y2="336" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="302" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L3</text>
+      <text x="140" y="316" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">DATA</text>
+      <text x="240" y="310" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Postgres, files and keys</text>
+      <text x="940" y="310" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">Supabase Mumbai · RLS · R2 · AWS KMS</text>
+      <rect x="120" y="336" width="840" height="64" fill="#f6f4ef"/>
+      <line x1="120" y1="400" x2="960" y2="400" stroke="rgba(20,20,20,0.12)" stroke-width="1"/>
+      <text x="140" y="366" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L2</text>
+      <text x="140" y="380" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">SERVICES</text>
+      <text x="240" y="374" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Messaging, payments and AI</text>
+      <text x="940" y="374" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">WhatsApp Cloud · SES · Razorpay · Claude</text>
+      <rect x="120" y="400" width="840" height="64" fill="#ece9e1"/>
+      <text x="140" y="430" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">L1</text>
+      <text x="140" y="444" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.14em">INFRA</text>
+      <text x="240" y="438" fill="#141414" font-size="16" font-weight="600" font-family="'Geist', sans-serif">Host, deploy and observe</text>
+      <text x="940" y="438" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace" text-anchor="end" letter-spacing="0.04em">EC2 t4g.medium · Kamal · Sentry · PostHog</text>
+      <text x="120" y="512" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">FOCAL LAYER</text>
+      <text x="240" y="512" fill="#3d3d3b" font-size="14" font-family="'Instrument Serif', serif" font-style="italic">One t4g.medium runs the API, the worker and the in-process cache; add servers only when a scaling trigger fires.</text>
+      <text x="120" y="536" fill="#3d3d3b" font-size="8" font-family="'Geist Mono', monospace" letter-spacing="0.18em">SHARED CODE</text>
+      <text x="240" y="536" fill="#3d3d3b" font-size="10" font-family="'Geist Mono', monospace">TypeScript monorepo: web, Expo app and API share packages/db, packages/schemas (Zod) and packages/api-client</text>
+
+    </svg>
+    <p class="caption">The mobile app is Expo (React Native) and calls the same REST API as the web app, so no extra backend is needed. Web ships first as an installable PWA; the store apps follow once the API is stable. Scale-out steps, such as a second app server or Redis/Valkey, are in Doc 5 section 12.</p>
+  </div>
+</body>
+</html>

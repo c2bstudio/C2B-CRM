@@ -21,6 +21,7 @@ const DOCS = [
   { src: 'crm-valuation.html', out: 'C2B-CRM-3-Valuation-Business-Plan.pdf' },
   { src: 'crm-implementation-plan.html', out: 'C2B-CRM-4-Implementation-Plan.pdf' },
   { src: 'crm-technical-design.html', out: 'C2B-CRM-5-Technical-Design.pdf' },
+  { src: 'crm-data-model.html', out: 'C2B-CRM-6-Data-Model-Tech-Stack.pdf' },
 ];
 
 const CANDIDATES = [
