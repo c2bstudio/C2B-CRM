@@ -49,8 +49,13 @@ it('declares every check in Drizzle with the same expression as the database', a
     from pg_constraint k join pg_class c on c.oid = k.conrelid
     join pg_namespace s on s.oid = c.relnamespace and s.nspname = 'public'
     where k.contype = 'c'`);
-  // Postgres adds casts, brackets and spacing; compare what is left.
-  const norm = (s: string) => s.replace(/^CHECK\s*/i, '').replace(/::text/g, '').replace(/[()\s]/g, '').toLowerCase();
+  // Postgres adds casts, brackets and spacing; remove those outside quoted
+  // literals only, so a change inside a string or pattern still counts.
+  const norm = (s: string) =>
+    s.replace(/^CHECK\s*/i, '')
+      .split(/('(?:[^']|'')*')/)
+      .map((part, i) => (i % 2 ? part : part.replace(/::text/g, '').replace(/[()\s]/g, '').toLowerCase()))
+      .join('');
   const inDb = new Map(rows.map((r) => [`${r.t}.${r.n}`, norm(r.def)]));
   const dialect = new PgDialect();
   const different: string[] = [];
