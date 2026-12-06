@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BarChart3, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, LogOut, Menu,
+  BarChart3, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, LogOut, Menu,
   Receipt, Repeat, ShieldAlert, ShieldCheck, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps,
 } from 'lucide-react';
 import type { Me } from '@c2b/schemas';
@@ -58,6 +58,7 @@ const SECTIONS: NavSection[] = [
     label: 'Settings',
     items: [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
+      { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
       { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
     ],

@@ -181,6 +181,65 @@ export interface Profile {
   mfaEnabled: boolean; createdAt: string;
 }
 
+// Business profile -----------------------------------------------------------------
+/** Optional text: blank or null clears it. */
+const optionalText = (max: number, message: string) =>
+  z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(z.string().check(z.trim(), z.maxLength(max, message))))));
+
+/** Currencies offered for invoices; ISO 4217 codes. */
+export const CURRENCIES = ['INR', 'USD', 'EUR', 'GBP', 'AED', 'SGD', 'AUD', 'CAD'] as const;
+export const currency = z.enum(CURRENCIES, { error: 'Pick a currency from the list' });
+
+/** Suggestions for the industry field; any short text is accepted. */
+export const INDUSTRIES = [
+  'Marketing agency', 'Design studio', 'Software & IT services', 'Consulting', 'Real estate', 'Education & coaching',
+  'Healthcare & wellness', 'Retail & e-commerce', 'Manufacturing', 'Finance & accounting', 'Hospitality & travel', 'Other',
+] as const;
+
+/** Indian GST number, such as 29ABCDE1234F1Z5; lower case is accepted and raised. */
+export const gstin = z.string().check(
+  z.trim(), z.toUpperCase(),
+  z.regex(/^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$/, 'Enter a valid 15-character GSTIN, like 29ABCDE1234F1Z5'),
+);
+
+/** A site address; "example.com" becomes "https://example.com". */
+export const website = z.string().check(
+  z.trim(),
+  z.overwrite((v) => (/^https?:\/\//i.test(v) ? v : `https://${v}`)),
+  z.regex(/^https?:\/\/[^\s/]+\.[^\s]+$/, 'Enter a website, like example.com'),
+  z.maxLength(200, 'Keep the website under 200 characters'),
+);
+
+const addressPart = (max: number) => z.optional(z.string().check(z.trim(), z.maxLength(max, `Keep each address line under ${max} characters`)));
+/** Postal address; empty parts are dropped, so {} means none. */
+export const address = z.pipe(
+  z.object({
+    line1: addressPart(120), line2: addressPart(120), city: addressPart(80), state: addressPart(80),
+    postalCode: addressPart(12), country: addressPart(80),
+  }),
+  z.transform((a): Record<string, string> => Object.fromEntries(Object.entries(a).filter(([, v]) => v))),
+);
+
+export const updateBusinessInput = z.object({
+  name: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter the business name'), z.maxLength(120))),
+  legalName: optionalText(200, 'Keep the legal name under 200 characters'),
+  website: z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(website)))),
+  phone: z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(phone)))),
+  email: z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(email)))),
+  industry: optionalText(60, 'Keep the industry under 60 characters'),
+  gstin: z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(gstin)))),
+  address: z.optional(address),
+  timezone: z.optional(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list'))),
+  currency: z.optional(currency),
+});
+export type UpdateBusinessInput = z.infer<typeof updateBusinessInput>;
+
+export interface BusinessProfile {
+  id: string; name: string; legalName: string | null; website: string | null; phone: string | null;
+  email: string | null; industry: string | null; gstin: string | null; address: Record<string, string>;
+  timezone: string; currency: string; createdAt: string;
+}
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 

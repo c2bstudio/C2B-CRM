@@ -1,9 +1,9 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { CheckCircle2, KeyRound, SlidersHorizontal, UserRound } from 'lucide-react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { KeyRound, SlidersHorizontal, UserRound } from 'lucide-react';
 import {
-  changePasswordInput, updateProfileInput, type DateFormat, type Profile, type Validator,
+  changePasswordInput, updateProfileInput, type DateFormat, type Profile,
 } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
@@ -11,11 +11,11 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { api, ApiFailure } from '@/lib/api';
+import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
+import { errorMessage, SavedNote, useSave, useTimeZones } from '@/lib/save';
 import { useSession } from '@/lib/session';
 
-const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
 
 const DATE_FORMATS: { value: DateFormat; label: string }[] = [
   { value: 'dd/mm/yyyy', label: 'Day / month / year' },
@@ -28,14 +28,13 @@ const example = (f: DateFormat) => {
   return f === 'dd/mm/yyyy' ? `${dd}/${mm}/${yyyy}` : f === 'mm/dd/yyyy' ? `${mm}/${dd}/${yyyy}` : `${yyyy}-${mm}-${dd}`;
 };
 
-
 export default function ProfilePage() {
   const { refresh } = useSession();
   const [profile, setProfile] = useState<Profile | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   useEffect(() => {
-    api<Profile>('/v1/profile').then(setProfile, (err: unknown) => setLoadError(message(err)));
+    api<Profile>('/v1/profile').then(setProfile, (err: unknown) => setLoadError(errorMessage(err)));
   }, []);
 
   if (!profile) return <p className="text-muted-foreground" role={loadError ? 'alert' : undefined}>{loadError ?? 'Loading your profile…'}</p>;
@@ -69,41 +68,6 @@ export default function ProfilePage() {
       <PreferencesCard profile={profile} onSaved={saved} />
       <PasswordCard />
     </div>
-  );
-}
-
-/** Shared save logic for one card: validate with the API's schema, send, report. */
-function useSave<T>(schema: Validator<T>) {
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-
-  async function run(raw: unknown, send: (data: T) => Promise<void>) {
-    setError(null);
-    setDone(false);
-    const parsed = schema.safeParse(raw);
-    if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the form');
-    setBusy(true);
-    try {
-      await send(parsed.data);
-      setDone(true);
-      timer.current = setTimeout(() => setDone(false), 3000);
-    } catch (err) {
-      setError(message(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-  return { error, busy, done, run };
-}
-
-function SavedNote({ show, text = 'Saved' }: { show: boolean; text?: string }) {
-  return (
-    <span role="status" className="flex items-center gap-1 text-sm text-muted-foreground">
-      {show && <><CheckCircle2 className="size-4 text-success" aria-hidden /> {text}</>}
-    </span>
   );
 }
 
@@ -149,14 +113,7 @@ function DetailsCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Prof
 function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile, fields: readonly (keyof Profile)[]) => void }) {
   const { error, busy, done, run } = useSave(updateProfileInput);
   const [format, setFormat] = useState<DateFormat>(profile.dateFormat);
-  // Browsers name some zones differently (Asia/Calcutta vs Asia/Kolkata), so
-  // keep the saved one in the list: otherwise the next save would clear it.
-  // Chromium leaves UTC out of its list; offer it everywhere.
-  const zones = useMemo(() => {
-    const all = Intl.supportedValuesOf('timeZone');
-    const options = all.includes('UTC') ? all : [...all, 'UTC'];
-    return profile.timezone && !options.includes(profile.timezone) ? [profile.timezone, ...options] : options;
-  }, [profile.timezone]);
+  const zones = useTimeZones(profile.timezone);
   const deviceZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
 
   function submit(e: FormEvent<HTMLFormElement>) {

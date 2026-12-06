@@ -64,10 +64,26 @@ export const workspaces = pgTable('workspaces', {
   locale: text('locale').notNull().default('en-IN'),
   currency: char('currency', { length: 3 }).notNull().default('INR'),
   settings: jsonb('settings').notNull().default({}),
+  // Business profile (migration 0014).
+  legalName: text('legal_name'),
+  website: text('website'),
+  phone: text('phone'),
+  email: text('email'),
+  industry: text('industry'),
+  gstin: text('gstin'),
+  address: jsonb('address').$type<Record<string, string>>().notNull().default({}),
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
-});
+}, () => [
+  check('workspaces_legal_name_check', sql`char_length(legal_name) <= 200`),
+  check('workspaces_website_check', sql`website ~ '^https?://[^\\s]+$' and char_length(website) <= 200`),
+  check('workspaces_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
+  check('workspaces_email_check', sql`email ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(email) <= 254`),
+  check('workspaces_industry_check', sql`char_length(industry) <= 60`),
+  check('workspaces_gstin_check', sql`gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'`),
+  check('workspaces_address_check', sql`jsonb_typeof(address) = 'object'`),
+]);
 
 export const memberships = pgTable('memberships', {
   id: uuid('id').primaryKey(),

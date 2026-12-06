@@ -100,6 +100,14 @@ describe('agencies and workspaces (review finding 1)', () => {
     const [row] = await as(a.workspaceId, a.ownerId, (tx) => tx.select({ name: workspaces.name }).from(workspaces));
     expect(row?.name).toBe('Alpha');
   });
+
+  it('lets no one move a workspace to another agency or change its slug (migration 0014)', async () => {
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.update(workspaces).set({ agencyId: b.agencyId }).where(eq(workspaces.id, a.workspaceId))), /permission denied/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.update(workspaces).set({ slug: 'taken-over' }).where(eq(workspaces.id, a.workspaceId))), /permission denied/);
+    await as(a.workspaceId, a.ownerId, (tx) => tx.update(workspaces).set({ legalName: 'Alpha Pvt Ltd' }).where(eq(workspaces.id, a.workspaceId)));
+    const [row] = await as(a.workspaceId, a.ownerId, (tx) => tx.select({ legalName: workspaces.legalName }).from(workspaces));
+    expect(row?.legalName).toBe('Alpha Pvt Ltd');
+  });
 });
 
 describe('memberships and roles (review finding 2)', () => {
