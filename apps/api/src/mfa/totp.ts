@@ -94,20 +94,27 @@ export function openSecret(sealed: Buffer, keyB64: string): Buffer {
  * a session: "user X passed step one, until time T". Five minutes, HMAC-signed,
  * so the server keeps no state for half-finished sign-ins.
  */
-export function signChallenge(userId: string, secret: string, ttlMs = 5 * 60_000, now = Date.now()): string {
-  const body = Buffer.from(JSON.stringify({ u: userId, e: now + ttlMs, n: randomBytes(8).toString('hex') })).toString('base64url');
+export interface Challenge {
+  userId: string;
+  /** SHA-256 of an invitation token sent with sign-in, accepted once the second factor passes. */
+  invite?: string;
+}
+
+export function signChallenge(c: Challenge, secret: string, ttlMs = 5 * 60_000, now = Date.now()): string {
+  const body = Buffer.from(JSON.stringify({ u: c.userId, i: c.invite, e: now + ttlMs, n: randomBytes(8).toString('hex') })).toString('base64url');
   return `${body}.${createHmac('sha256', secret).update(`mfa.${body}`).digest('base64url')}`;
 }
 
-export function readChallenge(token: string, secret: string, now = Date.now()): string | null {
+export function readChallenge(token: string, secret: string, now = Date.now()): Challenge | null {
   const [body, mac] = token.split('.');
   if (!body || !mac) return null;
   const expected = createHmac('sha256', secret).update(`mfa.${body}`).digest();
   const given = Buffer.from(mac, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
-    const { u, e } = JSON.parse(Buffer.from(body, 'base64url').toString()) as { u?: unknown; e?: unknown };
-    return typeof u === 'string' && typeof e === 'number' && e > now ? u : null;
+    const { u, i, e } = JSON.parse(Buffer.from(body, 'base64url').toString()) as { u?: unknown; i?: unknown; e?: unknown };
+    if (typeof u !== 'string' || typeof e !== 'number' || e <= now) return null;
+    return typeof i === 'string' ? { userId: u, invite: i } : { userId: u };
   } catch {
     return null;
   }

@@ -23,10 +23,13 @@ export default function SecurityPage() {
 
   async function start() {
     setError(null);
+    setBusy(true);
     try {
       setSetup(await api<MfaSetup>('/v1/auth/2fa/setup', { method: 'POST' }));
     } catch (err) {
       setError(message(err));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -88,7 +91,7 @@ export default function SecurityPage() {
         </CardHeader>
 
         {!me.mfaEnabled && !setup && (
-          <CardFooter><Button onClick={() => void start()}>Set up two-factor sign-in</Button></CardFooter>
+          <CardFooter><Button disabled={busy} onClick={() => void start()}>{busy ? 'Starting…' : 'Set up two-factor sign-in'}</Button></CardFooter>
         )}
 
         {!me.mfaEnabled && setup && (

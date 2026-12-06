@@ -63,3 +63,12 @@ export async function withoutTenant<T>(db: Db, fn: (tx: Tx) => Promise<T>, opts:
     return fn(tx);
   });
 }
+
+/**
+ * Inside withoutTenant(), once the workspace is known (an invitation was
+ * accepted, a session moved): limits the rest of the transaction to it, so
+ * the auth step and its audit record commit or roll back together.
+ */
+export async function enterWorkspace(tx: Tx, workspaceId: string): Promise<void> {
+  await tx.execute(sql`select set_config('app.workspace_id', ${workspaceId}, true)`);
+}

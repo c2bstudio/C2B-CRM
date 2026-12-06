@@ -6,11 +6,13 @@ import { acceptAsNewUserInput, type InvitationPreview, type Me } from '@c2b/sche
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { api, ApiFailure } from '@/lib/api';
+import { pendingInvite } from '@/lib/pending-invite';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /**
  * /invite#<token>. The token is in the fragment, which browsers never send to
- * a server, and is posted to the API in a request body.
+ * a server, and is posted to the API in a request body. The page moves it to
+ * sessionStorage and removes it from the address bar and history at once.
  */
 export default function InvitePage() {
   const [token, setToken] = useState<string | null>(null);
@@ -20,7 +22,12 @@ export default function InvitePage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const t = window.location.hash.slice(1);
+    const fromLink = window.location.hash.slice(1);
+    if (fromLink) {
+      pendingInvite.save(fromLink);
+      window.history.replaceState(null, '', '/invite');
+    }
+    const t = fromLink || pendingInvite.peek();
     if (!t) return setError('This invitation link is incomplete. Copy the whole link and try again.');
     setToken(t);
     api<InvitationPreview>('/v1/invitations/preview', { method: 'POST', body: { token: t } })
@@ -34,6 +41,7 @@ export default function InvitePage() {
     setError(null);
     try {
       await api('/v1/invitations/accept', { method: 'POST', body: { token } });
+      pendingInvite.clear();
       window.location.assign('/');
     } catch (err) {
       setError(err instanceof ApiFailure ? err.message : 'Could not reach the server');
@@ -57,7 +65,8 @@ export default function InvitePage() {
       <span className="capitalize">{preview.role}</span>.
     </>
   );
-  const returnHere = `/sign-in?next=${encodeURIComponent(`/invite#${token}`)}`;
+  // Sign-in reads the token from sessionStorage and accepts it in the same step.
+  const returnHere = '/sign-in?invite=1';
 
   if (me) {
     const sameEmail = me.user.email.toLowerCase() === preview.email.toLowerCase();
@@ -98,6 +107,7 @@ export default function InvitePage() {
         ]}
         submit={async (body) => {
           await api('/v1/invitations/accept-new', { method: 'POST', body });
+          pendingInvite.clear();
           window.location.assign('/');
         }}
         footer={{ text: 'Already have an account?', href: returnHere, link: 'Sign in' }}

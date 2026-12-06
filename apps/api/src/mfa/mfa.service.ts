@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import QRCode from 'qrcode';
-import { eq, mfaRecoveryCodes, newId, sql, users, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
+import { eq, mfaRecoveryCodes, newId, sql, users, withTenant, type Db, type Tx } from '@c2b/db';
 import type { MfaSetup } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -20,7 +20,9 @@ export class MfaService {
   /** Step 1 of turning 2FA on: a new secret, stored encrypted but not yet active. */
   async setup(ctx: AuthContext): Promise<MfaSetup> {
     return this.inTenant(ctx, async (tx) => {
-      const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId));
+      // Row lock: setup and enable for one user run one at a time, so enable
+      // never activates a secret other than the one its code was checked against.
+      const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId)).for('update');
       if (!u) throw this.auth.invalid();
       if (u.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
       const secret = newTotpSecret();
@@ -33,6 +35,7 @@ export class MfaService {
   /** Step 2: the first valid code turns 2FA on. Returns recovery codes, shown once. */
   async enable(ctx: AuthContext, code: string, meta: RequestMeta): Promise<{ recoveryCodes: string[] }> {
     return this.inTenant(ctx, async (tx) => {
+      await this.lockUser(tx, ctx.userId);
       const state = await this.state(tx);
       if (state?.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
       if (!state?.secret) throw new BadRequestException({ error: { code: 'mfa_not_started', message: 'Start two-factor setup first' } });
@@ -49,6 +52,7 @@ export class MfaService {
   /** Turning 2FA off needs a current code (or a recovery code), not just a session. */
   async disable(ctx: AuthContext, code: string, meta: RequestMeta): Promise<void> {
     await this.inTenant(ctx, async (tx) => {
+      await this.lockUser(tx, ctx.userId);
       const state = await this.state(tx);
       if (!state?.enabled || !state.secret) throw new BadRequestException({ error: { code: 'mfa_off', message: 'Two-factor sign-in is not on' } });
       if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();
@@ -58,12 +62,19 @@ export class MfaService {
     });
   }
 
-  /** Sign-in step two, for a user who passed the password check. */
-  async verifySignIn(userId: string, code: string): Promise<boolean> {
-    return withoutTenant(this.db, async (tx) => {
-      const state = await this.state(tx);
-      return Boolean(state?.enabled && state.secret && (await this.checkCode(tx, state.secret, code)));
-    }, { actorId: userId });
+  /**
+   * Sign-in step two, inside the sign-in transaction (actor set to the user
+   * who passed the password check). Throws on a wrong code. A recovery code
+   * or time step is spent only if the session is then created: both commit
+   * together or not at all.
+   */
+  async verifySignIn(tx: Tx, code: string): Promise<void> {
+    const state = await this.state(tx);
+    if (!(state?.enabled && state.secret && (await this.checkCode(tx, state.secret, code)))) throw this.wrongCode();
+  }
+
+  private async lockUser(tx: Tx, userId: string): Promise<void> {
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {

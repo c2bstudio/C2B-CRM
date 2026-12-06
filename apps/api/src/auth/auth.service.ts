@@ -1,11 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ConflictException, ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import {
-  agencies, agencyMembers, auditLogs, eq, memberships, newId, sessions, sql, users, workspaces,
+  agencies, agencyMembers, auditLogs, enterWorkspace, eq, memberships, newId, sessions, sql, users, workspaces,
   withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
-import type { Me, Role, SignInInput, SignUpInput } from '@c2b/schemas';
+import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { signChallenge } from '../mfa/totp.js';
@@ -25,7 +25,14 @@ const DUMMY_HASH = hash('not-a-real-password', ARGON);
 
 export interface RequestMeta { ip?: string; userAgent?: string }
 export interface AuthContext { userId: string; workspaceId: string; role: Role; sessionId: string }
-export interface IssuedSession { token: string; expiresAt: Date }
+export interface IssuedSession { token: string; expiresAt: Date; invite?: InviteOutcome }
+export interface AcceptedInvite { status: InviteOutcome; workspaceId?: string; role?: Role }
+export interface SignInOptions {
+  /** SHA-256 of an invitation token to accept once every factor has passed. */
+  inviteHash?: string;
+  /** The second factor, checked inside the sign-in transaction; throws if wrong. */
+  verify?: (tx: Tx) => Promise<void>;
+}
 
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 export const pgCode = (err: unknown): string | undefined =>
@@ -81,19 +88,69 @@ export class AuthService {
     );
     const ok = await verify(user?.password_hash ?? (await DUMMY_HASH), input.password);
     if (!user || !user.password_hash || !ok) throw this.invalid();
-    if (user.mfa_enabled) return { challenge: signChallenge(user.id, this.config.SESSION_SECRET) };
-    return { session: await this.completeSignIn(user.id, meta) };
+    const inviteHash = input.invite ? sha256(input.invite) : undefined;
+    if (user.mfa_enabled) return { challenge: signChallenge({ userId: user.id, invite: inviteHash }, this.config.SESSION_SECRET) };
+    return { session: await this.completeSignIn(user.id, meta, { inviteHash }) };
   }
 
-  /** Issues the session once every factor has passed. */
-  async completeSignIn(userId: string, meta: RequestMeta): Promise<IssuedSession> {
-    const target = await this.firstWorkspace(userId);
-    if (!target) throw this.invalid();
-    return withTenant(this.db, { workspaceId: target, actorId: userId }, async (tx) => {
+  /**
+   * Issues the session once every factor has passed, in one transaction with
+   * the second-factor check, the invitation (if any) and the audit records:
+   * a failure anywhere spends no recovery code and no invitation.
+   * With an invitation the session opens in that workspace.
+   */
+  async completeSignIn(userId: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
+    return withoutTenant(this.db, async (tx) => {
+      await opts.verify?.(tx);
+      const accepted = opts.inviteHash ? await this.acceptInvitation(tx, opts.inviteHash) : undefined;
+      const target = accepted?.workspaceId ?? (await this.firstWorkspace(tx));
+      if (!target) {
+        throw new ForbiddenException({ error: { code: 'no_workspace', message: 'Your account is not in any workspace. Open an invitation link to join one.' } });
+      }
+      await enterWorkspace(tx, target);
       await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
+      if (accepted?.status === 'joined') await this.joinedAudit(tx, target, userId, accepted.role!, meta);
       await this.audit(tx, target, userId, 'auth.sign_in', meta);
-      return this.issueSession(tx, userId, target, meta);
-    });
+      const session = await this.issueSession(tx, userId, target, meta);
+      return accepted ? { ...session, invite: accepted.status } : session;
+    }, { actorId: userId });
+  }
+
+  /**
+   * Accepts an invitation for the transaction's actor. Never throws for a bad
+   * invitation: callers decide. Joining, and spending the invitation, commit
+   * with the caller's transaction.
+   */
+  async acceptInvitation(tx: Tx, tokenHash: string): Promise<AcceptedInvite> {
+    const [r] = rows<{ status: InviteOutcome; workspace_id: string | null; role: Role | null }>(
+      await tx.execute(sql`select * from auth_accept_invitation(${tokenHash}, ${newId()})`),
+    );
+    if (!r?.workspace_id || !r.role) return { status: r?.status === 'email_mismatch' ? 'email_mismatch' : 'invalid' };
+    return { status: r.status, workspaceId: r.workspace_id, role: r.role };
+  }
+
+  joinedAudit(tx: Tx, workspaceId: string, userId: string, role: Role, meta: RequestMeta): Promise<void> {
+    return this.audit(tx, workspaceId, userId, 'member.joined', meta, { type: 'user', id: userId, diff: { role } });
+  }
+
+  /** Moves a session inside the caller's transaction; false if the user is not a member there. */
+  async moveSession(tx: Tx, sessionId: string, workspaceId: string): Promise<boolean> {
+    const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select auth_switch_workspace(${sessionId}, ${workspaceId}) as ok`));
+    return r?.ok === true;
+  }
+
+  /** How many workspaces the transaction's actor belongs to. */
+  async workspaceCount(tx: Tx): Promise<number> {
+    const [r] = rows<{ n: number | string }>(await tx.execute(sql`select count(*) as n from auth_user_workspaces()`));
+    return Number(r?.n ?? 0);
+  }
+
+  invitationGone(): GoneException {
+    return new GoneException({ error: { code: 'invitation_invalid', message: 'This invitation has expired or was already used. Ask for a new one.' } });
+  }
+
+  emailMismatch(): ForbiddenException {
+    return new ForbiddenException({ error: { code: 'email_mismatch', message: 'This invitation was sent to a different email. Sign in with that email to accept it.' } });
   }
 
   async signOut(token: string): Promise<void> {
@@ -145,13 +202,13 @@ export class AuthService {
 
   /** Moves the current session to another workspace the user belongs to. */
   async switchWorkspace(auth: AuthContext, workspaceId: string, meta: RequestMeta): Promise<void> {
-    const moved = await withoutTenant(
-      this.db,
-      async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select auth_switch_workspace(${auth.sessionId}, ${workspaceId}) as ok`))[0]?.ok,
-      { actorId: auth.userId },
-    );
-    if (!moved) throw new ForbiddenException({ error: { code: 'forbidden', message: 'You are not a member of that workspace' } });
-    await withTenant(this.db, { workspaceId, actorId: auth.userId }, (tx) => this.audit(tx, workspaceId, auth.userId, 'auth.switch_workspace', meta));
+    await withoutTenant(this.db, async (tx) => {
+      if (!(await this.moveSession(tx, auth.sessionId, workspaceId))) {
+        throw new ForbiddenException({ error: { code: 'forbidden', message: 'You are not a member of that workspace' } });
+      }
+      await enterWorkspace(tx, workspaceId);
+      await this.audit(tx, workspaceId, auth.userId, 'auth.switch_workspace', meta);
+    }, { actorId: auth.userId });
   }
 
   async issueSession(tx: Tx, userId: string, workspaceId: string, meta: RequestMeta): Promise<IssuedSession> {
@@ -172,12 +229,8 @@ export class AuthService {
     });
   }
 
-  private async firstWorkspace(userId: string): Promise<string | undefined> {
-    const [first] = await withoutTenant(
-      this.db,
-      async (tx) => rows<{ workspace_id: string }>(await tx.execute(sql`select workspace_id from auth_user_workspaces() limit 1`)),
-      { actorId: userId },
-    );
+  private async firstWorkspace(tx: Tx): Promise<string | undefined> {
+    const [first] = rows<{ workspace_id: string }>(await tx.execute(sql`select workspace_id from auth_user_workspaces() limit 1`));
     return first?.workspace_id;
   }
 

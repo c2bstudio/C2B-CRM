@@ -18,9 +18,13 @@ export const signUpInput = z.object({
 });
 export type SignUpInput = z.infer<typeof signUpInput>;
 
+const inviteToken = z.string().check(z.trim(), z.minLength(20, 'This invitation link is incomplete'), z.maxLength(200));
+
 export const signInInput = z.object({
   email,
   password: z.string().check(z.minLength(1, 'Enter your password'), z.maxLength(200)),
+  /** An invitation to accept as part of signing in (also how a member with no workspace left rejoins). */
+  invite: z.optional(inviteToken),
 });
 export type SignInInput = z.infer<typeof signInInput>;
 
@@ -53,9 +57,10 @@ export type CreateInvitationInput = z.infer<typeof createInvitationInput>;
 export interface CreatedInvitation { invitation: Invitation; inviteUrl: string }
 
 export const updateMemberInput = z.object({ role });
+/** Ids in URL paths. UUIDv7, like every id this app creates. */
+export const idParam = z.uuid({ version: 'v7', error: 'Not found' });
 export type UpdateMemberInput = z.infer<typeof updateMemberInput>;
 
-const inviteToken = z.string().check(z.trim(), z.minLength(20, 'This invitation link is incomplete'), z.maxLength(200));
 export const invitationTokenInput = z.object({ token: inviteToken });
 export type InvitationTokenInput = z.infer<typeof invitationTokenInput>;
 export const acceptAsNewUserInput = z.object({
@@ -78,7 +83,9 @@ export type MfaCodeInput = z.infer<typeof mfaCodeInput>;
 export const mfaVerifyInput = z.object({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
 export type MfaVerifyInput = z.infer<typeof mfaVerifyInput>;
 export interface MfaSetup { otpauthUrl: string; qrSvg: string; secret: string }
-export interface SessionIssued { token: string; expiresAt: string }
+/** What happened to an invitation sent with sign-in. */
+export type InviteOutcome = 'joined' | 'already_member' | 'invalid' | 'email_mismatch';
+export interface SessionIssued { token: string; expiresAt: string; invite?: InviteOutcome }
 /** Sign-in either issues a session or asks for the second factor. */
 export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
 

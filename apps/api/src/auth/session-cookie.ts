@@ -16,5 +16,5 @@ export function sendSession(res: FastifyReply, s: IssuedSession, config: Config)
     path: '/',
     expires: s.expiresAt,
   });
-  return { token: s.token, expiresAt: s.expiresAt.toISOString() };
+  return { token: s.token, expiresAt: s.expiresAt.toISOString(), ...(s.invite && { invite: s.invite }) };
 }

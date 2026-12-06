@@ -28,7 +28,9 @@ export type Config = Omit<z.infer<typeof env>, 'SESSION_SECRET' | 'MFA_ENCRYPTIO
 export const isLocal = (c: Pick<Config, 'NODE_ENV'>): boolean => c.NODE_ENV === 'development' || c.NODE_ENV === 'test';
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = env.safeParse(source);
+  // `KEY=` in an env file means "not set", so development defaults apply.
+  const given = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined && v.trim() !== ''));
+  const parsed = env.safeParse(given);
   if (!parsed.success) {
     throw new Error(`Invalid environment: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   }

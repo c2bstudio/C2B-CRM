@@ -21,7 +21,10 @@
   --accent-foreground: #141414;
   --brand: #d93800;               /* C2B orange */
   --brand-strong: #cc3500;
+  --brand-foreground: #ffffff;
   --destructive: #b42318;
+  --destructive-foreground: #ffffff;
+  --overlay: rgb(20 20 20 / 0.4);  /* behind dialogs: ink at 40% */
   --success: #1f7a4d;
   --border: #e4e1da;
   --input: #d9d5cc;
@@ -49,7 +52,10 @@
   --color-accent-foreground: var(--accent-foreground);
   --color-brand: var(--brand);
   --color-brand-strong: var(--brand-strong);
+  --color-brand-foreground: var(--brand-foreground);
   --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-overlay: var(--overlay);
   --color-success: var(--success);
   --color-border: var(--border);
   --color-input: var(--input);
