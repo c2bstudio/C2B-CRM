@@ -8,18 +8,27 @@ export class ApiFailure extends Error {
   }
 }
 
+/** The workspace this tab shows, set by SessionProvider. Sent so the API refuses requests meant for another one. */
+let shownWorkspace: string | null = null;
+export const setShownWorkspace = (id: string | null) => { shownWorkspace = id; };
+
 /** Calls the API with the session cookie. Throws ApiFailure with the server's message. */
 export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (init.body) headers['content-type'] = 'application/json';
+  if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
   const res = await fetch(`${BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',
-    headers: init.body ? { 'content-type': 'application/json' } : undefined,
+    headers,
     body: init.body ? JSON.stringify(init.body) : undefined,
   });
   if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => ({}))) as T | ApiError;
   if (!res.ok) {
     const err = (data as ApiError).error ?? { code: 'error', message: 'Something went wrong' };
+    // Another tab moved the session: show this tab the workspace it is really in.
+    if (res.status === 409 && err.code === 'workspace_changed') window.location.reload();
     throw new ApiFailure(res.status, err.code, err.message);
   }
   return data as T;

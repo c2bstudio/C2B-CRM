@@ -1,3 +1,4 @@
+import * as Sentry from '@sentry/node';
 import { PgBoss } from 'pg-boss';
 import { assertSafeConnection, createDb } from '@c2b/db';
 import { acceptTraceId, createLogger, newTraceId, runWithTrace } from '@c2b/log';
@@ -32,6 +33,7 @@ for (const job of scheduledJobs) {
           const e = err as Error & { cause?: { code?: string } };
           // Postgres code or first line only; never query parameters. pg-boss retries the job.
           log.error({ jobId: item.id, ms: ms(), error: e.cause?.code ? `postgres ${e.cause.code}` : `${e.name}: ${String(e.message).split('\n')[0]?.split('params:')[0]?.slice(0, 200)}` }, 'job failed');
+          Sentry.captureException(err, { tags: { job: job.name, requestId: trace.requestId } });
           throw err;
         }
       });

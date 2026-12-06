@@ -1,20 +1,25 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { signInInput, signUpInput, type Me, type SignInInput, type SignUpInput } from '@c2b/schemas';
+import {
+  mfaVerifyInput, signInInput, signUpInput, switchWorkspaceInput,
+  type Me, type MfaVerifyInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput,
+} from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import { CONFIG } from '../tokens.js';
-import { isLocal, type Config } from '../config.js';
+import type { Config } from '../config.js';
 import { clientIp } from '../client-ip.js';
-import { AuthService, type AuthContext, type IssuedSession } from './auth.service.js';
-import { clearAccountLimit, limitAuth } from './rate-limit.js';
+import { MfaService } from '../mfa/mfa.service.js';
+import { readChallenge } from '../mfa/totp.js';
+import { AuthService, type AuthContext } from './auth.service.js';
+import { clearAccountLimit, clearMfaLimit, limitAuth, limitMfa } from './rate-limit.js';
 import { Auth, SESSION_COOKIE, SessionGuard, sessionToken } from './session.guard.js';
-
-const meta = (req: FastifyRequest) => ({ ip: clientIp(req), userAgent: req.headers['user-agent'] });
+import { requestMeta, sendSession } from './session-cookie.js';
 
 @Controller('v1/auth')
 export class AuthController {
   constructor(
     private readonly auth: AuthService,
+    private readonly mfa: MfaService,
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
@@ -23,22 +28,44 @@ export class AuthController {
     @Body(new ZodPipe(signUpInput)) body: SignUpInput,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) res: FastifyReply,
-  ): Promise<{ token: string; expiresAt: string }> {
+  ): Promise<SessionIssued> {
     await limitAuth(clientIp(req));
-    return this.respond(res, await this.auth.signUp(body, meta(req)));
+    return sendSession(res, await this.auth.signUp(body, requestMeta(req)), this.config);
   }
 
+  /** Returns a session, or `{ mfaRequired, challenge }` for users with two-factor sign-in. */
   @Post('sign-in')
   @HttpCode(200)
   async signIn(
     @Body(new ZodPipe(signInInput)) body: SignInInput,
     @Req() req: FastifyRequest,
     @Res({ passthrough: true }) res: FastifyReply,
-  ): Promise<{ token: string; expiresAt: string }> {
+  ): Promise<SignInResult> {
     await limitAuth(clientIp(req), body.email);
-    const session = await this.auth.signIn(body, meta(req));
+    const result = await this.auth.signIn(body, requestMeta(req));
     await clearAccountLimit(clientIp(req), body.email);
-    return this.respond(res, session);
+    if ('challenge' in result) return { mfaRequired: true, challenge: result.challenge };
+    return sendSession(res, result.session, this.config);
+  }
+
+  /** Sign-in step two: the authenticator code (or a recovery code) for a challenge. */
+  @Post('2fa/verify')
+  @HttpCode(200)
+  async verify(
+    @Body(new ZodPipe(mfaVerifyInput)) body: MfaVerifyInput,
+    @Req() req: FastifyRequest,
+    @Res({ passthrough: true }) res: FastifyReply,
+  ): Promise<SessionIssued> {
+    const challenge = readChallenge(body.challenge, this.config.SESSION_SECRET);
+    if (!challenge) throw new UnauthorizedException({ error: { code: 'challenge_expired', message: 'Sign-in timed out. Enter your password again.' } });
+    const { userId, invite } = challenge;
+    await limitMfa(clientIp(req), userId);
+    const session = await this.auth.completeSignIn(userId, requestMeta(req), {
+      inviteHash: invite,
+      verify: (tx) => this.mfa.verifySignIn(tx, body.code),
+    });
+    await clearMfaLimit(userId);
+    return sendSession(res, session, this.config);
   }
 
   @Post('sign-out')
@@ -55,15 +82,14 @@ export class AuthController {
     return this.auth.me(auth);
   }
 
-  /** Sets the httpOnly cookie for the web app and returns the token for the mobile app. */
-  private respond(res: FastifyReply, s: IssuedSession) {
-    res.setCookie(SESSION_COOKIE, s.token, {
-      httpOnly: true,
-      secure: !isLocal(this.config),
-      sameSite: 'lax',
-      path: '/',
-      expires: s.expiresAt,
-    });
-    return { token: s.token, expiresAt: s.expiresAt.toISOString() };
+  @Post('switch-workspace')
+  @HttpCode(204)
+  @UseGuards(SessionGuard)
+  switchWorkspace(
+    @Auth() auth: AuthContext,
+    @Body(new ZodPipe(switchWorkspaceInput)) body: SwitchWorkspaceInput,
+    @Req() req: FastifyRequest,
+  ): Promise<void> {
+    return this.auth.switchWorkspace(auth, body.workspaceId, requestMeta(req));
   }
 }

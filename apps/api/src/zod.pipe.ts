@@ -1,5 +1,5 @@
-import { BadRequestException, type PipeTransform } from '@nestjs/common';
-import type { Validator } from '@c2b/schemas';
+import { BadRequestException, NotFoundException, type PipeTransform } from '@nestjs/common';
+import { idParam, type Validator } from '@c2b/schemas';
 
 /** Validates a request body against a shared Zod schema from @c2b/schemas. */
 export class ZodPipe<T> implements PipeTransform<unknown, T> {
@@ -15,6 +15,18 @@ export class ZodPipe<T> implements PipeTransform<unknown, T> {
         },
       });
     }
+    return result.data;
+  }
+}
+
+/**
+ * Validates an id in the URL path with the shared schema. A malformed id is a
+ * 404, the same as an id that does not exist, so probing learns nothing.
+ */
+export class IdPipe implements PipeTransform<unknown, string> {
+  transform(value: unknown): string {
+    const result = idParam.safeParse(value);
+    if (!result.success) throw new NotFoundException({ error: { code: 'not_found', message: 'Not found' } });
     return result.data;
   }
 }

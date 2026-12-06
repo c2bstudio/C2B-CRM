@@ -1,7 +1,10 @@
+import { resolve } from 'node:path';
 import type { NextConfig } from 'next';
 
 const api = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 const dev = process.env.NODE_ENV !== 'production';
+/** Sentry's ingest host, when browser error tracking is configured. */
+const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUBLIC_SENTRY_DSN).origin : '';
 
 /**
  * Content Security Policy. Scripts and styles come only from this origin
@@ -15,7 +18,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  `connect-src 'self' ${api}${dev ? ' ws:' : ''}`,
+  `connect-src 'self' ${api}${sentry ? ` ${sentry}` : ''}${dev ? ' ws:' : ''}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",
@@ -33,8 +36,11 @@ const securityHeaders = [
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
+  // A self-contained server for the Docker image; traced from the monorepo root.
+  output: 'standalone',
+  outputFileTracingRoot: resolve(process.cwd(), '../..'),
   poweredByHeader: false,
-  transpilePackages: ['@c2b/schemas'],
+  transpilePackages: ['@c2b/schemas', '@c2b/ui'],
   turbopack: {
     rules: {
       '*.css': { loaders: ['@tailwindcss/turbopack'] },

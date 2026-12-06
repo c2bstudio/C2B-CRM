@@ -35,7 +35,7 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
   });
   app.useGlobalFilters(new SafeErrorFilter(logger));
   // The web app may read X-Request-Id to show it next to an error.
-  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, exposedHeaders: ['x-request-id'] });
+  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, allowedHeaders: ['content-type', 'authorization', 'x-workspace-id'], exposedHeaders: ['x-request-id'] });
   app.enableShutdownHooks();
   return app;
 }

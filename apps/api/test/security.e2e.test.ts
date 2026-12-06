@@ -5,6 +5,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate, schema, sql, withTenant, type Db } from '@c2b/db';
 import { createApp } from '../src/app.js';
+import { testConfig } from './helpers.js';
 import { loadConfig } from '../src/config.js';
 import { describe as describeError } from '../src/error.filter.js';
 
@@ -16,7 +17,7 @@ beforeAll(async () => {
   pg = new PGlite({ extensions: { citext } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   db = drizzle(pg, { schema }) as unknown as Db;
-  app = await createApp({ NODE_ENV: 'test', DATABASE_URL: 'postgres://unused', API_PORT: 0, WEB_ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'silent' }, { db });
+  app = await createApp(testConfig({ LOG_LEVEL: 'silent' }), { db });
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
 });
@@ -93,5 +94,9 @@ describe('headers and errors (findings 6, 7, 8)', () => {
 
   it('requires NODE_ENV so production protections cannot be switched off by omission', () => {
     expect(() => loadConfig({ DATABASE_URL: 'postgres://x/y' })).toThrow(/NODE_ENV/);
+    // `KEY=` lines from .env.example mean "unset": development defaults apply, production refuses.
+    const blank = { DATABASE_URL: 'postgres://x/y', SESSION_SECRET: '', MFA_ENCRYPTION_KEY: '', SENTRY_DSN: '' };
+    expect(loadConfig({ ...blank, NODE_ENV: 'development' }).SESSION_SECRET.length).toBeGreaterThanOrEqual(32);
+    expect(() => loadConfig({ ...blank, NODE_ENV: 'production' })).toThrow(/SESSION_SECRET, MFA_ENCRYPTION_KEY required/);
   });
 });

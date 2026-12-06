@@ -3,15 +3,19 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc",
-    "dev": "node --env-file-if-exists=../../.env --watch dist/main.js",
-    "start": "node dist/main.js",
+    "dev": "node --env-file-if-exists=../../.env --import ./dist/instrument.js --watch dist/main.js",
+    "start": "node --import ./dist/instrument.js dist/main.js",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@c2b/db": "workspace:*",
     "@c2b/log": "workspace:*",
+    "@sentry/node": "^11.23.0",
     "pg-boss": "^12.41.0"
   },
   "devDependencies": {

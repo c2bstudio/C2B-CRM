@@ -5,6 +5,10 @@ import { AuthService } from './auth/auth.service.js';
 import { SessionGuard } from './auth/session.guard.js';
 import type { Config } from './config.js';
 import { HealthController } from './health.controller.js';
+import { InvitationsController, MembersController } from './members/members.controller.js';
+import { MembersService } from './members/members.service.js';
+import { MfaController } from './mfa/mfa.controller.js';
+import { MfaService } from './mfa/mfa.service.js';
 import { CONFIG, DB } from './tokens.js';
 
 @Module({})
@@ -13,11 +17,13 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
         AuthService,
+        MfaService,
+        MembersService,
         SessionGuard,
       ],
     };
