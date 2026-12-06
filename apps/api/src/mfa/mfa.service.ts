@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import QRCode from 'qrcode';
 import { eq, mfaRecoveryCodes, newId, sql, users, withTenant, type Db, type Tx } from '@c2b/db';
 import type { MfaSetup } from '@c2b/schemas';
@@ -11,6 +11,7 @@ import {
 
 @Injectable()
 export class MfaService {
+  private readonly log = new Logger('MfaService');
   constructor(
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
@@ -26,7 +27,9 @@ export class MfaService {
       if (!u) throw this.auth.invalid();
       if (u.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
       const secret = newTotpSecret();
-      await tx.update(users).set({ mfaSecret: sealSecret(secret, this.config.MFA_ENCRYPTION_KEY) }).where(eq(users.id, ctx.userId));
+      // Also resets the replay step, so a quick re-enrolment's first code works.
+      const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_install_secret(${sealSecret(secret, this.config.MFA_ENCRYPTION_KEY)}) as ok`));
+      if (!ok?.ok) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
       const url = otpauthUrl(secret, u.email);
       return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
     });
@@ -81,22 +84,35 @@ export class MfaService {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
+  /** The stored secret stays sealed until an authenticator code needs it: recovery codes never depend on the key. */
   private async state(tx: Tx): Promise<{ secret: Buffer | null; enabled: boolean } | undefined> {
     const [s] = rows<{ secret: Buffer | Uint8Array | null; enabled: boolean }>(await tx.execute(sql`select secret, enabled from auth_mfa_state()`));
     if (!s) return undefined;
-    return { enabled: s.enabled, secret: s.secret ? openSecret(Buffer.from(s.secret), this.config.MFA_ENCRYPTION_KEY) : null };
+    return { enabled: s.enabled, secret: s.secret ? Buffer.from(s.secret) : null };
+  }
+
+  /** Fails closed (the code is refused) if the key cannot open the secret, and says so in the log. */
+  private unseal(sealed: Buffer): Buffer | null {
+    try {
+      return openSecret(sealed, this.config.MFA_ENCRYPTION_KEY);
+    } catch {
+      this.log.error('MFA_ENCRYPTION_KEY cannot open a stored TOTP secret; authenticator codes are refused, recovery codes still work');
+      return null;
+    }
   }
 
   /** A TOTP code, accepted once: the time step is recorded so the same code cannot be replayed. */
-  private async checkTotp(tx: Tx, secret: Buffer, code: string): Promise<boolean> {
+  private async checkTotp(tx: Tx, sealed: Buffer, code: string): Promise<boolean> {
     if (!/^\d{6}$/.test(code)) return false;
+    const secret = this.unseal(sealed);
+    if (!secret) return false;
     const step = matchTotp(secret, code);
     if (step === null) return false;
     return rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_consume_step(${step}) as ok`))[0]?.ok === true;
   }
 
-  private async checkCode(tx: Tx, secret: Buffer, code: string): Promise<boolean> {
-    if (/^\d{6}$/.test(code)) return this.checkTotp(tx, secret, code);
+  private async checkCode(tx: Tx, sealed: Buffer, code: string): Promise<boolean> {
+    if (/^\d{6}$/.test(code)) return this.checkTotp(tx, sealed, code);
     return rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_use_recovery_code(${hashRecoveryCode(code)}) as ok`))[0]?.ok === true;
   }
 

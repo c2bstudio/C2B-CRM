@@ -2,13 +2,16 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { base32Encode, currentStep, totpAt } from '../src/mfa/totp.js';
+import { assertMfaKey } from '../src/mfa/key-check.js';
+import type { Db } from '@c2b/db';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
 let pg: PGlite;
+let db: Db;
 let ip = 0;
 
-beforeAll(async () => ({ app, pg } = await testApp()));
+beforeAll(async () => ({ app, pg, db } = await testApp()));
 afterAll(() => app?.close());
 
 /** Each call from its own private address, so sign-up limits do not interfere. */
@@ -215,5 +218,56 @@ describe('two-factor sign-in', () => {
     const codes: number[] = [];
     for (let i = 0; i < 6; i++) codes.push((await call('POST', '/v1/auth/2fa/verify', { challenge, code: String(100000 + i) })).statusCode);
     expect(codes).toEqual([401, 401, 401, 401, 429, 429]);
+  });
+});
+
+describe('retries and keys (third review)', () => {
+  const b32 = (v: string) => {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    let bits = 0, value = 0; const out: number[] = [];
+    for (const ch of v) { value = (value << 5) | alphabet.indexOf(ch); bits += 5; if (bits >= 8) { out.push((value >>> (bits - 8)) & 255); bits -= 8; } }
+    return Buffer.from(out);
+  };
+  const pass = 'long enough pass';
+
+  it('a retried sign-in from a used invitation opens that workspace', async () => {
+    const host = await signUp('Hana', 'hana@retry.test');
+    await signUp('Raj', 'raj@retry.test');
+    const token = tokenFrom((await call('POST', '/v1/invitations', { email: 'raj@retry.test', role: 'member' }, host)).json().inviteUrl);
+    expect((await call('POST', '/v1/auth/sign-in', { email: 'raj@retry.test', password: pass, invite: token })).json().invite).toBe('joined');
+    // The first response was "lost"; the person signs in again from the same link.
+    const again = await call('POST', '/v1/auth/sign-in', { email: 'raj@retry.test', password: pass, invite: token });
+    expect(again.json().invite).toBe('already_member');
+    expect((await call('GET', '/v1/auth/me', undefined, again.json().token)).json().workspace.name).toBe('Hana Co');
+    // Someone else holding the used link learns nothing.
+    expect((await call('POST', '/v1/auth/sign-in', { email: 'hana@retry.test', password: pass, invite: token })).json().invite).toBe('invalid');
+  });
+
+  it('turning 2FA off and on again within 30 seconds accepts the new code', async () => {
+    const s = await signUp('Nia', 'nia@retry.test');
+    const first = b32((await call('POST', '/v1/auth/2fa/setup', undefined, s)).json().secret);
+    const step = currentStep();
+    const codes = (await call('POST', '/v1/auth/2fa/enable', { code: totpAt(first, step) }, s)).json().recoveryCodes as string[];
+    expect((await call('POST', '/v1/auth/2fa/disable', { code: codes[0] }, s)).statusCode).toBe(204);
+    const second = b32((await call('POST', '/v1/auth/2fa/setup', undefined, s)).json().secret);
+    expect((await call('POST', '/v1/auth/2fa/enable', { code: totpAt(second, step) }, s)).statusCode).toBe(200);
+  });
+
+  it('recovery codes still work when the stored secret cannot be opened', async () => {
+    const s = await signUp('Omar', 'omar@retry.test');
+    const secret = b32((await call('POST', '/v1/auth/2fa/setup', undefined, s)).json().secret);
+    const codes = (await call('POST', '/v1/auth/2fa/enable', { code: totpAt(secret, currentStep()) }, s)).json().recoveryCodes as string[];
+    // As if the server ran with the wrong MFA_ENCRYPTION_KEY.
+    await pg.query(`update users set mfa_secret = decode(repeat('ab', 48), 'hex') where email = 'omar@retry.test'`);
+    const challenge = (await call('POST', '/v1/auth/sign-in', { email: 'omar@retry.test', password: pass })).json().challenge;
+    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: totpAt(secret, currentStep() + 1) })).statusCode).toBe(401);
+    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: codes[1] })).statusCode).toBe(200);
+  });
+
+  it('refuses to start with a different encryption key', async () => {
+    const key = Buffer.alloc(32, 7).toString('base64');
+    await assertMfaKey(db, key);
+    await assertMfaKey(db, key);
+    await expect(assertMfaKey(db, Buffer.alloc(32, 9).toString('base64'))).rejects.toThrow(/not the key this database was set up with/);
   });
 });

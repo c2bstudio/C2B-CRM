@@ -3,7 +3,7 @@
  * source of truth; test/schema-sync.test.ts checks that every column here
  * exists in the migrated database with the same name.
  */
-import { bigint, boolean, char, customType, inet, jsonb, pgTable, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, customType, inet, jsonb, pgTable, smallint, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -140,7 +140,14 @@ export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
   createdAt: created(),
 }, (t) => [unique().on(t.userId, t.codeHash)]);
 
+/** One value sealed with MFA_ENCRYPTION_KEY; the API refuses to start with a different key. */
+export const mfaKeyCheck = pgTable('mfa_key_check', {
+  id: smallint('id').primaryKey(),
+  sealed: bytea('sealed').notNull(),
+  createdAt: created(),
+});
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, contacts,
-  mfaRecoveryCodes,
+  mfaRecoveryCodes, mfaKeyCheck,
 };
