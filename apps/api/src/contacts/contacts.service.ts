@@ -1,12 +1,13 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, desc, eq, ilike, isNull, memberships, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, contacts, desc, eq, ilike, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, UpdateContactInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Contact not found' } });
-const ownerNotMember = () => new BadRequestException({ error: { code: 'owner_not_member', message: 'The owner must be a member of this workspace' } });
+
 
 /** What a contact looks like to the client: no custom fields or consent yet (later sprint parts). */
 const columns = {
@@ -17,37 +18,6 @@ const columns = {
 type Row = Pick<typeof contacts.$inferSelect, keyof typeof columns>;
 
 const toContact = (r: Row): Contact => ({ ...r, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() });
-
-/** Escapes LIKE wildcards, so a search for "50%" means those characters. */
-const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
-
-/**
- * Keyset paging on (created_at, id), newest first. The cursor carries
- * created_at as UTC text with microseconds, written by the query itself, so
- * nothing is lost on the round trip (a JS Date would round to milliseconds
- * and skip or repeat rows) and the session's time zone does not matter.
- */
-const encodeCursor = (createdAt: string, id: string) => Buffer.from(JSON.stringify([createdAt, id])).toString('base64url');
-/** Postgres's text form of a timestamptz in UTC, e.g. 2026-12-06 18:21:14.305123+00. */
-const PG_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?\+00$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-/** True only for a real date and time, so the cast in the query cannot fail. */
-function validTimestamp(text: string): boolean {
-  const m = PG_TIMESTAMP.exec(text);
-  if (!m) return false;
-  const [y, mo, d, h, mi, se] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
-  const t = new Date(Date.UTC(y, mo - 1, d, h, mi, se));
-  return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d
-    && t.getUTCHours() === h && t.getUTCMinutes() === mi && t.getUTCSeconds() === se;
-}
-function decodeCursor(cursor: string): [string, string] {
-  try {
-    const v: unknown = JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8'));
-    if (Array.isArray(v) && v.length === 2 && typeof v[0] === 'string' && typeof v[1] === 'string'
-      && validTimestamp(v[0]) && UUID.test(v[1])) return [v[0], v[1]];
-  } catch { /* falls through */ }
-  throw new BadRequestException({ error: { code: 'invalid_input', message: 'cursor: This page link is not valid. Start from the first page.' } });
-}
 
 @Injectable()
 export class ContactsService {
@@ -112,7 +82,7 @@ export class ContactsService {
       }
       if (input.ownerId) {
         try {
-          await this.lockOwner(tx, input.ownerId);
+          await lockOwner(tx, input.ownerId);
         } catch (err) {
           // A concurrent create with this id may have committed since the
           // first look, and the owner been removed after it: then this is a
@@ -124,6 +94,7 @@ export class ContactsService {
           throw err;
         }
       }
+      if (input.companyId) await lockCompany(tx, input.companyId);
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
         id, workspaceId: ctx.workspaceId, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
@@ -148,7 +119,8 @@ export class ContactsService {
       // Find the contact before taking any lock: an unknown id is a 404 at no cost to others.
       const [target] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt)));
       if (!target) throw notFound();
-      if (changes.ownerId) await this.lockOwner(tx, changes.ownerId);
+      if (changes.ownerId) await lockOwner(tx, changes.ownerId);
+      if (changes.companyId) await lockCompany(tx, changes.companyId);
       const [row] = await this.mapErrors(() => tx.update(contacts).set(changes)
         .where(and(eq(contacts.id, id), isNull(contacts.deletedAt))).returning(columns));
       if (!row) throw notFound();
@@ -193,22 +165,6 @@ export class ContactsService {
     return toContact(row);
   }
 
-  /**
-   * Removing a member takes member_lock(member), then clears owner_id on their
-   * contacts. Assigning an owner takes the same lock first, so the two wait
-   * for each other instead of deadlocking; the foreign key then sees whether
-   * the owner is still a member.
-   *
-   * Only for someone who is a member of this workspace now: checking first
-   * (row-level security limits memberships to this workspace) means nobody
-   * can hold the lock of a user from another workspace.
-   */
-  private async lockOwner(tx: Tx, ownerId: string): Promise<void> {
-    const [member] = await tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.userId, ownerId));
-    if (!member) throw ownerNotMember();
-    await tx.execute(sql`select member_lock(${ownerId})`);
-  }
-
   /** Database refusals that come from what the user typed become clear 4xx answers. */
   private async mapErrors<T>(work: () => Promise<T>): Promise<T> {
     try {
@@ -223,7 +179,7 @@ export class ContactsService {
         throw new ConflictException({ error: { code: 'phone_taken', message: 'Another contact already has this phone number' } });
       }
       if (code === '23503' && constraint === 'fk_contacts_company') {
-        throw new BadRequestException({ error: { code: 'company_not_found', message: 'That company is not in this workspace' } });
+        throw companyNotFound();
       }
       if (code === '23503' && constraint === 'fk_contacts_owner') throw ownerNotMember();
       throw err;
