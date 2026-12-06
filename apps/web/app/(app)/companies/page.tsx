@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, Plus, Search } from 'lucide-react';
-import type { Company, CompanyPage, Member } from '@c2b/schemas';
+import type { Company, CompanyPage, CreateCompanyInput, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -41,6 +41,8 @@ function Companies() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
+  /** What each add dialog (by its company id) last sent, so a retry can tell what the user changed since. */
+  const lastSent = useRef(new Map<string, CreateCompanyInput>());
 
   // Wait for a pause in typing before searching.
   useEffect(() => {
@@ -173,12 +175,18 @@ function Companies() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the company already made.
                 const id = adding;
+                const before = lastSent.current.get(id);
+                lastSent.current.set(id, data);
                 let created = await api<Company>('/v1/companies', { method: 'POST', body: { ...data, id } });
-                // A retry after a lost answer gets back the company as first saved: apply edits made since.
-                const fields = ['name', 'domain', 'phone', 'gstin', 'ownerId'] as const;
-                if (fields.some((k) => k in data && (data[k] ?? null) !== created[k])) {
-                  created = await api<Company>(`/v1/companies/${id}`, { method: 'PATCH', body: data });
+                // A retry after a lost answer gets back the stored company. Apply only what
+                // the user changed since the last try, never undoing a teammate's edit.
+                if (before) {
+                  const fields = ['name', 'domain', 'phone', 'gstin', 'ownerId'] as const;
+                  const edits: Record<string, unknown> = Object.fromEntries(fields.filter((k) => (data[k] ?? null) !== (before[k] ?? null)).map((k) => [k, data[k] ?? null]));
+                  if (JSON.stringify(data.address ?? {}) !== JSON.stringify(before.address ?? {})) edits.address = data.address;
+                  if (Object.keys(edits).length) created = await api<Company>(`/v1/companies/${id}`, { method: 'PATCH', body: edits });
                 }
+                lastSent.current.delete(id);
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
