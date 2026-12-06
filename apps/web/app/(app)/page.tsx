@@ -1,32 +1,180 @@
 'use client';
 
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import Link from 'next/link';
+import { useEffect, useState, type ComponentType } from 'react';
+import { ArrowRight, CheckCircle2, Circle, MailPlus, ShieldCheck, UserRound, Users, type LucideProps } from 'lucide-react';
+import type { Invitation, Member, Profile } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import { cn } from '@c2b/ui/utils';
+import { api } from '@/lib/api';
+import { initials } from '@/lib/initials';
 import { useSession } from '@/lib/session';
 
-/** Phase 0 home. The real dashboard arrives in Sprint 1. */
+/** Each part: undefined while loading, null if it could not load. */
+interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null }
+
+const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
+
+/** Invited anyone yet? Known as soon as either answer shows it; undefined while it cannot be told. */
+function teamInvited(members: Data['members'], invitations: Data['invitations']): boolean | undefined {
+  if ((members && members.length > 1) || (invitations && invitations.length > 0)) return true;
+  return members === undefined || invitations === undefined ? undefined : false;
+}
+
 export default function Home() {
   const { me } = useSession();
+  const ws = me.workspace.id;
+  const manager = me.role === 'owner' || me.role === 'admin';
+  // Data is kept with the workspace it came from. A switch can change the
+  // workspace without reloading this page; another workspace's data is
+  // then never shown, and late answers for it are dropped.
+  const [state, setState] = useState<{ ws: string; data: Data }>({ ws, data: {} });
+  const data = state.ws === ws ? state.data : {};
+  const [now] = useState(() => new Date());
+
+  useEffect(() => {
+    let live = true;
+    // Each part shows as soon as it arrives: one slow or failing request holds up nothing else.
+    const put = <K extends keyof Data>(key: K) => (value: Data[K]) => {
+      if (live) setState((s) => ({ ws, data: { ...(s.ws === ws ? s.data : {}), [key]: value } }));
+    };
+    api<Profile>('/v1/profile').then(put('profile'), () => put('profile')(null));
+    api<Member[]>('/v1/members').then(put('members'), () => put('members')(null));
+    if (manager) api<Invitation[]>('/v1/invitations').then(put('invitations'), () => put('invitations')(null));
+    return () => { live = false; };
+  }, [ws, manager]);
+
+  const members = data.members;
+  const secured = members?.filter((m) => m.mfaEnabled).length;
+  const steps: Step[] = [
+    {
+      title: 'Complete your profile', text: 'Add your job title and phone so your team knows who to reach.',
+      href: '/settings/profile', done: data.profile === undefined ? undefined : Boolean(data.profile?.jobTitle && data.profile.phone),
+    },
+    {
+      title: 'Turn on two-factor sign-in', text: 'A code from your phone keeps your clients’ data safe even if a password leaks.',
+      href: '/settings/security', done: me.mfaEnabled,
+    },
+    ...(manager ? [{
+      title: 'Invite your team', text: 'Bring in the people who work with your clients, each with the right role.',
+      href: '/settings/members', done: teamInvited(members, data.invitations),
+    }] : []),
+  ];
+
   return (
     <div className="grid gap-6">
-      <div>
-        <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-strong">{me.workspace.name}</p>
-        <h1 className="mt-2 text-3xl font-semibold">Welcome, {me.user.name}</h1>
+      <header>
+        <p className="text-sm text-muted-foreground">
+          {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · {me.workspace.name}
+        </p>
+        <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting(now.getHours())}, {me.user.name.split(' ')[0]}</h1>
+      </header>
+
+      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Tile icon={Users} label="Team members" value={members?.length} href="/settings/members" />
+        <Tile icon={ShieldCheck} label="Using two-factor" value={members ? `${secured} of ${members.length}` : undefined}
+          note={members && secured !== undefined
+            ? (secured === members.length ? 'Everyone is protected' : `${members.length - secured} without it yet`)
+            : undefined} />
+        {manager && <Tile icon={MailPlus} label="Pending invitations" value={data.invitations?.length} href="/settings/members" />}
+        <Tile icon={UserRound} label="Your role" value={<span className="capitalize">{me.role}</span>} />
+      </section>
+
+      <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
+        <GettingStarted steps={steps} />
+        <TeamCard members={members} />
       </div>
-      <Card className="max-w-lg">
-        <CardHeader>
-          <CardTitle>Your account</CardTitle>
-          <CardDescription>Contacts, pipelines and the inbox arrive in the first sprints.</CardDescription>
-        </CardHeader>
-        <CardContent>
-          <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-sm">
-            <dt className="text-muted-foreground">Email</dt><dd>{me.user.email}</dd>
-            <dt className="text-muted-foreground">Role</dt><dd><Badge variant="secondary" className="capitalize">{me.role}</Badge></dd>
-            <dt className="text-muted-foreground">Two-factor</dt>
-            <dd>{me.mfaEnabled ? <Badge variant="success">On</Badge> : <Badge variant="outline">Off</Badge>}</dd>
-          </dl>
-        </CardContent>
-      </Card>
     </div>
+  );
+}
+
+function Tile({ icon: Icon, label, value, note, href }: {
+  icon: ComponentType<LucideProps>; label: string; value: React.ReactNode; note?: string; href?: string;
+}) {
+  const body = (
+    <Card className={cn('h-full gap-2 py-4', href && 'transition-colors hover:border-brand/40')}>
+      <CardContent className="grid gap-2 px-4">
+        <span className="flex items-center gap-2 text-sm text-muted-foreground">
+          <span className="grid size-7 place-items-center rounded-md bg-brand/10 text-brand-strong"><Icon className="size-4" aria-hidden /></span>
+          {label}
+        </span>
+        <span className="text-2xl font-semibold">{value ?? '—'}</span>
+        {note && value !== undefined && <span className="text-xs text-muted-foreground">{note}</span>}
+      </CardContent>
+    </Card>
+  );
+  return href ? <Link href={href} className="rounded-xl focus-visible:outline-2 focus-visible:outline-brand">{body}</Link> : body;
+}
+
+/** `done` is undefined while that step's data is still loading. */
+interface Step { title: string; text: string; href: string; done: boolean | undefined }
+
+function GettingStarted({ steps }: { steps: Step[] }) {
+  const done = steps.filter((s) => s.done === true).length;
+  const known = steps.every((s) => s.done !== undefined);
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>{known && done === steps.length ? 'You’re all set' : 'Get started'}</CardTitle>
+        <CardDescription>{known ? `${done} of ${steps.length} done` : 'Checking your setup…'}</CardDescription>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Setup progress"
+          aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={done}>
+          <div className="h-full rounded-full bg-brand transition-[width]" style={{ width: `${(done / steps.length) * 100}%` }} />
+        </div>
+      </CardHeader>
+      <CardContent>
+        <ol className="grid gap-1">
+          {steps.map((s) => (
+            <li key={s.href}>
+              <Link href={s.href} className="group flex items-start gap-3 rounded-lg p-2 hover:bg-accent">
+                {s.done
+                  ? <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" aria-label="Done" />
+                  : <Circle className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-label={s.done === undefined ? 'Checking' : 'To do'} />}
+                <span className="grid flex-1 gap-0.5">
+                  <span className={cn('text-sm font-medium', s.done && 'text-muted-foreground line-through')}>{s.title}</span>
+                  {!s.done && <span className="text-sm text-muted-foreground">{s.text}</span>}
+                </span>
+                <ArrowRight className="mt-0.5 size-4 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" aria-hidden />
+              </Link>
+            </li>
+          ))}
+        </ol>
+      </CardContent>
+    </Card>
+  );
+}
+
+function TeamCard({ members }: { members: Member[] | null | undefined }) {
+  const loading = members === undefined;
+  const shown = members?.slice(0, 5) ?? [];
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Your team</CardTitle>
+        <CardDescription>
+          {loading ? 'Loading…' : members ? `${members.length} ${members.length === 1 ? 'person' : 'people'} in this workspace` : 'Could not load the team'}
+        </CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <ul className="grid gap-3">
+          {shown.map((m) => (
+            <li key={m.userId} className="flex items-center gap-3">
+              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold" aria-hidden>{initials(m.name)}</span>
+              <span className="grid min-w-0 flex-1 leading-tight">
+                <span className="truncate text-sm font-medium">{m.name}</span>
+                <span className="truncate text-xs text-muted-foreground">{m.email}</span>
+              </span>
+              <Badge variant="outline" className="capitalize">{m.role}</Badge>
+            </li>
+          ))}
+        </ul>
+        {members && (
+          <Link href="/settings/members" className="flex items-center gap-1 text-sm font-medium text-brand-strong hover:underline">
+            {members.length > shown.length ? `See all ${members.length}` : 'Manage team'} <ArrowRight className="size-4" aria-hidden />
+          </Link>
+        )}
+      </CardContent>
+    </Card>
   );
 }
