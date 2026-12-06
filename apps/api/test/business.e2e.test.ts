@@ -59,7 +59,7 @@ describe('business profile', () => {
 
   it('rejects a bad GSTIN, website, phone, email, time zone, currency and a blank name', async () => {
     for (const body of [
-      { gstin: '29ABCDE1234F1Z' }, { website: 'not a site' }, { phone: '12345' }, { email: 'nope' },
+      { gstin: '29ABCDE1234F1Z' }, { website: 'not a site' }, { website: 'https://example.com:abc' }, { phone: '12345' }, { email: 'nope' },
       { timezone: 'Mars/Base' }, { currency: 'XYZ' }, { name: '  ' }, { address: { postalCode: '1'.repeat(13) } },
     ]) {
       const res = await call('PATCH', '/v1/business', body, owner);

@@ -207,8 +207,19 @@ export const website = z.string().check(
   z.trim(),
   z.overwrite((v) => (/^https?:\/\//i.test(v) ? v : `https://${v}`)),
   z.regex(/^https?:\/\/[^\s/]+\.[^\s]+$/, 'Enter a website, like example.com'),
+  // The pattern alone lets through what no browser can open, like a port of "abc".
+  z.refine(isWebUrl, 'Enter a website, like example.com'),
   z.maxLength(200, 'Keep the website under 200 characters'),
 );
+
+function isWebUrl(v: string): boolean {
+  try {
+    const u = new URL(v);
+    return (u.protocol === 'https:' || u.protocol === 'http:') && u.hostname.includes('.');
+  } catch {
+    return false;
+  }
+}
 
 const addressPart = (max: number) => z.optional(z.string().check(z.trim(), z.maxLength(max, `Keep each address line under ${max} characters`)));
 /** Postal address; empty parts are dropped, so {} means none. */

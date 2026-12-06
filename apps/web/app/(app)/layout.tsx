@@ -80,6 +80,8 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const openButton = useRef<HTMLButtonElement>(null);
   const closeButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
+  const nav = useRef<HTMLElement>(null);
+  const mainRef = useRef<HTMLElement>(null);
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for
@@ -100,6 +102,9 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
     if (!open) {
       // After the render that lifts `inert` from the header: an inert button cannot take focus.
       if (refocus.current) openButton.current?.focus();
+      // A link or Back closed it: focus would stay on a control in the now
+      // hidden drawer, so move it to the page instead.
+      else if (nav.current?.contains(document.activeElement) && getComputedStyle(nav.current).visibility === 'hidden') mainRef.current?.focus();
       refocus.current = false;
       return;
     }
@@ -122,6 +127,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
       {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => close()} />}
 
       <aside
+        ref={nav}
         id="main-nav"
         className={cn(
           'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r bg-card transition-transform md:sticky md:top-0 md:z-auto md:h-dvh md:w-auto md:translate-x-0',
@@ -167,7 +173,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <div className="border-t p-3"><UserMenu /></div>
       </aside>
 
-      <main inert={open} className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+      <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none px-4 py-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">
