@@ -157,7 +157,11 @@ describe('invitations', () => {
     const right = await newUser('right@x.test');
     expect((await accept(token, wrong)).status).toBe('email_mismatch');
     expect(await accept(token, right)).toMatchObject({ status: 'joined', workspace_id: a.workspaceId, role: 'member' });
-    expect((await accept(token, right)).status).toBe('invalid');
+    // Used: the same person retrying is told they are in (no second join); anyone else, invalid.
+    expect(await accept(token, right)).toMatchObject({ status: 'already_member', workspace_id: a.workspaceId, role: 'member' });
+    expect((await accept(token, wrong)).status).toBe('invalid');
+    const joins = rows<{ n: number }>(await withoutTenant(db, (tx) => tx.execute(sql`select count(*)::int as n from auth_user_workspaces()`), { actorId: right }));
+    expect(joins[0]?.n).toBe(1);
 
     const late = await newUser('late@x.test');
     const expired = await invite(a.workspaceId, a.ownerId, 'late@x.test', 'member', -1000);
