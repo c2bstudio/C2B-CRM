@@ -20,10 +20,25 @@ pnpm dev                     # web on :3000, API on :4000, worker
 | Path | What it is |
 |---|---|
 | `apps/web` | Next.js web app and installable PWA |
-| `apps/api` | NestJS on Fastify: auth, sessions, health |
+| `apps/api` | NestJS on Fastify: auth, 2FA, members, invitations, sessions, health |
 | `apps/worker` | pg-boss jobs (expired-session sweep) |
 | `packages/db` | SQL migrations, row-level security, Drizzle schema, `withTenant()` |
 | `packages/schemas` | Zod schemas shared by web, API and the future mobile app |
+| `packages/log` | JSON logging, request tracing, error-event scrubbing |
+| `packages/ui` | Design system: shadcn/ui components in the C2B brand (`@c2b/ui/button`, …) |
+
+### Roles
+
+| Role | Can |
+|---|---|
+| Owner | Everything, including making or removing other owners. A workspace always keeps one. |
+| Admin | Invite, change roles of and remove admins, members and viewers; workspace settings |
+| Member | Work in the workspace (contacts, deals, inbox from Sprint 1) |
+| Viewer | Read only |
+
+Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migration 0004), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
+
+Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log. Until the email sprint, the inviter copies the link.
 
 ### Production database login
 
@@ -45,6 +60,25 @@ The API and worker write one JSON object per line to stdout (`@c2b/log`, pino).
 - Passwords, tokens, secrets, cookies, authorization headers and emails are redacted by key. Log ids, not personal data.
 - Database transactions set `application_name` to `c2b:<requestId>` (or `c2b:<job>:<id>`), visible in `pg_stat_activity` and Postgres logs.
 - To link a job to the request that queued it, send `traced(data)` from `@c2b/log`.
+
+### Error tracking
+
+Set `SENTRY_DSN` (API, worker) and `NEXT_PUBLIC_SENTRY_DSN` (web) to turn on Sentry; unset, nothing is loaded. Events lose cookies, auth headers, bodies, query strings, invitation tokens, query parameters and every user field except the id before they are sent. Server traces (HTTP, Postgres) are sampled at 10% (`SENTRY_TRACES_SAMPLE_RATE`).
+
+Uptime: point a free checker (Better Stack or UptimeRobot) at `https://<api host>/health`, which also checks the database.
+
+## Deploying
+
+Kamal 2, zero downtime: `config/deploy.yml` (API and worker, one image from `Dockerfile`) and `config/deploy.web.yml` (web, `apps/web/Dockerfile`). Traffic goes Cloudflare → Cloudflare Tunnel → kamal-proxy → containers, so TLS ends at Cloudflare. Deploys run from the **Deploy** workflow in GitHub Actions (manual): migrations first, as the owner login, then both apps.
+
+The workflow needs, in a `production` environment:
+
+| Kind | Name |
+|---|---|
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
+
+First time on a new server: `kamal setup` and `kamal setup -c config/deploy.web.yml`, with the same variables in your shell.
 
 ## Documents
 

@@ -11,13 +11,31 @@ const perIp = new RateLimiterMemory({ keyPrefix: 'auth_ip', points: 30, duration
 /** Slows a spread-out attack on one account from many addresses. */
 const perEmail = new RateLimiterMemory({ keyPrefix: 'signin_email', points: 20, duration: 60 * 60 });
 
+/** Second-factor codes: five tries per account per 15 minutes, from any address. */
+const perMfaUser = new RateLimiterMemory({ keyPrefix: 'mfa_user', points: 5, duration: 15 * 60 });
+/** Invitation lookups: tokens are unguessable, this only stops scanning. */
+const perIpInvites = new RateLimiterMemory({ keyPrefix: 'invite_ip', points: 30, duration: 15 * 60 });
+
 export async function limitAuth(ip: string, email?: string): Promise<void> {
-  try {
+  await guard(async () => {
     await perIp.consume(ip);
     if (email) {
       await perAccount.consume(`${ip}:${email}`);
       await perEmail.consume(email);
     }
+  });
+}
+
+export const limitMfa = (ip: string, userId: string) => guard(async () => {
+  await perIp.consume(ip);
+  await perMfaUser.consume(userId);
+});
+export const clearMfaLimit = (userId: string) => perMfaUser.delete(userId);
+export const limitInvites = (ip: string) => guard(() => perIpInvites.consume(ip));
+
+async function guard(work: () => Promise<unknown>): Promise<void> {
+  try {
+    await work();
   } catch (res) {
     if (res instanceof RateLimiterRes) {
       throw new HttpException(

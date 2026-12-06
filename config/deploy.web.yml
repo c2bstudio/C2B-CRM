@@ -1,0 +1,40 @@
+# Kamal 2: the web app.  kamal deploy -c config/deploy.web.yml
+service: c2b-crm-web
+image: <%= ENV.fetch("KAMAL_IMAGE_OWNER", "c2bstudio") %>/c2b-crm-web
+
+servers:
+  web:
+    hosts:
+      - <%= ENV.fetch("KAMAL_HOST") %>
+
+proxy:
+  host: <%= ENV.fetch("WEB_HOST") %>
+  app_port: 3000
+  ssl: false
+  forward_headers: true
+  healthcheck:
+    path: /sign-in
+    interval: 3
+    timeout: 5
+
+registry:
+  server: ghcr.io
+  username: <%= ENV.fetch("KAMAL_REGISTRY_USERNAME") %>
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: amd64
+  dockerfile: apps/web/Dockerfile
+  context: .
+  args:
+    NEXT_PUBLIC_API_URL: <%= ENV.fetch("NEXT_PUBLIC_API_URL") %>
+    NEXT_PUBLIC_SENTRY_DSN: <%= ENV.fetch("NEXT_PUBLIC_SENTRY_DSN", "") %>
+
+logging:
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: 5
+
+retain_containers: 3

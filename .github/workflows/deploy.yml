@@ -1,0 +1,59 @@
+name: Deploy
+
+# Manual for now: run it from the Actions tab. Runs migrations (as the owner
+# login), then zero-downtime Kamal deploys of the API/worker and the web app.
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    env:
+      KAMAL_HOST: ${{ vars.KAMAL_HOST }}
+      API_HOST: ${{ vars.API_HOST }}
+      WEB_HOST: ${{ vars.WEB_HOST }}
+      WEB_ORIGIN: ${{ vars.WEB_ORIGIN }}
+      NEXT_PUBLIC_API_URL: ${{ vars.NEXT_PUBLIC_API_URL }}
+      NEXT_PUBLIC_SENTRY_DSN: ${{ vars.NEXT_PUBLIC_SENTRY_DSN }}
+      KAMAL_REGISTRY_USERNAME: ${{ github.actor }}
+      KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
+      MFA_ENCRYPTION_KEY: ${{ secrets.MFA_ENCRYPTION_KEY }}
+      SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
+      GIT_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile --filter "@c2b/db..."
+      - run: pnpm --filter "@c2b/db..." build
+      - name: Migrate (owner login, direct connection)
+        run: pnpm db:migrate
+        env:
+          DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.3'
+      - run: gem install kamal -v '~> 2.7'
+      - uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+      - uses: docker/setup-buildx-action@v3
+      - name: Deploy API and worker
+        run: kamal deploy
+      - name: Deploy web
+        run: kamal deploy -c config/deploy.web.yml

@@ -3,10 +3,13 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "dev": "node --env-file-if-exists=../../.env --watch dist/main.js",
-    "start": "node dist/main.js",
+    "dev": "node --env-file-if-exists=../../.env --import ./dist/instrument.js --watch dist/main.js",
+    "start": "node --import ./dist/instrument.js dist/main.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run"
   },
@@ -20,7 +23,9 @@
     "@nestjs/core": "^12.6.3",
     "@nestjs/platform-fastify": "^12.6.3",
     "@node-rs/argon2": "^2.2.2",
+    "@sentry/node": "^11.23.0",
     "fastify": "^5.12.8",
+    "qrcode": "^1.5.4",
     "rate-limiter-flexible": "^11.7.1",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
@@ -30,6 +35,7 @@
     "@electric-sql/pglite": "^0.6.1",
     "@swc/core": "^1.16.30",
     "@types/node": "^26.6.11",
+    "@types/qrcode": "^1.5.6",
     "drizzle-orm": "^0.45.4",
     "typescript": "~5.9.3",
     "unplugin-swc": "^2.0.0",

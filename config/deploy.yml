@@ -1,0 +1,61 @@
+# Kamal 2: the API and the worker, from one image.
+#   kamal setup                      first time on a new server
+#   kamal deploy                     zero-downtime deploy (see .github/workflows/deploy.yml)
+# Traffic: Cloudflare -> Cloudflare Tunnel (cloudflared on the server) -> kamal-proxy :80 -> api :4000.
+# TLS ends at Cloudflare, so kamal-proxy does not request certificates.
+service: c2b-crm-api
+image: <%= ENV.fetch("KAMAL_IMAGE_OWNER", "c2bstudio") %>/c2b-crm-server
+
+servers:
+  web:
+    hosts:
+      - <%= ENV.fetch("KAMAL_HOST") %>
+    cmd: node --import ./api/dist/instrument.js api/dist/main.js
+  job:
+    hosts:
+      - <%= ENV.fetch("KAMAL_HOST") %>
+    cmd: node --import ./worker/dist/instrument.js worker/dist/main.js
+
+proxy:
+  host: <%= ENV.fetch("API_HOST") %>
+  app_port: 4000
+  ssl: false
+  forward_headers: true
+  healthcheck:
+    path: /health
+    interval: 3
+    timeout: 3
+
+registry:
+  server: ghcr.io
+  username: <%= ENV.fetch("KAMAL_REGISTRY_USERNAME") %>
+  password:
+    - KAMAL_REGISTRY_PASSWORD
+
+builder:
+  arch: amd64
+  dockerfile: Dockerfile
+  context: .
+
+env:
+  clear:
+    NODE_ENV: production
+    API_PORT: 4000
+    WEB_ORIGIN: <%= ENV.fetch("WEB_ORIGIN") %>
+    LOG_LEVEL: info
+  secret:
+    - DATABASE_URL          # the crm_app login through the Supavisor pooler, never the owner
+    - SESSION_SECRET
+    - MFA_ENCRYPTION_KEY
+    - SENTRY_DSN
+    - GIT_SHA
+
+# Containers log JSON to stdout; keep a bounded amount on the host.
+logging:
+  driver: json-file
+  options:
+    max-size: 20m
+    max-file: 5
+
+readiness_delay: 5
+retain_containers: 3

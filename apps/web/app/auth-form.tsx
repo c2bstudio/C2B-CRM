@@ -1,25 +1,40 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
 import { useState, type FormEvent } from 'react';
 import type { Validator } from '@c2b/schemas';
-import { api, ApiFailure } from '@/lib/api';
+import { Button } from '@c2b/ui/button';
+import { Field } from '@c2b/ui/field';
+import { Input } from '@c2b/ui/input';
+import { ApiFailure } from '@/lib/api';
 
-interface Field { name: string; label: string; type?: string; autoComplete?: string }
-
-interface Props {
-  title: string;
-  submitLabel: string;
-  endpoint: string;
-  schema: Validator<unknown>;
-  fields: Field[];
-  footer: { text: string; href: string; link: string };
+export interface AuthField {
+  name: string; label: string; type?: string; autoComplete?: string;
+  inputMode?: 'numeric' | 'text'; defaultValue?: string; readOnly?: boolean;
 }
 
-/** Shared sign-in and sign-up form, validated with the same Zod schema as the API. */
-export function AuthForm({ title, submitLabel, endpoint, schema, fields, footer }: Props) {
-  const router = useRouter();
+/** The narrow centred page used by sign-in, sign-up and invitations. */
+export function AuthShell({ eyebrow = 'C2B CRM', title, intro, children }: {
+  eyebrow?: string; title: string; intro?: React.ReactNode; children: React.ReactNode;
+}) {
+  return (
+    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6 py-12">
+      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-strong">{eyebrow}</p>
+      <h1 className="mt-2 text-2xl font-semibold">{title}</h1>
+      {intro && <div className="mt-2 text-sm text-muted-foreground">{intro}</div>}
+      {children}
+    </main>
+  );
+}
+
+/** A form validated with the same Zod schema as the API, then handed to `submit`. */
+export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
+  schema: Validator<T>;
+  fields: AuthField[];
+  submitLabel: string;
+  submit: (data: T) => Promise<void>;
+  footer?: { text: string; href: string; link: string };
+}) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -27,51 +42,36 @@ export function AuthForm({ title, submitLabel, endpoint, schema, fields, footer 
     e.preventDefault();
     setError(null);
     const parsed = schema.safeParse(Object.fromEntries(new FormData(e.currentTarget)));
-    if (!parsed.success) {
-      setError(parsed.error.issues[0]?.message ?? 'Check the form');
-      return;
-    }
+    if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the form');
     setBusy(true);
     try {
-      await api(endpoint, { method: 'POST', body: parsed.data });
-      router.replace('/');
+      await submit(parsed.data);
     } catch (err) {
       setError(err instanceof ApiFailure ? err.message : 'Could not reach the server');
-    } finally {
       setBusy(false);
     }
   }
 
   return (
-    <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6">
-      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent-strong">C2B CRM</p>
-      <h1 className="mt-2 text-2xl font-semibold">{title}</h1>
-      <form onSubmit={onSubmit} className="mt-8 space-y-4" noValidate>
-        {fields.map((f) => (
-          <label key={f.name} className="block">
-            <span className="text-sm text-ink-2">{f.label}</span>
-            <input
-              name={f.name}
-              type={f.type ?? 'text'}
-              autoComplete={f.autoComplete}
-              required
-              className="mt-1 w-full rounded-md border border-hair bg-white px-3 py-2 outline-none focus:border-ink"
-            />
-          </label>
+    <>
+      <form onSubmit={onSubmit} className="mt-8 grid gap-4" noValidate>
+        {fields.map((f, i) => f.type === 'hidden' ? (
+          <input key={f.name} type="hidden" name={f.name} value={f.defaultValue ?? ''} />
+        ) : (
+          <Field key={f.name} label={f.label} htmlFor={f.name}>
+            <Input id={f.name} name={f.name} type={f.type ?? 'text'} autoComplete={f.autoComplete} inputMode={f.inputMode}
+              defaultValue={f.defaultValue} readOnly={f.readOnly} autoFocus={i === 0 && !f.readOnly} required />
+          </Field>
         ))}
-        {error && <p role="alert" className="text-sm text-accent-strong">{error}</p>}
-        <button
-          type="submit"
-          disabled={busy}
-          className="w-full rounded-md bg-ink px-4 py-2.5 font-medium text-white disabled:opacity-60"
-        >
-          {busy ? 'Please wait…' : submitLabel}
-        </button>
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        <Button type="submit" size="lg" disabled={busy} className="w-full">{busy ? 'Please wait…' : submitLabel}</Button>
       </form>
-      <p className="mt-6 text-sm text-ink-2">
-        {footer.text}{' '}
-        <Link href={footer.href} className="font-medium text-ink underline underline-offset-4">{footer.link}</Link>
-      </p>
-    </main>
+      {footer && (
+        <p className="mt-6 text-sm text-muted-foreground">
+          {footer.text}{' '}
+          <Link href={footer.href} className="font-medium text-foreground underline underline-offset-4">{footer.link}</Link>
+        </p>
+      )}
+    </>
   );
 }

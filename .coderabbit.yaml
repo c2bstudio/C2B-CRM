@@ -1,0 +1,77 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit review settings for C2B CRM: a multi-tenant SaaS where the worst
+# bug is one customer seeing another customer's data.
+language: en-US
+tone_instructions: >-
+  Be direct and specific. Lead with security and tenant-isolation risks, then
+  correctness, then performance. Skip style nits that formatting tools handle.
+
+reviews:
+  profile: assertive
+  request_changes_workflow: false
+  high_level_summary: true
+  review_status: true
+  collapse_walkthrough: true
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - main
+
+  path_filters:
+    - "!pnpm-lock.yaml"
+    - "!**/dist/**"
+    - "!**/.next/**"
+    - "!docs/pdf/**"
+    - "!docs/diagrams/**/*.html"
+    - "!**/AGENTS.md"
+
+  path_instructions:
+    - path: "packages/db/migrations/**/*.sql"
+      instructions: |
+        Migrations are the source of truth for tenant isolation. Check that:
+        - Every table with a workspace_id column has ENABLE and FORCE ROW LEVEL SECURITY and a policy scoped to app_workspace_id().
+        - No policy for app_user or portal_user uses `true` or otherwise lets a row from another workspace or agency be read or written.
+        - Role rules (owner/admin/member/viewer) in policies match apps/api/src/permissions.ts; only owners grant or remove ownership.
+        - SECURITY DEFINER functions set search_path = public, pg_temp, are owned by auth_definer, have EXECUTE revoked from PUBLIC, and act only on app_actor_id() rather than a caller-supplied user id.
+        - Policies call helper functions as (select fn()) where possible so they run once per statement.
+        - Existing migrations are never edited; changes come in a new numbered file. Flag missing indexes on new foreign keys and lookup columns.
+    - path: "packages/db/src/**/*.ts"
+      instructions: |
+        withTenant()/withoutTenant() must set role and context with set_config(..., true) in one statement inside the transaction. schema.ts must mirror the SQL exactly.
+    - path: "apps/api/src/**/*.ts"
+      instructions: |
+        - Every route that reads or writes tenant data runs inside withTenant(); flag any query on the raw db handle.
+        - Role-gated actions call assertCan() from permissions.ts (deny by default); row-level security is the backstop, not the only check.
+        - All input goes through ZodPipe with a schema from @c2b/schemas. No sql.raw or string-built SQL.
+        - Never log or send to Sentry: passwords, hashes, session/invite tokens, TOTP secrets, emails or request bodies. Log ids only.
+        - Tokens never go in URLs. Auth errors must not reveal whether an account exists beyond the documented sign-up case.
+        - Watch for N+1 queries and extra round trips on hot paths (session resolve, /me).
+    - path: "apps/web/**/*.{ts,tsx}"
+      instructions: |
+        - No dangerouslySetInnerHTML or other raw HTML. Redirect targets must be same-site paths.
+        - Secrets never reach the browser; only NEXT_PUBLIC_* values are public by design.
+        - Use components from @c2b/ui rather than one-off styled elements. Check accessibility: labels, focus states, keyboard use.
+        - Keep client JavaScript small; flag heavy new dependencies on every page.
+    - path: "packages/ui/**/*.tsx"
+      instructions: |
+        Components follow shadcn/ui conventions, use theme tokens from styles.css (no hard-coded colours), and stay accessible.
+    - path: "{Dockerfile,apps/web/Dockerfile,config/*.yml,.kamal/**,.github/workflows/**}"
+      instructions: |
+        No secret values in files; secrets come from GitHub Actions secrets or the environment. Images run as a non-root user. Migrations run before deploys, with the owner login only.
+
+  tools:
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    hadolint:
+      enabled: true
+    yamllint:
+      enabled: true
+    shellcheck:
+      enabled: true
+
+chat:
+  auto_reply: true

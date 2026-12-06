@@ -5,6 +5,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { migrate, schema, type Db } from '@c2b/db';
 import { createApp } from '../src/app.js';
+import { testConfig } from './helpers.js';
 
 let app: NestFastifyApplication;
 
@@ -12,7 +13,7 @@ beforeAll(async () => {
   const pg = new PGlite({ extensions: { citext } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
-  app = await createApp({ NODE_ENV: 'test', DATABASE_URL: 'postgres://unused', API_PORT: 0, WEB_ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'silent' }, { db });
+  app = await createApp(testConfig({ LOG_LEVEL: 'silent' }), { db });
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
 });
