@@ -32,11 +32,20 @@ export const users = pgTable('users', {
   mfaSecret: bytea('mfa_secret'),
   mfaEnabled: boolean('mfa_enabled').notNull().default(false),
   mfaLastStep: bigint('mfa_last_step', { mode: 'number' }),
+  jobTitle: text('job_title'),
+  phone: text('phone'),
+  timezone: text('timezone'),
+  dateFormat: text('date_format', { enum: ['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd'] }).notNull().default('dd/mm/yyyy'),
   lastLoginAt: ts('last_login_at'),
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
-});
+}, () => [
+  check('users_job_title_check', sql`char_length(job_title) <= 100`),
+  check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
+  check('users_timezone_check', sql`char_length(timezone) <= 64`),
+  check('users_date_format_check', sql`date_format = any (array['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd'])`),
+]);
 
 export const agencyMembers = pgTable('agency_members', {
   id: uuid('id').primaryKey(),

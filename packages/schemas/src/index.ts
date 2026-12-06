@@ -89,6 +89,54 @@ export interface SessionIssued { token: string; expiresAt: string; invite?: Invi
 /** Sign-in either issues a session or asks for the second factor. */
 export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
 
+// Profile -----------------------------------------------------------------------
+export const dateFormat = z.enum(['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd']);
+export type DateFormat = z.infer<typeof dateFormat>;
+
+/** True for an IANA zone the runtime knows, such as Asia/Kolkata. */
+export function isTimeZone(v: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en', { timeZone: v });
+    return v.length <= 64;
+  } catch {
+    return false;
+  }
+}
+
+/** Blank text means "none". */
+const blankAsNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
+
+export const updateProfileInput = z.object({
+  name: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120))),
+  jobTitle: z.optional(z.nullable(z.pipe(
+    z.transform(blankAsNull),
+    z.nullable(z.string().check(z.trim(), z.maxLength(100, 'Keep the job title under 100 characters'))),
+  ))),
+  phone: z.optional(z.nullable(z.pipe(
+    z.transform(blankAsNull),
+    z.nullable(z.string().check(
+      z.overwrite((v) => v.replace(/[\s().-]/g, '')),
+      z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
+    )),
+  ))),
+  /** null: use the workspace's time zone. */
+  timezone: z.optional(z.nullable(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list')))),
+  dateFormat: z.optional(dateFormat),
+});
+export type UpdateProfileInput = z.infer<typeof updateProfileInput>;
+
+export const changePasswordInput = z.object({
+  currentPassword: z.string().check(z.minLength(1, 'Enter your current password'), z.maxLength(200)),
+  newPassword: password,
+});
+export type ChangePasswordInput = z.infer<typeof changePasswordInput>;
+
+export interface Profile {
+  id: string; email: string; name: string;
+  jobTitle: string | null; phone: string | null; timezone: string | null; dateFormat: DateFormat;
+  mfaEnabled: boolean; createdAt: string;
+}
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 
