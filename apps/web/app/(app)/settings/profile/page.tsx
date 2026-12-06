@@ -40,8 +40,10 @@ export default function ProfilePage() {
 
   if (!profile) return <p className="text-muted-foreground" role={loadError ? 'alert' : undefined}>{loadError ?? 'Loading your profile…'}</p>;
 
-  const saved = (next: Profile) => {
-    setProfile(next);
+  // Each card takes back only its own fields: two saves can answer in either
+  // order, and the later answer must not undo the other card's change.
+  const saved = (next: Profile, fields: readonly (keyof Profile)[]) => {
+    setProfile((p) => (p ? { ...p, ...Object.fromEntries(fields.map((f) => [f, next[f]])) } : next));
     void refresh();          // the header shows the name
   };
 
@@ -105,13 +107,13 @@ function SavedNote({ show, text = 'Saved' }: { show: boolean; text?: string }) {
   );
 }
 
-function DetailsCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
+function DetailsCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile, fields: readonly (keyof Profile)[]) => void }) {
   const { error, busy, done, run } = useSave(updateProfileInput);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     void run({ name: f.get('name'), jobTitle: f.get('jobTitle'), phone: f.get('phone') },
-      async (data) => onSaved(await api<Profile>('/v1/profile', { method: 'PATCH', body: data })));
+      async (data) => onSaved(await api<Profile>('/v1/profile', { method: 'PATCH', body: data }), ['name', 'jobTitle', 'phone']));
   }
   return (
     <Card>
@@ -144,14 +146,16 @@ function DetailsCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Prof
   );
 }
 
-function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile) => void }) {
+function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: Profile, fields: readonly (keyof Profile)[]) => void }) {
   const { error, busy, done, run } = useSave(updateProfileInput);
   const [format, setFormat] = useState<DateFormat>(profile.dateFormat);
   // Browsers name some zones differently (Asia/Calcutta vs Asia/Kolkata), so
   // keep the saved one in the list: otherwise the next save would clear it.
+  // Chromium leaves UTC out of its list; offer it everywhere.
   const zones = useMemo(() => {
     const all = Intl.supportedValuesOf('timeZone');
-    return profile.timezone && !all.includes(profile.timezone) ? [profile.timezone, ...all] : all;
+    const options = all.includes('UTC') ? all : [...all, 'UTC'];
+    return profile.timezone && !options.includes(profile.timezone) ? [profile.timezone, ...options] : options;
   }, [profile.timezone]);
   const deviceZone = useMemo(() => Intl.DateTimeFormat().resolvedOptions().timeZone, []);
 
@@ -160,7 +164,7 @@ function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: 
     const f = new FormData(e.currentTarget);
     const tz = String(f.get('timezone') ?? '');
     void run({ timezone: tz || null, dateFormat: f.get('dateFormat') },
-      async (data) => onSaved(await api<Profile>('/v1/profile', { method: 'PATCH', body: data })));
+      async (data) => onSaved(await api<Profile>('/v1/profile', { method: 'PATCH', body: data }), ['timezone', 'dateFormat']));
   }
   return (
     <Card>
