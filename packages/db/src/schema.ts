@@ -3,7 +3,8 @@
  * source of truth; test/schema-sync.test.ts checks that every column here
  * exists in the migrated database with the same name.
  */
-import { bigint, boolean, char, customType, inet, jsonb, pgTable, smallint, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, char, check, customType, inet, jsonb, pgTable, smallint, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -145,7 +146,7 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
   id: smallint('id').primaryKey(),
   sealed: bytea('sealed').notNull(),
   createdAt: created(),
-});
+}, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, contacts,

@@ -264,10 +264,26 @@ describe('retries and keys (third review)', () => {
     expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: codes[1] })).statusCode).toBe(200);
   });
 
-  it('refuses to start with a different encryption key', async () => {
-    const key = Buffer.alloc(32, 7).toString('base64');
-    await assertMfaKey(db, key);
-    await assertMfaKey(db, key);
-    await expect(assertMfaKey(db, Buffer.alloc(32, 9).toString('base64'))).rejects.toThrow(/not the key this database was set up with/);
+  it('refuses to start with a different encryption key, even on the first start', async () => {
+    // A fresh database whose API (key 9, from testConfig) already has a 2FA user.
+    const fresh = await testApp();
+    try {
+      const inject = (method: 'GET' | 'POST', url: string, body?: object, token?: string) => fresh.app.inject({
+        method, url, payload: body, remoteAddress: '10.8.0.1', headers: token ? { authorization: `Bearer ${token}` } : {},
+      });
+      const t = (await inject('POST', '/v1/auth/sign-up', { name: 'Kai', email: 'kai@key.test', password: pass, workspaceName: 'Kai Co' })).json().token;
+      const secret = b32((await inject('POST', '/v1/auth/2fa/setup', undefined, t)).json().secret);
+      expect((await inject('POST', '/v1/auth/2fa/enable', { code: totpAt(secret, currentStep()) }, t)).statusCode).toBe(200);
+      const right = Buffer.alloc(32, 9).toString('base64');
+      const wrong = Buffer.alloc(32, 7).toString('base64');
+      // First start with the wrong key: refused, and nothing is recorded.
+      await expect(assertMfaKey(fresh.db, wrong)).rejects.toThrow(/not the key this database was set up with/);
+      expect((await fresh.pg.query('select count(*)::int as n from mfa_key_check')).rows[0]).toEqual({ n: 0 });
+      await assertMfaKey(fresh.db, right);
+      await assertMfaKey(fresh.db, right);
+      await expect(assertMfaKey(fresh.db, wrong)).rejects.toThrow(/not the key this database was set up with/);
+    } finally {
+      await fresh.app.close();
+    }
   });
 });
