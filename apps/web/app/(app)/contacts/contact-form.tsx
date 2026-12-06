@@ -1,6 +1,6 @@
 'use client';
 
-import { type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { createContactInput, type Contact, type CreateContactInput, type Member } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
@@ -27,6 +27,9 @@ interface Props {
 export function ContactForm({ contact, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
   const { error, busy, run } = useSave(createContactInput);
   const id = contact?.id ?? 'new';
+  // Held in state: the team list arriving later must not reset a choice already made.
+  const [owner, setOwner] = useState(contact ? (contact.ownerId ?? '') : (defaultOwner ?? ''));
+  const ownerListed = !owner || members.some((m) => m.userId === owner);
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -52,13 +55,12 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
           <Input id={`${id}-phone`} name="phone" type="tel" defaultValue={contact?.phone ?? ''} autoComplete="off" placeholder="+91 98000 00000" />
         </Field>
         <Field label="Owner" htmlFor={`${id}-owner`} hint="Who looks after this contact">
-          {/* Keyed on the list: drawn before the team loads, the saved owner has no
-              option yet, and saving would then clear it. */}
-          <NativeSelect key={members.length} id={`${id}-owner`} name="ownerId" defaultValue={contact ? (contact.ownerId ?? '') : (defaultOwner ?? '')}>
+          <NativeSelect id={`${id}-owner`} name="ownerId" value={owner} onChange={(e) => setOwner(e.target.value)}>
             <option value="">Nobody yet</option>
             {members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}
-            {/* Someone no longer in the list (or the list failed): keep them rather than clear them. */}
-            {contact?.ownerId && !members.some((m) => m.userId === contact.ownerId) && <option value={contact.ownerId}>Current owner</option>}
+            {/* Not in the list yet (still loading, failed, or they left): keep them
+                selectable, or the form would send no owner and clear it. */}
+            {!ownerListed && <option value={owner}>{contact ? 'Current owner' : 'You'}</option>}
           </NativeSelect>
         </Field>
         <Field label="Source" htmlFor={`${id}-source`} hint="How they found you">

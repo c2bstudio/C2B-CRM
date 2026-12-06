@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
 import type { Contact, ContactPage, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
@@ -34,6 +34,13 @@ function Contacts() {
   const [error, setError] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [adding, setAdding] = useState<string | null>(null); // the new contact's id while the dialog is open
+  const [reload, setReload] = useState(0);
+  /**
+   * Bumped by every new search and every reload. An answer checks it on
+   * arrival and is dropped if anything newer started meanwhile, so one
+   * search's pages and cursor never mix with another's.
+   */
+  const gen = useRef(0);
 
   // Wait for a pause in typing before searching.
   useEffect(() => {
@@ -42,14 +49,16 @@ function Contacts() {
   }, [query]);
 
   useEffect(() => {
-    let live = true;
+    const g = ++gen.current;
+    // The old search's cursor would skip matches in the new one: no paging until this page arrives.
+    setNext(null);
+    setMore(false);
     const params = new URLSearchParams({ limit: '50', ...(q && { q }) });
     api<ContactPage>(`/v1/contacts?${params}`).then(
-      (page) => { if (live) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
-      (err) => { if (live) setError(errorMessage(err)); },
+      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
+      (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-    return () => { live = false; };
-  }, [q]);
+  }, [q, reload]);
 
   useEffect(() => {
     api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
@@ -59,16 +68,18 @@ function Contacts() {
 
   async function loadMore() {
     if (!next) return;
+    const g = gen.current;
     setMore(true);
     try {
       const params = new URLSearchParams({ limit: '50', cursor: next, ...(q && { q }) });
       const page = await api<ContactPage>(`/v1/contacts?${params}`);
+      if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
       setNext(page.nextCursor);
     } catch (err) {
-      setError(errorMessage(err));
+      if (g === gen.current) setError(errorMessage(err));
     } finally {
-      setMore(false);
+      if (g === gen.current) setMore(false);
     }
   }
 
@@ -89,7 +100,7 @@ function Contacts() {
         <div className="flex items-center gap-2 border-b p-3">
           <Search className="size-4 text-muted-foreground" aria-hidden />
           <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
-            aria-label="Search contacts" className="h-8 border-0 shadow-none focus-visible:ring-0" />
+            aria-label="Search contacts" className="h-8" />
         </div>
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading contacts…</p>}
@@ -161,9 +172,14 @@ function Contacts() {
               submitLabel="Add contact"
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the contact already made.
-                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id: adding } });
-                setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
-                setAdding(null);
+                const id = adding;
+                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                // Show it at once in the full list; a search asks the server again,
+                // which also outdates any list request that started before the save.
+                if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                setReload((r) => r + 1);
+                // Close only this dialog: the user may have cancelled and opened another meanwhile.
+                setAdding((open) => (open === id ? null : open));
               }}
             >
               <Button type="button" variant="ghost" onClick={() => setAdding(null)}>Cancel</Button>
