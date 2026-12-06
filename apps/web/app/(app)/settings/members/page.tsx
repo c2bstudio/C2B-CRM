@@ -196,7 +196,7 @@ function InviteCard({ onInvited }: { onInvited: () => Promise<void> }) {
         <CardDescription>They get a link that works once, for 7 days, and only for this email.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
-        <form onSubmit={onSubmit} noValidate className="grid items-end gap-3 sm:grid-cols-[1fr_11rem_auto]">
+        <form method="post" onSubmit={onSubmit} noValidate className="grid items-end gap-3 sm:grid-cols-[1fr_11rem_auto]">
           <Field label="Email" htmlFor="invite-email"><Input id="invite-email" name="email" type="email" autoComplete="off" placeholder="name@company.com" /></Field>
           <Field label="Role" htmlFor="invite-role">
             <NativeSelect id="invite-role" name="role" defaultValue="member">

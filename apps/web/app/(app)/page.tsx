@@ -16,10 +16,13 @@ interface Data { profile?: Profile | null; members?: Member[] | null; invitation
 
 const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
 
-/** Invited anyone yet? Known as soon as either answer shows it; undefined while it cannot be told. */
+/**
+ * Invited anyone yet? Known as soon as either answer shows it. "No" needs
+ * both answers: while one is loading or failed (null), it cannot be told.
+ */
 function teamInvited(members: Data['members'], invitations: Data['invitations']): boolean | undefined {
   if ((members && members.length > 1) || (invitations && invitations.length > 0)) return true;
-  return members === undefined || invitations === undefined ? undefined : false;
+  return members && invitations ? false : undefined;
 }
 
 export default function Home() {
