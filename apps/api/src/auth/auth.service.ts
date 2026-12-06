@@ -40,6 +40,9 @@ export interface SignInOptions {
 export const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 export const pgCode = (err: unknown): string | undefined =>
   (err as { code?: string }).code ?? (err as { cause?: { code?: string } }).cause?.code;
+/** The constraint a Postgres error names (unique or foreign key), from either driver. */
+export const pgConstraint = (err: unknown): string | undefined =>
+  (err as { constraint?: string }).constraint ?? (err as { cause?: { constraint?: string } }).cause?.constraint;
 /** Both drivers (node-postgres, PGlite) return { rows } from execute(). */
 export const rows = <T>(result: unknown): T[] => (result as { rows: T[] }).rows;
 

@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { drizzle } from 'drizzle-orm/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { migrate, schema, type Db } from '@c2b/db';
@@ -21,7 +22,7 @@ export const testConfig = (over: Partial<Config> = {}): Config => ({
 
 /** A migrated in-process Postgres and an app on top of it. */
 export async function testApp(opts: { config?: Partial<Config>; log?: Logger } = {}): Promise<{ app: NestFastifyApplication; db: Db; pg: PGlite }> {
-  const pg = new PGlite({ extensions: { citext } });
+  const pg = new PGlite({ extensions: { citext, pg_trgm } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
   const app = await createApp(testConfig(opts.config), { db, log: opts.log });

@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { drizzle } from 'drizzle-orm/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -14,7 +15,7 @@ let pg: PGlite;
 let db: Db;
 
 beforeAll(async () => {
-  pg = new PGlite({ extensions: { citext } });
+  pg = new PGlite({ extensions: { citext, pg_trgm } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   db = drizzle(pg, { schema }) as unknown as Db;
   app = await createApp(testConfig({ LOG_LEVEL: 'silent' }), { db });
