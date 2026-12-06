@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { Check, Copy, UserPlus } from 'lucide-react';
+import { Check, Copy, MailPlus, Search, ShieldCheck, ShieldOff, UserPlus } from 'lucide-react';
 import { createInvitationInput, type CreatedInvitation, type Invitation, type Member, type Role } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Badge } from '@c2b/ui/badge';
@@ -11,7 +11,9 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
+import { cn } from '@c2b/ui/utils';
 import { api, ApiFailure } from '@/lib/api';
+import { initials } from '@/lib/initials';
 import { useSession } from '@/lib/session';
 
 const ROLE_HELP: Record<Role, string> = {
@@ -29,6 +31,9 @@ export default function MembersPage() {
   const [members, setMembers] = useState<Member[]>([]);
   const [invites, setInvites] = useState<Invitation[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+  const [query, setQuery] = useState('');
+  const [now] = useState(() => Date.now());
 
   const load = useCallback(async () => {
     try {
@@ -36,6 +41,8 @@ export default function MembersPage() {
       if (manage) setInvites(await api<Invitation[]>('/v1/invitations'));
     } catch (err) {
       setError(message(err));
+    } finally {
+      setLoaded(true);
     }
   }, [manage]);
   useEffect(() => { void load(); }, [load]);
@@ -83,51 +90,85 @@ export default function MembersPage() {
     return [m.role];
   };
 
+  const q = query.trim().toLowerCase();
+  const shown = q ? members.filter((m) => [m.name, m.email, m.jobTitle ?? '', m.role].some((v) => v.toLowerCase().includes(q))) : members;
+  const secured = members.filter((m) => m.mfaEnabled).length;
+
   return (
     <div className="grid gap-6">
-      <div>
-        <h1 className="text-2xl font-semibold">Members</h1>
-        <p className="text-sm text-muted-foreground">People who can sign in to {me.workspace.name}.</p>
-      </div>
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Team</h1>
+          <p className="text-sm text-muted-foreground">People who can sign in to {me.workspace.name}, and what each may do.</p>
+        </div>
+        {members.length > 0 && (
+          <div className="flex flex-wrap gap-2 text-sm">
+            <Badge variant="secondary">{members.length} {members.length === 1 ? 'member' : 'members'}</Badge>
+            <Badge variant={secured === members.length ? 'success' : 'outline'}>{secured} of {members.length} use two-factor</Badge>
+            {manage && invites.length > 0 && <Badge variant="outline">{invites.length} pending</Badge>}
+          </div>
+        )}
+      </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
       {manage && <InviteCard onInvited={load} />}
 
-      <Card className="py-2">
+      <Card className="gap-0 py-0">
+        <div className="flex items-center gap-2 border-b p-3">
+          <Search className="size-4 text-muted-foreground" aria-hidden />
+          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email, title or role"
+            aria-label="Search members" className="h-8 border-0 shadow-none focus-visible:ring-0" />
+        </div>
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Name</TableHead>
+              <TableHead>Member</TableHead>
               <TableHead>Role</TableHead>
-              <TableHead>Two-factor</TableHead>
+              <TableHead className="hidden sm:table-cell">Two-factor</TableHead>
+              <TableHead className="hidden md:table-cell">Last active</TableHead>
               <TableHead className="text-right"><span className="sr-only">Actions</span></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
-            {members.map((m) => {
+            {!loaded && <TableRow><TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">Loading the team…</TableCell></TableRow>}
+            {loaded && shown.length === 0 && (
+              <TableRow><TableCell colSpan={5} className="py-8 text-center text-sm text-muted-foreground">No one matches “{query.trim()}”.</TableCell></TableRow>
+            )}
+            {shown.map((m) => {
               const choices = options(m);
+              const you = m.userId === me.user.id;
               return (
                 <TableRow key={m.userId}>
                   <TableCell>
-                    <div className="font-medium">{m.name}{m.userId === me.user.id && <span className="text-muted-foreground"> (you)</span>}</div>
-                    <div className="text-xs text-muted-foreground">{m.email}</div>
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-brand/10 text-sm font-semibold text-brand-strong">{initials(m.name)}</span>
+                      <div className="min-w-0">
+                        <div className="truncate font-medium">{m.name}{you && <span className="font-normal text-muted-foreground"> (you)</span>}</div>
+                        <div className="truncate text-xs text-muted-foreground">{m.jobTitle ? `${m.jobTitle} · ${m.email}` : m.email}</div>
+                      </div>
+                    </div>
                   </TableCell>
                   <TableCell className="w-40">
                     {choices.length > 1 ? (
-                      <NativeSelect aria-label={`Role for ${m.name}`} value={m.role} onChange={(e) => void changeRole(m.userId, e.target.value as Role)}>
-                        {choices.map((r) => <option key={r} value={r}>{r[0]!.toUpperCase() + r.slice(1)}</option>)}
+                      <NativeSelect aria-label={`Role for ${m.name}`} value={m.role} title={ROLE_HELP[m.role]} onChange={(e) => void changeRole(m.userId, e.target.value as Role)}>
+                        {choices.map((r) => <option key={r} value={r}>{label(r)}</option>)}
                       </NativeSelect>
                     ) : (
-                      <Badge variant="secondary" className="capitalize">{m.role}</Badge>
+                      <Badge variant="secondary" title={ROLE_HELP[m.role]}>{label(m.role)}</Badge>
                     )}
                   </TableCell>
-                  <TableCell>{m.mfaEnabled ? <Badge variant="success">On</Badge> : <Badge variant="outline">Off</Badge>}</TableCell>
+                  <TableCell className="hidden sm:table-cell">
+                    {m.mfaEnabled
+                      ? <Badge variant="success"><ShieldCheck aria-hidden /> On</Badge>
+                      : <Badge variant="outline"><ShieldOff aria-hidden /> Off</Badge>}
+                  </TableCell>
+                  <TableCell className="hidden text-sm text-muted-foreground md:table-cell">
+                    {m.lastActiveAt ? <time dateTime={m.lastActiveAt} title={new Date(m.lastActiveAt).toLocaleString()}>{ago(m.lastActiveAt, now)}</time> : 'Not yet'}
+                  </TableCell>
                   <TableCell className="text-right">
-                    {(m.userId === me.user.id || choices.length > 1) && (
-                      <Button variant="ghost" size="sm" onClick={() => void remove(m)}>
-                        {m.userId === me.user.id ? 'Leave' : 'Remove'}
-                      </Button>
+                    {(you || choices.length > 1) && (
+                      <Button variant="ghost" size="sm" onClick={() => void remove(m)}>{you ? 'Leave' : 'Remove'}</Button>
                     )}
                   </TableCell>
                 </TableRow>
@@ -137,25 +178,60 @@ export default function MembersPage() {
         </Table>
       </Card>
 
-      {manage && invites.length > 0 && (
-        <Card className="py-2">
-          <CardHeader className="pt-4"><CardTitle className="text-base">Pending invitations</CardTitle></CardHeader>
-          <Table>
-            <TableBody>
-              {invites.map((i) => (
-                <TableRow key={i.id}>
-                  <TableCell>{i.email}</TableCell>
-                  <TableCell><Badge variant="secondary" className="capitalize">{i.role}</Badge></TableCell>
-                  <TableCell className="text-xs text-muted-foreground">Expires {new Date(i.expiresAt).toLocaleDateString()}</TableCell>
-                  <TableCell className="text-right"><Button variant="ghost" size="sm" onClick={() => void revoke(i.id)}>Revoke</Button></TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
+      {manage && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base"><MailPlus className="size-4" aria-hidden /> Pending invitations</CardTitle>
+            <CardDescription>{invites.length ? 'Links that have not been used yet. Revoke one to stop it working.' : 'No invitations waiting. Invite someone above.'}</CardDescription>
+          </CardHeader>
+          {invites.length > 0 && (
+            <CardContent>
+              <ul className="divide-y">
+                {invites.map((i) => {
+                  const soon = new Date(i.expiresAt).getTime() - now < 2 * DAY;
+                  return (
+                    <li key={i.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5">
+                      <span className="min-w-0 flex-1 truncate font-medium">{i.email}</span>
+                      <Badge variant="secondary">{label(i.role)}</Badge>
+                      <span className={cn('text-xs', soon ? 'text-destructive' : 'text-muted-foreground')}>
+                        {i.invitedBy ? `Invited by ${i.invitedBy} · ` : ''}expires {new Date(i.expiresAt).toLocaleDateString()}
+                      </span>
+                      <Button variant="ghost" size="sm" onClick={() => void revoke(i.id)}>Revoke</Button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </CardContent>
+          )}
         </Card>
       )}
+
+      <Card>
+        <CardHeader><CardTitle className="text-base">What each role can do</CardTitle></CardHeader>
+        <CardContent>
+          <dl className="grid gap-3 text-sm sm:grid-cols-2">
+            {(Object.keys(ROLE_HELP) as Role[]).map((r) => (
+              <div key={r}><dt className="font-medium">{label(r)}</dt><dd className="text-muted-foreground">{ROLE_HELP[r]}</dd></div>
+            ))}
+          </dl>
+        </CardContent>
+      </Card>
     </div>
   );
+}
+
+const DAY = 86_400_000;
+const label = (r: Role) => r[0]!.toUpperCase() + r.slice(1);
+
+/** "Just now", "3 hours ago", "Yesterday", "5 days ago", then the date. */
+function ago(iso: string, now: number): string {
+  const ms = now - new Date(iso).getTime();
+  if (ms < 60 * 60_000) return 'Just now';
+  if (ms < DAY) return `${Math.floor(ms / 3_600_000)} h ago`;
+  const days = Math.floor(ms / DAY);
+  if (days === 1) return 'Yesterday';
+  if (days < 30) return `${days} days ago`;
+  return new Date(iso).toLocaleDateString();
 }
 
 function InviteCard({ onInvited }: { onInvited: () => Promise<void> }) {
@@ -200,7 +276,7 @@ function InviteCard({ onInvited }: { onInvited: () => Promise<void> }) {
           <Field label="Email" htmlFor="invite-email"><Input id="invite-email" name="email" type="email" autoComplete="off" placeholder="name@company.com" /></Field>
           <Field label="Role" htmlFor="invite-role">
             <NativeSelect id="invite-role" name="role" defaultValue="member">
-              {(['admin', 'member', 'viewer'] as const).map((r) => <option key={r} value={r} title={ROLE_HELP[r]}>{r[0]!.toUpperCase() + r.slice(1)}</option>)}
+              {(['admin', 'member', 'viewer'] as const).map((r) => <option key={r} value={r} title={ROLE_HELP[r]}>{label(r)}</option>)}
             </NativeSelect>
           </Field>
           <Button type="submit" disabled={busy}>{busy ? 'Inviting…' : 'Create invite'}</Button>
