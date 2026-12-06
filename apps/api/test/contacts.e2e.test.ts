@@ -62,6 +62,15 @@ describe('creating and reading', () => {
     expect(rows[0]!.n).toBe(1);
   });
 
+  it('answers a retried create with 410 if the contact was deleted in between', async () => {
+    const id = newId();
+    await call('POST', '/v1/contacts', { id, name: 'Short-lived' }, owner);
+    await call('DELETE', `/v1/contacts/${id}`, undefined, owner);
+    const again = await call('POST', '/v1/contacts', { id, name: 'Short-lived' }, owner);
+    expect([again.statusCode, again.json().error.code]).toEqual([410, 'contact_deleted']);
+    expect(JSON.stringify(again.json())).not.toContain('Short-lived');
+  });
+
   it('refuses an id another workspace already used, without revealing anything about it', async () => {
     const id = newId();
     await call('POST', '/v1/contacts', { id, name: 'Theirs' }, other);
@@ -95,6 +104,11 @@ describe('owners and companies', () => {
     expect((await call('DELETE', `/v1/members/${mid}`, undefined, owner)).statusCode).toBe(204);
     expect((await call('GET', `/v1/contacts/${c.id}`, undefined, owner)).json().ownerId).toBeNull();
     member = await join(owner, `mia2-${newId().slice(-6)}@contacts.test`, 'member');
+  });
+
+  it('answers an unknown contact with 404 before looking at the owner', async () => {
+    const res = await call('PATCH', `/v1/contacts/${newId()}`, { ownerId: await userId(other) }, owner);
+    expect(res.statusCode).toBe(404);
   });
 
   it('refuses an owner from another workspace and an unknown company', async () => {
@@ -135,7 +149,9 @@ describe('listing', () => {
   beforeAll(async () => {
     ws = await signUp('Pia', 'pia@paging.test');
     for (const name of ['Ravi Kumar', 'Rani Shah', 'Ken Ito', '50% Off Ltd', 'Zoe Park']) {
-      await call('POST', '/v1/contacts', { name, email: `${name.split(' ')[0]!.toLowerCase().replace('%', '')}@paging.test` }, ws);
+      await call('POST', '/v1/contacts', {
+        name, email: `${name.split(' ')[0]!.toLowerCase().replace('%', '')}@paging.test`, phone: `+9197${String(++ip).padStart(8, '0')}`,
+      }, ws);
     }
   });
 
@@ -159,10 +175,18 @@ describe('listing', () => {
     expect(await names('ken@')).toEqual(['Ken Ito']);
     expect(await names('%')).toEqual(['50% Off Ltd']);
     expect(await names('_')).toEqual([]);
+    // Only separators: must not turn into "every phone number".
+    expect(await names('.')).toEqual([]);
+    expect(await names(' - ')).toEqual([]);
+    expect(await names('+9197')).toHaveLength(5);
   });
 
   it('rejects a broken cursor and a limit over 100', async () => {
+    const cursor = (v: unknown) => Buffer.from(JSON.stringify(v)).toString('base64url');
     expect((await call('GET', '/v1/contacts?cursor=garbage', undefined, ws)).statusCode).toBe(400);
+    expect((await call('GET', `/v1/contacts?cursor=${cursor(['2026-12-06 18:21:14.305123+00', '-'.repeat(36)])}`, undefined, ws)).statusCode).toBe(400);
+    expect((await call('GET', `/v1/contacts?cursor=${cursor(['2026-13-40 18:21:14+00', newId()])}`, undefined, ws)).statusCode).toBe(400);
+    expect((await call('GET', `/v1/contacts?cursor=${cursor(['2026-12-06T18:21:14Z', newId()])}`, undefined, ws)).statusCode).toBe(400);
     expect((await call('GET', '/v1/contacts?limit=500', undefined, ws)).statusCode).toBe(400);
   });
 });
