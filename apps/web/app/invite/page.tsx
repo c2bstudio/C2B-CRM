@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { acceptAsNewUserInput, type InvitationPreview, type Me } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -20,6 +20,9 @@ export default function InvitePage() {
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Which invitation link the page is on. Answers for an earlier link (a slow
+  // preview or accept) are ignored once another link has been opened.
+  const selection = useRef(0);
 
   useEffect(() => {
     function load() {
@@ -28,13 +31,15 @@ export default function InvitePage() {
       // blocked, the token stays in the address bar so a reload still works.
       if (fromLink && pendingInvite.save(fromLink)) window.history.replaceState(null, '', '/invite');
       const t = fromLink || pendingInvite.peek();
+      const id = ++selection.current;
       setPreview(null);
       setError(null);
+      setBusy(false);
       if (!t) return setError('This invitation link is incomplete. Copy the whole link and try again.');
       setToken(t);
       api<InvitationPreview>('/v1/invitations/preview', { method: 'POST', body: { token: t } })
-        .then(setPreview)
-        .catch((err) => setError(err instanceof ApiFailure ? err.message : 'Could not reach the server'));
+        .then((p) => { if (id === selection.current) setPreview(p); })
+        .catch((err) => { if (id === selection.current) setError(err instanceof ApiFailure ? err.message : 'Could not reach the server'); });
     }
     load();
     api<Me>('/v1/auth/me').then(setMe).catch(() => setMe(null));
@@ -44,13 +49,17 @@ export default function InvitePage() {
   }, []);
 
   async function accept() {
+    const id = selection.current;
     setBusy(true);
     setError(null);
     try {
       await api('/v1/invitations/accept', { method: 'POST', body: { token } });
+      // Another link was opened meanwhile: keep its token and stay on it.
+      if (id !== selection.current) return;
       pendingInvite.clear();
       window.location.assign('/');
     } catch (err) {
+      if (id !== selection.current) return;
       setError(err instanceof ApiFailure ? err.message : 'Could not reach the server');
       setBusy(false);
     }

@@ -113,12 +113,19 @@ export class AuthService {
     return withoutTenant(this.db, async (tx) => {
       // Row lock held until the session is issued: sign-in serializes with
       // 2FA setup, turn-on and turn-off (MfaService takes the same lock).
-      await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+      // NO KEY UPDATE, not UPDATE: inserts that reference this user (a
+      // membership from an invitation accepted in another tab) still proceed.
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
       if (opts.verify) await opts.verify(tx);
       else if (rows<{ enabled: boolean }>(await tx.execute(sql`select enabled from auth_mfa_state()`))[0]?.enabled) {
         throw new SecondFactorNowRequired();
       }
       const accepted = opts.inviteHash ? await this.acceptInvitation(tx, opts.inviteHash) : undefined;
+      // Wait for any membership removal in progress, then pick the workspace
+      // with a fresh read: a session is never created after its membership's
+      // removal has already cleared that workspace's sessions. Taken after the
+      // invitation (same order as /invitations/accept), so the two cannot deadlock.
+      await tx.execute(sql`select member_lock(${userId})`);
       const target = accepted?.workspaceId ?? (await this.firstWorkspace(tx));
       if (!target) {
         throw new ForbiddenException({ error: { code: 'no_workspace', message: 'Your account is not in any workspace. Open an invitation link to join one.' } });
