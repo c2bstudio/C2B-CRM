@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { eq, memberships, sql, type Tx } from '@c2b/db';
+import { and, companies, eq, isNull, memberships, sql, type Tx } from '@c2b/db';
 
 // Shared by the contacts and companies lists.
 
@@ -32,6 +32,20 @@ export function decodeCursor(cursor: string): [string, string] {
       && validTimestamp(v[0]) && UUID.test(v[1])) return [v[0], v[1]];
   } catch { /* falls through */ }
   throw new BadRequestException({ error: { code: 'invalid_input', message: 'cursor: This page link is not valid. Start from the first page.' } });
+}
+
+export const companyNotFound = () => new BadRequestException({ error: { code: 'company_not_found', message: 'That company is not in this workspace' } });
+
+/**
+ * A contact may only link to a live company. The foreign key alone accepts a
+ * deleted one (the row stays for restoring), so check here, holding a share
+ * lock: a company delete in progress waits for this transaction, then clears
+ * the link it made; one that committed first makes this check fail.
+ */
+export async function lockCompany(tx: Tx, companyId: string): Promise<void> {
+  const [live] = await tx.select({ id: companies.id }).from(companies)
+    .where(and(eq(companies.id, companyId), isNull(companies.deletedAt))).for('share');
+  if (!live) throw companyNotFound();
 }
 
 export const ownerNotMember = () => new BadRequestException({ error: { code: 'owner_not_member', message: 'The owner must be a member of this workspace' } });
