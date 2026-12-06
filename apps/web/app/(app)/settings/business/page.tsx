@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Building, Landmark, MapPin } from 'lucide-react';
 import { CURRENCIES, INDUSTRIES, updateBusinessInput, type BusinessProfile } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
@@ -90,6 +90,26 @@ function changedOnly<T extends object>(data: T, business: BusinessProfile): Part
   return Object.fromEntries(Object.entries(data).filter(([k, v]) => v !== (business[k as keyof BusinessProfile] ?? null))) as Partial<T>;
 }
 
+/**
+ * Saving for one card. Sends what changed, plus any field from a save whose
+ * answer never came (it may have been stored, so "unchanged" proves nothing).
+ * `version` changes after each save: the form redraws with what the server
+ * now holds, not what was typed, so the next comparison starts from that.
+ */
+function useCardSave(business: BusinessProfile, onSaved: Saved) {
+  const unsure = useRef(new Set<string>());
+  const [version, setVersion] = useState(0);
+  async function send<T extends object>(data: T, fields: readonly (keyof BusinessProfile)[]) {
+    const body: Record<string, unknown> = changedOnly(data, business);
+    for (const k of unsure.current) if (k in data) body[k] = data[k as keyof T];
+    for (const k of Object.keys(body)) unsure.current.add(k);
+    onSaved(await patch(body), fields);
+    unsure.current.clear();
+    setVersion((v) => v + 1);
+  }
+  return { version, send };
+}
+
 function SaveFooter({ canEdit, busy, done, label }: { canEdit: boolean; busy: boolean; done: boolean; label: string }) {
   if (!canEdit) return null;
   return (
@@ -102,15 +122,16 @@ function SaveFooter({ canEdit, busy, done, label }: { canEdit: boolean; busy: bo
 
 function DetailsCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['name', 'legalName', 'industry', 'website', 'email', 'phone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), (data) => send(data, fields));
   }
   return (
     <Card>
-      <form method="post" onSubmit={submit} noValidate>
+      <form key={version} method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Building className="size-5 text-muted-foreground" aria-hidden /> Business details</CardTitle>
           <CardDescription>Shown to clients on invoices, proposals and the client portal.</CardDescription>
@@ -147,17 +168,18 @@ function DetailsCard({ business, canEdit, onSaved }: CardProps) {
 
 function AddressCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   const a = business.address;
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const parts = ['line1', 'line2', 'city', 'state', 'postalCode', 'country'] as const;
     void run({ address: Object.fromEntries(parts.map((k) => [k, String(f.get(k) ?? '')])) },
-      async (data) => onSaved(await patch(data), ['address']));
+      (data) => send(data, ['address']));
   }
   return (
     <Card>
-      <form method="post" onSubmit={submit} noValidate>
+      <form key={version} method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><MapPin className="size-5 text-muted-foreground" aria-hidden /> Address</CardTitle>
           <CardDescription>Your registered or office address, printed on invoices.</CardDescription>
@@ -193,16 +215,17 @@ function AddressCard({ business, canEdit, onSaved }: CardProps) {
 
 function TaxCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   const zones = useTimeZones(business.timezone);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['gstin', 'currency', 'timezone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), (data) => send(data, fields));
   }
   return (
     <Card>
-      <form method="post" onSubmit={submit} noValidate>
+      <form key={version} method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Landmark className="size-5 text-muted-foreground" aria-hidden /> Tax and region</CardTitle>
           <CardDescription>Used for invoice totals, due dates and reminders.</CardDescription>
