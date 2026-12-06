@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
-import type { Contact, ContactPage, CreateContactInput, Member } from '@c2b/schemas';
-import { Alert, AlertTitle } from '@c2b/ui/alert';
+import type { CompanyPage, Contact, ContactPage, Member } from '@c2b/schemas';
+import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
@@ -41,8 +41,14 @@ function Contacts() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
-  /** What each add dialog (by its contact id) first sent, so a retry can tell what the user changed since. */
-  const lastSent = useRef(new Map<string, CreateContactInput>());
+  /**
+   * Add dialogs (by the new contact's id) that have sent at least once. A retry
+   * after a lost answer gets back what is stored and never changes it: the
+   * stored contact may already hold a teammate's edits. If what the user sees
+   * differs, they are told instead, with a link to check it.
+   */
+  const tried = useRef(new Set<string>());
+  const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
 
   // Wait for a pause in typing before searching.
   useEffect(() => {
@@ -62,11 +68,15 @@ function Contacts() {
     );
   }, [q, reload]);
 
+  const [companies, setCompanies] = useState<CompanyPage['items']>([]);
   useEffect(() => {
     api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+    // The newest 100: enough to pick from for now; a contact's own company stays pickable either way.
+    api<CompanyPage>('/v1/companies?limit=100').then((p) => setCompanies(p.items), () => setCompanies([]));
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
+  const companyNames = useMemo(() => new Map(companies.map((c) => [c.id, c.name])), [companies]);
 
   async function loadMore() {
     if (!next) return;
@@ -97,6 +107,14 @@ function Contacts() {
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {notice && (
+        <Alert>
+          <AlertTitle>“{notice.name}” was saved before your last changes reached us</AlertTitle>
+          <AlertDescription>
+            Those changes were not applied. <Link href={`/contacts/${notice.id}`} className="font-medium underline">Open it</Link> to check its details.
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Card className="gap-0 py-0">
         <div className="flex items-center gap-2 border-b p-3">
@@ -141,7 +159,11 @@ function Contacts() {
                       <div className="min-w-0">
                         {/* The link covers the whole row. */}
                         <Link href={`/contacts/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link>
-                        {c.email && <div className="truncate text-xs text-muted-foreground">{c.email}</div>}
+                        {(c.email || c.companyId) && (
+                          <div className="truncate text-xs text-muted-foreground">
+                            {[c.email, c.companyId && companyNames.get(c.companyId)].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </TableCell>
@@ -162,7 +184,7 @@ function Contacts() {
       </Card>
 
       <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add a contact</DialogTitle>
             <DialogDescription>Only the name is needed; add the rest when you have it.</DialogDescription>
@@ -170,25 +192,18 @@ function Contacts() {
           {adding && (
             <ContactForm
               members={members}
+              companies={companies}
               defaultOwner={me.user.id}
               submitLabel="Add contact"
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the contact already made.
                 const id = adding;
-                // Compared against the first try until a save of these edits is
-                // confirmed: if the follow-up save fails, the next retry sends them again.
-                const before = lastSent.current.get(id);
-                if (!before) lastSent.current.set(id, data);
-                let created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
-                // A retry after a lost answer gets back the stored contact. Apply only
-                // what the user changed since the last try: a teammate may have edited
-                // the contact meanwhile, and the server's copy is not ours to undo.
-                if (before) {
-                  const fields = ['name', 'email', 'phone', 'ownerId', 'source'] as const;
-                  const edits = Object.fromEntries(fields.filter((k) => (data[k] ?? null) !== (before[k] ?? null)).map((k) => [k, data[k] ?? null]));
-                  if (Object.keys(edits).length) created = await api<Contact>(`/v1/contacts/${id}`, { method: 'PATCH', body: edits });
-                }
-                lastSent.current.delete(id);
+                const retry = tried.current.has(id);
+                tried.current.add(id);
+                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                tried.current.delete(id);
+                const fields = ['name', 'email', 'phone', 'companyId', 'ownerId', 'source'] as const;
+                if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]))) setNotice({ id, name: created.name });
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);

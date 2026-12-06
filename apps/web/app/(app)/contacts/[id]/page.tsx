@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Mail, Phone, Trash2 } from 'lucide-react';
-import type { Contact, Member } from '@c2b/schemas';
+import type { Company, CompanyPage, Contact, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
@@ -29,6 +29,7 @@ function ContactView({ id }: { id: string }) {
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
+  const [companies, setCompanies] = useState<Company[]>([]);
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
   const [deleting, setDeleting] = useState(false);
   // False once the user has left this page: a late delete must not pull them back to the list.
@@ -50,6 +51,7 @@ function ContactView({ id }: { id: string }) {
       },
     );
     api<Member[]>('/v1/members').then((m) => { if (live) setMembers(m); }, () => {});
+    api<CompanyPage>('/v1/companies?limit=100').then((p) => { if (live) setCompanies(p.items); }, () => {});
     return () => { live = false; };
   }, [id]);
 
@@ -88,6 +90,11 @@ function ContactView({ id }: { id: string }) {
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-semibold">{contact.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">
+            {contact.companyId && (
+              <Link href={`/companies/${contact.companyId}`} className="rounded-md hover:underline">
+                <Badge variant="secondary">{companies.find((c) => c.id === contact.companyId)?.name ?? 'Company'}</Badge>
+              </Link>
+            )}
             {contact.source && <Badge variant="secondary">{contact.source}</Badge>}
             <Badge variant="outline">{!contact.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
           </div>
@@ -111,6 +118,7 @@ function ContactView({ id }: { id: string }) {
               key={saved}
               contact={contact}
               members={members}
+              companies={companies}
               disabled={!canWrite}
               submitLabel="Save changes"
               onSubmit={async (data) => {
