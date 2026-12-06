@@ -5,8 +5,9 @@ Phase 0 review: one 85-file pull request took seven CodeRabbit rounds and
 about 70 findings. Section 1 explains why; the rest is what we do instead.
 
 The repository rules CodeRabbit checks live in `.coderabbit.yaml`
-(`path_instructions`). This document does not repeat them word for word, but
-every one of them appears in the checklist in section 9.
+(`path_instructions`). The checklist in section 9 covers the main points of
+each, not every word: before pushing, also read the `path_instructions` for
+the paths the PR changes.
 
 ## 1. Why Phase 0 needed seven review rounds
 
@@ -63,14 +64,18 @@ cases. That is the review we want; the goal is to have already handled them.
 - One user action is one transaction. Read, check and write that belong
   together happen inside one `withTenant()` / `withoutTenant()` call; never
   check in one transaction and write in another.
-- A check followed by a write (last owner, last workspace, one-time token,
-  "only while 2FA is off") is made safe by one of:
-  1. a conditional write whose `where` contains the check, and a test of the
-     returned row count;
-  2. a row lock (`for no key update` unless the key itself changes, so
-     foreign-key inserts are not blocked);
-  3. a transaction-scoped advisory lock (`pg_advisory_xact_lock`) with a named
-     key, for checks over many rows.
+- A check followed by a write is made safe according to what the check reads:
+  - **Only the row being written** (a one-time token not yet used, "only
+    while 2FA is off"): a conditional write whose `where` contains the check,
+    and a test of the returned row count; or a row lock first (`for no key
+    update` unless the key itself changes, so foreign-key inserts are not
+    blocked).
+  - **Other rows too** (last owner, last workspace, "at most N"): a
+    conditional write is not enough. Two transactions can each see the other
+    row still there, each change one row, and together break the rule. Take
+    a transaction-scoped advisory lock (`pg_advisory_xact_lock`) with a named
+    key for that group before the check, as `keep_an_owner` does, or use a
+    constraint the database enforces.
 - Locks are always taken in this order, and a new lock is added to this list
   before it is used:
   1. the user row (`users`, `for no key update`);
@@ -99,8 +104,14 @@ For every one-time action (invite, recovery code, sign-in challenge, password
 reset), answer these in the PR before writing the code:
 
 - What does a retry of the same request return after the first one
-  succeeded but its response was lost? It should report the earlier success
-  ("already joined"), not an error.
+  succeeded but its response was lost?
+  - Actions that only change records (accepting an invite, joining a
+    workspace): report the earlier success ("already joined"), not an error.
+  - Proofs of identity (an authenticator code, a recovery code, a sign-in
+    challenge): never accept the same proof twice, even on a retry; replay
+    protection matters more than a smooth retry. The retry fails with a clear
+    message and the way back is to start again (sign in again, with a new
+    code), never to reuse the spent one.
 - What happens if the second step fails after the token was spent? Spend the
   token in the same transaction as the work it unlocks.
 - Is anything shown only once (recovery codes, secrets)? Show it from the
@@ -143,10 +154,15 @@ same PR:
 
 1. `apps/*/src/config.ts` (validated, with a safe default if optional);
 2. `.env.example`, with a comment on what it does;
-3. `config/deploy.yml` (secrets only under `env.secret`);
-4. `.github/workflows/deploy.yml`, if the deploy needs it;
-5. the test helper config (`apps/api/test/helpers.ts`);
-6. `README.md`, if an operator has to act on it.
+3. `config/deploy.yml` for the API and worker (secrets only under
+   `env.secret`);
+4. `.kamal/secrets`, for a secret: Kamal reads only the names mapped there;
+5. `.github/workflows/deploy.yml`, so the deploy job has the value;
+6. for a browser value (`NEXT_PUBLIC_*`): the `builder.args` in
+   `config/deploy.web.yml` and the `ARG`/`ENV` lines in `apps/web/Dockerfile`,
+   because it is baked into the bundle at build time, not read at run time;
+7. the test helper config (`apps/api/test/helpers.ts`);
+8. `README.md`, if an operator has to act on it.
 
 Every command written in the README is run once before it is committed.
 
@@ -169,16 +185,23 @@ list. Tick only what was checked.
 - [ ] `pnpm build`, `pnpm typecheck`, `pnpm test` pass; `pnpm audit` has no new
       high or critical advisory.
 - [ ] Failure paths, retries and malformed input are tested.
-- [ ] Every check-then-write is atomic (§4); locks follow the documented order.
+- [ ] Every check-then-write is atomic (§4); checks over several rows hold an
+      advisory lock; locks follow the documented order.
 - [ ] Concurrency-sensitive changes were tried on Docker Postgres with two
       connections.
-- [ ] One-time actions are retry-safe (§5).
+- [ ] One-time actions are retry-safe; spent codes and challenges are never
+      accepted twice (§5).
 - [ ] Migrations: new file, RLS enabled and forced, no `using (true)`, definer
-      rules followed, `schema.ts` mirrors the SQL, new keys indexed.
-- [ ] API: `withTenant()`, `assertCan()`, pipes on all input, no secrets or
-      emails in logs, no tokens in URLs.
+      rules followed, policies call helpers as `(select fn())`, role rules
+      match `permissions.ts`, `schema.ts` mirrors the SQL, new keys indexed.
+- [ ] API: `withTenant()`, `assertCan()`, pipes on all input, no `sql.raw`,
+      no secrets or emails in logs, no tokens in URLs, auth errors do not
+      reveal whether an account exists, no N+1 queries on hot paths.
 - [ ] Web: loading, empty, error, busy and stale states; `@c2b/ui` and theme
-      tokens; labels and keyboard; 320px.
+      tokens; labels and keyboard; 320px; no raw HTML; same-site redirects;
+      no secrets in the browser; no heavy new dependency on every page.
+- [ ] Deploy files: no secret values, images run as non-root, migrations run
+      before the deploy with the owner login.
 - [ ] New env vars follow the path in §7.
 - [ ] Comments and docs match the code.
 - [ ] Security, speed and performance checked: queries per request on hot
