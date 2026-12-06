@@ -97,7 +97,7 @@ Release rules:
 
 - **Rolling back.** Migrations run before the new image and are not undone. Roll back only to an image built after the last migration, never past one. In particular, an image older than migration 0004 would sign 2FA users in with only a password.
 - **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.
-- **`MFA_ENCRYPTION_KEY` never changes** once anyone has turned on 2FA (see `.env.example`). The first API start after migration 0007 checks the key against a stored 2FA secret (if any) and records it; from then on the API refuses to start with any other key. If it refuses, restore the recorded key: the API does not run, so nobody can sign in until then. While running, if a single user's stored secret cannot be opened, that user's authenticator codes are refused but their recovery codes still work, because those are stored as hashes.
+- **`MFA_ENCRYPTION_KEY` never changes** from the first API start on (see `.env.example`). That start records the key, and every later start refuses any other key: restore the recorded key to bring the API back. If people already use 2FA when no key is recorded yet (a database from before migration 0007), the API cannot check the key against their secrets and refuses to start; start it once with the original key and `MFA_RECORD_KEY=true` to record it, then remove that setting. While running, if one user's stored secret cannot be opened, that user's authenticator codes are refused but their recovery codes still work (they are stored as hashes).
 
 ## Documents
 

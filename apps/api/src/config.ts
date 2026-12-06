@@ -15,6 +15,8 @@ const env = z.object({
   SESSION_SECRET: z.string().min(32).optional(),
   /** AES-256 key (32 bytes, base64) that encrypts TOTP secrets at rest. */
   MFA_ENCRYPTION_KEY: z.string().refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64').optional(),
+  /** Confirms, once, that MFA_ENCRYPTION_KEY is the original key when 2FA users exist but no key is recorded. */
+  MFA_RECORD_KEY: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
   /** Error tracking; off when unset. */
   SENTRY_DSN: z.string().url().optional(),
 });

@@ -11,6 +11,6 @@ const app = await createApp(config, { log });
 // Refuse to serve in production with a login that could bypass row-level security.
 await assertSafeConnection(app.get<Db>(DB), { strict: !isLocal(config) });
 // And never with an encryption key that cannot open the stored 2FA secrets.
-await assertMfaKey(app.get<Db>(DB), config.MFA_ENCRYPTION_KEY);
+await assertMfaKey(app.get<Db>(DB), config.MFA_ENCRYPTION_KEY, { recordWithUsers: config.MFA_RECORD_KEY });
 await app.listen(config.API_PORT, '0.0.0.0');
 log.info({ port: config.API_PORT }, 'API listening');

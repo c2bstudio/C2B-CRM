@@ -11,6 +11,11 @@ servers:
     hosts:
       - <%= ENV.fetch("KAMAL_HOST") %>
     cmd: node --import ./api/dist/instrument.js api/dist/main.js
+    # Only the API signs 2FA challenges and opens TOTP secrets; the worker never gets these.
+    env:
+      secret:
+        - SESSION_SECRET
+        - MFA_ENCRYPTION_KEY
   job:
     hosts:
       - <%= ENV.fetch("KAMAL_HOST") %>
@@ -45,8 +50,6 @@ env:
     LOG_LEVEL: info
   secret:
     - DATABASE_URL          # the crm_app login through the Supavisor pooler, never the owner
-    - SESSION_SECRET
-    - MFA_ENCRYPTION_KEY
     - SENTRY_DSN
     - GIT_SHA
 

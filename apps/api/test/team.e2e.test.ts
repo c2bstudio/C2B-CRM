@@ -264,7 +264,7 @@ describe('retries and keys (third review)', () => {
     expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: codes[1] })).statusCode).toBe(200);
   });
 
-  it('refuses to start with a different encryption key, even on the first start', async () => {
+  it('records the key once, with confirmation if 2FA users already exist, then refuses any other', async () => {
     // A fresh database whose API (key 9, from testConfig) already has a 2FA user.
     const fresh = await testApp();
     try {
@@ -276,10 +276,12 @@ describe('retries and keys (third review)', () => {
       expect((await inject('POST', '/v1/auth/2fa/enable', { code: totpAt(secret, currentStep()) }, t)).statusCode).toBe(200);
       const right = Buffer.alloc(32, 9).toString('base64');
       const wrong = Buffer.alloc(32, 7).toString('base64');
-      // First start with the wrong key: refused, and nothing is recorded.
-      await expect(assertMfaKey(fresh.db, wrong)).rejects.toThrow(/not the key this database was set up with/);
+      // 2FA users and no key recorded: refused without the operator's confirmation, and nothing is recorded.
+      await expect(assertMfaKey(fresh.db, right)).rejects.toThrow(/MFA_RECORD_KEY=true/);
       expect((await fresh.pg.query('select count(*)::int as n from mfa_key_check')).rows[0]).toEqual({ n: 0 });
-      await assertMfaKey(fresh.db, right);
+      // The app role can no longer read anyone's sealed secret to sample it.
+      expect((await fresh.pg.query(`select count(*)::int as n from pg_proc where proname = 'auth_mfa_key_sample'`)).rows[0]).toEqual({ n: 0 });
+      await assertMfaKey(fresh.db, right, { recordWithUsers: true });
       await assertMfaKey(fresh.db, right);
       await expect(assertMfaKey(fresh.db, wrong)).rejects.toThrow(/not the key this database was set up with/);
     } finally {

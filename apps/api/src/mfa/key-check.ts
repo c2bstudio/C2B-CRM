@@ -17,25 +17,30 @@ const opens = (sealed: Buffer | Uint8Array, keyB64: string): Buffer | null => {
  * were sealed with: a wrong but well-formed key would otherwise pass config
  * validation and lock every 2FA user out of authenticator codes.
  *
- * The first start records the key by sealing a known value, but only after
- * checking that the key opens a secret already stored (if there is one).
- * Every start, the first included, then reads the recorded value back and
- * must be able to open it: two servers starting at once with different keys
+ * The first start records the key by sealing a known value. If people
+ * already use 2FA by then, the API cannot check the key against their
+ * secrets (the app role never reads them), so it refuses unless the operator
+ * confirms with `recordWithUsers` (MFA_RECORD_KEY=true) that this is the
+ * original key. Every start, the first included, reads the recorded value
+ * back and must open it: two servers starting at once with different keys
  * cannot both pass.
  */
-export async function assertMfaKey(db: Db, keyB64: string): Promise<void> {
-  const ok = await withoutTenant(db, async (tx) => {
+export async function assertMfaKey(db: Db, keyB64: string, opts: { recordWithUsers?: boolean } = {}): Promise<void> {
+  const problem = await withoutTenant(db, async (tx) => {
     const [existing] = await tx.select({ id: mfaKeyCheck.id }).from(mfaKeyCheck).where(eq(mfaKeyCheck.id, 1));
     if (!existing) {
-      const [sample] = rows<{ s: Buffer | Uint8Array | null }>(await tx.execute(sql`select auth_mfa_key_sample() as s`));
-      if (sample?.s && !opens(sample.s, keyB64)) return false;
+      const [users] = rows<{ yes: boolean }>(await tx.execute(sql`select auth_mfa_key_unrecorded_with_users() as yes`));
+      if (users?.yes && !opts.recordWithUsers) return 'unrecorded';
       await tx.insert(mfaKeyCheck).values({ id: 1, sealed: sealSecret(PROBE, keyB64) }).onConflictDoNothing();
     }
     // A fresh read: sees the row another server recorded first, if one did.
     const [row] = await tx.select({ sealed: mfaKeyCheck.sealed }).from(mfaKeyCheck).where(eq(mfaKeyCheck.id, 1));
-    return Boolean(row && opens(row.sealed, keyB64)?.equals(PROBE));
+    return row && opens(row.sealed, keyB64)?.equals(PROBE) ? null : 'mismatch';
   });
-  if (!ok) {
+  if (problem === 'unrecorded') {
+    throw new Error('People already use two-factor sign-in but no MFA_ENCRYPTION_KEY is recorded yet. Start once with the original key and MFA_RECORD_KEY=true to record it (see README).');
+  }
+  if (problem === 'mismatch') {
     throw new Error('MFA_ENCRYPTION_KEY is not the key this database was set up with. Restore the original key (see README: it never changes).');
   }
 }
