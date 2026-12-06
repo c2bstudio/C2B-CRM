@@ -12,6 +12,10 @@ const RULES = {
   'members.grant_owner': ['owner'],
   'invitations.manage': ['owner', 'admin'],
   'workspace.update': ['owner', 'admin'],
+  // Contacts and companies (migration 0010 enforces the same in row-level security).
+  'contacts.read': ['owner', 'admin', 'member', 'viewer'],
+  'contacts.write': ['owner', 'admin', 'member'],
+  'contacts.purge': ['owner', 'admin'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof RULES;
