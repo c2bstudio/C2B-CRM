@@ -173,7 +173,13 @@ function Contacts() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the contact already made.
                 const id = adding;
-                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                let created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                // A retry after a lost answer gets back the contact as first saved,
+                // not as edited since: apply the edits too.
+                const fields = ['name', 'email', 'phone', 'ownerId', 'source'] as const;
+                if (fields.some((k) => k in data && (data[k] ?? null) !== created[k])) {
+                  created = await api<Contact>(`/v1/contacts/${id}`, { method: 'PATCH', body: data });
+                }
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
