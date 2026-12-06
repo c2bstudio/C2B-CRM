@@ -82,7 +82,7 @@ The workflow needs, in a `production` environment:
 
 First time on a new server, in this order, with the same variables in your shell:
 
-1. Migrate with the owner login, as the workflow does: `DATABASE_URL=<MIGRATION_DATABASE_URL> pnpm db:migrate`.
+1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell).
 2. `kamal setup`, then `kamal setup -c config/deploy.web.yml`.
 
 Kamal also needs the three values the workflow fills in itself:

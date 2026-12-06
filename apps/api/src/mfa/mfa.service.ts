@@ -22,7 +22,7 @@ export class MfaService {
     return this.inTenant(ctx, async (tx) => {
       // Row lock: setup and enable for one user run one at a time, so enable
       // never activates a secret other than the one its code was checked against.
-      const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId)).for('update');
+      const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId)).for('no key update');
       if (!u) throw this.auth.invalid();
       if (u.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
       const secret = newTotpSecret();
@@ -74,7 +74,7 @@ export class MfaService {
   }
 
   private async lockUser(tx: Tx, userId: string): Promise<void> {
-    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+    await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
