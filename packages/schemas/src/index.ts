@@ -48,7 +48,12 @@ export const switchWorkspaceInput = z.object({ workspaceId: z.uuid('Pick a works
 export type SwitchWorkspaceInput = z.infer<typeof switchWorkspaceInput>;
 
 // Members and invitations -----------------------------------------------------
-export interface Member { userId: string; name: string; email: string; role: Role; joinedAt: string; mfaEnabled: boolean }
+export interface Member {
+  userId: string; name: string; email: string; role: Role; joinedAt: string; mfaEnabled: boolean;
+  jobTitle: string | null;
+  /** Their last sign-in; null if they never signed in since this was recorded. */
+  lastActiveAt: string | null;
+}
 export interface Invitation { id: string; email: string; role: Role; invitedBy: string | null; expiresAt: string; createdAt: string }
 
 export const createInvitationInput = z.object({ email, role: inviteRole });

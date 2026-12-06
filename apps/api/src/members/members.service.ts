@@ -30,11 +30,12 @@ export class MembersService {
         .select({
           userId: memberships.userId, role: memberships.role, joinedAt: memberships.createdAt,
           name: users.name, email: users.email, mfaEnabled: users.mfaEnabled,
+          jobTitle: users.jobTitle, lastActiveAt: users.lastLoginAt,
         })
         .from(memberships)
         .innerJoin(users, eq(users.id, memberships.userId))
         .orderBy(asc(memberships.createdAt));
-      return list.map((m) => ({ ...m, joinedAt: m.joinedAt.toISOString() }));
+      return list.map((m) => ({ ...m, joinedAt: m.joinedAt.toISOString(), lastActiveAt: m.lastActiveAt?.toISOString() ?? null }));
     });
   }
 
