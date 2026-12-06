@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Building2, Plus, Search } from 'lucide-react';
-import type { Company, CompanyPage, CreateCompanyInput, Member } from '@c2b/schemas';
-import { Alert, AlertTitle } from '@c2b/ui/alert';
+import type { Company, CompanyPage, Member } from '@c2b/schemas';
+import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
@@ -41,8 +41,14 @@ function Companies() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
-  /** What each add dialog (by its company id) first sent, so a retry can tell what the user changed since. */
-  const lastSent = useRef(new Map<string, CreateCompanyInput>());
+  /**
+   * Add dialogs (by the new company's id) that have sent at least once. A retry
+   * after a lost answer gets back what is stored and never changes it: the
+   * stored company may already hold a teammate's edits. If what the user sees
+   * differs, they are told instead, with a link to check it.
+   */
+  const tried = useRef(new Set<string>());
+  const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
 
   // Wait for a pause in typing before searching.
   useEffect(() => {
@@ -97,6 +103,14 @@ function Companies() {
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {notice && (
+        <Alert>
+          <AlertTitle>“{notice.name}” was saved before your last changes reached us</AlertTitle>
+          <AlertDescription>
+            Those changes were not applied. <Link href={`/companies/${notice.id}`} className="font-medium underline">Open it</Link> to check its details.
+          </AlertDescription>
+        </Alert>
+      )}
 
       <Card className="gap-0 py-0">
         <div className="flex items-center gap-2 border-b p-3">
@@ -162,7 +176,7 @@ function Companies() {
       </Card>
 
       <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add a company</DialogTitle>
             <DialogDescription>Only the name is needed; add the rest when you have it.</DialogDescription>
@@ -175,19 +189,12 @@ function Companies() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the company already made.
                 const id = adding;
-                // Compared against the first try until a save of these edits is confirmed.
-                const before = lastSent.current.get(id);
-                if (!before) lastSent.current.set(id, data);
-                let created = await api<Company>('/v1/companies', { method: 'POST', body: { ...data, id } });
-                // A retry after a lost answer gets back the stored company. Apply only what
-                // the user changed since the last try, never undoing a teammate's edit.
-                if (before) {
-                  const fields = ['name', 'domain', 'phone', 'gstin', 'ownerId'] as const;
-                  const edits: Record<string, unknown> = Object.fromEntries(fields.filter((k) => (data[k] ?? null) !== (before[k] ?? null)).map((k) => [k, data[k] ?? null]));
-                  if (JSON.stringify(data.address ?? {}) !== JSON.stringify(before.address ?? {})) edits.address = data.address;
-                  if (Object.keys(edits).length) created = await api<Company>(`/v1/companies/${id}`, { method: 'PATCH', body: edits });
-                }
-                lastSent.current.delete(id);
+                const retry = tried.current.has(id);
+                tried.current.add(id);
+                const created = await api<Company>('/v1/companies', { method: 'POST', body: { ...data, id } });
+                tried.current.delete(id);
+                const fields = ['name', 'domain', 'phone', 'gstin', 'ownerId'] as const;
+                if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]) || JSON.stringify(data.address ?? {}) !== JSON.stringify(created.address))) setNotice({ id, name: created.name });
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
