@@ -98,10 +98,12 @@ export interface Challenge {
   userId: string;
   /** SHA-256 of an invitation token sent with sign-in, accepted once the second factor passes. */
   invite?: string;
+  /** Names the password hash step one checked; a password change since makes the challenge useless. */
+  passwordStamp: string;
 }
 
 export function signChallenge(c: Challenge, secret: string, ttlMs = 5 * 60_000, now = Date.now()): string {
-  const body = Buffer.from(JSON.stringify({ u: c.userId, i: c.invite, e: now + ttlMs, n: randomBytes(8).toString('hex') })).toString('base64url');
+  const body = Buffer.from(JSON.stringify({ u: c.userId, i: c.invite, p: c.passwordStamp, e: now + ttlMs, n: randomBytes(8).toString('hex') })).toString('base64url');
   return `${body}.${createHmac('sha256', secret).update(`mfa.${body}`).digest('base64url')}`;
 }
 
@@ -112,9 +114,9 @@ export function readChallenge(token: string, secret: string, now = Date.now()): 
   const given = Buffer.from(mac, 'base64url');
   if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
   try {
-    const { u, i, e } = JSON.parse(Buffer.from(body, 'base64url').toString()) as { u?: unknown; i?: unknown; e?: unknown };
-    if (typeof u !== 'string' || typeof e !== 'number' || e <= now) return null;
-    return typeof i === 'string' ? { userId: u, invite: i } : { userId: u };
+    const { u, i, p, e } = JSON.parse(Buffer.from(body, 'base64url').toString()) as { u?: unknown; i?: unknown; p?: unknown; e?: unknown };
+    if (typeof u !== 'string' || typeof p !== 'string' || typeof e !== 'number' || e <= now) return null;
+    return typeof i === 'string' ? { userId: u, invite: i, passwordStamp: p } : { userId: u, passwordStamp: p };
   } catch {
     return null;
   }

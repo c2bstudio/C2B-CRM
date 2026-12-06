@@ -4,9 +4,8 @@ import {
   changePasswordInput, updateProfileInput, type ChangePasswordInput, type Profile, type UpdateProfileInput,
 } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
-import { clientIp } from '../client-ip.js';
 import type { AuthContext } from '../auth/auth.service.js';
-import { limitAuth } from '../auth/rate-limit.js';
+import { limitPasswordChange } from '../auth/rate-limit.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { ProfileService } from './profile.service.js';
@@ -26,11 +25,11 @@ export class ProfileController {
     return this.profile.update(auth, body, requestMeta(req));
   }
 
-  /** Rate-limited like sign-in: it checks a password. */
+  /** It checks a password, so attempts per account are limited. */
   @Post('password')
   @HttpCode(204)
   async changePassword(@Auth() auth: AuthContext, @Body(new ZodPipe(changePasswordInput)) body: ChangePasswordInput, @Req() req: FastifyRequest): Promise<void> {
-    await limitAuth(clientIp(req));
+    await limitPasswordChange(auth.userId);
     await this.profile.changePassword(auth, body, requestMeta(req));
   }
 }

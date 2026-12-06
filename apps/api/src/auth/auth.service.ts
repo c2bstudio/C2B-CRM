@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import {
@@ -95,10 +95,11 @@ export class AuthService {
     const ok = await verify(user?.password_hash ?? (await DUMMY_HASH), input.password);
     if (!user || !user.password_hash || !ok) throw this.invalid();
     const inviteHash = input.invite ? sha256(input.invite) : undefined;
-    const challenge = () => ({ challenge: signChallenge({ userId: user.id, invite: inviteHash }, this.config.SESSION_SECRET) });
+    const passwordStamp = this.passwordStamp(user.password_hash);
+    const challenge = () => ({ challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp }, this.config.SESSION_SECRET) });
     if (user.mfa_enabled) return challenge();
     try {
-      return { session: await this.completeSignIn(user.id, meta, { inviteHash }) };
+      return { session: await this.completeSignIn(user.id, passwordStamp, meta, { inviteHash }) };
     } catch (err) {
       // 2FA was turned on between the password check and the session.
       if (err instanceof SecondFactorNowRequired) return challenge();
@@ -111,14 +112,21 @@ export class AuthService {
    * the second-factor check, the invitation (if any) and the audit records:
    * a failure anywhere spends no recovery code and no invitation.
    * With an invitation the session opens in that workspace.
+   * `passwordStamp` names the stored hash the password was checked against;
+   * if the password changed since, no session is issued.
    */
-  async completeSignIn(userId: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
+  async completeSignIn(userId: string, passwordStamp: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
     return withoutTenant(this.db, async (tx) => {
       // Row lock held until the session is issued: sign-in serializes with
-      // 2FA setup, turn-on and turn-off (MfaService takes the same lock).
+      // 2FA setup, turn-on and turn-off (MfaService takes the same lock) and
+      // with password changes (ProfileService), so the check below is current.
       // NO KEY UPDATE, not UPDATE: inserts that reference this user (a
       // membership from an invitation accepted in another tab) still proceed.
       await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
+      const [current] = rows<{ hash: string | null }>(await tx.execute(sql`select auth_my_password_hash() as hash`));
+      if (!current?.hash || !this.samePassword(current.hash, passwordStamp)) {
+        throw new UnauthorizedException({ error: { code: 'password_changed', message: 'Your password was just changed. Sign in with the new one.' } });
+      }
       if (opts.verify) await opts.verify(tx);
       else if (rows<{ enabled: boolean }>(await tx.execute(sql`select enabled from auth_mfa_state()`))[0]?.enabled) {
         throw new SecondFactorNowRequired();
@@ -140,6 +148,21 @@ export class AuthService {
       const session = await this.issueSession(tx, userId, target, meta);
       return accepted ? { ...session, invite: accepted.status } : session;
     }, { actorId: userId });
+  }
+
+  /**
+   * Names a stored password hash without revealing it (it travels inside
+   * two-factor challenges). Every new hash has a fresh salt, so any password
+   * change gives a different stamp.
+   */
+  private passwordStamp(passwordHash: string): string {
+    return createHmac('sha256', this.config.SESSION_SECRET).update(`pw.${passwordHash}`).digest('base64url');
+  }
+
+  private samePassword(passwordHash: string, stamp: string): boolean {
+    const a = Buffer.from(this.passwordStamp(passwordHash));
+    const b = Buffer.from(stamp);
+    return a.length === b.length && timingSafeEqual(a, b);
   }
 
   /**
