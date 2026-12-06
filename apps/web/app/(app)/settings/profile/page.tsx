@@ -12,6 +12,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { api, ApiFailure } from '@/lib/api';
+import { initials } from '@/lib/initials';
 import { useSession } from '@/lib/session';
 
 const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
@@ -27,7 +28,6 @@ const example = (f: DateFormat) => {
   return f === 'dd/mm/yyyy' ? `${dd}/${mm}/${yyyy}` : f === 'mm/dd/yyyy' ? `${mm}/${dd}/${yyyy}` : `${yyyy}-${mm}-${dd}`;
 };
 
-const initials = (name: string) => name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join('') || '?';
 
 export default function ProfilePage() {
   const { refresh } = useSession();
