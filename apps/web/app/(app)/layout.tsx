@@ -82,6 +82,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const refocus = useRef(false);
   const nav = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
+  const wasOpen = useRef(false);
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for
@@ -102,12 +103,22 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
     if (!open) {
       // After the render that lifts `inert` from the header: an inert button cannot take focus.
       if (refocus.current) openButton.current?.focus();
-      // A link or Back closed it: focus would stay on a control in the now
-      // hidden drawer, so move it to the page instead.
-      else if (nav.current?.contains(document.activeElement) && getComputedStyle(nav.current).visibility === 'hidden') mainRef.current?.focus();
+      else if (wasOpen.current) {
+        // A link or Back closed it. Focus may sit on a control in the now
+        // hidden drawer, or on nothing (an account-menu link: the menu is
+        // gone and its own restore lands on the hidden trigger). Checked
+        // after that restore has run, then moved to the page.
+        setTimeout(() => {
+          const at = document.activeElement;
+          const lost = !at || at === document.body || (nav.current?.contains(at) && getComputedStyle(nav.current).visibility === 'hidden');
+          if (lost) mainRef.current?.focus();
+        }, 0);
+      }
       refocus.current = false;
+      wasOpen.current = false;
       return;
     }
+    wasOpen.current = true;
     closeButton.current?.focus();
     // Growing to desktop width while open would leave the page inert.
     const wide = window.matchMedia('(min-width: 768px)');
@@ -173,7 +184,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <div className="border-t p-3"><UserMenu /></div>
       </aside>
 
-      <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none px-4 py-6 md:px-8 md:py-8">
+      <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset px-4 py-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">

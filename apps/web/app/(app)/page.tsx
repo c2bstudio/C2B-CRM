@@ -5,6 +5,7 @@ import { useEffect, useState, type ComponentType } from 'react';
 import { ArrowRight, CheckCircle2, Circle, MailPlus, ShieldCheck, UserRound, Users, type LucideProps } from 'lucide-react';
 import type { Invitation, Member, Profile } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
+import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
@@ -127,7 +128,7 @@ function GettingStarted({ steps, onRetry }: { steps: Step[]; onRetry: () => void
         <CardTitle>{known && done === steps.length ? 'You’re all set' : 'Get started'}</CardTitle>
         <CardDescription>
           {failed
-            ? <>Some steps could not be checked. <button type="button" onClick={onRetry} className="font-medium text-brand-strong underline underline-offset-2">Try again</button></>
+            ? <>Some steps could not be checked. <Button type="button" variant="link" className="h-auto p-0 font-medium text-brand-strong underline" onClick={onRetry}>Try again</Button></>
             : known ? `${done} of ${steps.length} done` : 'Checking your setup…'}
         </CardDescription>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Setup progress"

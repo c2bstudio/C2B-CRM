@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Building, Landmark, MapPin } from 'lucide-react';
 import { CURRENCIES, INDUSTRIES, updateBusinessInput, type BusinessProfile } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
@@ -90,6 +90,26 @@ function changedOnly<T extends object>(data: T, business: BusinessProfile): Part
   return Object.fromEntries(Object.entries(data).filter(([k, v]) => v !== (business[k as keyof BusinessProfile] ?? null))) as Partial<T>;
 }
 
+/**
+ * Saving for one card. Sends what changed, plus any field from a save whose
+ * answer never came (it may have been stored, so "unchanged" proves nothing).
+ * `version` changes after each save: the form redraws with what the server
+ * now holds, not what was typed, so the next comparison starts from that.
+ */
+function useCardSave(business: BusinessProfile, onSaved: Saved) {
+  const unsure = useRef(new Set<string>());
+  const [version, setVersion] = useState(0);
+  async function send<T extends object>(data: T, fields: readonly (keyof BusinessProfile)[]) {
+    const body: Record<string, unknown> = changedOnly(data, business);
+    for (const k of unsure.current) if (k in data) body[k] = data[k as keyof T];
+    for (const k of Object.keys(body)) unsure.current.add(k);
+    onSaved(await patch(body), fields);
+    unsure.current.clear();
+    setVersion((v) => v + 1);
+  }
+  return { version, send };
+}
+
 function SaveFooter({ canEdit, busy, done, label }: { canEdit: boolean; busy: boolean; done: boolean; label: string }) {
   if (!canEdit) return null;
   return (
@@ -102,11 +122,12 @@ function SaveFooter({ canEdit, busy, done, label }: { canEdit: boolean; busy: bo
 
 function DetailsCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['name', 'legalName', 'industry', 'website', 'email', 'phone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), (data) => send(data, fields));
   }
   return (
     <Card>
@@ -116,7 +137,8 @@ function DetailsCard({ business, canEdit, onSaved }: CardProps) {
           <CardDescription>Shown to clients on invoices, proposals and the client portal.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="Business name" htmlFor="name" hint="What your team and clients call you.">
               <Input id="name" name="name" defaultValue={business.name} autoComplete="organization" required />
             </Field>
@@ -147,13 +169,14 @@ function DetailsCard({ business, canEdit, onSaved }: CardProps) {
 
 function AddressCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   const a = business.address;
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const parts = ['line1', 'line2', 'city', 'state', 'postalCode', 'country'] as const;
     void run({ address: Object.fromEntries(parts.map((k) => [k, String(f.get(k) ?? '')])) },
-      async (data) => onSaved(await patch(data), ['address']));
+      (data) => send(data, ['address']));
   }
   return (
     <Card>
@@ -163,7 +186,8 @@ function AddressCard({ business, canEdit, onSaved }: CardProps) {
           <CardDescription>Your registered or office address, printed on invoices.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="Address line 1" htmlFor="line1">
               <Input id="line1" name="line1" defaultValue={a.line1 ?? ''} autoComplete="address-line1" />
             </Field>
@@ -193,12 +217,13 @@ function AddressCard({ business, canEdit, onSaved }: CardProps) {
 
 function TaxCard({ business, canEdit, onSaved }: CardProps) {
   const { error, busy, done, run } = useSave(updateBusinessInput);
+  const { version, send } = useCardSave(business, onSaved);
   const zones = useTimeZones(business.timezone);
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['gstin', 'currency', 'timezone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), (data) => send(data, fields));
   }
   return (
     <Card>
@@ -208,7 +233,8 @@ function TaxCard({ business, canEdit, onSaved }: CardProps) {
           <CardDescription>Used for invoice totals, due dates and reminders.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="GSTIN" htmlFor="gstin" hint="15 characters, for example 29ABCDE1234F1Z5. Leave empty if not registered.">
               <Input id="gstin" name="gstin" defaultValue={business.gstin ?? ''} autoCapitalize="characters" maxLength={15} className="uppercase" />
             </Field>
