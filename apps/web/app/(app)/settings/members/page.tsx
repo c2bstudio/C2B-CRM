@@ -33,7 +33,16 @@ export default function MembersPage() {
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
-  const [now] = useState(() => Date.now());
+  const [now, setNow] = useState(() => Date.now());
+  // "Last active" and invitation expiry are relative: keep the clock moving,
+  // and catch up at once when the tab comes back into view.
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = setInterval(tick, 60_000);
+    const onShow = () => { if (document.visibilityState === 'visible') tick(); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onShow); };
+  }, []);
 
   const load = useCallback(async () => {
     try {
@@ -118,7 +127,7 @@ export default function MembersPage() {
         <div className="flex items-center gap-2 border-b p-3">
           <Search className="size-4 text-muted-foreground" aria-hidden />
           <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email, title or role"
-            aria-label="Search members" className="h-8 border-0 shadow-none focus-visible:ring-0" />
+            aria-label="Search members" className="h-8" />
         </div>
         <Table>
           <TableHeader>
