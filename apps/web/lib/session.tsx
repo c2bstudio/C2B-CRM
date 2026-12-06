@@ -1,0 +1,47 @@
+'use client';
+
+import { useRouter } from 'next/navigation';
+import { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import type { Me } from '@c2b/schemas';
+import { api, ApiFailure, setShownWorkspace } from './api';
+
+interface SessionValue { me: Me; refresh: () => Promise<void> }
+const SessionContext = createContext<SessionValue | null>(null);
+
+/** Loads /me once for every signed-in page; sends signed-out visitors to sign-in. */
+export function SessionProvider({ children }: { children: (me: Me) => React.ReactNode }) {
+  const router = useRouter();
+  const [me, setMe] = useState<Me | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const refresh = useCallback(async () => {
+    try {
+      const next = await api<Me>('/v1/auth/me');
+      setShownWorkspace(next.workspace.id);
+      setMe(next);
+      setError(null);
+    } catch (err) {
+      // Back to this page after signing in; the sign-in page accepts same-site paths only.
+      if (err instanceof ApiFailure && err.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname)}`);
+      else setError('Could not reach the API. Is it running?');
+    }
+  }, [router]);
+
+  useEffect(() => { void refresh(); }, [refresh]);
+
+  if (!me) return <main className="p-8 text-muted-foreground" role={error ? 'alert' : undefined}>{error ?? 'Loading…'}</main>;
+  // Once loaded, a failed refresh never unmounts the page: it would throw away
+  // state that cannot be shown again, such as new recovery codes.
+  return (
+    <SessionContext.Provider value={{ me, refresh }}>
+      {error && <p role="alert" className="bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
+      {children(me)}
+    </SessionContext.Provider>
+  );
+}
+
+export function useSession(): SessionValue {
+  const value = useContext(SessionContext);
+  if (!value) throw new Error('useSession outside SessionProvider');
+  return value;
+}

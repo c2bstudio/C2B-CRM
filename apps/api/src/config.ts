@@ -1,5 +1,8 @@
 import { z } from 'zod';
 
+const DEV_SESSION_SECRET = 'dev-only-session-secret-not-for-production-use';
+const DEV_MFA_KEY = Buffer.alloc(32, 7).toString('base64');
+
 const env = z.object({
   // Required, with no default: a missing value must not silently turn off
   // production protections such as Secure cookies and the login-role check.
@@ -8,17 +11,35 @@ const env = z.object({
   API_PORT: z.coerce.number().int().default(4000),
   WEB_ORIGIN: z.string().url().default('http://localhost:3000'),
   LOG_LEVEL: z.enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent']).default('info'),
+  /** Signs short-lived two-factor sign-in challenges. 32+ characters. */
+  SESSION_SECRET: z.string().min(32).optional(),
+  /** AES-256 key (32 bytes, base64) that encrypts TOTP secrets at rest. */
+  MFA_ENCRYPTION_KEY: z.string().refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64').optional(),
+  /** Confirms, once, that MFA_ENCRYPTION_KEY is the original key when 2FA users exist but no key is recorded. */
+  MFA_RECORD_KEY: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** Error tracking; off when unset. */
+  SENTRY_DSN: z.string().url().optional(),
 });
 
-export type Config = z.infer<typeof env>;
+export type Config = Omit<z.infer<typeof env>, 'SESSION_SECRET' | 'MFA_ENCRYPTION_KEY'> & {
+  SESSION_SECRET: string;
+  MFA_ENCRYPTION_KEY: string;
+};
+
+/** Anything that is not explicitly local development or tests gets production protections. */
+export const isLocal = (c: Pick<Config, 'NODE_ENV'>): boolean => c.NODE_ENV === 'development' || c.NODE_ENV === 'test';
 
 export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
-  const parsed = env.safeParse(source);
+  // `KEY=` in an env file means "not set", so development defaults apply.
+  const given = Object.fromEntries(Object.entries(source).filter(([, v]) => v !== undefined && v.trim() !== ''));
+  const parsed = env.safeParse(given);
   if (!parsed.success) {
     throw new Error(`Invalid environment: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   }
-  return parsed.data;
+  const c = parsed.data;
+  if (!isLocal(c)) {
+    const missing = (['SESSION_SECRET', 'MFA_ENCRYPTION_KEY'] as const).filter((k) => !c[k]);
+    if (missing.length) throw new Error(`Invalid environment: ${missing.join(', ')} required in production`);
+  }
+  return { ...c, SESSION_SECRET: c.SESSION_SECRET ?? DEV_SESSION_SECRET, MFA_ENCRYPTION_KEY: c.MFA_ENCRYPTION_KEY ?? DEV_MFA_KEY };
 }
-
-/** Anything that is not explicitly local development or tests gets production protections. */
-export const isLocal = (c: Config): boolean => c.NODE_ENV === 'development' || c.NODE_ENV === 'test';

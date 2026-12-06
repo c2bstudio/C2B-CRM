@@ -3,7 +3,8 @@
  * source of truth; test/schema-sync.test.ts checks that every column here
  * exists in the migrated database with the same name.
  */
-import { boolean, char, customType, inet, jsonb, pgTable, text, timestamp, uuid } from 'drizzle-orm/pg-core';
+import { sql } from 'drizzle-orm';
+import { bigint, boolean, char, check, customType, inet, jsonb, pgTable, smallint, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -30,6 +31,7 @@ export const users = pgTable('users', {
   passwordHash: text('password_hash'),
   mfaSecret: bytea('mfa_secret'),
   mfaEnabled: boolean('mfa_enabled').notNull().default(false),
+  mfaLastStep: bigint('mfa_last_step', { mode: 'number' }),
   lastLoginAt: ts('last_login_at'),
   createdAt: created(),
   updatedAt: updated(),
@@ -131,6 +133,22 @@ export const contacts = pgTable('contacts', {
   deletedAt: ts('deleted_at'),
 });
 
+export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
+  id: uuid('id').primaryKey(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  codeHash: text('code_hash').notNull(),
+  usedAt: ts('used_at'),
+  createdAt: created(),
+}, (t) => [unique().on(t.userId, t.codeHash)]);
+
+/** One value sealed with MFA_ENCRYPTION_KEY; the API refuses to start with a different key. */
+export const mfaKeyCheck = pgTable('mfa_key_check', {
+  id: smallint('id').primaryKey(),
+  sealed: bytea('sealed').notNull(),
+  createdAt: created(),
+}, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, contacts,
+  mfaRecoveryCodes, mfaKeyCheck,
 };

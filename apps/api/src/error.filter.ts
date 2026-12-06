@@ -1,5 +1,6 @@
 import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
+import * as Sentry from '@sentry/node';
 import type { Logger } from '@c2b/log';
 
 /**
@@ -29,6 +30,8 @@ export class SafeErrorFilter implements ExceptionFilter {
     }
 
     const ref = req.id;
+    // No-op unless Sentry is configured. The event is scrubbed in instrument.ts.
+    Sentry.captureException(err, { tags: { requestId: ref, route: req.routeOptions?.url ?? 'unmatched' } });
     this.log.error({ method: req.method, route: req.routeOptions?.url ?? 'unmatched', error: describe(err) }, 'unhandled error');
     reply.status(500).send({ error: { code: 'internal', message: `Something went wrong. Reference ${ref}` } });
   }

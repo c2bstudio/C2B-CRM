@@ -20,10 +20,27 @@ pnpm dev                     # web on :3000, API on :4000, worker
 | Path | What it is |
 |---|---|
 | `apps/web` | Next.js web app and installable PWA |
-| `apps/api` | NestJS on Fastify: auth, sessions, health |
+| `apps/api` | NestJS on Fastify: auth, 2FA, members, invitations, sessions, health |
 | `apps/worker` | pg-boss jobs (expired-session sweep) |
 | `packages/db` | SQL migrations, row-level security, Drizzle schema, `withTenant()` |
 | `packages/schemas` | Zod schemas shared by web, API and the future mobile app |
+| `packages/log` | JSON logging, request tracing, error-event scrubbing |
+| `packages/ui` | Design system: shadcn/ui components in the C2B brand (`@c2b/ui/button`, …) |
+
+### Roles
+
+| Role | Can |
+|---|---|
+| Owner | Everything, including making or removing other owners. A workspace always keeps one. |
+| Admin | Invite, change roles of and remove admins, members and viewers; workspace settings |
+| Member | Work in the workspace (contacts, deals, inbox from Sprint 1) |
+| Viewer | Read only |
+
+Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migrations 0004 and 0005), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
+
+Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). Until the email sprint, the inviter copies the link.
+
+Nobody can leave their only workspace. Someone an admin removes from their only workspace can no longer sign in on its own (`no_workspace`); a new invitation brings them back, because signing in from an invitation link accepts it in the same step (after the second factor, if they use one).
 
 ### Production database login
 
@@ -45,6 +62,42 @@ The API and worker write one JSON object per line to stdout (`@c2b/log`, pino).
 - Passwords, tokens, secrets, cookies, authorization headers and emails are redacted by key. Log ids, not personal data.
 - Database transactions set `application_name` to `c2b:<requestId>` (or `c2b:<job>:<id>`), visible in `pg_stat_activity` and Postgres logs.
 - To link a job to the request that queued it, send `traced(data)` from `@c2b/log`.
+
+### Error tracking
+
+Set `SENTRY_DSN` (API, worker) and `NEXT_PUBLIC_SENTRY_DSN` (web) to turn on Sentry; unset, nothing is loaded. Events lose cookies, auth headers, bodies, query strings, invitation tokens, query parameters and every user field except the id before they are sent. Server traces (HTTP, Postgres) are sampled at 10% (`SENTRY_TRACES_SAMPLE_RATE`).
+
+Uptime: point a free checker (Better Stack or UptimeRobot) at `https://<api host>/health`, which also checks the database.
+
+## Deploying
+
+Kamal 2, zero downtime: `config/deploy.yml` (API and worker, one image from `Dockerfile`) and `config/deploy.web.yml` (web, `apps/web/Dockerfile`). Traffic goes Cloudflare → Cloudflare Tunnel → kamal-proxy → containers, so TLS ends at Cloudflare. Deploys run from the **Deploy** workflow in GitHub Actions (manual): migrations first, as the owner login, then both apps.
+
+The workflow needs, in a `production` environment:
+
+| Kind | Name |
+|---|---|
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
+
+First time on a new server, in this order, with the same variables in your shell:
+
+1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell).
+2. `kamal setup`, then `kamal setup -c config/deploy.web.yml`.
+
+Kamal also needs the three values the workflow fills in itself:
+
+| Name | Value outside the workflow |
+|---|---|
+| `KAMAL_REGISTRY_USERNAME` | your GitHub username (images go to ghcr.io) |
+| `KAMAL_REGISTRY_PASSWORD` | a GitHub token with `write:packages` |
+| `GIT_SHA` | `git rev-parse HEAD`, reported by the app as its release |
+
+Release rules:
+
+- **Rolling back.** Migrations run before the new image and are not undone. Roll back only to an image built after the last migration, never past one. In particular, an image older than migration 0004 would sign 2FA users in with only a password.
+- **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.
+- **`MFA_ENCRYPTION_KEY` never changes** from the first API start on (see `.env.example`). That start records the key, and every later start refuses any other key: restore the recorded key to bring the API back. If people already use 2FA when no key is recorded yet (a database from before migration 0007), the API cannot check the key against their secrets and refuses to start; start it once with the original key and `MFA_RECORD_KEY=true` to record it, then remove that setting. While running, if one user's stored secret cannot be opened, that user's authenticator codes are refused but their recovery codes still work (they are stored as hashes).
 
 ## Documents
 
