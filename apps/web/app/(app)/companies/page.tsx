@@ -41,7 +41,7 @@ function Companies() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
-  /** What each add dialog (by its company id) last sent, so a retry can tell what the user changed since. */
+  /** What each add dialog (by its company id) first sent, so a retry can tell what the user changed since. */
   const lastSent = useRef(new Map<string, CreateCompanyInput>());
 
   // Wait for a pause in typing before searching.
@@ -175,8 +175,9 @@ function Companies() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the company already made.
                 const id = adding;
+                // Compared against the first try until a save of these edits is confirmed.
                 const before = lastSent.current.get(id);
-                lastSent.current.set(id, data);
+                if (!before) lastSent.current.set(id, data);
                 let created = await api<Company>('/v1/companies', { method: 'POST', body: { ...data, id } });
                 // A retry after a lost answer gets back the stored company. Apply only what
                 // the user changed since the last try, never undoing a teammate's edit.
