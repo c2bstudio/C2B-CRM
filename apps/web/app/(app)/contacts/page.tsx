@@ -41,7 +41,7 @@ function Contacts() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
-  /** What each add dialog (by its contact id) last sent, so a retry can tell what the user changed since. */
+  /** What each add dialog (by its contact id) first sent, so a retry can tell what the user changed since. */
   const lastSent = useRef(new Map<string, CreateContactInput>());
 
   // Wait for a pause in typing before searching.
@@ -175,8 +175,10 @@ function Contacts() {
               onSubmit={async (data) => {
                 // The same id on every try: a retry after a lost answer finds the contact already made.
                 const id = adding;
+                // Compared against the first try until a save of these edits is
+                // confirmed: if the follow-up save fails, the next retry sends them again.
                 const before = lastSent.current.get(id);
-                lastSent.current.set(id, data);
+                if (!before) lastSent.current.set(id, data);
                 let created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
                 // A retry after a lost answer gets back the stored contact. Apply only
                 // what the user changed since the last try: a teammate may have edited
