@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import {
-  and, asc, eq, invitations, isNull, memberships, newId, sql, users, withoutTenant, withTenant, type Db, type Tx,
+  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, sql, users, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreatedInvitation, Invitation, InvitationPreview, Member, Role } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -62,6 +62,12 @@ export class MembersService {
       const current = await this.memberRole(tx, userId);
       if (!self && current === 'owner' && !can(ctx.role, 'members.grant_owner')) throw forbidden('Only an owner can remove an owner');
       await this.ownerGuard(() => tx.delete(memberships).where(eq(memberships.userId, userId)));
+      // Leaving your last workspace would leave an account that cannot sign in;
+      // throwing here rolls the delete back. (Someone removed by an admin can
+      // rejoin by signing in from a new invitation.)
+      if (self && (await this.auth.workspaceCount(tx)) === 0) {
+        throw new BadRequestException({ error: { code: 'last_workspace', message: 'This is your only workspace, so you cannot leave it.' } });
+      }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, self ? 'member.left' : 'member.removed', meta, { type: 'user', id: userId, diff: { role: current } });
     });
   }
@@ -136,12 +142,14 @@ export class MembersService {
 
   /** A signed-in user accepts; their session moves to the new workspace. */
   async accept(ctx: AuthContext, token: string, meta: RequestMeta): Promise<void> {
-    const joined = await withoutTenant(this.db, (tx) => this.acceptIn(tx, token), { actorId: ctx.userId });
-    await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_switch_workspace(${ctx.sessionId}, ${joined.workspaceId})`), { actorId: ctx.userId });
-    if (joined.status === 'joined') {
-      await withTenant(this.db, { workspaceId: joined.workspaceId, actorId: ctx.userId }, (tx) =>
-        this.auth.audit(tx, joined.workspaceId, ctx.userId, 'member.joined', meta, { type: 'user', id: ctx.userId, diff: { role: joined.role } }));
-    }
+    // One transaction: joining, spending the invitation, moving the session and
+    // the audit record all commit together, so a failure leaves the invitation usable.
+    await withoutTenant(this.db, async (tx) => {
+      const joined = await this.acceptIn(tx, token);
+      if (!(await this.auth.moveSession(tx, ctx.sessionId, joined.workspaceId))) throw this.auth.invitationGone();
+      await enterWorkspace(tx, joined.workspaceId);
+      if (joined.status === 'joined') await this.auth.joinedAudit(tx, joined.workspaceId, ctx.userId, joined.role, meta);
+    }, { actorId: ctx.userId });
   }
 
   /** Someone without an account: creates it with the invited email, joins and signs in, in one transaction. */
@@ -154,8 +162,8 @@ export class MembersService {
       return await withoutTenant(this.db, async (tx) => {
         await tx.insert(users).values({ id: userId, email: preview.email, name, passwordHash });
         const joined = await this.acceptIn(tx, token);
-        await tx.execute(sql`select set_config('app.workspace_id', ${joined.workspaceId}, true)`);
-        await this.auth.audit(tx, joined.workspaceId, userId, 'member.joined', meta, { type: 'user', id: userId, diff: { role: joined.role } });
+        await enterWorkspace(tx, joined.workspaceId);
+        await this.auth.joinedAudit(tx, joined.workspaceId, userId, joined.role, meta);
         return this.auth.issueSession(tx, userId, joined.workspaceId, meta);
       }, { actorId: userId });
     } catch (err) {
@@ -164,15 +172,12 @@ export class MembersService {
     }
   }
 
+  /** Accepts for the transaction's actor, or throws the matching error. */
   private async acceptIn(tx: Tx, token: string): Promise<{ status: string; workspaceId: string; role: Role }> {
-    const [r] = rows<{ status: string; workspace_id: string | null; role: Role | null }>(
-      await tx.execute(sql`select * from auth_accept_invitation(${sha256(token)}, ${newId()})`),
-    );
-    if (r?.status === 'email_mismatch') {
-      throw new ForbiddenException({ error: { code: 'email_mismatch', message: 'This invitation was sent to a different email. Sign in with that email to accept it.' } });
-    }
-    if (!r?.workspace_id || !r.role) throw this.expired();
-    return { status: r.status, workspaceId: r.workspace_id, role: r.role };
+    const r = await this.auth.acceptInvitation(tx, sha256(token));
+    if (r.status === 'email_mismatch') throw this.auth.emailMismatch();
+    if (!r.workspaceId || !r.role) throw this.auth.invitationGone();
+    return { status: r.status, workspaceId: r.workspaceId, role: r.role };
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
@@ -198,6 +203,6 @@ export class MembersService {
   }
 
   private expired(): GoneException {
-    return new GoneException({ error: { code: 'invitation_invalid', message: 'This invitation has expired or was already used. Ask for a new one.' } });
+    return this.auth.invitationGone();
   }
 }

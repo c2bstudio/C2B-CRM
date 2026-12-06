@@ -12,7 +12,7 @@ export const DialogClose = D.Close;
 export function DialogContent({ className, children, ...props }: React.ComponentProps<typeof D.Content>) {
   return (
     <D.Portal>
-      <D.Overlay className="fixed inset-0 z-50 bg-black/40" />
+      <D.Overlay className="fixed inset-0 z-50 bg-overlay" />
       <D.Content
         data-slot="dialog-content"
         className={cn(

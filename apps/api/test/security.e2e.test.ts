@@ -94,5 +94,9 @@ describe('headers and errors (findings 6, 7, 8)', () => {
 
   it('requires NODE_ENV so production protections cannot be switched off by omission', () => {
     expect(() => loadConfig({ DATABASE_URL: 'postgres://x/y' })).toThrow(/NODE_ENV/);
+    // `KEY=` lines from .env.example mean "unset": development defaults apply, production refuses.
+    const blank = { DATABASE_URL: 'postgres://x/y', SESSION_SECRET: '', MFA_ENCRYPTION_KEY: '', SENTRY_DSN: '' };
+    expect(loadConfig({ ...blank, NODE_ENV: 'development' }).SESSION_SECRET.length).toBeGreaterThanOrEqual(32);
+    expect(() => loadConfig({ ...blank, NODE_ENV: 'production' })).toThrow(/SESSION_SECRET, MFA_ENCRYPTION_KEY required/);
   });
 });

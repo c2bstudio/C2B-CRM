@@ -36,9 +36,11 @@ pnpm dev                     # web on :3000, API on :4000, worker
 | Member | Work in the workspace (contacts, deals, inbox from Sprint 1) |
 | Viewer | Read only |
 
-Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migration 0004), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
+Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migrations 0004 and 0005), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
 
-Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log. Until the email sprint, the inviter copies the link.
+Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). Until the email sprint, the inviter copies the link.
+
+Nobody can leave their only workspace. Someone an admin removes from their only workspace can no longer sign in on its own (`no_workspace`); a new invitation brings them back, because signing in from an invitation link accepts it in the same step (after the second factor, if they use one).
 
 ### Production database login
 
@@ -78,7 +80,19 @@ The workflow needs, in a `production` environment:
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
 | Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
 
-First time on a new server: `kamal setup` and `kamal setup -c config/deploy.web.yml`, with the same variables in your shell.
+First time on a new server: `kamal setup` and `kamal setup -c config/deploy.web.yml`, with the same variables in your shell, plus the three the workflow fills in itself:
+
+| Name | Value outside the workflow |
+|---|---|
+| `KAMAL_REGISTRY_USERNAME` | your GitHub username (images go to ghcr.io) |
+| `KAMAL_REGISTRY_PASSWORD` | a GitHub token with `write:packages` |
+| `GIT_SHA` | `git rev-parse HEAD`, reported by the app as its release |
+
+Release rules:
+
+- **Rolling back.** Migrations run before the new image and are not undone. Roll back only to an image built after the last migration, never past one. In particular, an image older than migration 0004 would sign 2FA users in with only a password.
+- **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.
+- **`MFA_ENCRYPTION_KEY` never changes** once anyone has turned on 2FA (see `.env.example`).
 
 ## Documents
 

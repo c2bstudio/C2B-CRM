@@ -17,6 +17,7 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
   const refresh = useCallback(async () => {
     try {
       setMe(await api<Me>('/v1/auth/me'));
+      setError(null);
     } catch (err) {
       if (err instanceof ApiFailure && err.status === 401) router.replace('/sign-in');
       else setError('Could not reach the API. Is it running?');
@@ -25,9 +26,15 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  if (error) return <main className="p-8 text-destructive">{error}</main>;
-  if (!me) return <main className="p-8 text-muted-foreground">Loading…</main>;
-  return <SessionContext.Provider value={{ me, refresh }}>{children(me)}</SessionContext.Provider>;
+  if (!me) return <main className="p-8 text-muted-foreground" role={error ? 'alert' : undefined}>{error ?? 'Loading…'}</main>;
+  // Once loaded, a failed refresh never unmounts the page: it would throw away
+  // state that cannot be shown again, such as new recovery codes.
+  return (
+    <SessionContext.Provider value={{ me, refresh }}>
+      {error && <p role="alert" className="bg-destructive/10 px-4 py-2 text-sm text-destructive">{error}</p>}
+      {children(me)}
+    </SessionContext.Provider>
+  );
 }
 
 export function useSession(): SessionValue {

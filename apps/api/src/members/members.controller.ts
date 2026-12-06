@@ -1,11 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   acceptAsNewUserInput, createInvitationInput, invitationTokenInput, updateMemberInput,
   type AcceptAsNewUserInput, type CreatedInvitation, type CreateInvitationInput, type Invitation, type InvitationPreview,
   type InvitationTokenInput, type Member, type SessionIssued, type UpdateMemberInput,
 } from '@c2b/schemas';
-import { ZodPipe } from '../zod.pipe.js';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import { CONFIG } from '../tokens.js';
 import type { Config } from '../config.js';
 import { clientIp } from '../client-ip.js';
@@ -15,7 +15,7 @@ import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta, sendSession } from '../auth/session-cookie.js';
 import { MembersService } from './members.service.js';
 
-const uuid = new ParseUUIDPipe({ version: '7', errorHttpStatusCode: 404 });
+const uuid = new IdPipe();
 
 @Controller('v1/members')
 @UseGuards(SessionGuard)

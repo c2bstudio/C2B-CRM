@@ -102,6 +102,46 @@ describe('invite a colleague (Phase 0 exit test)', () => {
     expect((await call('GET', '/v1/auth/me', undefined, colleague)).statusCode).toBe(401);
   });
 
+  it('someone removed from their only workspace rejoins by signing in from a new invitation', async () => {
+    const creds = { email: 'cole@team.test', password: 'another long pass' };
+    const stuck = await call('POST', '/v1/auth/sign-in', creds);
+    expect(stuck.statusCode).toBe(403);
+    expect(stuck.json().error.code).toBe('no_workspace');
+    const inv = (await call('POST', '/v1/invitations', { email: 'cole@team.test', role: 'member' }, owner)).json();
+    const back = await call('POST', '/v1/auth/sign-in', { ...creds, invite: tokenFrom(inv.inviteUrl) });
+    expect(back.statusCode).toBe(200);
+    expect(back.json().invite).toBe('joined');
+    colleague = back.json().token;
+    expect((await call('GET', '/v1/auth/me', undefined, colleague)).json()).toMatchObject({ workspace: { name: 'Olive Co' }, role: 'member' });
+    const { rows } = await pg.query<{ n: number }>(`select count(*)::int as n from audit_logs where action = 'member.joined' and entity_id = (select id from users where email = 'cole@team.test')`);
+    expect(rows[0]?.n).toBe(2);
+  });
+
+  it('nobody can leave their only workspace; with another one they can', async () => {
+    const coleId = (await call('GET', '/v1/auth/me', undefined, colleague)).json().user.id;
+    const stay = await call('DELETE', `/v1/members/${coleId}`, undefined, colleague);
+    expect(stay.statusCode).toBe(400);
+    expect(stay.json().error.code).toBe('last_workspace');
+    const ravi = (await call('POST', '/v1/auth/sign-in', { email: 'ravi@team.test', password: 'long enough pass' })).json().token;
+    await call('POST', '/v1/auth/switch-workspace', { workspaceId: (await call('GET', '/v1/auth/me', undefined, ravi)).json().workspaces[1].id }, ravi);
+    const raviId = (await call('GET', '/v1/auth/me', undefined, ravi)).json().user.id;
+    expect((await call('DELETE', `/v1/members/${raviId}`, undefined, ravi)).statusCode).toBe(204);
+  });
+
+  it('an invitation sent with sign-in for another email is left unused', async () => {
+    const inv = (await call('POST', '/v1/invitations', { email: 'someone@team.test', role: 'member' }, owner)).json();
+    const res = await call('POST', '/v1/auth/sign-in', { email: 'stan@team.test', password: 'long enough pass', invite: tokenFrom(inv.inviteUrl) });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().invite).toBe('email_mismatch');
+    expect((await call('GET', '/v1/auth/me', undefined, res.json().token)).json().workspace.name).toBe('Stan Co');
+    expect((await call('POST', '/v1/invitations/preview', { token: tokenFrom(inv.inviteUrl) })).statusCode).toBe(200);
+  });
+
+  it('malformed ids in paths are 404s', async () => {
+    expect((await call('DELETE', '/v1/members/not-a-uuid', undefined, owner)).statusCode).toBe(404);
+    expect((await call('DELETE', '/v1/invitations/0193b5a2-7c3e-4d4f-8a9b-123456789abc', undefined, owner)).statusCode).toBe(404);
+  });
+
   it('a revoked invitation stops working', async () => {
     const inv = (await call('POST', '/v1/invitations', { email: 'late@team.test', role: 'member' }, owner)).json();
     expect((await call('DELETE', `/v1/invitations/${inv.invitation.id}`, undefined, owner)).statusCode).toBe(204);
@@ -142,11 +182,13 @@ describe('two-factor sign-in', () => {
     expect(step1.headers['set-cookie']).toBeUndefined();
     const challenge = step1.json().challenge;
     expect((await call('POST', '/v1/auth/2fa/verify', { challenge: challenge + 'x', code: totpAt(secret, currentStep() + 1) })).statusCode).toBe(401);
-    const ok = await call('POST', '/v1/auth/2fa/verify', { challenge, code: totpAt(secret, currentStep() + 1) });
+    // Generated once: a fresh code could fall in the next 30-second step and pass.
+    const code = totpAt(secret, currentStep() + 1);
+    const ok = await call('POST', '/v1/auth/2fa/verify', { challenge, code });
     expect(ok.statusCode).toBe(200);
     expect(String(ok.headers['set-cookie'])).toMatch(/crm_session=/);
     // The same code cannot be used twice.
-    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: totpAt(secret, currentStep() + 1) })).statusCode).toBe(401);
+    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code })).statusCode).toBe(401);
   });
 
   it('accepts each recovery code once', async () => {

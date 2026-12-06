@@ -2,19 +2,30 @@
 
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
-import { mfaCodeInput, signInInput, type SignInResult } from '@c2b/schemas';
+import { mfaCodeInput, signInInput, type SessionIssued, type SignInResult } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
+import { pendingInvite } from '@/lib/pending-invite';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /** Only same-site paths, so a crafted link cannot send people elsewhere after sign-in. */
-const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/#.]*$/.test(value) ? value : '/');
+const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*$/.test(value) ? value : '/');
 
 function SignIn() {
   const router = useRouter();
-  const next = safeNext(useSearchParams().get('next'));
+  const params = useSearchParams();
+  const next = safeNext(params.get('next'));
+  // Coming from an invitation: accept it as part of signing in. This is also
+  // how someone with no workspace left gets back in.
+  const invite = params.get('invite') ? pendingInvite.peek() ?? undefined : undefined;
   const [challenge, setChallenge] = useState<string | null>(null);
-  const done = () => (next.startsWith('/invite') ? window.location.assign(next) : router.replace(next));
+  const done = (res: SessionIssued) => {
+    if (!res.invite) return router.replace(next);
+    // Signed in as a different email: the invite page explains what to do.
+    if (res.invite === 'email_mismatch') return window.location.assign('/invite');
+    pendingInvite.clear();
+    window.location.assign('/');
+  };
 
   if (challenge) {
     return (
@@ -24,8 +35,7 @@ function SignIn() {
           submitLabel="Verify"
           fields={[{ name: 'code', label: 'Code', autoComplete: 'one-time-code' }]}
           submit={async ({ code }) => {
-            await api('/v1/auth/2fa/verify', { method: 'POST', body: { challenge, code } });
-            done();
+            done(await api<SessionIssued>('/v1/auth/2fa/verify', { method: 'POST', body: { challenge, code } }));
           }}
         />
         <Button variant="link" className="mt-4 self-start px-0" onClick={() => setChallenge(null)}>Back to password</Button>
@@ -34,7 +44,7 @@ function SignIn() {
   }
 
   return (
-    <AuthShell title="Sign in">
+    <AuthShell title="Sign in" intro={invite ? 'Sign in to accept your invitation.' : undefined}>
       <AuthForm
         schema={signInInput}
         submitLabel="Sign in"
@@ -43,9 +53,9 @@ function SignIn() {
           { name: 'password', label: 'Password', type: 'password', autoComplete: 'current-password' },
         ]}
         submit={async (body) => {
-          const res = await api<SignInResult>('/v1/auth/sign-in', { method: 'POST', body });
+          const res = await api<SignInResult>('/v1/auth/sign-in', { method: 'POST', body: { ...body, invite } });
           if ('mfaRequired' in res) setChallenge(res.challenge);
-          else done();
+          else done(res);
         }}
         footer={{ text: 'New to C2B CRM?', href: '/sign-up', link: 'Create an account' }}
       />
