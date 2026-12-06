@@ -1,0 +1,46 @@
+import { Catch, HttpException, type ArgumentsHost, type ExceptionFilter } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import type { Logger } from '@c2b/log';
+
+/**
+ * Last line of defence for unexpected errors. Clients get a generic message
+ * with a reference id, which is the request id, so support can find the
+ * exact log lines. Logs get the error type, Postgres code and constraint,
+ * but never the failing query's parameters: Drizzle puts them in the message,
+ * and they can hold emails, password hashes or tokens.
+ */
+@Catch()
+export class SafeErrorFilter implements ExceptionFilter {
+  constructor(private readonly log: Logger) {}
+
+  catch(err: unknown, host: ArgumentsHost): void {
+    const http = host.switchToHttp();
+    const reply = http.getResponse<FastifyReply>();
+    const req = http.getRequest<FastifyRequest>();
+
+    if (err instanceof HttpException) {
+      const body = err.getResponse();
+      reply.status(err.getStatus()).send(
+        typeof body === 'object' && body !== null && 'error' in body
+          ? body
+          : { error: { code: 'http_error', message: err.message } },
+      );
+      return;
+    }
+
+    const ref = req.id;
+    this.log.error({ method: req.method, route: req.routeOptions?.url ?? 'unmatched', error: describe(err) }, 'unhandled error');
+    reply.status(500).send({ error: { code: 'internal', message: `Something went wrong. Reference ${ref}` } });
+  }
+}
+
+export function describe(err: unknown): string {
+  const e = err as { name?: string; message?: string; cause?: { code?: string; constraint?: string; message?: string } };
+  const cause = e.cause;
+  if (cause?.code) {
+    return `${e.name ?? 'Error'}: postgres ${cause.code}${cause.constraint ? ` (${cause.constraint})` : ''}`;
+  }
+  // Keep only the first line and drop anything after "params:".
+  const msg = (e.message ?? String(err)).split('\n')[0]?.split('params:')[0]?.slice(0, 200);
+  return `${e.name ?? 'Error'}: ${msg}`;
+}
