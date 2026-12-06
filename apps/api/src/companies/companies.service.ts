@@ -124,13 +124,13 @@ export class CompaniesService {
     await this.inTenant(ctx, async (tx) => {
       const deleted = await tx.update(companies).set({ deletedAt: sql`now()` })
         .where(and(eq(companies.id, id), isNull(companies.deletedAt))).returning({ id: companies.id });
-      if (deleted.length) {
-        await tx.update(contacts).set({ companyId: null }).where(eq(contacts.companyId, id));
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.deleted', meta, { type: 'company', id });
-        return;
+      if (!deleted.length) {
+        const [exists] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, id));
+        if (!exists) throw notFound();
       }
-      const [exists] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, id));
-      if (!exists) throw notFound();
+      // Also on a repeat: clears any link that slipped in, so a retry repairs it.
+      await tx.update(contacts).set({ companyId: null }).where(eq(contacts.companyId, id));
+      if (deleted.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.deleted', meta, { type: 'company', id });
     });
   }
 

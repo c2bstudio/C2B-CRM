@@ -260,7 +260,7 @@ export interface BusinessProfile {
 /** A web domain such as acme.in; a pasted address ("https://www.acme.in/about") is cut down to it. */
 export const domain = z.string().check(
   z.trim(), z.toLowerCase(),
-  z.overwrite((v) => v.replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '')),
+  z.overwrite((v) => v.replace(/^[a-z]+:\/\//, '').replace(/^www\./, '').replace(/[/?#].*$/, '').replace(/:\d*$/, '')),
   z.regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/, 'Enter a domain, like acme.in'),
 );
 const companyName = z.string().check(z.trim(), z.minLength(1, 'Enter the company name'), z.maxLength(200, 'Keep the name under 200 characters'));
