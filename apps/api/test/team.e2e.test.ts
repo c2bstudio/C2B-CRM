@@ -60,6 +60,14 @@ describe('invite a colleague (Phase 0 exit test)', () => {
     expect(list.map((m: { name: string; role: string }) => `${m.name}:${m.role}`)).toEqual(['Olive:owner', 'Cole:member']);
   });
 
+  it('shows each job title and when each member was last active', async () => {
+    expect((await call('PATCH', '/v1/profile', { jobTitle: 'Account manager' }, colleague)).statusCode).toBe(200);
+    const list = (await call('GET', '/v1/members', undefined, owner)).json() as { name: string; jobTitle: string | null; lastActiveAt: string | null }[];
+    const cole = list.find((m) => m.name === 'Cole')!;
+    expect(cole.jobTitle).toBe('Account manager');
+    expect(Date.now() - Date.parse(cole.lastActiveAt!)).toBeLessThan(60_000);
+  });
+
   it('members cannot invite, see invitations or change roles', async () => {
     expect((await call('POST', '/v1/invitations', { email: 'x@team.test', role: 'admin' }, colleague)).statusCode).toBe(403);
     expect((await call('GET', '/v1/invitations', undefined, colleague)).statusCode).toBe(403);

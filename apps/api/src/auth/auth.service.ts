@@ -142,7 +142,6 @@ export class AuthService {
         throw new ForbiddenException({ error: { code: 'no_workspace', message: 'Your account is not in any workspace. Open an invitation link to join one.' } });
       }
       await enterWorkspace(tx, target);
-      await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
       if (accepted?.status === 'joined') await this.joinedAudit(tx, target, userId, accepted.role!, meta);
       await this.audit(tx, target, userId, 'auth.sign_in', meta);
       const session = await this.issueSession(tx, userId, target, meta);
@@ -266,6 +265,8 @@ export class AuthService {
     await tx.insert(sessions).values({
       id: sha256(token), userId, workspaceId, expiresAt, ip: meta.ip ?? null, userAgent: meta.userAgent?.slice(0, 400) ?? null,
     });
+    // Every way in (sign-up, sign-in, joining by invitation) counts as being active.
+    await tx.update(users).set({ lastLoginAt: new Date() }).where(eq(users.id, userId));
     return { token, expiresAt };
   }
 
