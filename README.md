@@ -99,6 +99,10 @@ Release rules:
 - **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.
 - **`MFA_ENCRYPTION_KEY` never changes** from the first API start on (see `.env.example`). That start records the key, and every later start refuses any other key: restore the recorded key to bring the API back. If people already use 2FA when no key is recorded yet (a database from before migration 0007), the API cannot check the key against their secrets and refuses to start; start it once with the original key and `MFA_RECORD_KEY=true` to record it, then remove that setting. While running, if one user's stored secret cannot be opened, that user's authenticator codes are refused but their recovery codes still work (they are stored as hashes).
 
+## Contributing
+
+Every change goes on its own branch from `main`, through a pull request, and is merged only after CI and CodeRabbit pass. The rules and the pre-push checklist are in [`docs/engineering-standards.md`](docs/engineering-standards.md); the pull request template repeats the checklist.
+
 ## Documents
 
 | File | Contents |
