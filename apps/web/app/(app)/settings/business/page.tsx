@@ -82,6 +82,14 @@ export default function BusinessPage() {
 
 const patch = (data: unknown) => api<BusinessProfile>('/v1/business', { method: 'PATCH', body: data });
 
+/**
+ * Only the fields this person changed. Sending the whole card would put back
+ * any field someone else saved since this page loaded.
+ */
+function changedOnly<T extends object>(data: T, business: BusinessProfile): Partial<T> {
+  return Object.fromEntries(Object.entries(data).filter(([k, v]) => v !== (business[k as keyof BusinessProfile] ?? null))) as Partial<T>;
+}
+
 function SaveFooter({ canEdit, busy, done, label }: { canEdit: boolean; busy: boolean; done: boolean; label: string }) {
   if (!canEdit) return null;
   return (
@@ -98,7 +106,7 @@ function DetailsCard({ business, canEdit, onSaved }: CardProps) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['name', 'legalName', 'industry', 'website', 'email', 'phone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(data), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
   }
   return (
     <Card>
@@ -172,7 +180,7 @@ function AddressCard({ business, canEdit, onSaved }: CardProps) {
               <Input id="postalCode" name="postalCode" defaultValue={a.postalCode ?? ''} autoComplete="postal-code" inputMode="numeric" />
             </Field>
             <Field label="Country" htmlFor="country">
-              <Input id="country" name="country" defaultValue={a.country ?? 'India'} autoComplete="country-name" />
+              <Input id="country" name="country" defaultValue={a.country ?? ''} placeholder="India" autoComplete="country-name" />
             </Field>
           </fieldset>
           {error && <p role="alert" className="mt-4 text-sm text-destructive">{error}</p>}
@@ -190,7 +198,7 @@ function TaxCard({ business, canEdit, onSaved }: CardProps) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const fields = ['gstin', 'currency', 'timezone'] as const;
-    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(data), fields));
+    void run(Object.fromEntries(fields.map((k) => [k, f.get(k)])), async (data) => onSaved(await patch(changedOnly(data, business)), fields));
   }
   return (
     <Card>

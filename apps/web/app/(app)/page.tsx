@@ -18,10 +18,11 @@ const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good aftern
 
 /**
  * Invited anyone yet? Known as soon as either answer shows it. "No" needs
- * both answers: while one is loading or failed (null), it cannot be told.
+ * both answers: undefined while one is still loading, null once one failed.
  */
-function teamInvited(members: Data['members'], invitations: Data['invitations']): boolean | undefined {
+function teamInvited(members: Data['members'], invitations: Data['invitations']): boolean | null | undefined {
   if ((members && members.length > 1) || (invitations && invitations.length > 0)) return true;
+  if (members === null || invitations === null) return null;
   return members && invitations ? false : undefined;
 }
 
@@ -35,6 +36,9 @@ export default function Home() {
   const [state, setState] = useState<{ ws: string; data: Data }>({ ws, data: {} });
   const data = state.ws === ws ? state.data : {};
   const [now] = useState(() => new Date());
+  const [attempt, setAttempt] = useState(0);
+  /** Asks again for everything; what failed shows as loading meanwhile. */
+  const retry = () => { setState({ ws, data: {} }); setAttempt((a) => a + 1); };
 
   useEffect(() => {
     let live = true;
@@ -46,14 +50,14 @@ export default function Home() {
     api<Member[]>('/v1/members').then(put('members'), () => put('members')(null));
     if (manager) api<Invitation[]>('/v1/invitations').then(put('invitations'), () => put('invitations')(null));
     return () => { live = false; };
-  }, [ws, manager]);
+  }, [ws, manager, attempt]);
 
   const members = data.members;
   const secured = members?.filter((m) => m.mfaEnabled).length;
   const steps: Step[] = [
     {
       title: 'Complete your profile', text: 'Add your job title and phone so your team knows who to reach.',
-      href: '/settings/profile', done: data.profile === undefined ? undefined : Boolean(data.profile?.jobTitle && data.profile.phone),
+      href: '/settings/profile', done: data.profile === undefined || data.profile === null ? data.profile : Boolean(data.profile.jobTitle && data.profile.phone),
     },
     {
       title: 'Turn on two-factor sign-in', text: 'A code from your phone keeps your clients’ data safe even if a password leaks.',
@@ -85,7 +89,7 @@ export default function Home() {
       </section>
 
       <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
-        <GettingStarted steps={steps} />
+        <GettingStarted steps={steps} onRetry={retry} />
         <TeamCard members={members} />
       </div>
     </div>
@@ -110,17 +114,22 @@ function Tile({ icon: Icon, label, value, note, href }: {
   return href ? <Link href={href} className="rounded-xl focus-visible:outline-2 focus-visible:outline-brand">{body}</Link> : body;
 }
 
-/** `done` is undefined while that step's data is still loading. */
-interface Step { title: string; text: string; href: string; done: boolean | undefined }
+/** `done` is undefined while that step's data is still loading, null if it could not be checked. */
+interface Step { title: string; text: string; href: string; done: boolean | null | undefined }
 
-function GettingStarted({ steps }: { steps: Step[] }) {
+function GettingStarted({ steps, onRetry }: { steps: Step[]; onRetry: () => void }) {
   const done = steps.filter((s) => s.done === true).length;
-  const known = steps.every((s) => s.done !== undefined);
+  const failed = steps.some((s) => s.done === null);
+  const known = steps.every((s) => s.done !== undefined && s.done !== null);
   return (
     <Card>
       <CardHeader>
         <CardTitle>{known && done === steps.length ? 'You’re all set' : 'Get started'}</CardTitle>
-        <CardDescription>{known ? `${done} of ${steps.length} done` : 'Checking your setup…'}</CardDescription>
+        <CardDescription>
+          {failed
+            ? <>Some steps could not be checked. <button type="button" onClick={onRetry} className="font-medium text-brand-strong underline underline-offset-2">Try again</button></>
+            : known ? `${done} of ${steps.length} done` : 'Checking your setup…'}
+        </CardDescription>
         <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Setup progress"
           aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={done}>
           <div className="h-full rounded-full bg-brand transition-[width]" style={{ width: `${(done / steps.length) * 100}%` }} />
@@ -133,7 +142,7 @@ function GettingStarted({ steps }: { steps: Step[] }) {
               <Link href={s.href} className="group flex items-start gap-3 rounded-lg p-2 hover:bg-accent">
                 {s.done
                   ? <CheckCircle2 className="mt-0.5 size-5 shrink-0 text-success" aria-label="Done" />
-                  : <Circle className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-label={s.done === undefined ? 'Checking' : 'To do'} />}
+                  : <Circle className="mt-0.5 size-5 shrink-0 text-muted-foreground" aria-label={s.done === undefined ? 'Checking' : s.done === null ? 'Could not check' : 'To do'} />}
                 <span className="grid flex-1 gap-0.5">
                   <span className={cn('text-sm font-medium', s.done && 'text-muted-foreground line-through')}>{s.title}</span>
                   {!s.done && <span className="text-sm text-muted-foreground">{s.text}</span>}
