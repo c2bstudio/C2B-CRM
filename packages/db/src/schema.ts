@@ -4,7 +4,7 @@
  * exists in the migrated database with the same name.
  */
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, char, check, customType, inet, jsonb, pgTable, smallint, text, timestamp, unique, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, check, customType, foreignKey, index, inet, jsonb, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -67,7 +67,7 @@ export const memberships = pgTable('memberships', {
   role: text('role', { enum: ['owner', 'admin', 'member', 'viewer'] }).notNull(),
   permissions: jsonb('permissions').notNull().default({}),
   createdAt: created(),
-});
+}, (t) => [unique('uq_memberships_ws_user').on(t.workspaceId, t.userId)]);
 
 export const invitations = pgTable('invitations', {
   id: uuid('id').primaryKey(),
@@ -118,9 +118,43 @@ export const auditLogs = pgTable('audit_logs', {
   createdAt: created(),
 });
 
+const E164 = sql`phone ~ '^\+[1-9][0-9]{6,14}$'`;
+
+/**
+ * Links include workspace_id so they cannot cross workspaces (migration 0010).
+ * The SQL clears only the id column on delete (`on delete set null (col)`),
+ * which Drizzle cannot express, so the foreign keys here carry no onDelete.
+ */
+export const companies = pgTable('companies', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  domain: citext('domain'),
+  phone: text('phone'),
+  gstin: text('gstin'),
+  address: jsonb('address').notNull().default({}),
+  ownerId: uuid('owner_id'),
+  custom: jsonb('custom').notNull().default({}),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_companies_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'fk_companies_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('companies_name_check', sql`btrim(name) <> ''`),
+  check('companies_phone_check', E164),
+  check('companies_gstin_check', sql`gstin ~ '^[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]$'`),
+  check('companies_address_check', sql`jsonb_typeof(address) = 'object'`),
+  check('companies_custom_check', sql`jsonb_typeof(custom) = 'object'`),
+  index('idx_companies_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_companies_ws_domain').on(t.workspaceId, t.domain),
+  index('idx_companies_ws_owner').on(t.workspaceId, t.ownerId),
+]);
+
 export const contacts = pgTable('contacts', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
+  companyId: uuid('company_id'),
   name: text('name').notNull(),
   email: citext('email'),
   phone: text('phone'),
@@ -131,15 +165,30 @@ export const contacts = pgTable('contacts', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
-});
+}, (t) => [
+  foreignKey({ name: 'fk_contacts_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }),
+  foreignKey({ name: 'fk_contacts_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('ck_contacts_name', sql`btrim(name) <> ''`),
+  check('ck_contacts_phone', E164),
+  check('ck_contacts_custom', sql`jsonb_typeof(custom) = 'object'`),
+  check('ck_contacts_consent', sql`jsonb_typeof(consent) = 'object'`),
+  uniqueIndex('uq_contacts_ws_email').on(t.workspaceId, t.email).where(sql`deleted_at is null`),
+  uniqueIndex('uq_contacts_ws_phone').on(t.workspaceId, t.phone).where(sql`deleted_at is null`),
+  index('idx_contacts_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_contacts_ws_company').on(t.workspaceId, t.companyId),
+  index('idx_contacts_ws_owner').on(t.workspaceId, t.ownerId),
+]);
 
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
   id: uuid('id').primaryKey(),
-  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull(),
   codeHash: text('code_hash').notNull(),
   usedAt: ts('used_at'),
   createdAt: created(),
-}, (t) => [unique().on(t.userId, t.codeHash)]);
+}, (t) => [
+  foreignKey({ name: 'mfa_recovery_codes_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  unique('mfa_recovery_codes_user_id_code_hash_key').on(t.userId, t.codeHash),
+]);
 
 /** One value sealed with MFA_ENCRYPTION_KEY; the API refuses to start with a different key. */
 export const mfaKeyCheck = pgTable('mfa_key_check', {
@@ -149,6 +198,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, contacts,
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts,
   mfaRecoveryCodes, mfaKeyCheck,
 };
