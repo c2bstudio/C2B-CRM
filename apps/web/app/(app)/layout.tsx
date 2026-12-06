@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useEffect, useState, type ComponentType } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, LogOut, Menu,
   Receipt, Repeat, ShieldAlert, ShieldCheck, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps,
@@ -76,28 +76,60 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const path = usePathname();
   const [open, setOpen] = useState(false);
-  useEffect(() => setOpen(false), [path]);          // a link was followed: close the phone menu
+  const openButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+
+  /** Closes the phone drawer; focus goes back to the button that opened it unless a link took the user elsewhere. */
+  const close = useCallback((back = true) => {
+    refocus.current = back;
+    setOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      // After the render that lifts `inert` from the header: an inert button cannot take focus.
+      if (refocus.current) openButton.current?.focus();
+      refocus.current = false;
+      return;
+    }
+    closeButton.current?.focus();
+    // Growing to desktop width while open would leave the page inert.
+    const wide = window.matchMedia('(min-width: 768px)');
+    const onWide = () => wide.matches && close(false);
+    wide.addEventListener('change', onWide);
+    return () => wide.removeEventListener('change', onWide);
+  }, [open, close]);
 
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
-      {/* Phone: a top bar, and the same sidebar as a drawer. */}
-      <header className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">
-        <Button variant="ghost" size="icon" aria-label="Open menu" aria-expanded={open} onClick={() => setOpen(true)}><Menu /></Button>
+      {/* Phone: a top bar, and the same sidebar as a drawer. While it is open
+          the rest of the page is inert, so Tab stays inside the drawer. */}
+      <header inert={open} className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">
+        <Button ref={openButton} variant="ghost" size="icon" aria-label="Open menu" aria-expanded={open} aria-controls="main-nav" onClick={() => setOpen(true)}><Menu /></Button>
         <span className="truncate font-semibold">{me.workspace.name}</span>
       </header>
-      {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => setOpen(false)} />}
+      {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => close()} />}
 
       <aside
+        id="main-nav"
         className={cn(
           'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r bg-card transition-transform md:sticky md:top-0 md:z-auto md:h-dvh md:w-auto md:translate-x-0',
           // Closed on a phone: off screen and invisible, so Tab cannot reach its links.
           open ? 'translate-x-0' : 'invisible -translate-x-full md:visible',
         )}
         aria-label="Main"
+        // Any link, the current page's included, closes the drawer. Clicks in
+        // the account menu arrive here too: React events cross its portal.
+        onClick={(e) => { if (open && (e.target as Element).closest('a')) close(false); }}
+        onKeyDown={(e) => {
+          // Escape inside an open dropdown closes only that dropdown.
+          if (open && e.key === 'Escape' && !(e.target as Element).closest('[role="menu"]')) close();
+        }}
       >
         <div className="flex items-center gap-1 p-3">
           <WorkspaceSwitcher />
-          <Button variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Close menu" onClick={() => setOpen(false)}><X /></Button>
+          <Button ref={closeButton} variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Close menu" onClick={() => close()}><X /></Button>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 pb-3">
           {VISIBLE.map((section, i) => (
@@ -125,7 +157,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <div className="border-t p-3"><UserMenu /></div>
       </aside>
 
-      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+      <main inert={open} className="min-w-0 px-4 py-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">
