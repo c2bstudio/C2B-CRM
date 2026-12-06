@@ -15,6 +15,7 @@ export const testConfig = (over: Partial<Config> = {}): Config => ({
   LOG_LEVEL: 'silent',
   SESSION_SECRET: 'test-session-secret-at-least-32-characters',
   MFA_ENCRYPTION_KEY: Buffer.alloc(32, 9).toString('base64'),
+  MFA_RECORD_KEY: false,
   ...over,
 });
 
