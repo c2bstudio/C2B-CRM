@@ -4,7 +4,7 @@ import { contacts, workspaces } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import type { PGlite } from '@electric-sql/pglite';
-import { seedWorkspace, testDb } from './helpers.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 /** Drizzle wraps driver errors; the Postgres message is on `cause`. */
 async function expectDbError(work: Promise<unknown>, pattern: RegExp): Promise<void> {
@@ -17,42 +17,48 @@ let db: Db;
 let pg: PGlite;
 let a: string;
 let b: string;
+let ownerA: string;
+let ownerB: string;
 let contactA: string;
+
+/** Contacts are visible to members only (0010), so each workspace acts as its owner. */
+const asA = () => ({ workspaceId: a, actorId: ownerA });
+const asB = () => ({ workspaceId: b, actorId: ownerB });
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
-  a = await seedWorkspace(db, 'Alpha');
-  b = await seedWorkspace(db, 'Beta');
+  ({ workspaceId: a, ownerId: ownerA } = await seedWorkspaceWithOwner(db, 'Alpha'));
+  ({ workspaceId: b, ownerId: ownerB } = await seedWorkspaceWithOwner(db, 'Beta'));
   contactA = newId();
-  await withTenant(db, { workspaceId: a }, (tx) =>
+  await withTenant(db, asA(), (tx) =>
     tx.insert(contacts).values({ id: contactA, workspaceId: a, name: 'Asha', email: 'asha@alpha.test' }),
   );
-  await withTenant(db, { workspaceId: b }, (tx) =>
+  await withTenant(db, asB(), (tx) =>
     tx.insert(contacts).values({ id: newId(), workspaceId: b, name: 'Bala', email: 'bala@beta.test' }),
   );
 });
 
 describe('workspace isolation', () => {
   it('shows each workspace only its own contacts', async () => {
-    const seenByA = await withTenant(db, { workspaceId: a }, (tx) => tx.select().from(contacts));
-    const seenByB = await withTenant(db, { workspaceId: b }, (tx) => tx.select().from(contacts));
+    const seenByA = await withTenant(db, asA(), (tx) => tx.select().from(contacts));
+    const seenByB = await withTenant(db, asB(), (tx) => tx.select().from(contacts));
     expect(seenByA.map((c) => c.name)).toEqual(['Asha']);
     expect(seenByB.map((c) => c.name)).toEqual(['Bala']);
   });
 
   it('cannot read another workspace row even by id', async () => {
-    const rows = await withTenant(db, { workspaceId: b }, (tx) =>
+    const rows = await withTenant(db, asB(), (tx) =>
       tx.select().from(contacts).where(eq(contacts.id, contactA)),
     );
     expect(rows).toHaveLength(0);
   });
 
   it('cannot update or delete another workspace row', async () => {
-    await withTenant(db, { workspaceId: b }, async (tx) => {
+    await withTenant(db, asB(), async (tx) => {
       await tx.update(contacts).set({ name: 'Hacked' }).where(eq(contacts.id, contactA));
       await tx.delete(contacts).where(eq(contacts.id, contactA));
     });
-    const rows = await withTenant(db, { workspaceId: a }, (tx) =>
+    const rows = await withTenant(db, asA(), (tx) =>
       tx.select().from(contacts).where(eq(contacts.id, contactA)),
     );
     expect(rows[0]?.name).toBe('Asha');
@@ -60,7 +66,7 @@ describe('workspace isolation', () => {
 
   it('rejects writing a row into another workspace', async () => {
     await expectDbError(
-      withTenant(db, { workspaceId: b }, (tx) =>
+      withTenant(db, asB(), (tx) =>
         tx.insert(contacts).values({ id: newId(), workspaceId: a, name: 'Planted' }),
       ),
       /row-level security/,
@@ -68,7 +74,7 @@ describe('workspace isolation', () => {
   });
 
   it('sees only the current workspace in the workspaces table', async () => {
-    const rows = await withTenant(db, { workspaceId: a }, (tx) => tx.select().from(workspaces));
+    const rows = await withTenant(db, asA(), (tx) => tx.select().from(workspaces));
     expect(rows.map((w) => w.id)).toEqual([a]);
   });
 
@@ -88,7 +94,7 @@ describe('workspace isolation', () => {
 
   it('keeps audit logs append-only', async () => {
     await expectDbError(
-      withTenant(db, { workspaceId: a }, (tx) => tx.execute(sql`delete from audit_logs`)),
+      withTenant(db, asA(), (tx) => tx.execute(sql`delete from audit_logs`)),
       /permission denied/,
     );
   });
