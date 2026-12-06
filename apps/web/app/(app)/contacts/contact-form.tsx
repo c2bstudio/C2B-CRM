@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, type FormEvent } from 'react';
-import { createContactInput, type Contact, type CreateContactInput, type Member } from '@c2b/schemas';
+import { createContactInput, type Company, type Contact, type CreateContactInput, type Member } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
@@ -15,6 +15,8 @@ interface Props {
   /** The contact being edited; absent when adding one. */
   contact?: Contact;
   members: Member[];
+  /** Companies to pick from; the contact's own stays pickable even when not among them. */
+  companies: Company[];
   defaultOwner?: string;
   submitLabel: string;
   disabled?: boolean;
@@ -24,7 +26,7 @@ interface Props {
   children?: React.ReactNode;
 }
 
-export function ContactForm({ contact, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
+export function ContactForm({ contact, members, companies, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
   const { error, busy, run } = useSave(createContactInput);
   const id = contact?.id ?? 'new';
   // Held in state: the team list arriving later must not reset a choice already made.
@@ -32,14 +34,17 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
   const [owner, setOwner] = useState(initialOwner);
   // Owners not in the team list (still loading, failed, or they left): the
   // starting one stays pickable even after another choice, and so does the current one.
+  const [company, setCompany] = useState(contact?.companyId ?? '');
+  const companyUnlisted = [...new Set([contact?.companyId ?? '', company])].filter((c) => c && !companies.some((x) => x.id === c));
   const unlisted = [...new Set([initialOwner, owner])].filter((o) => o && !members.some((m) => m.userId === o));
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const raw = Object.fromEntries(['name', 'email', 'phone', 'ownerId', 'source'].map((k) => [k, f.get(k)]));
+    const raw = Object.fromEntries(['name', 'email', 'phone', 'companyId', 'ownerId', 'source'].map((k) => [k, f.get(k)]));
     // An empty owner means nobody; the schema wants null, not "".
     if (!raw.ownerId) raw.ownerId = null;
+    if (!raw.companyId) raw.companyId = null;
     void run(raw, onSubmit);
   }
 
@@ -56,6 +61,13 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
         </Field>
         <Field label="Phone" htmlFor={`${id}-phone`} hint="With country code">
           <Input id={`${id}-phone`} name="phone" type="tel" defaultValue={contact?.phone ?? ''} autoComplete="off" placeholder="+91 98000 00000" />
+        </Field>
+        <Field label="Company" htmlFor={`${id}-company`} hint="Where they work">
+          <NativeSelect id={`${id}-company`} name="companyId" value={company} onChange={(e) => setCompany(e.target.value)}>
+            <option value="">No company</option>
+            {companies.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+            {companyUnlisted.map((c) => <option key={c} value={c}>Current company</option>)}
+          </NativeSelect>
         </Field>
         <Field label="Owner" htmlFor={`${id}-owner`} hint="Who looks after this contact">
           <NativeSelect id={`${id}-owner`} name="ownerId" value={owner} onChange={(e) => setOwner(e.target.value)}>

@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Globe, Phone, Trash2 } from 'lucide-react';
 import type { Company, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
@@ -31,6 +31,12 @@ function CompanyView({ id }: { id: string }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
   const [deleting, setDeleting] = useState(false);
+  // False once the user has left this page: a late delete must not pull them back to the list.
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true; // again after React's dev-mode remount
+    return () => { here.current = false; };
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -52,7 +58,7 @@ function CompanyView({ id }: { id: string }) {
     setDeleting(true);
     try {
       await api(`/v1/companies/${company.id}`, { method: 'DELETE' });
-      router.push('/companies');
+      if (here.current) router.push('/companies');
     } catch (err) {
       setError(errorMessage(err));
       setDeleting(false);

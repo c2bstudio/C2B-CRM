@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
-import type { Contact, ContactPage, CreateContactInput, Member } from '@c2b/schemas';
+import type { CompanyPage, Contact, ContactPage, CreateContactInput, Member } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -62,11 +62,15 @@ function Contacts() {
     );
   }, [q, reload]);
 
+  const [companies, setCompanies] = useState<CompanyPage['items']>([]);
   useEffect(() => {
     api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+    // The newest 100: enough to pick from for now; a contact's own company stays pickable either way.
+    api<CompanyPage>('/v1/companies?limit=100').then((p) => setCompanies(p.items), () => setCompanies([]));
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
+  const companyNames = useMemo(() => new Map(companies.map((c) => [c.id, c.name])), [companies]);
 
   async function loadMore() {
     if (!next) return;
@@ -141,7 +145,11 @@ function Contacts() {
                       <div className="min-w-0">
                         {/* The link covers the whole row. */}
                         <Link href={`/contacts/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link>
-                        {c.email && <div className="truncate text-xs text-muted-foreground">{c.email}</div>}
+                        {(c.email || c.companyId) && (
+                          <div className="truncate text-xs text-muted-foreground">
+                            {[c.email, c.companyId && companyNames.get(c.companyId)].filter(Boolean).join(' · ')}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </TableCell>
@@ -170,6 +178,7 @@ function Contacts() {
           {adding && (
             <ContactForm
               members={members}
+              companies={companies}
               defaultOwner={me.user.id}
               submitLabel="Add contact"
               onSubmit={async (data) => {
