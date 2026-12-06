@@ -80,6 +80,15 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const refocus = useRef(false);
 
+  // The page changed some other way than a drawer link (Back, a link in the
+  // page): close the drawer too. Adjusted during render, React's pattern for
+  // state that follows a prop.
+  const [shownPath, setShownPath] = useState(path);
+  if (path !== shownPath) {
+    setShownPath(path);
+    setOpen(false);
+  }
+
   /** Closes the phone drawer; focus goes back to the button that opened it unless a link took the user elsewhere. */
   const close = useCallback((back = true) => {
     refocus.current = back;
