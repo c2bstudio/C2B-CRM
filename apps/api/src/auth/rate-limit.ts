@@ -31,6 +31,14 @@ export const limitMfa = (ip: string, userId: string) => guard(async () => {
   await perMfaUser.consume(userId);
 });
 export const clearMfaLimit = (userId: string) => perMfaUser.delete(userId);
+
+/**
+ * Password changes: five per account per 15 minutes, from any address. The
+ * caller is already signed in, so this does not spend the address's sign-in
+ * budget, which other people behind the same address share.
+ */
+const perPasswordUser = new RateLimiterMemory({ keyPrefix: 'password_user', points: 5, duration: 15 * 60 });
+export const limitPasswordChange = (userId: string) => guard(() => perPasswordUser.consume(userId));
 export const limitInvites = (ip: string) => guard(() => perIpInvites.consume(ip));
 
 async function guard(work: () => Promise<unknown>): Promise<void> {
