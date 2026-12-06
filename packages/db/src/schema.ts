@@ -180,6 +180,7 @@ export const contacts = pgTable('contacts', {
   index('idx_contacts_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_contacts_ws_company').on(t.workspaceId, t.companyId),
   index('idx_contacts_ws_owner').on(t.workspaceId, t.ownerId),
+  index('idx_contacts_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {

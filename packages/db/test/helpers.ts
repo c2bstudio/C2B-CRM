@@ -1,5 +1,6 @@
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from '../src/migrate.js';
 import * as schema from '../src/schema.js';
@@ -8,7 +9,7 @@ import { withTenant, type Db } from '../src/tenant.js';
 
 /** A fresh, fully migrated in-process Postgres 17 for each test file. */
 export async function testDb(): Promise<{ db: Db; pg: PGlite }> {
-  const pg = new PGlite({ extensions: { citext } });
+  const pg = new PGlite({ extensions: { citext, pg_trgm } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
   return { db, pg };
