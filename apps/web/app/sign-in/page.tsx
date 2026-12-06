@@ -21,8 +21,9 @@ function SignIn() {
   const [challenge, setChallenge] = useState<string | null>(null);
   const done = (res: SessionIssued) => {
     if (!res.invite) return router.replace(next);
-    // Signed in as a different email: the invite page explains what to do.
-    if (res.invite === 'email_mismatch') return window.location.assign('/invite');
+    // Signed in as a different email, or the invitation could not be used:
+    // the invite page (which still has the token) explains what happened.
+    if (res.invite === 'email_mismatch' || res.invite === 'invalid') return window.location.assign('/invite');
     pendingInvite.clear();
     window.location.assign('/');
   };
@@ -31,6 +32,7 @@ function SignIn() {
     return (
       <AuthShell title="Enter your code" intro="Open your authenticator app and enter the 6-digit code. Lost your phone? Use a recovery code.">
         <AuthForm
+          key="code"
           schema={mfaCodeInput}
           submitLabel="Verify"
           fields={[{ name: 'code', label: 'Code', autoComplete: 'one-time-code' }]}
@@ -46,6 +48,7 @@ function SignIn() {
   return (
     <AuthShell title="Sign in" intro={invite ? 'Sign in to accept your invitation.' : undefined}>
       <AuthForm
+        key="password"
         schema={signInInput}
         submitLabel="Sign in"
         fields={[

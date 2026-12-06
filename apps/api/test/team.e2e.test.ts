@@ -137,6 +137,17 @@ describe('invite a colleague (Phase 0 exit test)', () => {
     expect((await call('POST', '/v1/invitations/preview', { token: tokenFrom(inv.inviteUrl) })).statusCode).toBe(200);
   });
 
+  it('refuses a request from a tab showing another workspace', async () => {
+    const me = (await call('GET', '/v1/auth/me', undefined, owner)).json();
+    const stale = await app.inject({ method: 'GET', url: '/v1/members', remoteAddress: '10.9.0.1',
+      headers: { authorization: `Bearer ${owner}`, 'x-workspace-id': '0193b5a2-7c3e-7d4f-8a9b-123456789abc' } });
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe('workspace_changed');
+    const fresh = await app.inject({ method: 'GET', url: '/v1/members', remoteAddress: '10.9.0.1',
+      headers: { authorization: `Bearer ${owner}`, 'x-workspace-id': me.workspace.id } });
+    expect(fresh.statusCode).toBe(200);
+  });
+
   it('malformed ids in paths are 404s', async () => {
     expect((await call('DELETE', '/v1/members/not-a-uuid', undefined, owner)).statusCode).toBe(404);
     expect((await call('DELETE', '/v1/invitations/0193b5a2-7c3e-4d4f-8a9b-123456789abc', undefined, owner)).statusCode).toBe(404);

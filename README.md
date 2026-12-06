@@ -80,7 +80,12 @@ The workflow needs, in a `production` environment:
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
 | Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
 
-First time on a new server: `kamal setup` and `kamal setup -c config/deploy.web.yml`, with the same variables in your shell, plus the three the workflow fills in itself:
+First time on a new server, in this order, with the same variables in your shell:
+
+1. Migrate with the owner login, as the workflow does: `DATABASE_URL=<MIGRATION_DATABASE_URL> pnpm db:migrate`.
+2. `kamal setup`, then `kamal setup -c config/deploy.web.yml`.
+
+Kamal also needs the three values the workflow fills in itself:
 
 | Name | Value outside the workflow |
 |---|---|

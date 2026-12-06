@@ -46,10 +46,15 @@ export class MembersService {
   async changeRole(ctx: AuthContext, userId: string, role: Role, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'members.manage');
     await this.inTenant(ctx, async (tx) => {
+      await this.lockMember(tx, userId);
       const current = await this.memberRole(tx, userId);
       if ((current === 'owner' || role === 'owner') && !can(ctx.role, 'members.grant_owner')) throw forbidden('Only an owner can change ownership');
       if (current === role) return;
-      await this.ownerGuard(() => tx.update(memberships).set({ role }).where(eq(memberships.userId, userId)));
+      let changed = 0;
+      await this.ownerGuard(async () => {
+        changed = (await tx.update(memberships).set({ role }).where(eq(memberships.userId, userId)).returning({ id: memberships.id })).length;
+      });
+      if (!changed) throw this.memberNotFound();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.role_changed', meta, { type: 'user', id: userId, diff: { from: current, to: role } });
     });
   }
@@ -59,9 +64,16 @@ export class MembersService {
     const self = userId === ctx.userId;
     if (!self) assertCan(ctx.role, 'members.manage');
     await this.inTenant(ctx, async (tx) => {
+      // One membership change per person at a time (same lock as the database's
+      // session move), so two "leave" requests cannot both pass the check below.
+      await this.lockMember(tx, userId);
       const current = await this.memberRole(tx, userId);
       if (!self && current === 'owner' && !can(ctx.role, 'members.grant_owner')) throw forbidden('Only an owner can remove an owner');
-      await this.ownerGuard(() => tx.delete(memberships).where(eq(memberships.userId, userId)));
+      let removed = 0;
+      await this.ownerGuard(async () => {
+        removed = (await tx.delete(memberships).where(eq(memberships.userId, userId)).returning({ id: memberships.id })).length;
+      });
+      if (!removed) throw this.memberNotFound();
       // Leaving your last workspace would leave an account that cannot sign in;
       // throwing here rolls the delete back. (Someone removed by an admin can
       // rejoin by signing in from a new invitation.)
@@ -186,8 +198,17 @@ export class MembersService {
 
   private async memberRole(tx: Tx, userId: string): Promise<Role> {
     const [m] = await tx.select({ role: memberships.role }).from(memberships).where(eq(memberships.userId, userId));
-    if (!m) throw new NotFoundException({ error: { code: 'not_found', message: 'Member not found' } });
+    if (!m) throw this.memberNotFound();
     return m.role;
+  }
+
+  /** Waits for any other change to this person's memberships, until the transaction ends. */
+  private async lockMember(tx: Tx, userId: string): Promise<void> {
+    await tx.execute(sql`select member_lock(${userId})`);
+  }
+
+  private memberNotFound(): NotFoundException {
+    return new NotFoundException({ error: { code: 'not_found', message: 'Member not found' } });
   }
 
   /** Turns the database's "keep an owner" refusal into a clear 400. */

@@ -44,8 +44,14 @@ export default function MembersPage() {
     setError(null);
     try {
       await api(`/v1/members/${userId}`, { method: 'PATCH', body: { role } });
-      if (userId === me.user.id) await refresh();
-      await load();
+      if (userId === me.user.id) {
+        // New role, new permissions: the refreshed session reloads the page's
+        // data (load depends on it); only the member list is fetched here.
+        await refresh();
+        setMembers(await api<Member[]>('/v1/members'));
+      } else {
+        await load();
+      }
     } catch (err) {
       setError(message(err));
       await load();

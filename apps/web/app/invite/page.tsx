@@ -22,18 +22,25 @@ export default function InvitePage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const fromLink = window.location.hash.slice(1);
-    if (fromLink) {
-      pendingInvite.save(fromLink);
-      window.history.replaceState(null, '', '/invite');
+    function load() {
+      const fromLink = window.location.hash.slice(1);
+      // A new link replaces any token kept from an earlier one. If storage is
+      // blocked, the token stays in the address bar so a reload still works.
+      if (fromLink && pendingInvite.save(fromLink)) window.history.replaceState(null, '', '/invite');
+      const t = fromLink || pendingInvite.peek();
+      setPreview(null);
+      setError(null);
+      if (!t) return setError('This invitation link is incomplete. Copy the whole link and try again.');
+      setToken(t);
+      api<InvitationPreview>('/v1/invitations/preview', { method: 'POST', body: { token: t } })
+        .then(setPreview)
+        .catch((err) => setError(err instanceof ApiFailure ? err.message : 'Could not reach the server'));
     }
-    const t = fromLink || pendingInvite.peek();
-    if (!t) return setError('This invitation link is incomplete. Copy the whole link and try again.');
-    setToken(t);
-    api<InvitationPreview>('/v1/invitations/preview', { method: 'POST', body: { token: t } })
-      .then(setPreview)
-      .catch((err) => setError(err instanceof ApiFailure ? err.message : 'Could not reach the server'));
+    load();
     api<Me>('/v1/auth/me').then(setMe).catch(() => setMe(null));
+    // Another invitation link pasted into this tab: show that one instead.
+    window.addEventListener('hashchange', load);
+    return () => window.removeEventListener('hashchange', load);
   }, []);
 
   async function accept() {

@@ -46,6 +46,7 @@ export default function SecurityPage() {
         setSetup(null);
       } else {
         await api('/v1/auth/2fa/disable', { method: 'POST', body: parsed.data });
+        setCodes(null);           // the old recovery codes no longer work
       }
       await refresh();
     } catch (err) {

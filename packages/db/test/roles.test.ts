@@ -75,6 +75,18 @@ describe('agencies and workspaces (review finding 1)', () => {
     await expectDbError(as(a.workspaceId, intruder, (tx) => tx.insert(agencyMembers).values({ id: newId(), agencyId: a.agencyId, userId: intruder, role: 'owner' })), RLS);
   });
 
+  it('cannot claim an existing agency that has no members', async () => {
+    const claimer = await newUser('claimer@x.test');
+    const orphan = newId();
+    await withoutTenant(db, (tx) => tx.insert(agencies).values({ id: orphan, name: 'Orphan' }), { actorId: claimer });
+    // A later transaction: the agency is no longer "new", so the founder rule does not apply.
+    await expectDbError(withoutTenant(db, (tx) => tx.insert(agencyMembers).values({ id: newId(), agencyId: orphan, userId: claimer, role: 'owner' }), { actorId: claimer }), RLS);
+  });
+
+  it('an agency keeps its last owner', async () => {
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(agencyMembers).where(eq(agencyMembers.userId, a.ownerId))), /agency needs at least one owner/);
+  });
+
   it('lets only agency owners and admins rename the agency', async () => {
     const member = await join(a.workspaceId, a.ownerId, 'member');
     await as(a.workspaceId, member, (tx) => tx.update(agencies).set({ name: 'Renamed by member' }).where(eq(agencies.id, a.agencyId)));
