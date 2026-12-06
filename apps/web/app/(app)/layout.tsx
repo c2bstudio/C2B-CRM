@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
+import { useState } from 'react';
 import { Check, ChevronsUpDown, LogOut, ShieldAlert } from 'lucide-react';
 import type { Me } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -28,9 +29,9 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   return (
     <div className="min-h-dvh">
       <header className="border-b bg-card">
-        <div className="mx-auto flex h-14 max-w-5xl items-center gap-6 px-4">
+        <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2">
           <WorkspaceSwitcher />
-          <nav className="flex gap-1 text-sm">
+          <nav className="order-last flex w-full gap-1 overflow-x-auto text-sm sm:order-none sm:w-auto">
             {NAV.map((n) => (
               <Link key={n.href} href={n.href}
                 className={cn('rounded-md px-3 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground', path === n.href && 'bg-accent text-foreground')}>
@@ -59,17 +60,29 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
 }
 
 function WorkspaceSwitcher() {
-  const { me } = useSession();
+  const { me, refresh } = useSession();
+  const [failed, setFailed] = useState(false);
   async function switchTo(workspaceId: string) {
     if (workspaceId === me.workspace.id) return;
-    await api('/v1/auth/switch-workspace', { method: 'POST', body: { workspaceId } });
+    setFailed(false);
+    try {
+      await api('/v1/auth/switch-workspace', { method: 'POST', body: { workspaceId } });
+    } catch {
+      // The switch may have committed even if the answer was lost: ask the
+      // server where the session is now rather than trusting the label.
+      await refresh();
+      setFailed(true);
+      return;
+    }
     window.location.assign('/');      // full reload: every page reloads its data for the new workspace
   }
   return (
+    <>
+    {failed && <p role="alert" className="text-sm text-destructive">Could not switch workspace. Try again.</p>}
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="-ml-2 gap-2 px-2 font-semibold">
-          <span className="grid size-6 place-items-center rounded bg-brand text-xs text-white">{me.workspace.name[0]?.toUpperCase()}</span>
+          <span className="grid size-6 place-items-center rounded bg-brand text-xs text-brand-foreground">{me.workspace.name[0]?.toUpperCase()}</span>
           {me.workspace.name}
           <ChevronsUpDown className="text-muted-foreground" />
         </Button>
@@ -85,6 +98,7 @@ function WorkspaceSwitcher() {
         ))}
       </DropdownMenuContent>
     </DropdownMenu>
+    </>
   );
 }
 

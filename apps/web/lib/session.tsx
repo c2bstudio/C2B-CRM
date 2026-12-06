@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Me } from '@c2b/schemas';
-import { api, ApiFailure } from './api';
+import { api, ApiFailure, setShownWorkspace } from './api';
 
 interface SessionValue { me: Me; refresh: () => Promise<void> }
 const SessionContext = createContext<SessionValue | null>(null);
@@ -16,10 +16,13 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
 
   const refresh = useCallback(async () => {
     try {
-      setMe(await api<Me>('/v1/auth/me'));
+      const next = await api<Me>('/v1/auth/me');
+      setShownWorkspace(next.workspace.id);
+      setMe(next);
       setError(null);
     } catch (err) {
-      if (err instanceof ApiFailure && err.status === 401) router.replace('/sign-in');
+      // Back to this page after signing in; the sign-in page accepts same-site paths only.
+      if (err instanceof ApiFailure && err.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname)}`);
       else setError('Could not reach the API. Is it running?');
     }
   }, [router]);

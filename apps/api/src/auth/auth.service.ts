@@ -26,6 +26,9 @@ const DUMMY_HASH = hash('not-a-real-password', ARGON);
 export interface RequestMeta { ip?: string; userAgent?: string }
 export interface AuthContext { userId: string; workspaceId: string; role: Role; sessionId: string }
 export interface IssuedSession { token: string; expiresAt: Date; invite?: InviteOutcome }
+/** Password-only sign-in found 2FA turned on under the lock; signIn answers with a challenge. */
+class SecondFactorNowRequired extends Error {}
+
 export interface AcceptedInvite { status: InviteOutcome; workspaceId?: string; role?: Role }
 export interface SignInOptions {
   /** SHA-256 of an invitation token to accept once every factor has passed. */
@@ -89,8 +92,15 @@ export class AuthService {
     const ok = await verify(user?.password_hash ?? (await DUMMY_HASH), input.password);
     if (!user || !user.password_hash || !ok) throw this.invalid();
     const inviteHash = input.invite ? sha256(input.invite) : undefined;
-    if (user.mfa_enabled) return { challenge: signChallenge({ userId: user.id, invite: inviteHash }, this.config.SESSION_SECRET) };
-    return { session: await this.completeSignIn(user.id, meta, { inviteHash }) };
+    const challenge = () => ({ challenge: signChallenge({ userId: user.id, invite: inviteHash }, this.config.SESSION_SECRET) });
+    if (user.mfa_enabled) return challenge();
+    try {
+      return { session: await this.completeSignIn(user.id, meta, { inviteHash }) };
+    } catch (err) {
+      // 2FA was turned on between the password check and the session.
+      if (err instanceof SecondFactorNowRequired) return challenge();
+      throw err;
+    }
   }
 
   /**
@@ -101,7 +111,13 @@ export class AuthService {
    */
   async completeSignIn(userId: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
     return withoutTenant(this.db, async (tx) => {
-      await opts.verify?.(tx);
+      // Row lock held until the session is issued: sign-in serializes with
+      // 2FA setup, turn-on and turn-off (MfaService takes the same lock).
+      await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('update');
+      if (opts.verify) await opts.verify(tx);
+      else if (rows<{ enabled: boolean }>(await tx.execute(sql`select enabled from auth_mfa_state()`))[0]?.enabled) {
+        throw new SecondFactorNowRequired();
+      }
       const accepted = opts.inviteHash ? await this.acceptInvitation(tx, opts.inviteHash) : undefined;
       const target = accepted?.workspaceId ?? (await this.firstWorkspace(tx));
       if (!target) {
