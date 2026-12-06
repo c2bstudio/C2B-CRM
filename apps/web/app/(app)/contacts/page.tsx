@@ -1,0 +1,176 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useMemo, useState } from 'react';
+import { Plus, Search, UsersRound } from 'lucide-react';
+import type { Contact, ContactPage, Member } from '@c2b/schemas';
+import { Alert, AlertTitle } from '@c2b/ui/alert';
+import { Button } from '@c2b/ui/button';
+import { Card } from '@c2b/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
+import { Input } from '@c2b/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
+import { api } from '@/lib/api';
+import { initials } from '@/lib/initials';
+import { errorMessage } from '@/lib/save';
+import { useSession } from '@/lib/session';
+import { uuidv7 } from '@/lib/uuid';
+import { ContactForm } from './contact-form';
+
+export default function ContactsPage() {
+  const { me } = useSession();
+  // A new workspace starts the page afresh: nothing from the last one shows.
+  return <Contacts key={me.workspace.id} />;
+}
+
+function Contacts() {
+  const { me } = useSession();
+  const canWrite = me.role !== 'viewer';
+  const [query, setQuery] = useState('');
+  const [q, setQ] = useState('');
+  const [items, setItems] = useState<Contact[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [adding, setAdding] = useState<string | null>(null); // the new contact's id while the dialog is open
+
+  // Wait for a pause in typing before searching.
+  useEffect(() => {
+    const t = setTimeout(() => setQ(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  useEffect(() => {
+    let live = true;
+    const params = new URLSearchParams({ limit: '50', ...(q && { q }) });
+    api<ContactPage>(`/v1/contacts?${params}`).then(
+      (page) => { if (live) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
+      (err) => { if (live) setError(errorMessage(err)); },
+    );
+    return () => { live = false; };
+  }, [q]);
+
+  useEffect(() => {
+    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+  }, []);
+
+  const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
+
+  async function loadMore() {
+    if (!next) return;
+    setMore(true);
+    try {
+      const params = new URLSearchParams({ limit: '50', cursor: next, ...(q && { q }) });
+      const page = await api<ContactPage>(`/v1/contacts?${params}`);
+      setItems((list) => [...(list ?? []), ...page.items]);
+      setNext(page.nextCursor);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setMore(false);
+    }
+  }
+
+  const searching = q !== '';
+  return (
+    <div className="grid gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Contacts</h1>
+          <p className="text-sm text-muted-foreground">The people you sell to and work with.</p>
+        </div>
+        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add contact</Button>}
+      </header>
+
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+
+      <Card className="gap-0 py-0">
+        <div className="flex items-center gap-2 border-b p-3">
+          <Search className="size-4 text-muted-foreground" aria-hidden />
+          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
+            aria-label="Search contacts" className="h-8 border-0 shadow-none focus-visible:ring-0" />
+        </div>
+
+        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading contacts…</p>}
+
+        {items?.length === 0 && (
+          searching
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No contacts match “{q}”.</p>
+            : (
+              <div className="grid justify-items-center gap-3 p-10 text-center">
+                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><UsersRound className="size-6" aria-hidden /></span>
+                <div>
+                  <p className="font-medium">No contacts yet</p>
+                  <p className="text-sm text-muted-foreground">Add the people you work with to keep their details in one place.</p>
+                </div>
+                {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add your first contact</Button>}
+              </div>
+            )
+        )}
+
+        {items && items.length > 0 && (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead className="hidden md:table-cell">Phone</TableHead>
+                <TableHead className="hidden lg:table-cell">Owner</TableHead>
+                <TableHead className="hidden sm:table-cell">Added</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((c) => (
+                <TableRow key={c.id} className="relative">
+                  <TableCell>
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{initials(c.name)}</span>
+                      <div className="min-w-0">
+                        {/* The link covers the whole row. */}
+                        <Link href={`/contacts/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link>
+                        {c.email && <div className="truncate text-xs text-muted-foreground">{c.email}</div>}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell className="hidden text-sm md:table-cell">{c.phone ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="hidden text-sm lg:table-cell">{(c.ownerId && owners.get(c.ownerId)) ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="hidden text-sm text-muted-foreground sm:table-cell">{new Date(c.createdAt).toLocaleDateString()}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+
+        {next && (
+          <div className="border-t p-3 text-center">
+            <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
+          </div>
+        )}
+      </Card>
+
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Add a contact</DialogTitle>
+            <DialogDescription>Only the name is needed; add the rest when you have it.</DialogDescription>
+          </DialogHeader>
+          {adding && (
+            <ContactForm
+              members={members}
+              defaultOwner={me.user.id}
+              submitLabel="Add contact"
+              onSubmit={async (data) => {
+                // The same id on every try: a retry after a lost answer finds the contact already made.
+                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id: adding } });
+                setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                setAdding(null);
+              }}
+            >
+              <Button type="button" variant="ghost" onClick={() => setAdding(null)}>Cancel</Button>
+            </ContactForm>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
