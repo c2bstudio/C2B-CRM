@@ -1,0 +1,50 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import {
+  createContactInput, listContactsQuery, updateContactInput,
+  type Contact, type ContactPage, type CreateContactInput, type ListContactsQuery, type UpdateContactInput,
+} from '@c2b/schemas';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
+import type { AuthContext } from '../auth/auth.service.js';
+import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { requestMeta } from '../auth/session-cookie.js';
+import { ContactsService } from './contacts.service.js';
+
+const uuid = new IdPipe();
+
+@Controller('v1/contacts')
+@UseGuards(SessionGuard)
+export class ContactsController {
+  constructor(private readonly contacts: ContactsService) {}
+
+  @Get()
+  list(@Auth() auth: AuthContext, @Query(new ZodPipe(listContactsQuery)) query: ListContactsQuery): Promise<ContactPage> {
+    return this.contacts.list(auth, query);
+  }
+
+  @Get(':id')
+  get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Contact> {
+    return this.contacts.get(auth, id);
+  }
+
+  /** 201 when created; 200 when a retry with the same id finds the contact already made. */
+  @Post()
+  async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createContactInput)) body: CreateContactInput,
+    @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Contact> {
+    const { contact, created } = await this.contacts.create(auth, body, requestMeta(req));
+    res.status(created ? 201 : 200);
+    return contact;
+  }
+
+  @Patch(':id')
+  update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
+    @Body(new ZodPipe(updateContactInput)) body: UpdateContactInput, @Req() req: FastifyRequest): Promise<Contact> {
+    return this.contacts.update(auth, id, body, requestMeta(req));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.contacts.remove(auth, id, requestMeta(req));
+  }
+}
