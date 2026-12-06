@@ -118,12 +118,13 @@ export const auditLogs = pgTable('audit_logs', {
   createdAt: created(),
 });
 
-const E164 = sql`phone ~ '^\+[1-9][0-9]{6,14}$'`;
+const E164 = sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`;
 
 /**
  * Links include workspace_id so they cannot cross workspaces (migration 0010).
- * The SQL clears only the id column on delete (`on delete set null (col)`),
- * which Drizzle cannot express, so the foreign keys here carry no onDelete.
+ * The company and owner keys clear only the id column on delete
+ * (`on delete set null (col)`), which Drizzle cannot express, so those two
+ * carry no onDelete here; the SQL is the source of truth.
  */
 export const companies = pgTable('companies', {
   id: uuid('id').primaryKey(),
@@ -140,6 +141,7 @@ export const companies = pgTable('companies', {
   deletedAt: ts('deleted_at'),
 }, (t) => [
   unique('uq_companies_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'companies_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_companies_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('companies_name_check', sql`btrim(name) <> ''`),
   check('companies_phone_check', E164),
@@ -166,6 +168,7 @@ export const contacts = pgTable('contacts', {
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
 }, (t) => [
+  foreignKey({ name: 'contacts_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_contacts_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }),
   foreignKey({ name: 'fk_contacts_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('ck_contacts_name', sql`btrim(name) <> ''`),

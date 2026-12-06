@@ -1,5 +1,5 @@
 import { getTableColumns, getTableName } from 'drizzle-orm';
-import { getTableConfig } from 'drizzle-orm/pg-core';
+import { getTableConfig, PgDialect } from 'drizzle-orm/pg-core';
 import { expect, it } from 'vitest';
 import { tables } from '../src/schema.js';
 import { testDb } from './helpers.js';
@@ -40,4 +40,31 @@ it('finds every constraint and index named in Drizzle in the migrated database',
     for (const name of names) if (name && !inDb.has(`${cfg.name}.${name}`)) missing.push(`${cfg.name}.${name}`);
   }
   expect(missing).toEqual([]);
+});
+
+it('declares every check in Drizzle with the same expression as the database', async () => {
+  const { pg } = await testDb();
+  const { rows } = await pg.query<{ t: string; n: string; def: string }>(`
+    select c.relname as t, k.conname as n, pg_get_constraintdef(k.oid) as def
+    from pg_constraint k join pg_class c on c.oid = k.conrelid
+    join pg_namespace s on s.oid = c.relnamespace and s.nspname = 'public'
+    where k.contype = 'c'`);
+  // Postgres adds casts, brackets and spacing; remove those outside quoted
+  // literals only, so a change inside a string or pattern still counts.
+  const norm = (s: string) =>
+    s.replace(/^CHECK\s*/i, '')
+      .split(/('(?:[^']|'')*')/)
+      .map((part, i) => (i % 2 ? part : part.replace(/::text/g, '').replace(/[()\s]/g, '').toLowerCase()))
+      .join('');
+  const inDb = new Map(rows.map((r) => [`${r.t}.${r.n}`, norm(r.def)]));
+  const dialect = new PgDialect();
+  const different: string[] = [];
+  for (const table of Object.values(tables)) {
+    const cfg = getTableConfig(table);
+    for (const c of cfg.checks) {
+      const declared = norm(dialect.sqlToQuery(c.value).sql);
+      if (inDb.get(`${cfg.name}.${c.name}`) !== declared) different.push(`${cfg.name}.${c.name}: ${declared} vs ${inDb.get(`${cfg.name}.${c.name}`)}`);
+    }
+  }
+  expect(different).toEqual([]);
 });
