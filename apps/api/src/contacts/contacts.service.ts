@@ -110,7 +110,20 @@ export class ContactsService {
         const earlier = await this.replay(tx, id);
         if (earlier) return { contact: earlier, created: false };
       }
-      if (input.ownerId) await this.lockOwner(tx, input.ownerId);
+      if (input.ownerId) {
+        try {
+          await this.lockOwner(tx, input.ownerId);
+        } catch (err) {
+          // A concurrent create with this id may have committed since the
+          // first look, and the owner been removed after it: then this is a
+          // replay, not a bad owner. Look again before refusing.
+          if (input.id && err instanceof BadRequestException) {
+            const earlier = await this.replay(tx, id);
+            if (earlier) return { contact: earlier, created: false };
+          }
+          throw err;
+        }
+      }
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
         id, workspaceId: ctx.workspaceId, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
