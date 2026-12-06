@@ -28,8 +28,11 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
   const { error, busy, run } = useSave(createContactInput);
   const id = contact?.id ?? 'new';
   // Held in state: the team list arriving later must not reset a choice already made.
-  const [owner, setOwner] = useState(contact ? (contact.ownerId ?? '') : (defaultOwner ?? ''));
-  const ownerListed = !owner || members.some((m) => m.userId === owner);
+  const initialOwner = contact ? (contact.ownerId ?? '') : (defaultOwner ?? '');
+  const [owner, setOwner] = useState(initialOwner);
+  // Owners not in the team list (still loading, failed, or they left): the
+  // starting one stays pickable even after another choice, and so does the current one.
+  const unlisted = [...new Set([initialOwner, owner])].filter((o) => o && !members.some((m) => m.userId === o));
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -60,7 +63,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
             {members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}
             {/* Not in the list yet (still loading, failed, or they left): keep them
                 selectable, or the form would send no owner and clear it. */}
-            {!ownerListed && <option value={owner}>{contact ? 'Current owner' : 'You'}</option>}
+            {unlisted.map((o) => <option key={o} value={o}>{o === initialOwner ? (contact ? 'Current owner' : 'You') : 'Selected owner'}</option>)}
           </NativeSelect>
         </Field>
         <Field label="Source" htmlFor={`${id}-source`} hint="How they found you">

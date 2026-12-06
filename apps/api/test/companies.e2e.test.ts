@@ -43,7 +43,7 @@ describe('companies', () => {
 
   it('creates a company, cleaning up what people type', async () => {
     const res = await call('POST', '/v1/companies', {
-      name: ' Acme Traders ', domain: 'https://www.Acme.in/about', phone: '+91 80 4000 1234', gstin: '29abcde1234f1z5',
+      name: ' Acme Traders ', domain: 'https://www.Acme.in:443/about', phone: '+91 80 4000 1234', gstin: '29abcde1234f1z5',
       address: { city: ' Bengaluru ', line2: '' }, ownerId: await userId(member),
     }, owner);
     expect(res.statusCode).toBe(201);
@@ -100,6 +100,10 @@ describe('companies', () => {
     expect((await call('GET', `/v1/companies/${acme}`, undefined, owner)).statusCode).toBe(404);
     const ann = (await call('GET', '/v1/contacts?q=Ann', undefined, owner)).json().items[0];
     expect(ann).toMatchObject({ name: 'Ann', companyId: null });
+    // A deleted company cannot be linked again, on create or update.
+    const relink = await call('PATCH', `/v1/contacts/${ann.id}`, { companyId: acme }, owner);
+    const fresh = await call('POST', '/v1/contacts', { name: 'Cal', companyId: acme }, owner);
+    expect([relink.statusCode, relink.json().error.code, fresh.statusCode]).toEqual([400, 'company_not_found', 400]);
     const rows = (await pg.query<{ action: string }>(`select action from audit_logs where entity_id = '${acme}' order by created_at`)).rows;
     expect(rows.map((r) => r.action)).toEqual(['company.created', 'company.updated', 'company.deleted']);
   });
