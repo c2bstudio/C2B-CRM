@@ -14,18 +14,26 @@ export async function testDb(): Promise<{ db: Db; pg: PGlite }> {
   return { db, pg };
 }
 
-/** Creates an agency and one workspace, the way sign-up does. */
+/** Creates an owner, an agency and one workspace, the way sign-up does. */
 export async function seedWorkspace(db: Db, name: string): Promise<string> {
+  return (await seedWorkspaceWithOwner(db, name)).workspaceId;
+}
+
+export async function seedWorkspaceWithOwner(db: Db, name: string): Promise<{ workspaceId: string; ownerId: string; agencyId: string }> {
   const agencyId = newId();
   const workspaceId = newId();
-  await withTenant(db, { workspaceId }, async (tx) => {
+  const ownerId = newId();
+  await withTenant(db, { workspaceId, actorId: ownerId }, async (tx) => {
     await tx.insert(schema.agencies).values({ id: agencyId, name });
+    await tx.insert(schema.users).values({ id: ownerId, email: `owner-${ownerId.slice(-8)}@${name.toLowerCase()}.test`, name: `${name} Owner` });
+    await tx.insert(schema.agencyMembers).values({ id: newId(), agencyId, userId: ownerId, role: 'owner' });
     await tx.insert(schema.workspaces).values({
       id: workspaceId,
       agencyId,
       name,
       slug: `${name.toLowerCase()}-${workspaceId.slice(-6)}`,
     });
+    await tx.insert(schema.memberships).values({ id: newId(), workspaceId, userId: ownerId, role: 'owner' });
   });
-  return workspaceId;
+  return { workspaceId, ownerId, agencyId };
 }

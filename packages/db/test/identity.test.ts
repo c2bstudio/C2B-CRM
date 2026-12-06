@@ -28,8 +28,8 @@ async function signUp(name: string): Promise<Tenant> {
   await withTenant(db, { workspaceId: t.workspaceId, actorId: t.userId }, async (tx) => {
     await tx.execute(sql`insert into agencies (id, name) values (${t.agencyId}, ${name})`);
     await tx.insert(users).values({ id: t.userId, email: `${name}@test.dev`, name, passwordHash: 'hash-' + name });
-    await tx.insert(workspaces).values({ id: t.workspaceId, agencyId: t.agencyId, name, slug: `${name}-${t.workspaceId.slice(-6)}` });
     await tx.insert(agencyMembers).values({ id: newId(), agencyId: t.agencyId, userId: t.userId, role: 'owner' });
+    await tx.insert(workspaces).values({ id: t.workspaceId, agencyId: t.agencyId, name, slug: `${name}-${t.workspaceId.slice(-6)}` });
     await tx.insert(memberships).values({ id: newId(), workspaceId: t.workspaceId, userId: t.userId, role: 'owner' });
     await tx.insert(sessions).values({
       id: t.sessionId, userId: t.userId, workspaceId: t.workspaceId, expiresAt: new Date(Date.now() + 86_400_000),

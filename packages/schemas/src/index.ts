@@ -25,13 +25,62 @@ export const signInInput = z.object({
 export type SignInInput = z.infer<typeof signInInput>;
 
 export const role = z.enum(['owner', 'admin', 'member', 'viewer']);
+export type Role = z.infer<typeof role>;
+/** Roles an invitation can grant; ownership is given by an owner after joining. */
+export const inviteRole = z.enum(['admin', 'member', 'viewer']);
 
 export const me = z.object({
   user: z.object({ id: z.uuid(), email: z.string(), name: z.string() }),
   workspace: z.object({ id: z.uuid(), name: z.string(), slug: z.string() }),
   role,
+  mfaEnabled: z.boolean(),
+  /** Owners and admins must turn on two-factor sign-in. */
+  mfaSetupRequired: z.boolean(),
+  workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role })),
 });
 export type Me = z.infer<typeof me>;
+
+export const switchWorkspaceInput = z.object({ workspaceId: z.uuid('Pick a workspace') });
+export type SwitchWorkspaceInput = z.infer<typeof switchWorkspaceInput>;
+
+// Members and invitations -----------------------------------------------------
+export interface Member { userId: string; name: string; email: string; role: Role; joinedAt: string; mfaEnabled: boolean }
+export interface Invitation { id: string; email: string; role: Role; invitedBy: string | null; expiresAt: string; createdAt: string }
+
+export const createInvitationInput = z.object({ email, role: inviteRole });
+export type CreateInvitationInput = z.infer<typeof createInvitationInput>;
+/** Returned once, when the invitation is created: email delivery comes with the email sprint. */
+export interface CreatedInvitation { invitation: Invitation; inviteUrl: string }
+
+export const updateMemberInput = z.object({ role });
+export type UpdateMemberInput = z.infer<typeof updateMemberInput>;
+
+const inviteToken = z.string().check(z.trim(), z.minLength(20, 'This invitation link is incomplete'), z.maxLength(200));
+export const invitationTokenInput = z.object({ token: inviteToken });
+export type InvitationTokenInput = z.infer<typeof invitationTokenInput>;
+export const acceptAsNewUserInput = z.object({
+  token: inviteToken,
+  name: z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120)),
+  password,
+});
+export type AcceptAsNewUserInput = z.infer<typeof acceptAsNewUserInput>;
+export interface InvitationPreview { workspaceName: string; inviterName: string | null; email: string; role: Role; expiresAt: string; accountExists: boolean }
+
+// Two-factor sign-in ------------------------------------------------------------
+/** A 6-digit authenticator code, or a recovery code such as abcde-fghij. */
+export const mfaCode = z.string().check(
+  z.trim(),
+  z.toLowerCase(),
+  z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code from your app, or a recovery code'),
+);
+export const mfaCodeInput = z.object({ code: mfaCode });
+export type MfaCodeInput = z.infer<typeof mfaCodeInput>;
+export const mfaVerifyInput = z.object({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
+export type MfaVerifyInput = z.infer<typeof mfaVerifyInput>;
+export interface MfaSetup { otpauthUrl: string; qrSvg: string; secret: string }
+export interface SessionIssued { token: string; expiresAt: string }
+/** Sign-in either issues a session or asks for the second factor. */
+export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
 
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;

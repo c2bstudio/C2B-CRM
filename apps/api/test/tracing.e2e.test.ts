@@ -7,6 +7,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { migrate, schema, type Db } from '@c2b/db';
 import { createLogger } from '@c2b/log';
 import { createApp } from '../src/app.js';
+import { testConfig } from './helpers.js';
 
 let app: NestFastifyApplication;
 const raw: string[] = [];
@@ -20,8 +21,7 @@ beforeAll(async () => {
     write(chunk, _e, done) { raw.push(...String(chunk).split('\n').filter(Boolean)); done(); },
   });
   const log = createLogger({ service: 'api', level: 'debug', destination });
-  app = await createApp(
-    { NODE_ENV: 'test', DATABASE_URL: 'postgres://unused', API_PORT: 0, WEB_ORIGIN: 'http://localhost:3000', LOG_LEVEL: 'debug' },
+  app = await createApp(testConfig({ LOG_LEVEL: 'debug' }),
     { db, log },
   );
   await app.init();

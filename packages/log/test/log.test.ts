@@ -1,6 +1,6 @@
 import { Writable } from 'node:stream';
 import { describe, expect, it } from 'vitest';
-import { acceptTraceId, createLogger, currentTrace, runWithTrace, traced } from '../src/index.js';
+import { acceptTraceId, createLogger, currentTrace, runWithTrace, scrubEvent, traced } from '../src/index.js';
 
 function capture() {
   const lines: Record<string, unknown>[] = [];
@@ -53,5 +53,24 @@ describe('trace ids', () => {
   it('carries the request id into job data', () => {
     expect(traced({ a: 1 })).toEqual({ a: 1 });
     runWithTrace({ requestId: 'req-12345678' }, () => expect(traced({ a: 1 })).toEqual({ a: 1, traceId: 'req-12345678' }));
+  });
+});
+
+describe('error-tracking scrubber', () => {
+  it('removes cookies, auth headers, bodies, query strings, query params and user details', () => {
+    const event = runWithTrace({ requestId: 'req-12345678', workspaceId: 'ws1' }, () => scrubEvent({
+      message: 'Failed query: select 1\nparams: secret@x.test',
+      exception: { values: [{ value: 'Failed query: insert into users\nparams: a@b.c,$argon2id$hash' }] },
+      request: {
+        url: 'https://api.test/v1/x?token=abc', query_string: 'token=abc', cookies: { crm_session: 's' }, data: { password: 'p' },
+        headers: { Authorization: 'Bearer t', Cookie: 'c', 'user-agent': 'ua', 'CF-Connecting-IP': '1.2.3.4' },
+      },
+      user: { id: 'u1', email: 'a@b.c', ip_address: '1.2.3.4' },
+    }));
+    const text = JSON.stringify(event);
+    for (const secret of ['secret@x.test', 'a@b.c', 'argon2id', 'token=abc', 'Bearer t', '"s"', '"p"', '1.2.3.4']) expect(text).not.toContain(secret);
+    expect(event.user).toEqual({ id: 'u1' });
+    expect(event.request.headers['user-agent']).toBe('ua');
+    expect((event as { tags?: Record<string, string> }).tags).toMatchObject({ requestId: 'req-12345678', workspaceId: 'ws1' });
   });
 });

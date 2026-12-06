@@ -1,0 +1,25 @@
+import { ForbiddenException } from '@nestjs/common';
+import type { Role } from '@c2b/schemas';
+
+/**
+ * Every role-gated action, in one place. Deny by default: an action not listed
+ * for a role is refused. Row-level security enforces the same rules in the
+ * database, so a mistake here is caught there too.
+ */
+const RULES = {
+  'members.read': ['owner', 'admin', 'member', 'viewer'],
+  'members.manage': ['owner', 'admin'],
+  'members.grant_owner': ['owner'],
+  'invitations.manage': ['owner', 'admin'],
+  'workspace.update': ['owner', 'admin'],
+} as const satisfies Record<string, readonly Role[]>;
+
+export type Action = keyof typeof RULES;
+
+export const can = (role: Role, action: Action): boolean => (RULES[action] as readonly Role[]).includes(role);
+
+export function assertCan(role: Role, action: Action): void {
+  if (!can(role, action)) {
+    throw new ForbiddenException({ error: { code: 'forbidden', message: 'Your role does not allow this' } });
+  }
+}

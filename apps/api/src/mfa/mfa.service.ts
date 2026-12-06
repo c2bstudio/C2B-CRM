@@ -1,0 +1,95 @@
+import { BadRequestException, ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import QRCode from 'qrcode';
+import { eq, mfaRecoveryCodes, newId, sql, users, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
+import type { MfaSetup } from '@c2b/schemas';
+import { CONFIG, DB } from '../tokens.js';
+import type { Config } from '../config.js';
+import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import {
+  base32Encode, hashRecoveryCode, matchTotp, newRecoveryCodes, newTotpSecret, openSecret, otpauthUrl, sealSecret,
+} from './totp.js';
+
+@Injectable()
+export class MfaService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    @Inject(CONFIG) private readonly config: Config,
+    private readonly auth: AuthService,
+  ) {}
+
+  /** Step 1 of turning 2FA on: a new secret, stored encrypted but not yet active. */
+  async setup(ctx: AuthContext): Promise<MfaSetup> {
+    return this.inTenant(ctx, async (tx) => {
+      const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId));
+      if (!u) throw this.auth.invalid();
+      if (u.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      const secret = newTotpSecret();
+      await tx.update(users).set({ mfaSecret: sealSecret(secret, this.config.MFA_ENCRYPTION_KEY) }).where(eq(users.id, ctx.userId));
+      const url = otpauthUrl(secret, u.email);
+      return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
+    });
+  }
+
+  /** Step 2: the first valid code turns 2FA on. Returns recovery codes, shown once. */
+  async enable(ctx: AuthContext, code: string, meta: RequestMeta): Promise<{ recoveryCodes: string[] }> {
+    return this.inTenant(ctx, async (tx) => {
+      const state = await this.state(tx);
+      if (state?.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      if (!state?.secret) throw new BadRequestException({ error: { code: 'mfa_not_started', message: 'Start two-factor setup first' } });
+      if (!(await this.checkTotp(tx, state.secret, code))) throw this.wrongCode();
+      const codes = newRecoveryCodes();
+      await tx.update(users).set({ mfaEnabled: true }).where(eq(users.id, ctx.userId));
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, ctx.userId));
+      await tx.insert(mfaRecoveryCodes).values(codes.map((c) => ({ id: newId(), userId: ctx.userId, codeHash: hashRecoveryCode(c) })));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'auth.mfa_enabled', meta);
+      return { recoveryCodes: codes };
+    });
+  }
+
+  /** Turning 2FA off needs a current code (or a recovery code), not just a session. */
+  async disable(ctx: AuthContext, code: string, meta: RequestMeta): Promise<void> {
+    await this.inTenant(ctx, async (tx) => {
+      const state = await this.state(tx);
+      if (!state?.enabled || !state.secret) throw new BadRequestException({ error: { code: 'mfa_off', message: 'Two-factor sign-in is not on' } });
+      if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();
+      await tx.update(users).set({ mfaEnabled: false, mfaSecret: null }).where(eq(users.id, ctx.userId));
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, ctx.userId));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'auth.mfa_disabled', meta);
+    });
+  }
+
+  /** Sign-in step two, for a user who passed the password check. */
+  async verifySignIn(userId: string, code: string): Promise<boolean> {
+    return withoutTenant(this.db, async (tx) => {
+      const state = await this.state(tx);
+      return Boolean(state?.enabled && state.secret && (await this.checkCode(tx, state.secret, code)));
+    }, { actorId: userId });
+  }
+
+  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+  }
+
+  private async state(tx: Tx): Promise<{ secret: Buffer | null; enabled: boolean } | undefined> {
+    const [s] = rows<{ secret: Buffer | Uint8Array | null; enabled: boolean }>(await tx.execute(sql`select secret, enabled from auth_mfa_state()`));
+    if (!s) return undefined;
+    return { enabled: s.enabled, secret: s.secret ? openSecret(Buffer.from(s.secret), this.config.MFA_ENCRYPTION_KEY) : null };
+  }
+
+  /** A TOTP code, accepted once: the time step is recorded so the same code cannot be replayed. */
+  private async checkTotp(tx: Tx, secret: Buffer, code: string): Promise<boolean> {
+    if (!/^\d{6}$/.test(code)) return false;
+    const step = matchTotp(secret, code);
+    if (step === null) return false;
+    return rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_consume_step(${step}) as ok`))[0]?.ok === true;
+  }
+
+  private async checkCode(tx: Tx, secret: Buffer, code: string): Promise<boolean> {
+    if (/^\d{6}$/.test(code)) return this.checkTotp(tx, secret, code);
+    return rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_use_recovery_code(${hashRecoveryCode(code)}) as ok`))[0]?.ok === true;
+  }
+
+  private wrongCode(): UnauthorizedException {
+    return new UnauthorizedException({ error: { code: 'mfa_invalid', message: 'That code is not valid. Check the time on your phone and try again.' } });
+  }
+}
