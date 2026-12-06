@@ -28,3 +28,7 @@ desktop.ini
 # Local tooling
 .claude/
 .vercel/
+
+# Next.js
+next-env.d.ts
+*.tsbuildinfo

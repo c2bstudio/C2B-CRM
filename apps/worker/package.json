@@ -1,0 +1,21 @@
+{
+  "name": "@c2b/worker",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "tsc",
+    "dev": "node --env-file-if-exists=../../.env --watch dist/main.js",
+    "start": "node dist/main.js",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@c2b/db": "workspace:*",
+    "@c2b/log": "workspace:*",
+    "pg-boss": "^12.41.0"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "typescript": "~5.9.3"
+  }
+}

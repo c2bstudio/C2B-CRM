@@ -1,0 +1,19 @@
+{
+  "name": "c2b-crm",
+  "private": true,
+  "packageManager": "pnpm@10.34.9",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "typecheck": "turbo run typecheck",
+    "test": "turbo run test",
+    "db:migrate": "pnpm --filter @c2b/db migrate",
+    "docs": "node docs/src/build.mjs",
+    "diagrams": "python docs/diagrams/src/build_diagrams.py"
+  },
+  "devDependencies": {
+    "turbo": "^2.11.13",
+    "typescript": "~5.9.3"
+  }
+}

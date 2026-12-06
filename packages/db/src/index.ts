@@ -1,0 +1,10 @@
+export * as schema from './schema.js';
+export * from './schema.js';
+export { withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
+export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
+export { createDb } from './client.js';
+export { newId } from './ids.js';
+export { assertSafeConnection, connectionProblems, inspectConnection, type ConnectionReport } from './safety.js';
+// Query operators re-exported so every app uses this package's single copy of
+// drizzle-orm (two copies make column types incompatible).
+export { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';

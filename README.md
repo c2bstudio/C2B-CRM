@@ -3,6 +3,49 @@
 A multi-tenant CRM SaaS for small businesses and agencies, built by C2B Studio.
 This folder is separate from the C2B Studio website (`P:\C2B`); all CRM work lives here.
 
+## Running the code
+
+Needs Node.js 24 and pnpm (`corepack enable pnpm`, or `npm i -g pnpm`). Docker Desktop is needed only to run the API against a local Postgres.
+
+```
+pnpm install
+pnpm build
+pnpm test                    # isolation and auth tests on PGlite; no database needed
+docker compose up -d         # local Postgres 17
+cp .env.example .env
+pnpm db:migrate
+pnpm dev                     # web on :3000, API on :4000, worker
+```
+
+| Path | What it is |
+|---|---|
+| `apps/web` | Next.js web app and installable PWA |
+| `apps/api` | NestJS on Fastify: auth, sessions, health |
+| `apps/worker` | pg-boss jobs (expired-session sweep) |
+| `packages/db` | SQL migrations, row-level security, Drizzle schema, `withTenant()` |
+| `packages/schemas` | Zod schemas shared by web, API and the future mobile app |
+
+### Production database login
+
+Migrations create `crm_app`, the only role the API and worker may log in as in production. It is not a superuser, has no BYPASSRLS, owns no tables and inherits nothing, so code that skips `withTenant()` gets "permission denied" instead of another customer's data. The API and worker refuse to start in production with any other kind of login. Give it a password once per environment (run as the database owner, never commit the password):
+
+```
+ALTER ROLE crm_app LOGIN PASSWORD '<generated, from your password manager>';
+```
+
+Then use `crm_app` in `DATABASE_URL`. Migrations still run as the owner role, from CI only.
+
+### Logs and tracing
+
+The API and worker write one JSON object per line to stdout (`@c2b/log`, pino).
+
+- Every API response carries `X-Request-Id`. It is taken from the proxy only when the request came through a trusted private hop; otherwise it is generated. A 500 error's "Reference" is this id.
+- Each request writes one `request` line: method, route pattern (never the URL or query string), status, duration, and the workspace and user ids once signed in.
+- Every log line written during a request or job carries `requestId`, `workspaceId`, `userId` and `job`.
+- Passwords, tokens, secrets, cookies, authorization headers and emails are redacted by key. Log ids, not personal data.
+- Database transactions set `application_name` to `c2b:<requestId>` (or `c2b:<job>:<id>`), visible in `pg_stat_activity` and Postgres logs.
+- To link a job to the request that queued it, send `traced(data)` from `@c2b/log`.
+
 ## Documents
 
 | File | Contents |
@@ -39,6 +82,8 @@ Pass part of a file name to build one document, for example `node docs/src/build
 ## Layout
 
 ```
+apps/       web, api, worker
+packages/   db, schemas
 docs/
   src/      HTML sources, template.css, build.mjs
   assets/   fonts and logo used by the documents

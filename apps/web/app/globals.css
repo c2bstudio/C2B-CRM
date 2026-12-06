@@ -1,0 +1,18 @@
+@import 'tailwindcss';
+
+/* C2B brand tokens (docs/src/template.css). shadcn/ui components read these. */
+@theme {
+  --color-ink: #141414;
+  --color-ink-2: #3d3d3b;
+  --color-muted: #6b665d;
+  --color-hair: #e4e1da;
+  --color-tint: #f6f4ef;
+  --color-accent: #d93800;
+  --color-accent-strong: #cc3500;
+  --font-sans: var(--font-montserrat), system-ui, sans-serif;
+}
+
+body {
+  background: var(--color-tint);
+  color: var(--color-ink);
+}
