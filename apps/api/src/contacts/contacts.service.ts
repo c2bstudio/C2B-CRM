@@ -4,7 +4,7 @@ import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, Updat
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember } from '../paging.js';
+import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Contact not found' } });
 
@@ -94,6 +94,7 @@ export class ContactsService {
           throw err;
         }
       }
+      if (input.companyId) await lockCompany(tx, input.companyId);
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
         id, workspaceId: ctx.workspaceId, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
@@ -119,6 +120,7 @@ export class ContactsService {
       const [target] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt)));
       if (!target) throw notFound();
       if (changes.ownerId) await lockOwner(tx, changes.ownerId);
+      if (changes.companyId) await lockCompany(tx, changes.companyId);
       const [row] = await this.mapErrors(() => tx.update(contacts).set(changes)
         .where(and(eq(contacts.id, id), isNull(contacts.deletedAt))).returning(columns));
       if (!row) throw notFound();
@@ -177,7 +179,7 @@ export class ContactsService {
         throw new ConflictException({ error: { code: 'phone_taken', message: 'Another contact already has this phone number' } });
       }
       if (code === '23503' && constraint === 'fk_contacts_company') {
-        throw new BadRequestException({ error: { code: 'company_not_found', message: 'That company is not in this workspace' } });
+        throw companyNotFound();
       }
       if (code === '23503' && constraint === 'fk_contacts_owner') throw ownerNotMember();
       throw err;
