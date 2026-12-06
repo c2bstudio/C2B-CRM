@@ -2,8 +2,11 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState } from 'react';
-import { Check, ChevronsUpDown, LogOut, ShieldAlert } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
+import {
+  BarChart3, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, LogOut, Menu,
+  Receipt, Repeat, ShieldAlert, ShieldCheck, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps,
+} from 'lucide-react';
 import type { Me } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -12,14 +15,59 @@ import {
 } from '@c2b/ui/dropdown-menu';
 import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
+import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
 
-const NAV = [
-  { href: '/', label: 'Home' },
-  { href: '/settings/profile', label: 'Profile' },
-  { href: '/settings/members', label: 'Members' },
-  { href: '/settings/security', label: 'Security' },
+interface NavItem { href: string; label: string; icon: ComponentType<LucideProps>; ready: boolean }
+interface NavSection { label?: string; items: NavItem[] }
+
+/**
+ * The whole app's map. A section shows only its ready items, and a section
+ * with none is left out: turn `ready` on as each module ships, so nobody
+ * meets a page that does nothing yet.
+ */
+const SECTIONS: NavSection[] = [
+  { items: [{ href: '/', label: 'Home', icon: LayoutDashboard, ready: true }] },
+  {
+    label: 'Sales',
+    items: [
+      { href: '/leads', label: 'Leads', icon: Target, ready: false },
+      { href: '/contacts', label: 'Contacts', icon: UsersRound, ready: false },
+      { href: '/companies', label: 'Companies', icon: Building2, ready: false },
+      { href: '/proposals', label: 'Proposals', icon: FileSignature, ready: false },
+    ],
+  },
+  {
+    label: 'Work',
+    items: [
+      { href: '/projects', label: 'Projects', icon: FolderKanban, ready: false },
+      { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: false },
+    ],
+  },
+  {
+    label: 'Money',
+    items: [
+      { href: '/invoices', label: 'Invoices', icon: Receipt, ready: false },
+      { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
+      { href: '/expenses', label: 'Expenses', icon: Receipt, ready: false },
+      { href: '/retainers', label: 'Retainers', icon: Repeat, ready: false },
+    ],
+  },
+  { items: [{ href: '/reports', label: 'Reports', icon: BarChart3, ready: false }] },
+  {
+    label: 'Settings',
+    items: [
+      { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
+      { href: '/settings/members', label: 'Team', icon: Users, ready: true },
+      { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
+    ],
+  },
 ];
+const VISIBLE = SECTIONS
+  .map((s) => ({ ...s, items: s.items.filter((i) => i.ready) }))
+  .filter((s) => s.items.length > 0);
+
+const isActive = (path: string, href: string) => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return <SessionProvider>{(me) => <Shell me={me}>{children}</Shell>}</SessionProvider>;
@@ -27,39 +75,122 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
 function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const path = usePathname();
+  const [open, setOpen] = useState(false);
+  const openButton = useRef<HTMLButtonElement>(null);
+  const closeButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
+
+  /** Closes the phone drawer; focus goes back to the button that opened it unless a link took the user elsewhere. */
+  const close = useCallback((back = true) => {
+    refocus.current = back;
+    setOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      // After the render that lifts `inert` from the header: an inert button cannot take focus.
+      if (refocus.current) openButton.current?.focus();
+      refocus.current = false;
+      return;
+    }
+    closeButton.current?.focus();
+    // Growing to desktop width while open would leave the page inert.
+    const wide = window.matchMedia('(min-width: 768px)');
+    const onWide = () => wide.matches && close(false);
+    wide.addEventListener('change', onWide);
+    return () => wide.removeEventListener('change', onWide);
+  }, [open, close]);
+
   return (
-    <div className="min-h-dvh">
-      <header className="border-b bg-card">
-        <div className="mx-auto flex min-h-14 max-w-5xl flex-wrap items-center gap-x-6 gap-y-1 px-4 py-2">
-          <WorkspaceSwitcher />
-          <nav className="order-last flex w-full gap-1 overflow-x-auto text-sm sm:order-none sm:w-auto">
-            {NAV.map((n) => (
-              <Link key={n.href} href={n.href}
-                className={cn('rounded-md px-3 py-1.5 text-muted-foreground hover:bg-accent hover:text-foreground', path === n.href && 'bg-accent text-foreground')}>
-                {n.label}
-              </Link>
-            ))}
-          </nav>
-          <UserMenu />
-        </div>
+    <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
+      {/* Phone: a top bar, and the same sidebar as a drawer. While it is open
+          the rest of the page is inert, so Tab stays inside the drawer. */}
+      <header inert={open} className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">
+        <Button ref={openButton} variant="ghost" size="icon" aria-label="Open menu" aria-expanded={open} aria-controls="main-nav" onClick={() => setOpen(true)}><Menu /></Button>
+        <span className="truncate font-semibold">{me.workspace.name}</span>
       </header>
-      <main className="mx-auto max-w-5xl px-4 py-8">
-        {me.mfaSetupRequired && path !== '/settings/security' && (
-          <Alert variant="brand" className="mb-6">
-            <ShieldAlert />
-            <AlertTitle>Turn on two-factor sign-in</AlertTitle>
-            <AlertDescription>
-              Owners and admins protect every client&apos;s data, so their accounts need a second step at sign-in.{' '}
-              <Link href="/settings/security" className="font-medium text-foreground underline underline-offset-4">Set it up now</Link>
-            </AlertDescription>
-          </Alert>
+      {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => close()} />}
+
+      <aside
+        id="main-nav"
+        className={cn(
+          'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r bg-card transition-transform md:sticky md:top-0 md:z-auto md:h-dvh md:w-auto md:translate-x-0',
+          // Closed on a phone: off screen and invisible, so Tab cannot reach its links.
+          open ? 'translate-x-0' : 'invisible -translate-x-full md:visible',
         )}
-        {children}
+        aria-label="Main"
+        // Any link, the current page's included, closes the drawer. Clicks in
+        // the account menu arrive here too: React events cross its portal.
+        onClick={(e) => { if (open && (e.target as Element).closest('a')) close(false); }}
+        onKeyDown={(e) => {
+          // Escape inside an open dropdown closes only that dropdown.
+          if (open && e.key === 'Escape' && !(e.target as Element).closest('[role="menu"]')) close();
+        }}
+      >
+        <div className="flex items-center gap-1 p-3">
+          <WorkspaceSwitcher />
+          <Button ref={closeButton} variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Close menu" onClick={() => close()}><X /></Button>
+        </div>
+        <nav className="flex-1 overflow-y-auto px-3 pb-3">
+          {VISIBLE.map((section, i) => (
+            <div key={section.label ?? i} className="mt-4 first:mt-1">
+              {section.label && <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{section.label}</p>}
+              <ul className="grid gap-0.5">
+                {section.items.map(({ href, label, icon: Icon }) => {
+                  const active = isActive(path, href);
+                  return (
+                    <li key={href}>
+                      <Link href={href} aria-current={active ? 'page' : undefined}
+                        className={cn(
+                          'flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground',
+                          active && 'bg-brand/10 font-medium text-brand-strong hover:bg-brand/10 hover:text-brand-strong',
+                        )}>
+                        <Icon className="size-4" aria-hidden /> {label}
+                      </Link>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          ))}
+        </nav>
+        <div className="border-t p-3"><UserMenu /></div>
+      </aside>
+
+      <main inert={open} className="min-w-0 px-4 py-6 md:px-8 md:py-8">
+        <div className="mx-auto max-w-6xl">
+          {me.mfaSetupRequired && path !== '/settings/security' && (
+            <Alert variant="brand" className="mb-6">
+              <ShieldAlert />
+              <AlertTitle>Turn on two-factor sign-in</AlertTitle>
+              <AlertDescription>
+                Owners and admins protect every client&apos;s data, so their accounts need a second step at sign-in.{' '}
+                <Link href="/settings/security" className="font-medium text-foreground underline underline-offset-4">Set it up now</Link>
+              </AlertDescription>
+            </Alert>
+          )}
+          {children}
+        </div>
       </main>
     </div>
   );
 }
 
+function WorkspaceBadge({ me }: { me: Me }) {
+  return (
+    <>
+      <span className="grid size-8 shrink-0 place-items-center rounded-md bg-brand text-sm font-semibold text-brand-foreground">
+        {me.workspace.name[0]?.toUpperCase()}
+      </span>
+      <span className="grid min-w-0 text-left leading-tight">
+        <span className="truncate text-sm font-semibold">{me.workspace.name}</span>
+        <span className="text-xs capitalize text-muted-foreground">{me.role}</span>
+      </span>
+    </>
+  );
+}
+
+/** Someone in one workspace sees its name; the switcher appears only with a second one. */
 function WorkspaceSwitcher() {
   const { me, refresh } = useSession();
   const [failed, setFailed] = useState(false);
@@ -77,29 +208,29 @@ function WorkspaceSwitcher() {
     }
     window.location.assign('/');      // full reload: every page reloads its data for the new workspace
   }
+  if (me.workspaces.length < 2) return <div className="flex min-w-0 items-center gap-2 px-1"><WorkspaceBadge me={me} /></div>;
   return (
-    <>
-    {failed && <p role="alert" className="text-sm text-destructive">Could not switch workspace. Try again.</p>}
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <Button variant="ghost" className="-ml-2 gap-2 px-2 font-semibold">
-          <span className="grid size-6 place-items-center rounded bg-brand text-xs text-brand-foreground">{me.workspace.name[0]?.toUpperCase()}</span>
-          {me.workspace.name}
-          <ChevronsUpDown className="text-muted-foreground" />
-        </Button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="start">
-        <DropdownMenuLabel>Workspaces</DropdownMenuLabel>
-        {me.workspaces.map((w) => (
-          <DropdownMenuItem key={w.id} onSelect={() => void switchTo(w.id)}>
-            <span className="flex-1">{w.name}</span>
-            <span className="text-xs capitalize text-muted-foreground">{w.role}</span>
-            {w.id === me.workspace.id && <Check />}
-          </DropdownMenuItem>
-        ))}
-      </DropdownMenuContent>
-    </DropdownMenu>
-    </>
+    <div className="min-w-0">
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" className="h-auto w-full min-w-0 justify-start gap-2 px-1 py-1" aria-label={`Switch workspace, now ${me.workspace.name}`}>
+            <WorkspaceBadge me={me} />
+            <ChevronsUpDown className="ml-auto text-muted-foreground" />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="start" className="w-60">
+          <DropdownMenuLabel>Switch workspace</DropdownMenuLabel>
+          {me.workspaces.map((w) => (
+            <DropdownMenuItem key={w.id} onSelect={() => void switchTo(w.id)}>
+              <span className="flex-1 truncate">{w.name}</span>
+              <span className="text-xs capitalize text-muted-foreground">{w.role}</span>
+              {w.id === me.workspace.id && <Check />}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      {failed && <p role="alert" className="mt-1 px-1 text-xs text-destructive">Could not switch workspace. Try again.</p>}
+    </div>
   );
 }
 
@@ -113,15 +244,17 @@ function UserMenu() {
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className="ml-auto rounded-full bg-secondary" aria-label="Account menu">
-          {me.user.name[0]?.toUpperCase()}
+        <Button variant="ghost" className="h-auto w-full justify-start gap-2 px-1 py-1" aria-label="Account menu">
+          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold">{initials(me.user.name)}</span>
+          <span className="grid min-w-0 text-left leading-tight">
+            <span className="truncate text-sm font-medium">{me.user.name}</span>
+            <span className="truncate text-xs text-muted-foreground">{me.user.email}</span>
+          </span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="end">
-        <DropdownMenuLabel>
-          <span className="block font-medium text-foreground">{me.user.name}</span>
-          {me.user.email}
-        </DropdownMenuLabel>
+      <DropdownMenuContent align="start" side="top" className="w-56">
+        <DropdownMenuItem asChild><Link href="/settings/profile"><UserRound /> Your profile</Link></DropdownMenuItem>
+        <DropdownMenuItem asChild><Link href="/settings/security"><ShieldCheck /> Security</Link></DropdownMenuItem>
         <DropdownMenuSeparator />
         <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
       </DropdownMenuContent>
