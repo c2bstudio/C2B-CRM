@@ -131,13 +131,14 @@ function DetailsCard({ business, canEdit, onSaved }: CardProps) {
   }
   return (
     <Card>
-      <form key={version} method="post" onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Building className="size-5 text-muted-foreground" aria-hidden /> Business details</CardTitle>
           <CardDescription>Shown to clients on invoices, proposals and the client portal.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="Business name" htmlFor="name" hint="What your team and clients call you.">
               <Input id="name" name="name" defaultValue={business.name} autoComplete="organization" required />
             </Field>
@@ -179,13 +180,14 @@ function AddressCard({ business, canEdit, onSaved }: CardProps) {
   }
   return (
     <Card>
-      <form key={version} method="post" onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><MapPin className="size-5 text-muted-foreground" aria-hidden /> Address</CardTitle>
           <CardDescription>Your registered or office address, printed on invoices.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="Address line 1" htmlFor="line1">
               <Input id="line1" name="line1" defaultValue={a.line1 ?? ''} autoComplete="address-line1" />
             </Field>
@@ -225,13 +227,14 @@ function TaxCard({ business, canEdit, onSaved }: CardProps) {
   }
   return (
     <Card>
-      <form key={version} method="post" onSubmit={submit} noValidate>
+      <form method="post" onSubmit={submit} noValidate>
         <CardHeader>
           <CardTitle className="flex items-center gap-2"><Landmark className="size-5 text-muted-foreground" aria-hidden /> Tax and region</CardTitle>
           <CardDescription>Used for invoice totals, due dates and reminders.</CardDescription>
         </CardHeader>
         <CardContent>
-          <fieldset disabled={!canEdit} className="grid gap-4 sm:grid-cols-2">
+          {/* Only the fields redraw after a save (keyed), so the Save button keeps focus; they are locked while saving, so nothing typed meanwhile is lost. */}
+          <fieldset key={version} disabled={!canEdit || busy} className="grid gap-4 sm:grid-cols-2">
             <Field label="GSTIN" htmlFor="gstin" hint="15 characters, for example 29ABCDE1234F1Z5. Leave empty if not registered.">
               <Input id="gstin" name="gstin" defaultValue={business.gstin ?? ''} autoCapitalize="characters" maxLength={15} className="uppercase" />
             </Field>
