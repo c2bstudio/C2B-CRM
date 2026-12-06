@@ -35,7 +35,8 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
   });
   app.useGlobalFilters(new SafeErrorFilter(logger));
   // The web app may read X-Request-Id to show it next to an error.
-  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, allowedHeaders: ['content-type', 'authorization', 'x-workspace-id'], exposedHeaders: ['x-request-id'] });
+  // @fastify/cors allows only GET, HEAD and POST unless told otherwise.
+  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, methods: ['GET', 'HEAD', 'POST', 'PATCH', 'DELETE'], allowedHeaders: ['content-type', 'authorization', 'x-workspace-id'], exposedHeaders: ['x-request-id'] });
   app.enableShutdownHooks();
   return app;
 }

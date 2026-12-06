@@ -11,6 +11,8 @@ import { InvitationsController, MembersController } from './members/members.cont
 import { MembersService } from './members/members.service.js';
 import { MfaController } from './mfa/mfa.controller.js';
 import { MfaService } from './mfa/mfa.service.js';
+import { ProfileController } from './profile/profile.controller.js';
+import { ProfileService } from './profile/profile.service.js';
 import { CONFIG, DB } from './tokens.js';
 
 @Module({})
@@ -19,7 +21,7 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, ProfileController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -27,6 +29,7 @@ export class AppModule {
         MfaService,
         MembersService,
         ContactsService,
+        ProfileService,
         SessionGuard,
       ],
     };

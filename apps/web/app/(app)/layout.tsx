@@ -16,6 +16,7 @@ import { SessionProvider, useSession } from '@/lib/session';
 
 const NAV = [
   { href: '/', label: 'Home' },
+  { href: '/settings/profile', label: 'Profile' },
   { href: '/settings/members', label: 'Members' },
   { href: '/settings/security', label: 'Security' },
 ];

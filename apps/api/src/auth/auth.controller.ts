@@ -58,9 +58,9 @@ export class AuthController {
   ): Promise<SessionIssued> {
     const challenge = readChallenge(body.challenge, this.config.SESSION_SECRET);
     if (!challenge) throw new UnauthorizedException({ error: { code: 'challenge_expired', message: 'Sign-in timed out. Enter your password again.' } });
-    const { userId, invite } = challenge;
+    const { userId, invite, passwordStamp } = challenge;
     await limitMfa(clientIp(req), userId);
-    const session = await this.auth.completeSignIn(userId, requestMeta(req), {
+    const session = await this.auth.completeSignIn(userId, passwordStamp, requestMeta(req), {
       inviteHash: invite,
       verify: (tx) => this.mfa.verifySignIn(tx, body.code),
     });
