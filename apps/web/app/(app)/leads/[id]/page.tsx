@@ -1,0 +1,201 @@
+'use client';
+
+import Link from 'next/link';
+import { useParams, useRouter } from 'next/navigation';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, ArrowRightLeft, Mail, Phone, Trash2, UserRound } from 'lucide-react';
+import type { Lead, LeadConversion, Member } from '@c2b/schemas';
+import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
+import { Badge } from '@c2b/ui/badge';
+import { Button } from '@c2b/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import { api, ApiFailure } from '@/lib/api';
+import { initials } from '@/lib/initials';
+import { errorMessage, SavedNote } from '@/lib/save';
+import { useSession } from '@/lib/session';
+import { LeadForm } from '../lead-form';
+import { StatusBadge } from '../status';
+
+export default function LeadPage() {
+  const { id } = useParams<{ id: string }>();
+  const { me } = useSession();
+  return <LeadView key={`${me.workspace.id}/${id}`} id={id} />;
+}
+
+function LeadView({ id }: { id: string }) {
+  const { me } = useSession();
+  const router = useRouter();
+  const canWrite = me.role !== 'viewer';
+  const [lead, setLead] = useState<Lead | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
+  const [deleting, setDeleting] = useState(false);
+  const [converting, setConverting] = useState(false);
+  /** Set after converting here: whether a new contact was made or an existing one linked. */
+  const [conversion, setConversion] = useState<boolean | null>(null);
+  const here = useRef(true);
+  useEffect(() => {
+    here.current = true; // again after React's dev-mode remount
+    return () => { here.current = false; };
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    api<Lead>(`/v1/leads/${id}`).then(
+      (l) => { if (live) setLead(l); },
+      (err) => {
+        if (!live) return;
+        if (err instanceof ApiFailure && (err.status === 404 || err.status === 400)) setMissing(true);
+        else setError(errorMessage(err));
+      },
+    );
+    api<Member[]>('/v1/members').then((m) => { if (live) setMembers(m); }, () => {});
+    return () => { live = false; };
+  }, [id]);
+
+  async function convert() {
+    if (!lead) return;
+    setConverting(true);
+    setError(null);
+    try {
+      // Safe to repeat: converting a converted lead returns it as it is.
+      const result = await api<LeadConversion>(`/v1/leads/${lead.id}/convert`, { method: 'POST' });
+      if (!here.current) return;
+      setLead(result.lead);
+      setConversion(result.contactCreated);
+      setSaved((n) => n + 1);
+    } catch (err) {
+      if (here.current) setError(errorMessage(err));
+    } finally {
+      if (here.current) setConverting(false);
+    }
+  }
+
+  async function remove() {
+    if (!lead || !confirm(`Delete the lead ${lead.name}? You can't undo this from here.`)) return;
+    setDeleting(true);
+    try {
+      await api(`/v1/leads/${lead.id}`, { method: 'DELETE' });
+      if (here.current) router.push('/leads');
+    } catch (err) {
+      setError(errorMessage(err));
+      setDeleting(false);
+    }
+  }
+
+  const back = <Link href="/leads" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Leads</Link>;
+
+  if (missing) {
+    return (
+      <div className="grid gap-4">
+        {back}
+        <Card><CardHeader><CardTitle>Lead not found</CardTitle><CardDescription>It may have been deleted, or it belongs to another workspace.</CardDescription></CardHeader></Card>
+      </div>
+    );
+  }
+  if (!lead) {
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+  }
+
+  const owner = lead.ownerId ? members.find((m) => m.userId === lead.ownerId)?.name : null;
+  const converted = lead.status === 'converted';
+  return (
+    <div className="grid gap-6">
+      {back}
+      <header className="flex flex-wrap items-center gap-4">
+        <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-brand/10 text-lg font-semibold text-brand-strong">{initials(lead.name)}</span>
+        <div className="min-w-0 flex-1">
+          <h1 className="truncate text-2xl font-semibold">{lead.name}</h1>
+          <div className="mt-1 flex flex-wrap gap-2">
+            <StatusBadge status={lead.status} />
+            {lead.companyName && <Badge variant="secondary">{lead.companyName}</Badge>}
+            {lead.source && <Badge variant="secondary">{lead.source}</Badge>}
+            {lead.score !== null && <Badge variant="outline">Score {lead.score}</Badge>}
+            <Badge variant="outline">{!lead.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
+          </div>
+        </div>
+        <div className="flex gap-2">
+          {lead.email && <Button variant="outline" asChild><a href={`mailto:${lead.email}`}><Mail /> Email</a></Button>}
+          {lead.phone && <Button variant="outline" asChild><a href={`tel:${lead.phone}`}><Phone /> Call</a></Button>}
+        </div>
+      </header>
+
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {conversion !== null && lead.contactId && (
+        <Alert>
+          <AlertTitle>{conversion ? 'Converted into a new contact' : 'Linked to an existing contact'}</AlertTitle>
+          <AlertDescription>
+            {conversion ? 'The lead’s details are now a contact.' : 'A contact already had this email or phone, so no duplicate was made.'}{' '}
+            <Link href={`/contacts/${lead.contactId}`} className="font-medium underline">Open the contact</Link>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
+        <Card>
+          <CardHeader>
+            <CardTitle>Details</CardTitle>
+            <CardDescription>{canWrite ? 'Edit and save; everyone in the workspace sees the change.' : 'You can view leads; ask an admin for edit access.'}</CardDescription>
+          </CardHeader>
+          <CardContent>
+            <LeadForm
+              key={saved}
+              lead={lead}
+              members={members}
+              disabled={!canWrite}
+              submitLabel="Save changes"
+              onSubmit={async (data) => {
+                setLead(await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: data }));
+                setSaved((n) => n + 1);
+              }}
+            >
+              <SavedNote show={saved > 0 && conversion === null} />
+            </LeadForm>
+          </CardContent>
+        </Card>
+
+        <div className="grid content-start gap-6">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">{converted ? 'Converted' : 'Convert to contact'}</CardTitle>
+              <CardDescription>
+                {converted
+                  ? `On ${new Date(lead.convertedAt!).toLocaleDateString()}.`
+                  : 'Makes a contact from this lead, or links the contact that already has its email or phone.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {converted
+                ? (lead.contactId
+                  ? <Button variant="outline" asChild><Link href={`/contacts/${lead.contactId}`}><UserRound /> Open contact</Link></Button>
+                  : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
+                : canWrite && <Button onClick={() => void convert()} disabled={converting}><ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}</Button>}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardContent>
+              <dl className="grid gap-2 text-sm">
+                <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Added</dt><dd>{new Date(lead.createdAt).toLocaleDateString()}</dd></div>
+                <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Last updated</dt><dd>{new Date(lead.updatedAt).toLocaleDateString()}</dd></div>
+              </dl>
+            </CardContent>
+          </Card>
+          {canWrite && (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base">Delete lead</CardTitle>
+                <CardDescription>Removes {lead.name} from this workspace. A contact made from it stays.</CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Button variant="destructive" onClick={() => void remove()} disabled={deleting}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+              </CardContent>
+            </Card>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

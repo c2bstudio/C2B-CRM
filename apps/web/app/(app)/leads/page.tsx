@@ -1,0 +1,212 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Plus, Search, Target } from 'lucide-react';
+import { leadStatus, type Lead, type LeadPage, type LeadStatus, type Member } from '@c2b/schemas';
+import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
+import { Button } from '@c2b/ui/button';
+import { Card } from '@c2b/ui/card';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
+import { Input } from '@c2b/ui/input';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
+import { api } from '@/lib/api';
+import { initials } from '@/lib/initials';
+import { errorMessage } from '@/lib/save';
+import { useSession } from '@/lib/session';
+import { uuidv7 } from '@/lib/uuid';
+import { LeadForm } from './lead-form';
+import { STATUS_LABEL, StatusBadge } from './status';
+
+export default function LeadsPage() {
+  const { me } = useSession();
+  return <Leads key={me.workspace.id} />;
+}
+
+function Leads() {
+  const { me } = useSession();
+  const canWrite = me.role !== 'viewer';
+  const [query, setQuery] = useState('');
+  const [q, setQ] = useState('');
+  const [status, setStatus] = useState<LeadStatus | ''>('');
+  const [items, setItems] = useState<Lead[] | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [members, setMembers] = useState<Member[]>([]);
+  const [adding, setAdding] = useState<string | null>(null); // the new lead's id while the dialog is open
+  const [reload, setReload] = useState(0);
+  /** Bumped by every new search, filter and reload; older answers are dropped. */
+  const gen = useRef(0);
+  /** Add dialogs that have sent at least once: a retry never changes what was stored, it says so. */
+  const tried = useRef(new Set<string>());
+  const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
+
+  useEffect(() => {
+    const t = setTimeout(() => setQ(query.trim()), 250);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  const params = (cursor?: string) =>
+    new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }), ...(cursor && { cursor }) });
+
+  useEffect(() => {
+    const g = ++gen.current;
+    setNext(null);
+    setMore(false);
+    api<LeadPage>(`/v1/leads?${params()}`).then(
+      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
+      (err) => { if (g === gen.current) setError(errorMessage(err)); },
+    );
+    // params() reads q and status, both listed here.
+  }, [q, status, reload]);
+
+  useEffect(() => {
+    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+  }, []);
+  const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
+
+  async function loadMore() {
+    if (!next) return;
+    const g = gen.current;
+    setMore(true);
+    try {
+      const page = await api<LeadPage>(`/v1/leads?${params(next)}`);
+      if (g !== gen.current) return;
+      setItems((list) => [...(list ?? []), ...page.items]);
+      setNext(page.nextCursor);
+    } catch (err) {
+      if (g === gen.current) setError(errorMessage(err));
+    } finally {
+      if (g === gen.current) setMore(false);
+    }
+  }
+
+  const filtered = q !== '' || status !== '';
+  return (
+    <div className="grid gap-6">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-semibold">Leads</h1>
+          <p className="text-sm text-muted-foreground">Enquiries to follow up; convert the good ones into contacts.</p>
+        </div>
+        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
+      </header>
+
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {notice && (
+        <Alert>
+          <AlertTitle>“{notice.name}” was saved before your last changes reached us</AlertTitle>
+          <AlertDescription>
+            Those changes were not applied. <Link href={`/leads/${notice.id}`} className="font-medium underline">Open it</Link> to check its details.
+          </AlertDescription>
+        </Alert>
+      )}
+
+      <Card className="gap-0 py-0">
+        <div className="grid gap-3 border-b p-3">
+          <div className="flex items-center gap-2">
+            <Search className="size-4 text-muted-foreground" aria-hidden />
+            <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
+              aria-label="Search leads" className="h-8" />
+          </div>
+          <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1.5">
+            {(['', ...leadStatus.options] as const).map((s) => (
+              <Button key={s || 'all'} size="sm" variant={status === s ? 'default' : 'outline'} aria-pressed={status === s}
+                onClick={() => setStatus(s)}>
+                {s ? STATUS_LABEL[s] : 'All'}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
+
+        {items?.length === 0 && (
+          filtered
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No leads match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}.</p>
+            : (
+              <div className="grid justify-items-center gap-3 p-10 text-center">
+                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><Target className="size-6" aria-hidden /></span>
+                <div>
+                  <p className="font-medium">No leads yet</p>
+                  <p className="text-sm text-muted-foreground">Add enquiries as they come in, then follow them up from here.</p>
+                </div>
+                {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add your first lead</Button>}
+              </div>
+            )
+        )}
+
+        {items && items.length > 0 && (
+          <Table>
+            <TableHeader>
+              <TableRow>
+                <TableHead>Name</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="hidden md:table-cell">Source</TableHead>
+                <TableHead className="hidden lg:table-cell">Owner</TableHead>
+                <TableHead className="hidden sm:table-cell">Added</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((l) => (
+                <TableRow key={l.id} className="relative">
+                  <TableCell>
+                    <div className="flex items-center gap-3">
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{initials(l.name)}</span>
+                      <div className="min-w-0">
+                        <Link href={`/leads/${l.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{l.name}</Link>
+                        {(l.companyName || l.email || l.phone) && (
+                          <div className="truncate text-xs text-muted-foreground">{[l.companyName, l.email ?? l.phone].filter(Boolean).join(' · ')}</div>
+                        )}
+                      </div>
+                    </div>
+                  </TableCell>
+                  <TableCell><StatusBadge status={l.status} /></TableCell>
+                  <TableCell className="hidden text-sm md:table-cell">{l.source ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="hidden text-sm lg:table-cell">{(l.ownerId && owners.get(l.ownerId)) ?? <span className="text-muted-foreground">—</span>}</TableCell>
+                  <TableCell className="hidden text-sm text-muted-foreground sm:table-cell">{new Date(l.createdAt).toLocaleDateString()}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+
+        {next && (
+          <div className="border-t p-3 text-center">
+            <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
+          </div>
+        )}
+      </Card>
+
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Add a lead</DialogTitle>
+            <DialogDescription>Only the name is needed; add the rest as you learn it.</DialogDescription>
+          </DialogHeader>
+          {adding && (
+            <LeadForm
+              members={members}
+              defaultOwner={me.user.id}
+              submitLabel="Add lead"
+              onSubmit={async (data) => {
+                const id = adding;
+                const retry = tried.current.has(id);
+                tried.current.add(id);
+                const created = await api<Lead>('/v1/leads', { method: 'POST', body: { ...data, id } });
+                tried.current.delete(id);
+                const fields = ['name', 'email', 'phone', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
+                if (retry && fields.some((k) => (data[k] ?? (k === 'status' ? 'new' : null)) !== created[k])) setNotice({ id, name: created.name });
+                setReload((r) => r + 1);
+                setAdding((open) => (open === id ? null : open));
+              }}
+            >
+              <Button type="button" variant="ghost" onClick={() => setAdding(null)}>Cancel</Button>
+            </LeadForm>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
