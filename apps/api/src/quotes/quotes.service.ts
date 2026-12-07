@@ -131,7 +131,7 @@ export class QuotesService {
     if (!Object.keys(changes).length) return this.get(ctx, id);
     return this.inTenant(ctx, async (tx) => {
       if (changes.contactId) await lockContact(tx, changes.contactId);
-      const [current] = await tx.select({ status: quotes.status }).from(quotes)
+      const [current] = await tx.select(columns).from(quotes)
         .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
       if (!current) throw notFound();
       const status = changes.status ?? (current.status as QuoteStatus);
@@ -142,6 +142,8 @@ export class QuotesService {
       if (items) Object.assign(set, { items }, (({ lines: _l, ...t }) => t)(quoteTotals(items)));
       if (changes.status && changes.status !== current.status) Object.assign(set, { status: changes.status }, stepTimes(changes.status));
       for (const k of Object.keys(set)) if (set[k] === undefined) delete set[k];
+      // Only the status it already has (a retry after a lost answer): nothing to write or audit.
+      if (!Object.keys(set).length) return toQuote(current);
 
       const [row] = await this.mapErrors(() => tx.update(quotes).set(set).where(eq(quotes.id, id)).returning(columns));
       const action = changes.status && changes.status !== current.status ? `quote.${changes.status === 'draft' ? 'reopened' : changes.status}` : 'quote.updated';
