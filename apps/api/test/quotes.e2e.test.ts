@@ -70,6 +70,7 @@ describe('quotes', () => {
 
   it('gives different numbers to proposals added at the same time', async () => {
     const made = await Promise.all([1, 2, 3, 4].map((n) => call('POST', '/v1/quotes', { title: `Rush ${n}` }, owner)));
+    expect(made.map((r) => r.statusCode)).toEqual([201, 201, 201, 201]);
     const numbers = made.map((r) => r.json().number as number);
     expect(new Set(numbers).size).toBe(4);
   });
@@ -77,6 +78,10 @@ describe('quotes', () => {
   it('rejects bad items and a contact from another workspace', async () => {
     const bad = await call('POST', '/v1/quotes', { title: 'Bad', items: [{ description: 'x', qty: 1.234, unitPaise: 100, taxRateBp: 1800 }] }, owner);
     expect(bad.statusCode).toBe(400);
+    const huge = Array.from({ length: 100 }, () => ({ description: 'Big', qty: 1_000_000, unitPaise: 100_000_000_000, taxRateBp: 0 }));
+    expect((await call('POST', '/v1/quotes', { title: 'Huge', items: huge }, owner)).statusCode).toBe(400);
+    const half = (await call('POST', '/v1/quotes', { title: 'Half paisa', items: [{ description: 'x', qty: 0.29, unitPaise: 50, taxRateBp: 0 }] }, owner)).json();
+    expect(half.totalPaise).toBe(15);
     const theirs = (await call('POST', '/v1/contacts', { name: 'Not yours' }, other)).json().id;
     expect((await call('POST', '/v1/quotes', { title: 'Cross', contactId: theirs }, owner)).json().error.code).toBe('contact_not_found');
   });
@@ -95,6 +100,8 @@ describe('quotes', () => {
   it('locks the contents once sent, and records each step', async () => {
     const sent = (await call('PATCH', `/v1/quotes/${first}`, { status: 'sent' }, member)).json();
     expect(sent).toMatchObject({ status: 'sent', sentAt: expect.any(String), acceptedAt: null });
+    const repeat = await call('PATCH', `/v1/quotes/${first}`, { status: 'sent' }, member);
+    expect([repeat.statusCode, repeat.json().sentAt]).toEqual([200, sent.sentAt]);
     const edit = await call('PATCH', `/v1/quotes/${first}`, { items: [] }, member);
     expect([edit.statusCode, edit.json().error.code]).toEqual([409, 'quote_locked']);
     expect((await call('PATCH', `/v1/quotes/${first}`, { notes: 'Followed up by phone' }, member)).json().notes).toBe('Followed up by phone');

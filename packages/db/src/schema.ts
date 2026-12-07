@@ -248,7 +248,12 @@ export const leads = pgTable('leads', {
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 
-/** Priced offers to contacts, shown as Proposals (migration 0016). Money is in paise. */
+/**
+ * Priced offers to contacts, shown as Proposals (migration 0016). Money is in paise.
+ * fk_quotes_contact clears only contact_id on delete (`on delete set null (contact_id)`),
+ * which Drizzle cannot express, so it carries no onDelete here; `onDelete('set null')`
+ * would also null workspace_id. The SQL is the source of truth.
+ */
 export const quotes = pgTable('quotes', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
