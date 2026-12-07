@@ -38,7 +38,9 @@ function Invoices() {
   /** Client names by contact id, fetched for the invoices shown. */
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
-  const [adding, setAdding] = useState<string | null>(null); // the new invoice's id while the dialog is open
+  const [adding, setAdding] = useState<string | null>(null);
+  /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
+  const [reload, setReload] = useState(0); // the new invoice's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
   const gen = useRef(0);
 
@@ -60,8 +62,8 @@ function Invoices() {
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-    // params() reads q and status, both listed here.
-  }, [q, status]);
+    // params() reads q and status, both listed here; reload asks again.
+  }, [q, status, reload]);
 
   // Each client is looked up once, by id, so any contact shows by name, not only recent ones.
   useEffect(() => {
@@ -179,7 +181,7 @@ function Invoices() {
             <DialogTitle>New invoice</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen. It gets its number when you issue it.</DialogDescription>
           </DialogHeader>
-          {adding && <NewInvoice id={adding} onCancel={() => setAdding(null)} />}
+          {adding && <NewInvoice id={adding} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -187,11 +189,11 @@ function Invoices() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewInvoice({ id, onCancel }: { id: string; onCancel: () => void }) {
+function NewInvoice({ id, onCancel, onMadeAfterClose }: { id: string; onCancel: () => void; onMadeAfterClose: () => void }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createInvoiceInput);
   const [contactId, setContactId] = useState('');
-  /** False once the dialog closes: a create that finishes later must not open its invoice over what the user does next. */
+  /** False once the dialog closes: a create that finishes later refreshes the list instead of opening the draft. */
   const open = useRef(true);
   useEffect(() => {
     open.current = true;
@@ -204,6 +206,7 @@ function NewInvoice({ id, onCancel }: { id: string; onCancel: () => void }) {
     void run({ id, title: f.get('title'), contactId: contactId || null }, async (data: CreateInvoiceInput) => {
       await api<Invoice>('/v1/invoices', { method: 'POST', body: data });
       if (open.current) router.push(`/invoices/${id}`);
+      else onMadeAfterClose();
     });
   }
 
