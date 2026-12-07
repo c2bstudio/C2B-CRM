@@ -3,7 +3,13 @@ import type { ApiError } from '@c2b/schemas';
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 
 export class ApiFailure extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(
+    public readonly status: number,
+    public readonly code: string,
+    message: string,
+    /** Anything else the server put in the error, such as the id of a record that already exists. */
+    public readonly details: Readonly<Record<string, unknown>> = {},
+  ) {
     super(message);
   }
 }
@@ -29,7 +35,8 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     const err = (data as ApiError).error ?? { code: 'error', message: 'Something went wrong' };
     // Another tab moved the session: show this tab the workspace it is really in.
     if (res.status === 409 && err.code === 'workspace_changed') window.location.reload();
-    throw new ApiFailure(res.status, err.code, err.message);
+    const { code, message, ...details } = err as typeof err & Record<string, unknown>;
+    throw new ApiFailure(res.status, code, message, details);
   }
   return data as T;
 }
