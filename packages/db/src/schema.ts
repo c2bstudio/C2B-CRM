@@ -294,6 +294,57 @@ export const quotes = pgTable('quotes', {
   index('idx_quotes_ws_contact').on(t.workspaceId, t.contactId),
 ]);
 
+/** Delivery work for a contact (migration 0017). Progress is stored, worked out from milestones by the API. */
+export const projects = pgTable('projects', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  contactId: uuid('contact_id'),
+  status: text('status').notNull().default('planning'),
+  progress: smallint('progress').notNull().default(0),
+  startOn: date('start_on'),
+  dueOn: date('due_on'),
+  notes: text('notes'),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_projects_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'projects_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_projects_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
+  check('projects_name_check', sql`btrim(name) <> '' and char_length(name) <= 200`),
+  check('projects_status_check', sql`status = any (array['planning', 'active', 'on_hold', 'done'])`),
+  check('projects_progress_check', sql`progress >= 0 and progress <= 100`),
+  check('projects_notes_check', sql`char_length(notes) <= 5000`),
+  check('ck_projects_dates', sql`due_on is null or start_on is null or due_on >= start_on`),
+  index('idx_projects_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_projects_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_projects_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_projects_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
+]);
+
+/** Weighted steps of a project; they go with it. */
+export const milestones = pgTable('milestones', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  projectId: uuid('project_id').notNull(),
+  name: text('name').notNull(),
+  position: integer('position').notNull(),
+  weight: smallint('weight').notNull().default(1),
+  dueOn: date('due_on'),
+  doneAt: ts('done_at'),
+  clientVisible: boolean('client_visible').notNull().default(false),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'milestones_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_milestones_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete('cascade'),
+  check('milestones_name_check', sql`btrim(name) <> '' and char_length(name) <= 200`),
+  check('milestones_position_check', sql`"position" >= 0`),
+  check('milestones_weight_check', sql`weight >= 1 and weight <= 100`),
+  index('idx_milestones_project').on(t.workspaceId, t.projectId, t.position),
+]);
+
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
   id: uuid('id').primaryKey(),
   userId: uuid('user_id').notNull(),
@@ -313,6 +364,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes,
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones,
   mfaRecoveryCodes, mfaKeyCheck,
 };
