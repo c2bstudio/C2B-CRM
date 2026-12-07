@@ -2,11 +2,11 @@
 
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, Check, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArrowLeft, Check, Receipt, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import {
-  CURRENCIES, GST_RATES_BP, quoteItem, quoteTotals, updateQuoteInput,
-  type Contact, type Quote, type QuoteItem, type QuoteStatus, type UpdateQuoteInput,
+  CURRENCIES, updateQuoteInput,
+  type Contact, type Invoice, type Quote, type QuoteStatus, type UpdateQuoteInput,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -14,32 +14,20 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
-import { formatMoney, parseMoney, proposalNumber } from '@/lib/money';
+import { proposalNumber } from '@/lib/money';
 import { errorMessage, SavedNote, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
+import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { StatusBadge } from '../status';
 
 export default function ProposalPage() {
   const { id } = useParams<{ id: string }>();
   const { me } = useSession();
   return <ProposalView key={`${me.workspace.id}/${id}`} id={id} />;
-}
-
-/** A line as typed: text until saved, so half-typed numbers are not lost. */
-interface Row { key: string; description: string; qty: string; price: string; taxRateBp: number }
-const toRow = (i: QuoteItem): Row => ({ key: uuidv7(), description: i.description, qty: String(i.qty), price: (i.unitPaise / 100).toFixed(2), taxRateBp: i.taxRateBp });
-const emptyRow = (): Row => ({ key: uuidv7(), description: '', qty: '1', price: '', taxRateBp: 1800 });
-/** The row as an item, or null while it is not a valid one (the same check the API makes). */
-function toItem(r: Row): QuoteItem | null {
-  const unitPaise = parseMoney(r.price);
-  if (unitPaise === null) return null;
-  const parsed = quoteItem.safeParse({ description: r.description, qty: Number(r.qty), unitPaise, taxRateBp: r.taxRateBp });
-  return parsed.success ? parsed.data : null;
 }
 
 /** The steps offered from each status. */
@@ -130,6 +118,24 @@ function ProposalView({ id }: { id: string }) {
     }
   }
 
+  /** Bills the accepted proposal, or opens the invoice it already has. The same id on every try. */
+  const invoiceId = useRef(uuidv7());
+  async function invoice() {
+    if (!quote) return;
+    setMoving(true);
+    setError(null);
+    try {
+      const inv = await api<Invoice>('/v1/invoices', { method: 'POST', body: { id: invoiceId.current, quoteId: quote.id } });
+      if (here.current) router.push(`/invoices/${inv.id}`);
+    } catch (err) {
+      if (!here.current) return;
+      const existing = err instanceof ApiFailure && err.code === 'quote_invoiced' ? err.details.invoiceId : undefined;
+      if (typeof existing === 'string') router.push(`/invoices/${existing}`);
+      else setError(errorMessage(err));
+      setMoving(false);
+    }
+  }
+
   async function remove() {
     if (!quote || !confirm(`Delete ${proposalNumber(quote.number)}? You can't undo this from here.`)) return;
     setDeleting(true);
@@ -177,6 +183,9 @@ function ProposalView({ id }: { id: string }) {
         {canWrite && (
           <div className="grid justify-items-end gap-1">
             <div className="flex flex-wrap gap-2">
+              {quote.status === 'accepted' && (
+                <Button onClick={() => void invoice()} disabled={moving || saving || dirty || notesDirty}><Receipt /> Create invoice</Button>
+              )}
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
                 <Button key={to} variant={variant} onClick={() => void move(to)} disabled={moving || saving || dirty || notesDirty}><Icon /> {label}</Button>
               ))}
@@ -231,50 +240,13 @@ function ProposalView({ id }: { id: string }) {
   );
 }
 
-function Totals({ subtotal, tax, total, currency }: { subtotal: number; tax: number; total: number; currency: string }) {
-  return (
-    <dl className="ml-auto grid w-full max-w-xs gap-1 text-sm">
-      <div className="flex justify-between"><dt className="text-muted-foreground">Subtotal</dt><dd className="tabular-nums">{formatMoney(subtotal, currency)}</dd></div>
-      <div className="flex justify-between"><dt className="text-muted-foreground">Tax</dt><dd className="tabular-nums">{formatMoney(tax, currency)}</dd></div>
-      <div className="flex justify-between border-t pt-1 text-base font-semibold"><dt>Total</dt><dd className="tabular-nums">{formatMoney(total, currency)}</dd></div>
-    </dl>
-  );
-}
-
 /** The items as sent: read only. */
 function Summary({ quote }: { quote: Quote }) {
-  const { lines } = quoteTotals(quote.items);
   return (
     <Card>
       <CardHeader><CardTitle>Items</CardTitle></CardHeader>
       <CardContent className="@container grid gap-4">
-        {quote.items.length === 0
-          ? <p className="text-sm text-muted-foreground">No items.</p>
-          : (
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Item</TableHead>
-                  <TableHead className="text-right">Qty</TableHead>
-                  <TableHead className="hidden text-right @lg:table-cell">Price</TableHead>
-                  <TableHead className="hidden text-right @lg:table-cell">Tax</TableHead>
-                  <TableHead className="text-right">Amount</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {quote.items.map((i, n) => (
-                  <TableRow key={n}>
-                    <TableCell className="whitespace-normal">{i.description}</TableCell>
-                    <TableCell className="text-right tabular-nums">{i.qty}</TableCell>
-                    <TableCell className="hidden text-right tabular-nums @lg:table-cell">{formatMoney(i.unitPaise, quote.currency)}</TableCell>
-                    <TableCell className="hidden text-right tabular-nums @lg:table-cell">{i.taxRateBp / 100}%</TableCell>
-                    <TableCell className="text-right tabular-nums">{formatMoney(lines[n]!.amountPaise, quote.currency)}</TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          )}
-        <Totals subtotal={quote.subtotalPaise} tax={quote.taxPaise} total={quote.totalPaise} currency={quote.currency} />
+        <ItemsTable items={quote.items} currency={quote.currency} subtotalPaise={quote.subtotalPaise} taxPaise={quote.taxPaise} totalPaise={quote.totalPaise} />
       </CardContent>
     </Card>
   );
@@ -290,21 +262,13 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
   const [contactId, setContactId] = useState(quote.contactId ?? '');
   const [currency, setCurrency] = useState(quote.currency);
   const [validUntil, setValidUntil] = useState(quote.validUntil ?? '');
-  const [rows, setRows] = useState<Row[]>(() => (quote.items.length ? quote.items.map(toRow) : [emptyRow()]));
+  const [rows, setRows] = useState<Row[]>(() => startRows(quote.items));
   const change = <T,>(set: (v: T) => void) => (v: T) => { set(v); onDirty(); };
-  const setRow = (key: string, patch: Partial<Row>) => { setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r))); onDirty(); };
-
-  const preview = useMemo(() => quoteTotals(rows.map(toItem).map((i) => i ?? { description: '', qty: 0, unitPaise: 0, taxRateBp: 0 })), [rows]);
 
   function save() {
-    // Blank rows are dropped; a row that is filled in but not valid stops the save.
-    const filled = rows.filter((r) => r.description.trim() || r.price.trim());
-    const items = filled.map(toItem);
-    const bad = items.findIndex((i) => i === null);
-    setRowError(bad >= 0
-      ? `Item ${rows.indexOf(filled[bad]!) + 1} needs a description, a quantity from 0.01 (2 decimals at most) and a price like 1499.50.`
-      : null);
-    if (bad >= 0) return;
+    const { items, error: bad } = rowsToItems(rows);
+    setRowError(bad);
+    if (!items) return;
     const body = { title, contactId: contactId || null, currency, validUntil: validUntil || null, items };
     void run(body, async (data: UpdateQuoteInput) => {
       onSaved(await send(data));
@@ -338,34 +302,7 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
             </div>
           </fieldset>
 
-          {/* Rows lay out by the card's width (a container query), not the window's. */}
-          <fieldset disabled={disabled || busy} className="@container grid gap-2">
-            <legend className="mb-2 text-sm font-medium">Items</legend>
-            <div className="hidden grid-cols-[1fr_4.5rem_7rem_6rem_6.5rem_2rem] gap-2 px-1 text-xs text-muted-foreground @2xl:grid">
-              <span>Description</span><span>Qty</span><span>Price</span><span>Tax</span><span className="text-right">Amount</span><span />
-            </div>
-            {rows.map((r, n) => (
-              <div key={r.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_2.25rem] items-center gap-2 rounded-md border p-2 @2xl:grid-cols-[minmax(0,1fr)_4.5rem_7rem_6rem_6.5rem_2rem] @2xl:border-0 @2xl:p-0">
-                <Input aria-label={`Item ${n + 1} description`} className="col-span-4 @2xl:col-span-1" value={r.description}
-                  onChange={(e) => setRow(r.key, { description: e.target.value })} placeholder="What you will deliver" />
-                <Input aria-label={`Item ${n + 1} quantity`} inputMode="decimal" value={r.qty} onChange={(e) => setRow(r.key, { qty: e.target.value })} />
-                <Input aria-label={`Item ${n + 1} price`} inputMode="decimal" value={r.price} onChange={(e) => setRow(r.key, { price: e.target.value })} placeholder="0.00" />
-                <NativeSelect aria-label={`Item ${n + 1} tax`} value={r.taxRateBp} onChange={(e) => setRow(r.key, { taxRateBp: Number(e.target.value) })}>
-                  {[...new Set([...GST_RATES_BP, r.taxRateBp])].map((bp) => <option key={bp} value={bp}>{bp / 100}%</option>)}
-                </NativeSelect>
-                <span className="order-last col-span-4 text-right text-sm tabular-nums @2xl:order-none @2xl:col-span-1">{formatMoney(preview.lines[n]!.amountPaise, currency)}</span>
-                <Button type="button" variant="ghost" size="icon" aria-label={`Remove item ${n + 1}`}
-                  onClick={() => { setRows((rs) => (rs.length > 1 ? rs.filter((x) => x.key !== r.key) : [emptyRow()])); onDirty(); }}>
-                  <Trash2 />
-                </Button>
-              </div>
-            ))}
-            <Button type="button" variant="outline" size="sm" className="justify-self-start" onClick={() => setRows((rs) => [...rs, emptyRow()])}>
-              <Plus /> Add item
-            </Button>
-          </fieldset>
-
-          <Totals subtotal={preview.subtotalPaise} tax={preview.taxPaise} total={preview.totalPaise} currency={currency} />
+          <ItemRows rows={rows} setRows={setRows} currency={currency} disabled={disabled || busy} onDirty={onDirty} />
           {(rowError ?? error) && <p role="alert" className="text-sm text-destructive">{rowError ?? error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <SavedNote show={done} />
