@@ -47,7 +47,7 @@ const SECTIONS: NavSection[] = [
   {
     label: 'Money',
     items: [
-      { href: '/invoices', label: 'Invoices', icon: Receipt, ready: false },
+      { href: '/invoices', label: 'Invoices', icon: Receipt, ready: true },
       { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
       { href: '/expenses', label: 'Expenses', icon: Receipt, ready: false },
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: false },
