@@ -449,6 +449,77 @@ export interface Quote {
 }
 export interface QuotePage { items: Quote[]; nextCursor: string | null }
 
+// Projects ----------------------------------------------------------------------
+export const projectStatus = z.enum(['planning', 'active', 'on_hold', 'done']);
+export type ProjectStatus = z.infer<typeof projectStatus>;
+const projectName = z.string().check(z.trim(), z.minLength(1, 'Give it a name'), z.maxLength(200, 'Keep the name under 200 characters'));
+const projectFields = {
+  contactId: optionalRef,
+  status: z.optional(projectStatus),
+  startOn: nullable(isoDate),
+  dueOn: nullable(isoDate),
+  notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
+};
+/** ISO dates compare as text; both set means the due date may not come first. */
+const datesInOrder = (v: { startOn?: string | null; dueOn?: string | null }) => !v.startOn || !v.dueOn || v.dueOn >= v.startOn;
+
+export const createProjectInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same project. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: projectName,
+  ...projectFields,
+}).check(z.refine(datesInOrder, { message: 'The due date comes before the start', path: ['dueOn'] }));
+export type CreateProjectInput = z.infer<typeof createProjectInput>;
+
+export const updateProjectInput = z.object({
+  name: z.optional(projectName),
+  ...projectFields,
+}).check(z.refine(datesInOrder, { message: 'The due date comes before the start', path: ['dueOn'] }));
+export type UpdateProjectInput = z.infer<typeof updateProjectInput>;
+
+export const listProjectsQuery = z.object({
+  ...listContactsQuery.shape,
+  status: z.optional(projectStatus),
+});
+export type ListProjectsQuery = z.infer<typeof listProjectsQuery>;
+
+const milestoneName = z.string().check(z.trim(), z.minLength(1, 'Name the milestone'), z.maxLength(200, 'Keep the name under 200 characters'));
+const milestoneWeight = z.number().check(z.int(), z.minimum(1, 'Weight is 1 to 100'), z.maximum(100, 'Weight is 1 to 100'));
+export const createMilestoneInput = z.object({
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: milestoneName,
+  weight: z.optional(milestoneWeight),
+  dueOn: nullable(isoDate),
+  clientVisible: z.optional(z.boolean()),
+});
+export type CreateMilestoneInput = z.infer<typeof createMilestoneInput>;
+export const updateMilestoneInput = z.object({
+  name: z.optional(milestoneName),
+  weight: z.optional(milestoneWeight),
+  dueOn: nullable(isoDate),
+  clientVisible: z.optional(z.boolean()),
+  /** Ticks the milestone off, or opens it again. */
+  done: z.optional(z.boolean()),
+  /** Where it goes in the list, from 0; the others shift to make room. */
+  position: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(10_000))),
+});
+export type UpdateMilestoneInput = z.infer<typeof updateMilestoneInput>;
+
+export interface Milestone {
+  id: string; name: string; position: number; weight: number; dueOn: string | null;
+  doneAt: string | null; clientVisible: boolean;
+}
+export interface Project {
+  id: string; name: string; contactId: string | null; status: ProjectStatus;
+  /** The done share of milestone weights, 0 to 100. */
+  progress: number;
+  startOn: string | null; dueOn: string | null; notes: string | null;
+  createdAt: string; updatedAt: string;
+}
+/** One project with its milestones in order. */
+export interface ProjectDetail extends Project { milestones: Milestone[] }
+export interface ProjectPage { items: Project[]; nextCursor: string | null }
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 
