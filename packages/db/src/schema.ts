@@ -4,7 +4,7 @@
  * exists in the migrated database with the same name.
  */
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, char, check, customType, foreignKey, index, inet, jsonb, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, check, customType, date, integer, foreignKey, index, inet, jsonb, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -248,6 +248,47 @@ export const leads = pgTable('leads', {
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 
+/** Priced offers to contacts, shown as Proposals (migration 0016). Money is in paise. */
+export const quotes = pgTable('quotes', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  number: integer('number').notNull(),
+  title: text('title').notNull(),
+  contactId: uuid('contact_id'),
+  status: text('status').notNull().default('draft'),
+  currency: char('currency', { length: 3 }).notNull().default('INR'),
+  items: jsonb('items').notNull().default([]),
+  subtotalPaise: bigint('subtotal_paise', { mode: 'number' }).notNull().default(0),
+  taxPaise: bigint('tax_paise', { mode: 'number' }).notNull().default(0),
+  totalPaise: bigint('total_paise', { mode: 'number' }).notNull().default(0),
+  notes: text('notes'),
+  validUntil: date('valid_until'),
+  sentAt: ts('sent_at'),
+  acceptedAt: ts('accepted_at'),
+  declinedAt: ts('declined_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_quotes_ws_number').on(t.workspaceId, t.number),
+  foreignKey({ name: 'quotes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_quotes_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
+  check('quotes_number_check', sql`number > 0`),
+  check('quotes_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
+  check('quotes_status_check', sql`status = any (array['draft', 'sent', 'accepted', 'declined'])`),
+  check('quotes_items_check', sql`jsonb_typeof(items) = 'array'`),
+  check('quotes_subtotal_paise_check', sql`subtotal_paise >= 0`),
+  check('quotes_tax_paise_check', sql`tax_paise >= 0`),
+  check('ck_quotes_total', sql`total_paise = subtotal_paise + tax_paise`),
+  check('quotes_notes_check', sql`char_length(notes) <= 5000`),
+  check('ck_quotes_accepted', sql`(status = 'accepted') = (accepted_at is not null)`),
+  check('ck_quotes_declined', sql`(status = 'declined') = (declined_at is not null)`),
+  check('ck_quotes_sent', sql`status = 'draft' or sent_at is not null`),
+  index('idx_quotes_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_quotes_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_quotes_ws_contact').on(t.workspaceId, t.contactId),
+]);
+
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
   id: uuid('id').primaryKey(),
   userId: uuid('user_id').notNull(),
@@ -267,6 +308,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads,
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes,
   mfaRecoveryCodes, mfaKeyCheck,
 };

@@ -12,6 +12,8 @@ import { CompaniesController } from './companies/companies.controller.js';
 import { CompaniesService } from './companies/companies.service.js';
 import { LeadsController } from './leads/leads.controller.js';
 import { LeadsService } from './leads/leads.service.js';
+import { QuotesController } from './quotes/quotes.controller.js';
+import { QuotesService } from './quotes/quotes.service.js';
 import { HealthController } from './health.controller.js';
 import { InvitationsController, MembersController } from './members/members.controller.js';
 import { MembersService } from './members/members.service.js';
@@ -27,7 +29,7 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, ProfileController, BusinessController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, QuotesController, ProfileController, BusinessController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -37,6 +39,7 @@ export class AppModule {
         ContactsService,
         CompaniesService,
         LeadsService,
+        QuotesService,
         ProfileService,
         BusinessService,
         SessionGuard,
