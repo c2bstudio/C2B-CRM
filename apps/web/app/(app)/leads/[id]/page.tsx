@@ -33,6 +33,8 @@ function LeadView({ id }: { id: string }) {
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
   const [deleting, setDeleting] = useState(false);
   const [converting, setConverting] = useState(false);
+  /** Edits in the form not saved yet: converting would use the stored details, so it waits. */
+  const [dirty, setDirty] = useState(false);
   /** Set after converting here: whether a new contact was made or an existing one linked. */
   const [conversion, setConversion] = useState<boolean | null>(null);
   const here = useRef(true);
@@ -66,6 +68,7 @@ function LeadView({ id }: { id: string }) {
       setLead(result.lead);
       setConversion(result.contactCreated);
       setSaved((n) => n + 1);
+      setDirty(false);
     } catch (err) {
       if (here.current) setError(errorMessage(err));
     } finally {
@@ -125,9 +128,10 @@ function LeadView({ id }: { id: string }) {
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
       {conversion !== null && lead.contactId && (
         <Alert>
-          <AlertTitle>{conversion ? 'Converted into a new contact' : 'Linked to an existing contact'}</AlertTitle>
+          {/* False also comes back when the lead was converted already (a retry), so it says only what is sure. */}
+          <AlertTitle>{conversion ? 'Converted into a new contact' : 'This lead is linked to a contact'}</AlertTitle>
           <AlertDescription>
-            {conversion ? 'The lead’s details are now a contact.' : 'A contact already had this email or phone, so no duplicate was made.'}{' '}
+            {conversion ? 'The lead’s details are now a contact.' : 'No new contact was made.'}{' '}
             <Link href={`/contacts/${lead.contactId}`} className="font-medium underline">Open the contact</Link>
           </AlertDescription>
         </Alert>
@@ -144,11 +148,15 @@ function LeadView({ id }: { id: string }) {
               key={saved}
               lead={lead}
               members={members}
-              disabled={!canWrite}
+              disabled={!canWrite || converting}
               submitLabel="Save changes"
+              onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
-                setLead(await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: data }));
+                const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: data });
+                if (!here.current) return;
+                setLead(next);
                 setSaved((n) => n + 1);
+                setDirty(false);
               }}
             >
               <SavedNote show={saved > 0 && conversion === null} />
@@ -171,7 +179,14 @@ function LeadView({ id }: { id: string }) {
                 ? (lead.contactId
                   ? <Button variant="outline" asChild><Link href={`/contacts/${lead.contactId}`}><UserRound /> Open contact</Link></Button>
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
-                : canWrite && <Button onClick={() => void convert()} disabled={converting}><ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}</Button>}
+                : canWrite && (
+                  <div className="grid gap-2">
+                    <Button onClick={() => void convert()} disabled={converting || dirty} className="justify-self-start">
+                      <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
+                    </Button>
+                    {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
+                  </div>
+                )}
             </CardContent>
           </Card>
           <Card>
