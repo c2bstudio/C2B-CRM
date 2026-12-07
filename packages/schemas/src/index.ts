@@ -356,6 +356,78 @@ export interface LeadPage { items: Lead[]; nextCursor: string | null }
  */
 export interface LeadConversion { lead: Lead; contactCreated: boolean }
 
+// Quotes (shown as Proposals) ----------------------------------------------------
+export const quoteStatus = z.enum(['draft', 'sent', 'accepted', 'declined']);
+export type QuoteStatus = z.infer<typeof quoteStatus>;
+
+/** One line of a quote. Money is in paise (1/100 of the currency unit); tax in basis points (1800 = 18%). */
+export const quoteItem = z.object({
+  description: z.string().check(z.trim(), z.minLength(1, 'Describe the item'), z.maxLength(500, 'Keep it under 500 characters')),
+  qty: z.number().check(z.positive('Quantity must be more than 0'), z.maximum(1_000_000),
+    z.refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'Use at most 2 decimals')),
+  unitPaise: z.number().check(z.int('Price must be whole paise'), z.minimum(0), z.maximum(100_000_000_000)),
+  taxRateBp: z.number().check(z.int(), z.minimum(0), z.maximum(10_000)),
+});
+export type QuoteItem = z.infer<typeof quoteItem>;
+/** GST slabs offered in the form, in basis points; any rate from 0 to 100% is accepted. */
+export const GST_RATES_BP = [0, 500, 1200, 1800, 2800] as const;
+
+export interface QuoteTotals { subtotalPaise: number; taxPaise: number; totalPaise: number; lines: { amountPaise: number; taxPaise: number }[] }
+/** Line amount = qty x price, tax per line, each rounded to the paisa. The API stores what this returns. */
+export function quoteTotals(items: readonly QuoteItem[]): QuoteTotals {
+  const lines = items.map((i) => {
+    const amountPaise = Math.round(i.qty * i.unitPaise);
+    return { amountPaise, taxPaise: Math.round((amountPaise * i.taxRateBp) / 10_000) };
+  });
+  const subtotalPaise = lines.reduce((t, l) => t + l.amountPaise, 0);
+  const taxPaise = lines.reduce((t, l) => t + l.taxPaise, 0);
+  return { subtotalPaise, taxPaise, totalPaise: subtotalPaise + taxPaise, lines };
+}
+
+const quoteTitle = z.string().check(z.trim(), z.minLength(1, 'Give the proposal a title'), z.maxLength(200, 'Keep the title under 200 characters'));
+const isoDate = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date'), z.refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), 'Pick a real date'));
+const quoteFields = {
+  contactId: optionalRef,
+  currency: z.optional(currency),
+  items: z.optional(z.array(quoteItem).check(z.maxLength(100, 'Keep it under 100 items'))),
+  notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
+  validUntil: nullable(isoDate),
+};
+
+export const createQuoteInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same quote. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  title: quoteTitle,
+  ...quoteFields,
+});
+export type CreateQuoteInput = z.infer<typeof createQuoteInput>;
+
+/** Content (title, contact, currency, items, valid until) changes only in draft; status and notes any time. */
+export const updateQuoteInput = z.object({
+  title: z.optional(quoteTitle),
+  status: z.optional(quoteStatus),
+  ...quoteFields,
+});
+export type UpdateQuoteInput = z.infer<typeof updateQuoteInput>;
+
+export const listQuotesQuery = z.object({
+  ...listContactsQuery.shape,
+  status: z.optional(quoteStatus),
+});
+export type ListQuotesQuery = z.infer<typeof listQuotesQuery>;
+
+export interface Quote {
+  id: string;
+  /** Runs 1, 2, 3... per workspace; shown as P-0001. */
+  number: number;
+  title: string; contactId: string | null; status: QuoteStatus; currency: string;
+  items: QuoteItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
+  notes: string | null; validUntil: string | null;
+  sentAt: string | null; acceptedAt: string | null; declinedAt: string | null;
+  createdAt: string; updatedAt: string;
+}
+export interface QuotePage { items: Quote[]; nextCursor: string | null }
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 

@@ -1,0 +1,188 @@
+import { ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, type QuoteItem, type QuotePage, type QuoteStatus, type UpdateQuoteInput } from '@c2b/schemas';
+import { DB } from '../tokens.js';
+import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { assertCan } from '../permissions.js';
+import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact } from '../paging.js';
+
+const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Proposal not found' } });
+const locked = () => new ConflictException({ error: { code: 'quote_locked', message: 'Move the proposal back to draft to change its contents' } });
+
+const columns = {
+  id: quotes.id, number: quotes.number, title: quotes.title, contactId: quotes.contactId, status: quotes.status,
+  currency: quotes.currency, items: quotes.items, subtotalPaise: quotes.subtotalPaise, taxPaise: quotes.taxPaise,
+  totalPaise: quotes.totalPaise, notes: quotes.notes, validUntil: quotes.validUntil,
+  sentAt: quotes.sentAt, acceptedAt: quotes.acceptedAt, declinedAt: quotes.declinedAt,
+  createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
+};
+type Row = Pick<typeof quotes.$inferSelect, keyof typeof columns>;
+const iso = (d: Date | null) => d?.toISOString() ?? null;
+
+const toQuote = (r: Row): Quote => ({
+  ...r,
+  status: r.status as QuoteStatus,
+  items: r.items as QuoteItem[],
+  sentAt: iso(r.sentAt), acceptedAt: iso(r.acceptedAt), declinedAt: iso(r.declinedAt),
+  createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
+});
+
+/** Fields that make up the offer itself; they change only while the quote is a draft. */
+const CONTENT = ['title', 'contactId', 'currency', 'items', 'validUntil'] as const;
+
+/** The time columns for a move to `to`: each outcome keeps its own time, and sending is remembered. */
+function stepTimes(to: QuoteStatus) {
+  const now = sql`now()`;
+  return {
+    sentAt: to === 'draft' ? undefined : sql`coalesce(${quotes.sentAt}, now())`,
+    acceptedAt: to === 'accepted' ? now : null,
+    declinedAt: to === 'declined' ? now : null,
+  };
+}
+
+/** Quotes use the contact permissions: whoever may change contacts may write proposals. */
+@Injectable()
+export class QuotesService {
+  constructor(
+    @Inject(DB) private readonly db: Db,
+    private readonly auth: AuthService,
+  ) {}
+
+  async list(ctx: AuthContext, query: ListQuotesQuery): Promise<QuotePage> {
+    assertCan(ctx.role, 'contacts.read');
+    const where: SQL[] = [isNull(quotes.deletedAt)];
+    if (query.status) where.push(eq(quotes.status, query.status));
+    if (query.q) {
+      const match: SQL[] = [ilike(quotes.title, `%${likeLiteral(query.q)}%`)];
+      // "P-0012", "p12" or "12" finds proposal 12.
+      const n = /^(?:p-?)?0*(\d{1,9})$/i.exec(query.q.trim());
+      if (n) match.push(eq(quotes.number, Number(n[1])));
+      where.push(or(...match)!);
+    }
+    if (query.cursor) {
+      const [at, id] = decodeCursor(query.cursor);
+      where.push(sql`(${quotes.createdAt}, ${quotes.id}) < (${at}::timestamptz, ${id}::uuid)`);
+    }
+    const found = await this.inTenant(ctx, (tx) =>
+      tx.select({ ...columns, at: sql<string>`to_char(${quotes.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+        .from(quotes)
+        .where(and(...where))
+        .orderBy(desc(quotes.createdAt), desc(quotes.id))
+        .limit(query.limit + 1));
+    const page = found.slice(0, query.limit);
+    const last = page.at(-1);
+    return {
+      items: page.map(({ at: _at, ...r }) => toQuote(r)),
+      nextCursor: found.length > query.limit && last ? encodeCursor(last.at, last.id) : null,
+    };
+  }
+
+  async get(ctx: AuthContext, id: string): Promise<Quote> {
+    assertCan(ctx.role, 'contacts.read');
+    const [row] = await this.inTenant(ctx, (tx) =>
+      tx.select(columns).from(quotes).where(and(eq(quotes.id, id), isNull(quotes.deletedAt))));
+    if (!row) throw notFound();
+    return toQuote(row);
+  }
+
+  /**
+   * Creates a draft with the next number in the workspace. A client-made id
+   * makes a retry return the first one, as with contacts. The currency
+   * defaults to the workspace's.
+   */
+  async create(ctx: AuthContext, input: CreateQuoteInput, meta: RequestMeta): Promise<{ quote: Quote; created: boolean }> {
+    assertCan(ctx.role, 'contacts.write');
+    const id = input.id ?? newId();
+    return this.inTenant(ctx, async (tx) => {
+      if (input.id) {
+        const earlier = await this.replay(tx, id);
+        if (earlier) return { quote: earlier, created: false };
+      }
+      if (input.contactId) await lockContact(tx, input.contactId);
+      // One number at a time per workspace; held until this transaction ends.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('quote_number:' || ${ctx.workspaceId}, 0))`);
+      if (input.id) {
+        // A concurrent retry may have committed while this one waited for the lock.
+        const earlier = await this.replay(tx, id);
+        if (earlier) return { quote: earlier, created: false };
+      }
+      const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${quotes.number}), 0) + 1` }).from(quotes) as [{ next: number }];
+      const currency = input.currency ?? (await tx.select({ c: workspaces.currency }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId)))[0]?.c ?? 'INR';
+      const items = input.items ?? [];
+      const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
+      const [row] = await this.mapErrors(() => tx.insert(quotes).values({
+        id, workspaceId: ctx.workspaceId, number: Number(next), title: input.title, contactId: input.contactId ?? null,
+        currency, items, subtotalPaise, taxPaise, totalPaise, notes: input.notes ?? null, validUntil: input.validUntil ?? null,
+      }).onConflictDoNothing({ target: quotes.id }).returning(columns));
+      if (!row) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this proposal' } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'quote.created', meta, { type: 'quote', id });
+      return { quote: toQuote(row), created: true };
+    });
+  }
+
+  /**
+   * Status and notes change at any time. The offer itself (title, contact,
+   * currency, items, valid until) changes only in draft, or in the same
+   * request that moves the quote back to draft.
+   */
+  async update(ctx: AuthContext, id: string, input: UpdateQuoteInput, meta: RequestMeta): Promise<Quote> {
+    assertCan(ctx.role, 'contacts.write');
+    const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
+    if (!Object.keys(changes).length) return this.get(ctx, id);
+    return this.inTenant(ctx, async (tx) => {
+      if (changes.contactId) await lockContact(tx, changes.contactId);
+      const [current] = await tx.select({ status: quotes.status }).from(quotes)
+        .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
+      if (!current) throw notFound();
+      const status = changes.status ?? (current.status as QuoteStatus);
+      if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
+
+      const { items, status: _s, ...rest } = changes;
+      const set: Partial<typeof quotes.$inferInsert> & Record<string, unknown> = { ...rest };
+      if (items) Object.assign(set, { items }, (({ lines: _l, ...t }) => t)(quoteTotals(items)));
+      if (changes.status && changes.status !== current.status) Object.assign(set, { status: changes.status }, stepTimes(changes.status));
+      for (const k of Object.keys(set)) if (set[k] === undefined) delete set[k];
+
+      const [row] = await this.mapErrors(() => tx.update(quotes).set(set).where(eq(quotes.id, id)).returning(columns));
+      const action = changes.status && changes.status !== current.status ? `quote.${changes.status === 'draft' ? 'reopened' : changes.status}` : 'quote.updated';
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'quote', id, diff: { fields: Object.keys(changes) } });
+      return toQuote(row!);
+    });
+  }
+
+  /** Soft delete; deleting a deleted quote succeeds, so a retry is not an error. Its number is not reused. */
+  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'contacts.write');
+    await this.inTenant(ctx, async (tx) => {
+      const deleted = await tx.update(quotes).set({ deletedAt: sql`now()` })
+        .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).returning({ id: quotes.id });
+      if (deleted.length) {
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'quote.deleted', meta, { type: 'quote', id });
+        return;
+      }
+      const [exists] = await tx.select({ id: quotes.id }).from(quotes).where(eq(quotes.id, id));
+      if (!exists) throw notFound();
+    });
+  }
+
+  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+  }
+
+  private async replay(tx: Tx, id: string): Promise<Quote | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: quotes.deletedAt }).from(quotes).where(eq(quotes.id, id));
+    if (!existing) return null;
+    if (existing.deletedAt) throw new GoneException({ error: { code: 'quote_deleted', message: 'This proposal was created and has since been deleted' } });
+    const { deletedAt: _deleted, ...row } = existing;
+    return toQuote(row);
+  }
+
+  private async mapErrors<T>(work: () => Promise<T>): Promise<T> {
+    try {
+      return await work();
+    } catch (err) {
+      if (pgCode(err) === '23503' && pgConstraint(err) === 'fk_quotes_contact') throw contactNotFound();
+      throw err;
+    }
+  }
+}
