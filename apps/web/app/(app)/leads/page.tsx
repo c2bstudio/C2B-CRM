@@ -52,6 +52,8 @@ function Leads() {
 
   useEffect(() => {
     const g = ++gen.current;
+    // The rows shown belong to the old search; never leave them under the new one.
+    setItems(null);
     setNext(null);
     setMore(false);
     api<LeadPage>(`/v1/leads?${params()}`).then(

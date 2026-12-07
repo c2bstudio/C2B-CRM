@@ -121,9 +121,18 @@ function InvoiceView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to } }));
+      // Only for the version on screen: an Issue the user reviewed, not a draft changed since,
+      // and a late retry never reads as another step (such as "mark unpaid").
+      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to, expectedUpdatedAt: invoice.updatedAt } }));
     } catch (err) {
-      if (here.current) setError(errorMessage(err));
+      if (!here.current) return;
+      if (err instanceof ApiFailure && err.code === 'invoice_changed') {
+        // Show what is stored now, so the next choice is made on it.
+        setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
+        api<Invoice>(`/v1/invoices/${invoice.id}`).then(stored, () => {});
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       if (here.current) setMoving(false);
     }
@@ -326,7 +335,12 @@ function Notes({ invoice, canWrite, locked, send, onDirty, onSaved }: {
         <form method="post" noValidate className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run({ notes }, async (data: UpdateInvoiceInput) => onSaved(await send(data)));
+            void run({ notes }, async (data: UpdateInvoiceInput) => {
+              const saved = await send(data);
+              // The server trims notes: show what it stored, so the box is not left "unsaved".
+              setNotes(saved.notes ?? '');
+              onSaved(saved);
+            });
           }}>
           <Textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={!canWrite || locked || busy} maxLength={5000} />
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
