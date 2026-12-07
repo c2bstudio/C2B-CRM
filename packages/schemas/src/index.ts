@@ -364,7 +364,10 @@ export type QuoteStatus = z.infer<typeof quoteStatus>;
 export const quoteItem = z.object({
   description: z.string().check(z.trim(), z.minLength(1, 'Describe the item'), z.maxLength(500, 'Keep it under 500 characters')),
   qty: z.number().check(z.positive('Quantity must be more than 0'), z.maximum(1_000_000),
-    z.refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'Use at most 2 decimals')),
+    z.refine((n) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-6, 'Use at most 2 decimals'),
+    // Stored exactly as the totals use it: in whole hundredths.
+    z.overwrite((n) => Math.round(n * 100) / 100),
+    z.minimum(0.01, 'Quantity must be at least 0.01')),
   unitPaise: z.number().check(z.int('Price must be whole paise'), z.minimum(0), z.maximum(100_000_000_000)),
   taxRateBp: z.number().check(z.int(), z.minimum(0), z.maximum(10_000)),
 });
@@ -403,7 +406,10 @@ const quoteFields = {
   currency: z.optional(currency),
   items: z.optional(z.array(quoteItem).check(
     z.maxLength(100, 'Keep it under 100 items'),
-    z.refine((items) => exactTotals(items).total <= MAX_QUOTE_TOTAL_PAISE, 'The total is too large'),
+    // Only once every item is valid (their own errors are reported anyway): a bad
+    // quantity such as 1e307 must be a 400, not an exception in the sum.
+    z.refine((items) => !items.every((i) => quoteItem.safeParse(i).success) || exactTotals(items).total <= MAX_QUOTE_TOTAL_PAISE,
+      'The total is too large'),
   )),
   notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
   validUntil: nullable(isoDate),
