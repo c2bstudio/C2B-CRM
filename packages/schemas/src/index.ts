@@ -300,6 +300,58 @@ export interface Company {
 }
 export interface CompanyPage { items: Company[]; nextCursor: string | null }
 
+// Leads -------------------------------------------------------------------------
+/** Where a lead is in the team's follow-up. 'converted' is set only by converting. */
+export const leadStatus = z.enum(['new', 'contacted', 'qualified', 'unqualified', 'converted']);
+export type LeadStatus = z.infer<typeof leadStatus>;
+/** The statuses a person can pick; converting is its own action. */
+export const workingLeadStatus = z.enum(['new', 'contacted', 'qualified', 'unqualified']);
+const leadText = (max: number) => nullable(z.string().check(z.trim(), z.maxLength(max, `Keep it under ${max} characters`)));
+const leadFields = {
+  email: optionalEmail,
+  phone: optionalPhone,
+  companyName: leadText(200),
+  source: leadText(100),
+  notes: leadText(5000),
+  score: z.optional(z.nullable(z.number().check(z.int(), z.minimum(0), z.maximum(100)))),
+  ownerId: optionalRef,
+};
+
+export const createLeadInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same lead. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: contactName,
+  status: z.optional(workingLeadStatus),
+  ...leadFields,
+});
+export type CreateLeadInput = z.infer<typeof createLeadInput>;
+
+export const updateLeadInput = z.object({
+  name: z.optional(contactName),
+  status: z.optional(workingLeadStatus),
+  ...leadFields,
+});
+export type UpdateLeadInput = z.infer<typeof updateLeadInput>;
+
+export const listLeadsQuery = z.object({
+  ...listContactsQuery.shape,
+  status: z.optional(leadStatus),
+});
+export type ListLeadsQuery = z.infer<typeof listLeadsQuery>;
+
+export interface Lead {
+  id: string; name: string; email: string | null; phone: string | null; companyName: string | null;
+  source: string | null; status: LeadStatus; score: number | null; notes: string | null;
+  ownerId: string | null;
+  /** The contact this lead became, once converted (null if that contact was removed). */
+  contactId: string | null;
+  convertedAt: string | null;
+  createdAt: string; updatedAt: string;
+}
+export interface LeadPage { items: Lead[]; nextCursor: string | null }
+/** What converting did: made a new contact, or linked one that has the same email or phone. */
+export interface LeadConversion { lead: Lead; contactCreated: boolean }
+
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
 export type ApiError = z.infer<typeof apiError>;
 
