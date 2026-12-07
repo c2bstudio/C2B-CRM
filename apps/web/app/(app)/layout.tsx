@@ -31,7 +31,7 @@ const SECTIONS: NavSection[] = [
   {
     label: 'Sales',
     items: [
-      { href: '/leads', label: 'Leads', icon: Target, ready: false },
+      { href: '/leads', label: 'Leads', icon: Target, ready: true },
       { href: '/contacts', label: 'Contacts', icon: UsersRound, ready: true },
       { href: '/companies', label: 'Companies', icon: Building2, ready: true },
       { href: '/proposals', label: 'Proposals', icon: FileSignature, ready: false },

@@ -349,7 +349,11 @@ export interface Lead {
   createdAt: string; updatedAt: string;
 }
 export interface LeadPage { items: Lead[]; nextCursor: string | null }
-/** What converting did: made a new contact, or linked one that has the same email or phone. */
+/**
+ * What converting did. contactCreated describes the call that converted the
+ * lead: true if it made a new contact, false if it linked an existing one.
+ * Converting an already converted lead changes nothing and reports false.
+ */
 export interface LeadConversion { lead: Lead; contactCreated: boolean }
 
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
