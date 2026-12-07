@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
-import type { CompanyPage, Contact, ContactPage, Member } from '@c2b/schemas';
+import type { Company, Contact, ContactPage, Member } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -68,15 +68,22 @@ function Contacts() {
     );
   }, [q, reload]);
 
-  const [companies, setCompanies] = useState<CompanyPage['items']>([]);
+  /** Company names by id, looked up for the contacts shown. */
+  const [companyNames, setCompanyNames] = useState<Map<string, string>>(new Map());
+  const askedCompanies = useRef(new Set<string>());
   useEffect(() => {
     api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
-    // The newest 100: enough to pick from for now; a contact's own company stays pickable either way.
-    api<CompanyPage>('/v1/companies?limit=100').then((p) => setCompanies(p.items), () => setCompanies([]));
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
-  const companyNames = useMemo(() => new Map(companies.map((c) => [c.id, c.name])), [companies]);
+  // Each company is looked up once, by id, so any company shows by name, not only recent ones.
+  useEffect(() => {
+    const ids = [...new Set((items ?? []).map((c) => c.companyId).filter((c): c is string => !!c && !askedCompanies.current.has(c)))];
+    for (const cid of ids) {
+      askedCompanies.current.add(cid);
+      api<Company>(`/v1/companies/${cid}`).then((c) => setCompanyNames((m) => new Map(m).set(cid, c.name)), () => {});
+    }
+  }, [items]);
 
   async function loadMore() {
     if (!next) return;
@@ -192,7 +199,6 @@ function Contacts() {
           {adding && (
             <ContactForm
               members={members}
-              companies={companies}
               defaultOwner={me.user.id}
               submitLabel="Add contact"
               onSubmit={async (data) => {
