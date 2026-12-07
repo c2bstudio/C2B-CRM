@@ -276,6 +276,7 @@ export const quotes = pgTable('quotes', {
   deletedAt: ts('deleted_at'),
 }, (t) => [
   unique('uq_quotes_ws_number').on(t.workspaceId, t.number),
+  unique('uq_quotes_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'quotes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_quotes_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
   check('quotes_number_check', sql`number > 0`),
@@ -345,6 +346,64 @@ export const milestones = pgTable('milestones', {
   index('idx_milestones_project').on(t.workspaceId, t.projectId, t.position),
 ]);
 
+/**
+ * Bills to a contact (migration 0018). A draft has no number; issuing takes
+ * the next one in its financial year. A trigger freezes issued invoices.
+ */
+export const invoices = pgTable('invoices', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  fy: smallint('fy'),
+  seq: integer('seq'),
+  title: text('title').notNull(),
+  contactId: uuid('contact_id'),
+  quoteId: uuid('quote_id'),
+  projectId: uuid('project_id'),
+  status: text('status').notNull().default('draft'),
+  currency: char('currency', { length: 3 }).notNull().default('INR'),
+  items: jsonb('items').notNull().default([]),
+  subtotalPaise: bigint('subtotal_paise', { mode: 'number' }).notNull().default(0),
+  taxPaise: bigint('tax_paise', { mode: 'number' }).notNull().default(0),
+  totalPaise: bigint('total_paise', { mode: 'number' }).notNull().default(0),
+  notes: text('notes'),
+  dueOn: date('due_on'),
+  issuedAt: ts('issued_at'),
+  paidAt: ts('paid_at'),
+  voidedAt: ts('voided_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
+  foreignKey({ name: 'invoices_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_invoices_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('restrict'),
+  // The next two are "on delete set null (column)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_invoices_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }),
+  foreignKey({ name: 'fk_invoices_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }),
+  check('invoices_fy_check', sql`fy >= 2000 and fy <= 9999`),
+  check('invoices_seq_check', sql`seq > 0`),
+  check('invoices_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
+  check('invoices_status_check', sql`status = any (array['draft', 'sent', 'paid', 'void'])`),
+  check('invoices_items_check', sql`jsonb_typeof(items) = 'array'`),
+  check('invoices_subtotal_paise_check', sql`subtotal_paise >= 0`),
+  check('invoices_tax_paise_check', sql`tax_paise >= 0`),
+  check('invoices_notes_check', sql`char_length(notes) <= 5000`),
+  check('ck_invoices_total', sql`total_paise = subtotal_paise + tax_paise`),
+  check('ck_invoices_number', sql`(status = 'draft') = (seq is null)`),
+  check('ck_invoices_fy', sql`(fy is null) = (seq is null)`),
+  check('ck_invoices_issued', sql`(status = 'draft') = (issued_at is null)`),
+  check('ck_invoices_paid', sql`(status = 'paid') = (paid_at is not null)`),
+  check('ck_invoices_void', sql`(status = 'void') = (voided_at is not null)`),
+  check('ck_invoices_ready', sql`status = 'draft' or contact_id is not null and jsonb_array_length(items) > 0`),
+  check('ck_invoices_deleted', sql`deleted_at is null or status = 'draft'`),
+  index('idx_invoices_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_invoices_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_invoices_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_invoices_ws_project').on(t.workspaceId, t.projectId).where(sql`project_id is not null`),
+  index('idx_invoices_ws_quote').on(t.workspaceId, t.quoteId).where(sql`quote_id is not null`),
+  uniqueIndex('uq_invoices_ws_quote').on(t.workspaceId, t.quoteId).where(sql`quote_id is not null and deleted_at is null and status <> 'void'`),
+]);
+
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
   id: uuid('id').primaryKey(),
   userId: uuid('user_id').notNull(),
@@ -364,6 +423,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones,
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck,
 };

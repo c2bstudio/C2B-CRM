@@ -1,5 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
-import { and, companies, contacts, eq, isNull, memberships, sql, type Tx } from '@c2b/db';
+import { and, companies, contacts, eq, isNull, memberships, projects, sql, type Tx } from '@c2b/db';
 
 // Shared by the contacts and companies lists.
 
@@ -55,6 +55,15 @@ export async function lockContact(tx: Tx, contactId: string): Promise<void> {
   const [live] = await tx.select({ id: contacts.id }).from(contacts)
     .where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).for('share');
   if (!live) throw contactNotFound();
+}
+
+export const projectNotFound = () => new BadRequestException({ error: { code: 'project_not_found', message: 'That project is not in this workspace' } });
+
+/** Like lockCompany, for links to a live project. */
+export async function lockLiveProject(tx: Tx, projectId: string): Promise<void> {
+  const [live] = await tx.select({ id: projects.id }).from(projects)
+    .where(and(eq(projects.id, projectId), isNull(projects.deletedAt))).for('share');
+  if (!live) throw projectNotFound();
 }
 
 export const ownerNotMember = () => new BadRequestException({ error: { code: 'owner_not_member', message: 'The owner must be a member of this workspace' } });
