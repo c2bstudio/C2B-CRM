@@ -40,7 +40,7 @@ const SECTIONS: NavSection[] = [
   {
     label: 'Work',
     items: [
-      { href: '/projects', label: 'Projects', icon: FolderKanban, ready: false },
+      { href: '/projects', label: 'Projects', icon: FolderKanban, ready: true },
       { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: false },
     ],
   },
