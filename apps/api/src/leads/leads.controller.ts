@@ -1,0 +1,57 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import {
+  createLeadInput, listLeadsQuery, updateLeadInput,
+  type CreateLeadInput, type Lead, type LeadConversion, type LeadPage, type ListLeadsQuery, type UpdateLeadInput,
+} from '@c2b/schemas';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
+import type { AuthContext } from '../auth/auth.service.js';
+import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { requestMeta } from '../auth/session-cookie.js';
+import { LeadsService } from './leads.service.js';
+
+const uuid = new IdPipe();
+
+@Controller('v1/leads')
+@UseGuards(SessionGuard)
+export class LeadsController {
+  constructor(private readonly leads: LeadsService) {}
+
+  @Get()
+  list(@Auth() auth: AuthContext, @Query(new ZodPipe(listLeadsQuery)) query: ListLeadsQuery): Promise<LeadPage> {
+    return this.leads.list(auth, query);
+  }
+
+  @Get(':id')
+  get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Lead> {
+    return this.leads.get(auth, id);
+  }
+
+  /** 201 when created; 200 when a retry with the same id finds the lead already made. */
+  @Post()
+  async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createLeadInput)) body: CreateLeadInput,
+    @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Lead> {
+    const { lead, created } = await this.leads.create(auth, body, requestMeta(req));
+    res.status(created ? 201 : 200);
+    return lead;
+  }
+
+  @Patch(':id')
+  update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
+    @Body(new ZodPipe(updateLeadInput)) body: UpdateLeadInput, @Req() req: FastifyRequest): Promise<Lead> {
+    return this.leads.update(auth, id, body, requestMeta(req));
+  }
+
+  /** Makes the lead a contact, or links the contact that has its email or phone. Safe to repeat. */
+  @Post(':id/convert')
+  @HttpCode(200)
+  convert(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<LeadConversion> {
+    return this.leads.convert(auth, id, requestMeta(req));
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.leads.remove(auth, id, requestMeta(req));
+  }
+}

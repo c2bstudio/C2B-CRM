@@ -193,6 +193,7 @@ export const contacts = pgTable('contacts', {
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
 }, (t) => [
+  unique('uq_contacts_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'contacts_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_contacts_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }),
   foreignKey({ name: 'fk_contacts_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
@@ -206,6 +207,42 @@ export const contacts = pgTable('contacts', {
   index('idx_contacts_ws_company').on(t.workspaceId, t.companyId),
   index('idx_contacts_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_contacts_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
+]);
+
+/** Enquiries that are not yet contacts (migration 0015). Same key rules as contacts. */
+export const leads = pgTable('leads', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  email: citext('email'),
+  phone: text('phone'),
+  companyName: text('company_name'),
+  source: text('source'),
+  status: text('status').notNull().default('new'),
+  score: smallint('score'),
+  utm: jsonb('utm').notNull().default({}),
+  notes: text('notes'),
+  ownerId: uuid('owner_id'),
+  contactId: uuid('contact_id'),
+  convertedAt: ts('converted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  foreignKey({ name: 'leads_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_leads_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  foreignKey({ name: 'fk_leads_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
+  check('leads_name_check', sql`btrim(name) <> ''`),
+  check('leads_phone_check', E164),
+  check('leads_status_check', sql`status = any (array['new', 'contacted', 'qualified', 'unqualified', 'converted'])`),
+  check('leads_score_check', sql`score >= 0 and score <= 100`),
+  check('leads_utm_check', sql`jsonb_typeof(utm) = 'object'`),
+  check('ck_leads_converted', sql`(status = 'converted') = (converted_at is not null)`),
+  index('idx_leads_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
+  index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 
 export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
@@ -227,6 +264,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts,
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads,
   mfaRecoveryCodes, mfaKeyCheck,
 };
