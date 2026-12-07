@@ -22,10 +22,12 @@ interface Props {
   disabled?: boolean;
   /** Gets the checked values; throws to show an error. */
   onSubmit: (data: CreateLeadInput) => Promise<void>;
+  /** Called on the first change after the form (re)mounts: there are unsaved edits. */
+  onDirty?: () => void;
   children?: React.ReactNode;
 }
 
-export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
+export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, onSubmit, onDirty, children }: Props) {
   const { error, busy, run } = useSave(createLeadInput);
   const id = lead?.id ?? 'new';
   const converted = lead?.status === 'converted';
@@ -39,15 +41,17 @@ export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, o
     const f = new FormData(e.currentTarget);
     const raw: Record<string, unknown> = Object.fromEntries(FIELDS.map((k) => [k, f.get(k)]));
     if (!raw.ownerId) raw.ownerId = null;
-    // A converted lead keeps its status; the field is not shown.
-    if (converted || raw.status === null) delete raw.status;
+    // A converted lead keeps its status (the field is not shown). An edit sends
+    // the status only when it was changed here, so saving notes on a lead a
+    // teammate converted meanwhile still works.
+    if (converted || raw.status === null || (lead && raw.status === lead.status)) delete raw.status;
     const score = String(raw.score ?? '').trim();
     raw.score = score === '' ? null : Number(score);
     void run(raw, onSubmit);
   }
 
   return (
-    <form method="post" onSubmit={submit} noValidate className="grid gap-4">
+    <form method="post" onSubmit={submit} onChange={onDirty} noValidate className="grid gap-4">
       <fieldset disabled={disabled || busy} className="grid gap-4 sm:grid-cols-2">
         <Field label="Name" htmlFor={`${id}-name`}>
           <Input id={`${id}-name`} name="name" required defaultValue={lead?.name} autoComplete="off" placeholder="Ravi Kumar" />
