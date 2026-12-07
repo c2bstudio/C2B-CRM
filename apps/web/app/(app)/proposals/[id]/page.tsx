@@ -67,6 +67,13 @@ function ProposalView({ id }: { id: string }) {
   /** Bumps when the stored proposal changes, so the editors start again from it. */
   const [version, setVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
+  const [notesDirty, setNotesDirty] = useState(false);
+  /**
+   * One write at a time: while a save or status change is in flight, the
+   * other controls wait. Answers then arrive in the order the writes commit,
+   * so the last one shown is the stored one.
+   */
+  const [saving, setSaving] = useState(false);
   const here = useRef(true);
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
@@ -95,11 +102,17 @@ function ProposalView({ id }: { id: string }) {
     return () => { live = false; };
   }, [contactId]);
 
-  /** Shows a stored version unless a newer one is already shown (answers can arrive out of order). */
-  const newest = (q: Quote) => setQuote((cur) => (cur && Date.parse(cur.updatedAt) > Date.parse(q.updatedAt) ? cur : q));
+  async function send(body: UpdateQuoteInput): Promise<Quote> {
+    setSaving(true);
+    try {
+      return await api<Quote>(`/v1/quotes/${id}`, { method: 'PATCH', body });
+    } finally {
+      if (here.current) setSaving(false);
+    }
+  }
   function stored(q: Quote) {
     if (!here.current) return;
-    newest(q);
+    setQuote(q);
     setVersion((n) => n + 1);
     setDirty(false);
   }
@@ -165,10 +178,10 @@ function ProposalView({ id }: { id: string }) {
           <div className="grid justify-items-end gap-1">
             <div className="flex flex-wrap gap-2">
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
-                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={moving || dirty}><Icon /> {label}</Button>
+                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={moving || saving || dirty || notesDirty}><Icon /> {label}</Button>
               ))}
             </div>
-            {dirty && <p className="text-xs text-muted-foreground">Save your changes first.</p>}
+            {(dirty || notesDirty) && <p className="text-xs text-muted-foreground">Save your changes first.</p>}
           </div>
         )}
       </header>
@@ -178,10 +191,11 @@ function ProposalView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={version} quote={quote} disabled={moving} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={version} quote={quote} disabled={moving || saving} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
             : <Summary quote={quote} />}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
-          <Notes quote={quote} disabled={!canWrite || moving} onSaved={(q) => { if (here.current) newest(q); }} />
+          <Notes quote={quote} canWrite={canWrite} locked={moving || saving} send={send} onDirty={setNotesDirty}
+            onSaved={(q) => { if (here.current) setQuote(q); }} />
         </div>
 
         <div className="grid content-start gap-6">
@@ -267,8 +281,8 @@ function Summary({ quote }: { quote: Quote }) {
 }
 
 /** Title, client, currency, valid-until and items, while the proposal is a draft. */
-function Editor({ quote, disabled, onDirty, onSaved }: {
-  quote: Quote; disabled: boolean; onDirty: () => void; onSaved: (q: Quote) => void;
+function Editor({ quote, disabled, send, onDirty, onSaved }: {
+  quote: Quote; disabled: boolean; send: (body: UpdateQuoteInput) => Promise<Quote>; onDirty: () => void; onSaved: (q: Quote) => void;
 }) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
   const [rowError, setRowError] = useState<string | null>(null);
@@ -293,7 +307,7 @@ function Editor({ quote, disabled, onDirty, onSaved }: {
     if (bad >= 0) return;
     const body = { title, contactId: contactId || null, currency, validUntil: validUntil || null, items };
     void run(body, async (data: UpdateQuoteInput) => {
-      onSaved(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: data }));
+      onSaved(await send(data));
     });
   }
 
@@ -364,9 +378,15 @@ function Editor({ quote, disabled, onDirty, onSaved }: {
 }
 
 /** Notes for the team; they change at any status. */
-function Notes({ quote, disabled, onSaved }: { quote: Quote; disabled: boolean; onSaved: (q: Quote) => void }) {
+function Notes({ quote, canWrite, locked, send, onDirty, onSaved }: {
+  quote: Quote; canWrite: boolean; locked: boolean; send: (body: UpdateQuoteInput) => Promise<Quote>;
+  onDirty: (dirty: boolean) => void; onSaved: (q: Quote) => void;
+}) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
   const [notes, setNotes] = useState(quote.notes ?? '');
+  const changed = notes !== (quote.notes ?? '');
+  useEffect(() => { onDirty(changed); }, [changed, onDirty]);
+  const disabled = !canWrite;
   return (
     <Card>
       <CardHeader>
@@ -377,14 +397,14 @@ function Notes({ quote, disabled, onSaved }: { quote: Quote; disabled: boolean; 
         <form method="post" noValidate className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run({ notes }, async (data: UpdateQuoteInput) => onSaved(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: data })));
+            void run({ notes }, async (data: UpdateQuoteInput) => onSaved(await send(data)));
           }}>
-          <Textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={disabled || busy} maxLength={5000} />
+          <Textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={disabled || locked || busy} maxLength={5000} />
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           {!disabled && (
             <div className="flex items-center justify-end gap-2">
               <SavedNote show={done} />
-              <Button type="submit" variant="outline" disabled={busy || notes === (quote.notes ?? '')}>{busy ? 'Saving…' : 'Save notes'}</Button>
+              <Button type="submit" variant="outline" disabled={locked || busy || !changed}>{busy ? 'Saving…' : 'Save notes'}</Button>
             </div>
           )}
         </form>
