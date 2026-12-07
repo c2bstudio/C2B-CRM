@@ -382,6 +382,7 @@ export const invoices = pgTable('invoices', {
   foreignKey({ name: 'fk_invoices_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }),
   check('invoices_fy_check', sql`fy >= 2000 and fy <= 9999`),
   check('invoices_seq_check', sql`seq > 0`),
+  check('ck_invoices_seq_max', sql`seq <= 99999`),
   check('invoices_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
   check('invoices_status_check', sql`status = any (array['draft', 'sent', 'paid', 'void'])`),
   check('invoices_items_check', sql`jsonb_typeof(items) = 'array'`),
