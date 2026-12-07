@@ -130,10 +130,10 @@ function ProjectView({ id }: { id: string }) {
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <Milestones project={project} canWrite={canWrite} saving={saving} write={write} />
+        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} write={write} />
 
         <div className="grid content-start gap-6">
-          <Details key={version} project={project} canWrite={canWrite} saving={saving} write={write} onSaved={() => setVersion((n) => n + 1)} />
+          <Details key={version} project={project} canWrite={canWrite} saving={saving || deleting} write={write} onSaved={() => setVersion((n) => n + 1)} />
           {canWrite && (
             <Card>
               <CardHeader>
@@ -304,10 +304,15 @@ function MilestoneForm({ milestone, disabled, onCancel, onSubmit }: {
   );
 }
 
-/** Adds a milestone at the end. The id is kept across tries, so a retry does not add it twice. */
+/**
+ * Adds a milestone at the end. A retry of the same entry (after an error or a
+ * lost answer) keeps its id, so it is not added twice; anything else typed
+ * gets a new id, so it is never mistaken for that earlier one.
+ */
 function AddMilestone({ disabled, write }: { disabled: boolean; write: Write }) {
   const { error, busy, run } = useSave(createMilestoneInput);
-  const [id, setId] = useState(uuidv7);
+  /** The last entry sent that has not been confirmed, and the id it went with. */
+  const attempt = useRef<{ id: string; entry: string } | null>(null);
   const [open, setOpen] = useState(false);
   const form = useRef<HTMLFormElement>(null);
   /** The fieldset is disabled while a write runs, so focus waits until it is enabled again. */
@@ -321,10 +326,13 @@ function AddMilestone({ disabled, write }: { disabled: boolean; write: Write }) 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const raw = { id, name: f.get('name'), weight: Number(f.get('weight') || 1), dueOn: f.get('dueOn') || null, clientVisible: f.get('clientVisible') === 'on' };
-    void run(raw, async (data: CreateMilestoneInput) => {
+    const fields = { name: f.get('name'), weight: Number(f.get('weight') || 1), dueOn: f.get('dueOn') || null, clientVisible: f.get('clientVisible') === 'on' };
+    const entry = JSON.stringify(fields);
+    const id = attempt.current?.entry === entry ? attempt.current.id : uuidv7();
+    attempt.current = { id, entry };
+    void run({ id, ...fields }, async (data: CreateMilestoneInput) => {
       await write('/milestones', 'POST', data);
-      setId(uuidv7());
+      if (attempt.current?.id === id) attempt.current = null;
       form.current?.reset();
       refocus.current = true;
     });

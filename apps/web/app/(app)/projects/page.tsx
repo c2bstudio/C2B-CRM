@@ -51,6 +51,8 @@ function Projects() {
 
   useEffect(() => {
     const g = ++gen.current;
+    // The rows shown belong to the old search; never leave them under the new one.
+    setItems(null);
     setNext(null);
     setMore(false);
     api<ProjectPage>(`/v1/projects?${params()}`).then(
@@ -183,6 +185,12 @@ function NewProject({ id, onCancel }: { id: string; onCancel: () => void }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createProjectInput);
   const [contactId, setContactId] = useState('');
+  /** False once the dialog closes: a create that finishes later must not open its project over what the user does next. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -190,7 +198,7 @@ function NewProject({ id, onCancel }: { id: string; onCancel: () => void }) {
     void run({ id, name: f.get('name'), contactId: contactId || null, startOn: f.get('startOn') || null, dueOn: f.get('dueOn') || null },
       async (data: CreateProjectInput) => {
         await api<Project>('/v1/projects', { method: 'POST', body: data });
-        router.push(`/projects/${id}`);
+        if (open.current) router.push(`/projects/${id}`);
       });
   }
 
