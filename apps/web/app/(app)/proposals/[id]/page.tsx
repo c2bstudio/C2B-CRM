@@ -5,8 +5,8 @@ import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Plus, RotateCcw, Send, Trash2, X } from 'lucide-react';
 import {
-  CURRENCIES, GST_RATES_BP, quoteTotals, updateQuoteInput,
-  type ContactPage, type Quote, type QuoteItem, type QuoteStatus, type UpdateQuoteInput,
+  CURRENCIES, GST_RATES_BP, quoteItem, quoteTotals, updateQuoteInput,
+  type Contact, type Quote, type QuoteItem, type QuoteStatus, type UpdateQuoteInput,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -21,6 +21,7 @@ import { formatMoney, parseMoney, proposalNumber } from '@/lib/money';
 import { errorMessage, SavedNote, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { ContactPicker } from '../../contacts/contact-picker';
 import { StatusBadge } from '../status';
 
 export default function ProposalPage() {
@@ -33,12 +34,12 @@ export default function ProposalPage() {
 interface Row { key: string; description: string; qty: string; price: string; taxRateBp: number }
 const toRow = (i: QuoteItem): Row => ({ key: uuidv7(), description: i.description, qty: String(i.qty), price: (i.unitPaise / 100).toFixed(2), taxRateBp: i.taxRateBp });
 const emptyRow = (): Row => ({ key: uuidv7(), description: '', qty: '1', price: '', taxRateBp: 1800 });
-/** The row as an item, or null while it is not one yet. */
+/** The row as an item, or null while it is not a valid one (the same check the API makes). */
 function toItem(r: Row): QuoteItem | null {
-  const qty = Number(r.qty);
   const unitPaise = parseMoney(r.price);
-  if (!r.description.trim() || !(qty > 0) || unitPaise === null) return null;
-  return { description: r.description.trim(), qty, unitPaise, taxRateBp: r.taxRateBp };
+  if (unitPaise === null) return null;
+  const parsed = quoteItem.safeParse({ description: r.description, qty: Number(r.qty), unitPaise, taxRateBp: r.taxRateBp });
+  return parsed.success ? parsed.data : null;
 }
 
 /** The steps offered from each status. */
@@ -60,7 +61,7 @@ function ProposalView({ id }: { id: string }) {
   const [quote, setQuote] = useState<Quote | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [contacts, setContacts] = useState<ContactPage['items']>([]);
+  const [clientName, setClientName] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   /** Bumps when the stored proposal changes, so the editors start again from it. */
@@ -82,13 +83,23 @@ function ProposalView({ id }: { id: string }) {
         else setError(errorMessage(err));
       },
     );
-    api<ContactPage>('/v1/contacts?limit=100').then((p) => { if (live) setContacts(p.items); }, () => {});
     return () => { live = false; };
   }, [id]);
 
+  const contactId = quote?.contactId ?? null;
+  useEffect(() => {
+    setClientName(null);
+    if (!contactId) return;
+    let live = true;
+    api<Contact>(`/v1/contacts/${contactId}`).then((c) => { if (live) setClientName(c.name); }, () => {});
+    return () => { live = false; };
+  }, [contactId]);
+
+  /** Shows a stored version unless a newer one is already shown (answers can arrive out of order). */
+  const newest = (q: Quote) => setQuote((cur) => (cur && Date.parse(cur.updatedAt) > Date.parse(q.updatedAt) ? cur : q));
   function stored(q: Quote) {
     if (!here.current) return;
-    setQuote(q);
+    newest(q);
     setVersion((n) => n + 1);
     setDirty(false);
   }
@@ -133,7 +144,6 @@ function ProposalView({ id }: { id: string }) {
   }
 
   const editable = canWrite && quote.status === 'draft';
-  const client = quote.contactId ? contacts.find((c) => c.id === quote.contactId) : null;
   const when = (label: string, at: string | null) => at && (
     <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd>{new Date(at).toLocaleDateString()}</dd></div>
   );
@@ -147,7 +157,7 @@ function ProposalView({ id }: { id: string }) {
           <div className="mt-1 flex flex-wrap items-center gap-2 text-sm">
             <StatusBadge status={quote.status} />
             {quote.contactId && (
-              <Link href={`/contacts/${quote.contactId}`} className="text-muted-foreground hover:underline">for {client?.name ?? 'the client'}</Link>
+              <Link href={`/contacts/${quote.contactId}`} className="text-muted-foreground hover:underline">for {clientName ?? 'the client'}</Link>
             )}
           </div>
         </div>
@@ -168,10 +178,10 @@ function ProposalView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={version} quote={quote} contacts={contacts} disabled={moving} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={version} quote={quote} disabled={moving} onDirty={() => setDirty(true)} onSaved={stored} />
             : <Summary quote={quote} />}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
-          <Notes quote={quote} disabled={!canWrite || moving} onSaved={(q) => { if (here.current) setQuote(q); }} />
+          <Notes quote={quote} disabled={!canWrite || moving} onSaved={(q) => { if (here.current) newest(q); }} />
         </div>
 
         <div className="grid content-start gap-6">
@@ -257,8 +267,8 @@ function Summary({ quote }: { quote: Quote }) {
 }
 
 /** Title, client, currency, valid-until and items, while the proposal is a draft. */
-function Editor({ quote, contacts, disabled, onDirty, onSaved }: {
-  quote: Quote; contacts: ContactPage['items']; disabled: boolean; onDirty: () => void; onSaved: (q: Quote) => void;
+function Editor({ quote, disabled, onDirty, onSaved }: {
+  quote: Quote; disabled: boolean; onDirty: () => void; onSaved: (q: Quote) => void;
 }) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
   const [rowError, setRowError] = useState<string | null>(null);
@@ -271,7 +281,6 @@ function Editor({ quote, contacts, disabled, onDirty, onSaved }: {
   const setRow = (key: string, patch: Partial<Row>) => { setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r))); onDirty(); };
 
   const preview = useMemo(() => quoteTotals(rows.map(toItem).map((i) => i ?? { description: '', qty: 0, unitPaise: 0, taxRateBp: 0 })), [rows]);
-  const unlisted = contactId && !contacts.some((c) => c.id === contactId);
 
   function save() {
     // Blank rows are dropped; a row that is filled in but not valid stops the save.
@@ -279,7 +288,7 @@ function Editor({ quote, contacts, disabled, onDirty, onSaved }: {
     const items = filled.map(toItem);
     const bad = items.findIndex((i) => i === null);
     setRowError(bad >= 0
-      ? `Item ${rows.indexOf(filled[bad]!) + 1} needs a description, a quantity above 0 and a price like 1499.50.`
+      ? `Item ${rows.indexOf(filled[bad]!) + 1} needs a description, a quantity from 0.01 (2 decimals at most) and a price like 1499.50.`
       : null);
     if (bad >= 0) return;
     const body = { title, contactId: contactId || null, currency, validUntil: validUntil || null, items };
@@ -301,11 +310,7 @@ function Editor({ quote, contacts, disabled, onDirty, onSaved }: {
               <Input id="q-title" value={title} onChange={(e) => change(setTitle)(e.target.value)} autoComplete="off" />
             </Field>
             <Field label="Client" htmlFor="q-contact">
-              <NativeSelect id="q-contact" value={contactId} onChange={(e) => change(setContactId)(e.target.value)}>
-                <option value="">No client yet</option>
-                {contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-                {unlisted && <option value={contactId}>Current client</option>}
-              </NativeSelect>
+              <ContactPicker id="q-contact" value={contactId} onChange={change(setContactId)} disabled={disabled || busy} emptyLabel="No client yet" />
             </Field>
             <div className="grid gap-4 @md:grid-cols-[6rem_minmax(0,1fr)]">
               <Field label="Currency" htmlFor="q-currency">

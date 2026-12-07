@@ -35,6 +35,8 @@ function LeadView({ id }: { id: string }) {
   const [converting, setConverting] = useState(false);
   /** Edits in the form not saved yet: converting would use the stored details, so it waits. */
   const [dirty, setDirty] = useState(false);
+  /** A save in flight: converting now would use the details from before it. */
+  const [saving, setSaving] = useState(false);
   /** Set after converting here: whether a new contact was made or an existing one linked. */
   const [conversion, setConversion] = useState<boolean | null>(null);
   const here = useRef(true);
@@ -152,7 +154,13 @@ function LeadView({ id }: { id: string }) {
               submitLabel="Save changes"
               onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
-                const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: data });
+                setSaving(true);
+                let next: Lead;
+                try {
+                  next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: data });
+                } finally {
+                  if (here.current) setSaving(false);
+                }
                 if (!here.current) return;
                 setLead(next);
                 setSaved((n) => n + 1);
@@ -181,7 +189,7 @@ function LeadView({ id }: { id: string }) {
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
                 : canWrite && (
                   <div className="grid gap-2">
-                    <Button onClick={() => void convert()} disabled={converting || dirty} className="justify-self-start">
+                    <Button onClick={() => void convert()} disabled={converting || dirty || saving} className="justify-self-start">
                       <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
                     </Button>
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}

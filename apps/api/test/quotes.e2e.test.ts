@@ -82,6 +82,10 @@ describe('quotes', () => {
     expect((await call('POST', '/v1/quotes', { title: 'Huge', items: huge }, owner)).statusCode).toBe(400);
     const half = (await call('POST', '/v1/quotes', { title: 'Half paisa', items: [{ description: 'x', qty: 0.29, unitPaise: 50, taxRateBp: 0 }] }, owner)).json();
     expect(half.totalPaise).toBe(15);
+    const tiny = await call('POST', '/v1/quotes', { title: 'Tiny', items: [{ description: 'x', qty: 0.000000009, unitPaise: 100_000_000_000, taxRateBp: 0 }] }, owner);
+    expect(tiny.statusCode).toBe(400);
+    const overflow = await call('POST', '/v1/quotes', { title: 'Overflow', items: [{ description: 'x', qty: 1e307, unitPaise: 1, taxRateBp: 0 }] }, owner);
+    expect(overflow.statusCode).toBe(400);
     const theirs = (await call('POST', '/v1/contacts', { name: 'Not yours' }, other)).json().id;
     expect((await call('POST', '/v1/quotes', { title: 'Cross', contactId: theirs }, owner)).json().error.code).toBe('contact_not_found');
   });

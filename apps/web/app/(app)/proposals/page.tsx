@@ -2,22 +2,22 @@
 
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileSignature, Plus, Search } from 'lucide-react';
-import { createQuoteInput, quoteStatus, type ContactPage, type CreateQuoteInput, type Quote, type QuotePage, type QuoteStatus } from '@c2b/schemas';
+import { createQuoteInput, quoteStatus, type Contact, type CreateQuoteInput, type Quote, type QuotePage, type QuoteStatus } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
-import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api } from '@/lib/api';
 import { formatMoney, proposalNumber } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
 
 export default function ProposalsPage() {
@@ -35,7 +35,9 @@ function Proposals() {
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [contacts, setContacts] = useState<ContactPage['items']>([]);
+  /** Client names by contact id, fetched for the proposals shown. */
+  const [names, setNames] = useState<Map<string, string>>(new Map());
+  const asked = useRef(new Set<string>());
   const [adding, setAdding] = useState<string | null>(null); // the new proposal's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
   const gen = useRef(0);
@@ -59,11 +61,14 @@ function Proposals() {
     // params() reads q and status, both listed here.
   }, [q, status]);
 
+  // Each client is looked up once, by id, so any contact shows by name, not only recent ones.
   useEffect(() => {
-    // The newest 100 contacts: enough to pick from for now; a proposal's own contact shows either way.
-    api<ContactPage>('/v1/contacts?limit=100').then((p) => setContacts(p.items), () => setContacts([]));
-  }, []);
-  const contactNames = useMemo(() => new Map(contacts.map((c) => [c.id, c.name])), [contacts]);
+    const ids = [...new Set((items ?? []).map((p) => p.contactId).filter((c): c is string => !!c && !asked.current.has(c)))];
+    for (const id of ids) {
+      asked.current.add(id);
+      api<Contact>(`/v1/contacts/${id}`).then((c) => setNames((m) => new Map(m).set(id, c.name)), () => {});
+    }
+  }, [items]);
 
   async function loadMore() {
     if (!next) return;
@@ -149,7 +154,7 @@ function Proposals() {
                   </TableCell>
                   <TableCell><StatusBadge status={p.status} /></TableCell>
                   <TableCell className="hidden text-sm md:table-cell">
-                    {p.contactId ? (contactNames.get(p.contactId) ?? 'Client') : <span className="text-muted-foreground">—</span>}
+                    {p.contactId ? (names.get(p.contactId) ?? 'Client') : <span className="text-muted-foreground">—</span>}
                   </TableCell>
                   <TableCell className="text-right text-sm font-medium tabular-nums">{formatMoney(p.totalPaise, p.currency)}</TableCell>
                   <TableCell className="hidden text-sm text-muted-foreground sm:table-cell">{new Date(p.createdAt).toLocaleDateString()}</TableCell>
@@ -172,7 +177,7 @@ function Proposals() {
             <DialogTitle>New proposal</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen.</DialogDescription>
           </DialogHeader>
-          {adding && <NewProposal id={adding} contacts={contacts} onCancel={() => setAdding(null)} />}
+          {adding && <NewProposal id={adding} onCancel={() => setAdding(null)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -180,14 +185,15 @@ function Proposals() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewProposal({ id, contacts, onCancel }: { id: string; contacts: ContactPage['items']; onCancel: () => void }) {
+function NewProposal({ id, onCancel }: { id: string; onCancel: () => void }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createQuoteInput);
+  const [contactId, setContactId] = useState('');
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    void run({ id, title: f.get('title'), contactId: f.get('contactId') || null }, async (data: CreateQuoteInput) => {
+    void run({ id, title: f.get('title'), contactId: contactId || null }, async (data: CreateQuoteInput) => {
       await api<Quote>('/v1/quotes', { method: 'POST', body: data });
       router.push(`/proposals/${id}`);
     });
@@ -200,10 +206,7 @@ function NewProposal({ id, contacts, onCancel }: { id: string; contacts: Contact
           <Input id="new-title" name="title" required autoComplete="off" placeholder="Website redesign" />
         </Field>
         <Field label="Client" htmlFor="new-contact" hint="Who the proposal is for">
-          <NativeSelect id="new-contact" name="contactId" defaultValue="">
-            <option value="">Choose later</option>
-            {contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
-          </NativeSelect>
+          <ContactPicker id="new-contact" value={contactId} onChange={setContactId} disabled={busy} emptyLabel="Choose later" />
         </Field>
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
