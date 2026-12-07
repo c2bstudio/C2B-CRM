@@ -401,16 +401,18 @@ export function quoteTotals(items: readonly QuoteItem[]): QuoteTotals {
 
 const quoteTitle = z.string().check(z.trim(), z.minLength(1, 'Give the proposal a title'), z.maxLength(200, 'Keep the title under 200 characters'));
 const isoDate = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date'), z.refine((v) => !Number.isNaN(Date.parse(`${v}T00:00:00Z`)) && new Date(`${v}T00:00:00Z`).toISOString().startsWith(v), 'Pick a real date'));
+/** Up to 100 items whose total fits; shared by quotes and invoices. */
+const itemList = z.array(quoteItem).check(
+  z.maxLength(100, 'Keep it under 100 items'),
+  // Only once every item is valid (their own errors are reported anyway): a bad
+  // quantity such as 1e307 must be a 400, not an exception in the sum.
+  z.refine((items) => !items.every((i) => quoteItem.safeParse(i).success) || exactTotals(items).total <= MAX_QUOTE_TOTAL_PAISE,
+    'The total is too large'),
+);
 const quoteFields = {
   contactId: optionalRef,
   currency: z.optional(currency),
-  items: z.optional(z.array(quoteItem).check(
-    z.maxLength(100, 'Keep it under 100 items'),
-    // Only once every item is valid (their own errors are reported anyway): a bad
-    // quantity such as 1e307 must be a 400, not an exception in the sum.
-    z.refine((items) => !items.every((i) => quoteItem.safeParse(i).success) || exactTotals(items).total <= MAX_QUOTE_TOTAL_PAISE,
-      'The total is too large'),
-  )),
+  items: z.optional(itemList),
   notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
   validUntil: nullable(isoDate),
 };
@@ -529,3 +531,71 @@ export interface Validator<T> {
     | { success: true; data: T }
     | { success: false; error: { issues: ReadonlyArray<{ path: PropertyKey[]; message: string }> } };
 }
+
+// Invoices ----------------------------------------------------------------------
+export const invoiceStatus = z.enum(['draft', 'sent', 'paid', 'void']);
+export type InvoiceStatus = z.infer<typeof invoiceStatus>;
+export type InvoiceItem = QuoteItem;
+
+/**
+ * GST-style number for financial year `fy` (2026 = April 2026 to March 2027):
+ * INV/26-27/0001. At most 16 characters, as GST allows, up to 99,999 a year.
+ */
+export const invoiceNumber = (fy: number, seq: number) =>
+  `INV/${String(fy % 100).padStart(2, '0')}-${String((fy + 1) % 100).padStart(2, '0')}/${String(seq).padStart(4, '0')}`;
+
+const invoiceTitle = z.string().check(z.trim(), z.minLength(1, 'Give the invoice a title'), z.maxLength(200, 'Keep the title under 200 characters'));
+const invoiceFields = {
+  contactId: optionalRef,
+  projectId: optionalRef,
+  currency: z.optional(currency),
+  items: z.optional(itemList),
+  notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
+  dueOn: nullable(isoDate),
+};
+
+/**
+ * A draft. With quoteId it bills that accepted proposal: anything not given
+ * (title, client, currency, items) is copied from it.
+ */
+export const createInvoiceInput = z.object({
+  /** Made by the client (UUIDv7) so a retried create returns the same invoice. */
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  quoteId: z.optional(z.uuid({ error: 'Invalid proposal' })),
+  title: z.optional(invoiceTitle),
+  ...invoiceFields,
+}).check(z.refine((v) => v.title !== undefined || v.quoteId !== undefined, { message: 'Give the invoice a title', path: ['title'] }));
+export type CreateInvoiceInput = z.infer<typeof createInvoiceInput>;
+
+/**
+ * What the invoice says (title, client, currency, items, due date) changes
+ * only in draft. Status moves draft -> sent (issues it and gives it a number),
+ * sent -> paid, paid -> sent and sent -> void. Notes and project any time.
+ */
+export const updateInvoiceInput = z.object({
+  title: z.optional(invoiceTitle),
+  status: z.optional(invoiceStatus),
+  ...invoiceFields,
+});
+export type UpdateInvoiceInput = z.infer<typeof updateInvoiceInput>;
+
+export const listInvoicesQuery = z.object({
+  ...listContactsQuery.shape,
+  status: z.optional(invoiceStatus),
+  contactId: z.optional(z.uuid({ error: 'Invalid contact' })),
+  projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+});
+export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>;
+
+export interface Invoice {
+  id: string;
+  /** INV/26-27/0001 once issued; null while a draft. */
+  number: string | null;
+  title: string; contactId: string | null; quoteId: string | null; projectId: string | null;
+  status: InvoiceStatus; currency: string;
+  items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
+  notes: string | null; dueOn: string | null;
+  issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
+  createdAt: string; updatedAt: string;
+}
+export interface InvoicePage { items: Invoice[]; nextCursor: string | null }
