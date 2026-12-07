@@ -373,15 +373,27 @@ export type QuoteItem = z.infer<typeof quoteItem>;
 export const GST_RATES_BP = [0, 500, 1200, 1800, 2800] as const;
 
 export interface QuoteTotals { subtotalPaise: number; taxPaise: number; totalPaise: number; lines: { amountPaise: number; taxPaise: number }[] }
-/** Line amount = qty x price, tax per line, each rounded to the paisa. The API stores what this returns. */
-export function quoteTotals(items: readonly QuoteItem[]): QuoteTotals {
+/** The largest total a quote may have: ₹10 lakh crore, well inside exact JavaScript integers and Postgres bigint. */
+export const MAX_QUOTE_TOTAL_PAISE = 1_000_000_000_000_000n;
+/** Integer division rounding halves up (all values here are 0 or more). */
+const divRound = (n: bigint, d: bigint) => (n * 2n + d) / (2n * d);
+function exactTotals(items: readonly QuoteItem[]) {
+  // Whole numbers only: quantity in hundredths, so 0.29 x 50 paise is 14.5, rounded to 15.
   const lines = items.map((i) => {
-    const amountPaise = Math.round(i.qty * i.unitPaise);
-    return { amountPaise, taxPaise: Math.round((amountPaise * i.taxRateBp) / 10_000) };
+    const amount = divRound(BigInt(Math.round(i.qty * 100)) * BigInt(i.unitPaise), 100n);
+    return { amount, tax: divRound(amount * BigInt(i.taxRateBp), 10_000n) };
   });
-  const subtotalPaise = lines.reduce((t, l) => t + l.amountPaise, 0);
-  const taxPaise = lines.reduce((t, l) => t + l.taxPaise, 0);
-  return { subtotalPaise, taxPaise, totalPaise: subtotalPaise + taxPaise, lines };
+  const subtotal = lines.reduce((t, l) => t + l.amount, 0n);
+  const tax = lines.reduce((t, l) => t + l.tax, 0n);
+  return { lines, subtotal, tax, total: subtotal + tax };
+}
+/** Line amount = qty x price, tax per line, each rounded half up to the paisa. The API stores what this returns. */
+export function quoteTotals(items: readonly QuoteItem[]): QuoteTotals {
+  const t = exactTotals(items);
+  return {
+    subtotalPaise: Number(t.subtotal), taxPaise: Number(t.tax), totalPaise: Number(t.total),
+    lines: t.lines.map((l) => ({ amountPaise: Number(l.amount), taxPaise: Number(l.tax) })),
+  };
 }
 
 const quoteTitle = z.string().check(z.trim(), z.minLength(1, 'Give the proposal a title'), z.maxLength(200, 'Keep the title under 200 characters'));
@@ -389,7 +401,10 @@ const isoDate = z.string().check(z.regex(/^\d{4}-\d{2}-\d{2}$/, 'Pick a date'), 
 const quoteFields = {
   contactId: optionalRef,
   currency: z.optional(currency),
-  items: z.optional(z.array(quoteItem).check(z.maxLength(100, 'Keep it under 100 items'))),
+  items: z.optional(z.array(quoteItem).check(
+    z.maxLength(100, 'Keep it under 100 items'),
+    z.refine((items) => exactTotals(items).total <= MAX_QUOTE_TOTAL_PAISE, 'The total is too large'),
+  )),
   notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
   validUntil: nullable(isoDate),
 };
