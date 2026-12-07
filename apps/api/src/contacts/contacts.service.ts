@@ -94,7 +94,19 @@ export class ContactsService {
           throw err;
         }
       }
-      if (input.companyId) await lockCompany(tx, input.companyId);
+      if (input.companyId) {
+        try {
+          await lockCompany(tx, input.companyId);
+        } catch (err) {
+          // As with the owner: a concurrent create with this id may have
+          // committed, and the company been deleted after it. That is a replay.
+          if (input.id && err instanceof BadRequestException) {
+            const earlier = await this.replay(tx, id);
+            if (earlier) return { contact: earlier, created: false };
+          }
+          throw err;
+        }
+      }
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
         id, workspaceId: ctx.workspaceId, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
