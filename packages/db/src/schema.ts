@@ -225,6 +225,8 @@ export const leads = pgTable('leads', {
   details: jsonb('details').notNull().default({}),
   /** The sender's own id for an enquiry sent in, so a retried send finds the first lead. */
   intakeRef: uuid('intake_ref'),
+  /** A fingerprint of the CSV row a lead was imported from (migration 0021). */
+  importRef: uuid('import_ref'),
   notes: text('notes'),
   ownerId: uuid('owner_id'),
   contactId: uuid('contact_id'),
@@ -251,6 +253,7 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
   uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeRef).where(sql`intake_ref is not null`),
+  uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 

@@ -370,6 +370,10 @@ export interface LeadDetails {
   phoneAsTyped?: string;
   /** The form's own rating: Hot, Warm or Nurture. */
   rating?: string;
+  /** The Meet link made for a booked call (imported history). */
+  meetLink?: string;
+  /** The status as the old sheet had it, when it did not match a lead status. */
+  sheetStatus?: string;
 }
 
 const formText = (max: number) => z.optional(z.pipe(
@@ -407,6 +411,37 @@ export const intakeLeadInput = z.object({
 export type IntakeLeadInput = z.infer<typeof intakeLeadInput>;
 /** What the sender gets back: the lead's id (made by the CRM) and whether this send created it. */
 export interface IntakeReceipt { id: string; created: boolean }
+
+/** Rows sent in one import call; the screen sends a file in batches of this size. */
+export const IMPORT_BATCH = 200;
+
+/**
+ * One spreadsheet row, as the import screen read it. Text is cut to size
+ * rather than refused; the server reads status, rating and phone the same
+ * way intake does. `ref` is a fingerprint of the row, so importing the same
+ * file again skips rows already imported.
+ */
+export const importLeadRow = z.object({
+  ref: z.uuid({ error: 'Invalid row reference' }),
+  name: formText(200),
+  email: formText(254),
+  phone: formText(40),
+  company: formText(200),
+  source: formText(100),
+  status: formText(40),
+  leadScore: formText(20),
+  createdAt: formText(40),
+  service: formText(100), budget: formText(60), timeline: formText(60), message: formText(3000), websiteUrl: formText(300),
+  scheduledSlot: formText(160), scheduledStartIso: formText(40), meetLink: formText(300),
+  utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
+});
+export type ImportLeadRow = z.infer<typeof importLeadRow>;
+export const importLeadsInput = z.object({
+  rows: z.array(importLeadRow).check(z.minLength(1, 'Nothing to import'), z.maxLength(IMPORT_BATCH, `Send at most ${IMPORT_BATCH} rows at a time`)),
+});
+export type ImportLeadsInput = z.infer<typeof importLeadsInput>;
+/** Per batch: rows added, rows already imported before, and rows refused (by their place in the batch). */
+export interface ImportResult { created: number; skipped: number; failed: { index: number; reason: string }[] }
 
 export const createIntakeKeyInput = z.object({
   name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Website'), z.maxLength(80, 'Keep it under 80 characters')),

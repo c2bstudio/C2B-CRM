@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { CreateLeadInput, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
+import type { CreateLeadInput, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
+import { readRow, type ReadyLead } from './lead-import.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -104,6 +105,35 @@ export class LeadsService {
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.created', meta, { type: 'lead', id });
       return { lead: toLead(row), created: true };
+    });
+  }
+
+  /**
+   * Adds a batch of spreadsheet rows as leads, keeping their dates. A row
+   * whose ref was imported before is skipped, so a file can be sent again;
+   * a row that cannot be read is reported and the rest still go in.
+   */
+  async import(ctx: AuthContext, input: ImportLeadsInput, meta: RequestMeta): Promise<ImportResult> {
+    assertCan(ctx.role, 'leads.import');
+    const failed: ImportResult['failed'] = [];
+    const ready: ReadyLead[] = [];
+    const seen = new Set<string>();
+    input.rows.forEach((row, index) => {
+      const read = readRow(row);
+      if ('reason' in read) failed.push({ index, reason: read.reason });
+      else if (!seen.has(read.ref)) { seen.add(read.ref); ready.push(read); }
+    });
+    if (!ready.length) return { created: 0, skipped: input.rows.length - failed.length, failed };
+    return this.inTenant(ctx, async (tx) => {
+      const made = await tx.insert(leads).values(ready.map((r) => ({
+        id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, email: r.email, phone: r.phone,
+        companyName: r.companyName, source: r.source, status: r.status, score: r.score, utm: r.utm, details: r.details,
+        ...(r.createdAt ? { createdAt: r.createdAt } : {}),
+      }))).onConflictDoNothing({ target: [leads.workspaceId, leads.importRef], where: sql`import_ref is not null and deleted_at is null` }).returning({ id: leads.id });
+      if (made.length) {
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'leads.imported', meta, { type: 'lead', id: null, diff: { created: made.length } });
+      }
+      return { created: made.length, skipped: input.rows.length - failed.length - made.length, failed };
     });
   }
 

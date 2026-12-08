@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, Target } from 'lucide-react';
+import { Plus, Search, Target, Upload } from 'lucide-react';
 import { leadStatus, type Lead, type LeadPage, type LeadStatus, type Member } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -92,7 +92,10 @@ function Leads() {
           <h1 className="text-2xl font-semibold">Leads</h1>
           <p className="text-sm text-muted-foreground">Enquiries to follow up; convert the good ones into contacts.</p>
         </div>
-        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
+        <div className="flex flex-wrap gap-2">
+          {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/leads/import"><Upload /> Import</Link></Button>}
+          {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
+        </div>
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
