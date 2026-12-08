@@ -32,6 +32,7 @@ create table intake_keys (
     references memberships (workspace_id, user_id) on delete set null (created_by)
 );
 create index idx_intake_keys_ws_created on intake_keys (workspace_id, created_at desc);
+create index idx_intake_keys_ws_creator on intake_keys (workspace_id, created_by);
 
 grant select, insert, update (name, revoked_at) on intake_keys to app_user;
 alter table intake_keys enable row level security;
@@ -55,13 +56,17 @@ grant insert on audit_logs to auth_definer;
 create policy auth_definer_intake_audit on audit_logs for insert to auth_definer with check (true);
 
 -- Creates a lead for a live key. Returns nothing for an unknown or revoked
--- key. With the same id again (a retried send) it returns the stored lead's
--- workspace and created = false; an id used by another workspace raises
--- unique_violation, so ids never leak across workspaces.
+-- key. With the same id again (a retried send) it returns that lead and
+-- created = false. An id another workspace already uses is not reported:
+-- the lead is made under p_spare_id instead, so the answer looks like any
+-- new lead and says nothing about other workspaces.
+--
+-- The key row is locked for the rest of the transaction, so a revocation
+-- either commits first (and this key is refused) or waits for this lead.
 create function intake_create_lead(
-  p_key_hash bytea, p_id uuid, p_name text, p_email citext, p_phone text, p_company_name text,
+  p_key_hash bytea, p_id uuid, p_spare_id uuid, p_name text, p_email citext, p_phone text, p_company_name text,
   p_source text, p_score smallint, p_utm jsonb, p_details jsonb, p_ip inet
-) returns table (workspace_id uuid, created boolean)
+) returns table (workspace_id uuid, lead_id uuid, created boolean)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -72,21 +77,27 @@ create function intake_create_lead(
     select ik.id, ik.workspace_id into k
       from intake_keys ik
       join workspaces w on w.id = ik.workspace_id and w.deleted_at is null
-      where ik.key_hash = p_key_hash and ik.revoked_at is null;
+      where ik.key_hash = p_key_hash and ik.revoked_at is null
+      for share of ik;
     if not found then return; end if;
 
+    lead_id := p_id;
     insert into leads (id, workspace_id, name, email, phone, company_name, source, score, utm, details)
-      values (p_id, k.workspace_id, p_name, p_email, p_phone, p_company_name, p_source, p_score, p_utm, p_details)
+      values (lead_id, k.workspace_id, p_name, p_email, p_phone, p_company_name, p_source, p_score, p_utm, p_details)
       on conflict (id) do nothing;
     done := found;
     if not done then
       perform 1 from leads l where l.id = p_id and l.workspace_id = k.workspace_id;
       if not found then
-        raise unique_violation using message = 'lead id is taken', constraint = 'leads_pkey';
+        lead_id := p_spare_id;
+        insert into leads (id, workspace_id, name, email, phone, company_name, source, score, utm, details)
+          values (lead_id, k.workspace_id, p_name, p_email, p_phone, p_company_name, p_source, p_score, p_utm, p_details);
+        done := true;
       end if;
-    else
+    end if;
+    if done then
       insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, ip)
-        values (gen_random_uuid(), k.workspace_id, 'api_key', k.id, 'lead.received', 'lead', p_id, p_ip);
+        values (gen_random_uuid(), k.workspace_id, 'api_key', k.id, 'lead.received', 'lead', lead_id, p_ip);
     end if;
 
     -- At most once a minute, so a busy form does not rewrite the key row on every lead.
@@ -99,6 +110,6 @@ create function intake_create_lead(
   end
   $$;
 
-alter function intake_create_lead(bytea, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) owner to auth_definer;
-revoke all on function intake_create_lead(bytea, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) from public;
-grant execute on function intake_create_lead(bytea, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) to app_user;
+alter function intake_create_lead(bytea, uuid, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) owner to auth_definer;
+revoke all on function intake_create_lead(bytea, uuid, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) from public;
+grant execute on function intake_create_lead(bytea, uuid, uuid, text, citext, text, text, text, smallint, jsonb, jsonb, inet) to app_user;

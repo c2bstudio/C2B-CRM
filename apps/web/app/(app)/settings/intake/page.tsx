@@ -23,15 +23,18 @@ export default function IntakePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const here = useRef(true);
+  /** Bumps on every make or revoke, so a list that was asked for earlier never lands over them. */
+  const changes = useRef(0);
   useEffect(() => {
     here.current = true;
     return () => { here.current = false; };
   }, []);
 
   const load = useCallback(async () => {
+    const asked = changes.current;
     try {
       const found = await api<IntakeKey[]>('/v1/intake-keys');
-      if (here.current) setKeys(found);
+      if (here.current && asked === changes.current) setKeys(found);
     } catch (err) {
       if (here.current) setError(message(err));
     }
@@ -44,6 +47,7 @@ export default function IntakePage() {
     setError(null);
     try {
       const done = await api<IntakeKey>(`/v1/intake-keys/${k.id}`, { method: 'DELETE' });
+      changes.current += 1;
       if (here.current) setKeys((list) => list?.map((x) => (x.id === done.id ? done : x)) ?? null);
     } catch (err) {
       if (here.current) setError(message(err));
@@ -64,7 +68,11 @@ export default function IntakePage() {
       ) : (
         <>
           {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-          <NewKey disabled={busy} onIssued={(k) => setKeys((list) => [k, ...(list ?? [])])} />
+          <NewKey disabled={busy} onIssued={(k) => {
+            changes.current += 1;
+            // Before the first list arrives, load again rather than show only this key.
+            if (keys === null) void load(); else setKeys((list) => [k, ...(list ?? [])]);
+          }} />
 
           <Card>
             <CardHeader>

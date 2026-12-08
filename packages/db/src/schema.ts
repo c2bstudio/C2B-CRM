@@ -274,6 +274,7 @@ export const intakeKeys = pgTable('intake_keys', {
   check('intake_keys_prefix_check', sql`char_length(prefix) >= 4 and char_length(prefix) <= 16`),
   check('intake_keys_key_hash_check', sql`octet_length(key_hash) = 32`),
   index('idx_intake_keys_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_intake_keys_ws_creator').on(t.workspaceId, t.createdBy),
 ]);
 
 /**

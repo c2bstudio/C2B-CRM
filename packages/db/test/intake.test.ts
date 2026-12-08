@@ -48,8 +48,8 @@ async function addKey(ws: string, actor: string): Promise<{ id: string; secret: 
   return { id, secret };
 }
 
-const intake = (secret: string, id: string, name = 'Ravi') => withoutTenant(db, async (tx) => rows<{ workspace_id: string; created: boolean }>(await tx.execute(sql`
-  select workspace_id, created from intake_create_lead(${hash(secret)}, ${id}, ${name}, ${'ravi@example.test'}, ${null}, ${null},
+const intake = (secret: string, id: string, name = 'Ravi', spare = newId()) => withoutTenant(db, async (tx) => rows<{ workspace_id: string; lead_id: string; created: boolean }>(await tx.execute(sql`
+  select workspace_id, lead_id, created from intake_create_lead(${hash(secret)}, ${id}, ${spare}, ${name}, ${'ravi@example.test'}, ${null}, ${null},
     ${'website'}, ${80}::smallint, ${JSON.stringify({ utm_source: 'google' })}::jsonb, ${JSON.stringify({ service: 'Website' })}::jsonb, ${'203.0.113.9'}::inet)`)));
 
 beforeAll(async () => {
@@ -77,7 +77,7 @@ describe('intake_create_lead', () => {
   it('adds the lead to the key workspace, with its details and an audit record', async () => {
     const { id: keyId, secret } = await addKey(a.workspaceId, a.ownerId);
     const id = newId();
-    expect(await intake(secret, id)).toEqual([{ workspace_id: a.workspaceId, created: true }]);
+    expect(await intake(secret, id)).toEqual([{ workspace_id: a.workspaceId, lead_id: id, created: true }]);
     const [lead] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, id)));
     expect(lead).toMatchObject({ name: 'Ravi', source: 'website', score: 80, status: 'new', details: { service: 'Website' }, utm: { utm_source: 'google' } });
     const audit = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.entityId, id)));
@@ -90,17 +90,19 @@ describe('intake_create_lead', () => {
     const { secret } = await addKey(a.workspaceId, a.ownerId);
     const id = newId();
     await intake(secret, id);
-    expect(await intake(secret, id, 'Changed')).toEqual([{ workspace_id: a.workspaceId, created: false }]);
+    expect(await intake(secret, id, 'Changed')).toEqual([{ workspace_id: a.workspaceId, lead_id: id, created: false }]);
     const [lead] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, id)));
     expect(lead?.name).toBe('Ravi');
   });
 
-  it('refuses an id that belongs to another workspace', async () => {
+  it('makes the lead under the spare id when another workspace has the id, saying nothing about it', async () => {
     const { secret } = await addKey(a.workspaceId, a.ownerId);
     const { secret: other } = await addKey(b.workspaceId, b.ownerId);
     const id = newId();
+    const spare = newId();
     await intake(other, id);
-    await expectDbError(intake(secret, id), /lead id is taken|leads_pkey/);
+    expect(await intake(secret, id, 'Ravi', spare)).toEqual([{ workspace_id: a.workspaceId, lead_id: spare, created: true }]);
+    expect(await as(b.workspaceId, b.ownerId, (tx) => tx.select({ name: leads.name }).from(leads).where(eq(leads.id, id)))).toEqual([{ name: 'Ravi' }]);
   });
 
   it('does nothing for an unknown or revoked key', async () => {

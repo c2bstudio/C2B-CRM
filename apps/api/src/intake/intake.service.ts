@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { Inject, Injectable, NotFoundException, UnauthorizedException, BadRequestException } from '@nestjs/common';
 import { and, desc, eq, intakeKeys, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { phone, type CreateIntakeKeyInput, type IntakeKey, type IntakeLeadInput, type IntakeReceipt, type IssuedIntakeKey, type LeadDetails } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -68,14 +68,13 @@ export class IntakeService {
       phoneAsTyped: asTyped, rating: input.leadScore,
     });
     const utm = compact(input.attribution ?? {});
-    let found: { created: boolean }[];
+    let found: { lead_id: string; created: boolean }[];
     try {
-      found = await withoutTenant(this.db, async (tx) => rows<{ created: boolean }>(await tx.execute(sql`
-        select created from intake_create_lead(${hash}, ${id}, ${input.name}, ${input.email ?? null}, ${number}, ${input.company ?? null},
+      found = await withoutTenant(this.db, async (tx) => rows<{ lead_id: string; created: boolean }>(await tx.execute(sql`
+        select lead_id, created from intake_create_lead(${hash}, ${id}, ${newId()}, ${input.name}, ${input.email ?? null}, ${number}, ${input.company ?? null},
           ${input.source ?? null}, ${input.leadScore ? SCORE[input.leadScore] : null}::smallint,
           ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet)`)));
     } catch (err) {
-      if (pgCode(err) === '23505') throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this lead' } });
       if (pgCode(err) === '23514') throw new BadRequestException({ error: { code: 'invalid_lead', message: 'This lead could not be saved; check its fields' } });
       throw err;
     }
@@ -84,7 +83,7 @@ export class IntakeService {
       await limitBadIntake(ip);
       throw badKey();
     }
-    return { receipt: { id, created: row.created } };
+    return { receipt: { id: row.lead_id, created: row.created } };
   }
 
   /** Live keys first, so every key that still works can be revoked from the list. */
