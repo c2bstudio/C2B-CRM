@@ -60,7 +60,6 @@ export class IntakeService {
     await checkBadIntake(ip);
     const hash = hashOf(secret);
     await limitIntake(hash.toString('hex'));
-    const id = input.id ?? newId();
     const { phone: number, asTyped } = readPhone(input.phone);
     const details: LeadDetails = compact({
       service: input.service, budget: input.budget, timeline: input.timeline, message: input.message,
@@ -71,7 +70,7 @@ export class IntakeService {
     let found: { lead_id: string; created: boolean }[];
     try {
       found = await withoutTenant(this.db, async (tx) => rows<{ lead_id: string; created: boolean }>(await tx.execute(sql`
-        select lead_id, created from intake_create_lead(${hash}, ${id}, ${newId()}, ${input.name}, ${input.email ?? null}, ${number}, ${input.company ?? null},
+        select lead_id, created from intake_create_lead(${hash}, ${newId()}, ${input.id ?? null}, ${input.name}, ${input.email ?? null}, ${number}, ${input.company ?? null},
           ${input.source ?? null}, ${input.leadScore ? SCORE[input.leadScore] : null}::smallint,
           ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet)`)));
     } catch (err) {

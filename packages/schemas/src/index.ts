@@ -384,8 +384,8 @@ const formText = (max: number) => z.optional(z.pipe(
  * real enquiry is never lost over its length; unknown fields are dropped.
  */
 export const intakeLeadInput = z.object({
-  /** A UUIDv7 the sender makes, so a retried send returns the first lead. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Send a UUIDv7 id, or none' })),
+  /** The sender's own UUID for this enquiry, so a retried send returns the first lead. Not the lead's id. */
+  id: z.optional(z.uuid({ error: 'Send a UUID, or no id' })),
   name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200)),
   email: optionalEmail,
   phone: formText(40),
@@ -405,7 +405,7 @@ export const intakeLeadInput = z.object({
   })),
 });
 export type IntakeLeadInput = z.infer<typeof intakeLeadInput>;
-/** What the sender gets back: enough to log, nothing about the workspace. */
+/** What the sender gets back: the lead's id (made by the CRM) and whether this send created it. */
 export interface IntakeReceipt { id: string; created: boolean }
 
 export const createIntakeKeyInput = z.object({

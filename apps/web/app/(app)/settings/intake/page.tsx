@@ -112,7 +112,7 @@ export default function IntakePage() {
             <CardContent className="grid gap-2 text-sm">
               <p>POST JSON to <code className="rounded bg-muted px-1 font-mono text-xs break-all">{ENDPOINT}</code> with the header <code className="rounded bg-muted px-1 font-mono text-xs">Authorization: Bearer &lt;key&gt;</code>.</p>
               <p className="text-muted-foreground">
-                Fields: <span className="font-mono text-xs">name</span> (required), <span className="font-mono text-xs">email, phone, company, source, service, budget, timeline, message, websiteUrl, scheduledSlot, scheduledStartIso, leadScore</span> (Hot, Warm or Nurture) and <span className="font-mono text-xs">attribution</span> (utm_source, utm_medium, utm_campaign, utm_term, referrer, landingPage). Send a UUIDv7 <span className="font-mono text-xs">id</span> to make retries safe.
+                Fields: <span className="font-mono text-xs">name</span> (required), <span className="font-mono text-xs">email, phone, company, source, service, budget, timeline, message, websiteUrl, scheduledSlot, scheduledStartIso, leadScore</span> (Hot, Warm or Nurture) and <span className="font-mono text-xs">attribution</span> (utm_source, utm_medium, utm_campaign, utm_term, referrer, landingPage). Send your own UUID as <span className="font-mono text-xs">id</span> to make retries safe.
               </p>
             </CardContent>
           </Card>

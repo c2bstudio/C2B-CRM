@@ -1,6 +1,5 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { newId } from '@c2b/db';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
@@ -90,12 +89,15 @@ describe('POST /v1/intake/leads', () => {
     expect(lead).toMatchObject({ phone: null, details: { phoneAsTyped: 'call after 6' }, score: null });
   });
 
-  it('a retried send with the same id returns the first lead', async () => {
-    const id = newId();
-    expect((await call('POST', '/v1/intake/leads', { id, name: 'Once' }, secret)).statusCode).toBe(201);
-    const again = await call('POST', '/v1/intake/leads', { id, name: 'Twice' }, secret);
-    expect([again.statusCode, again.json()]).toEqual([200, { id, created: false }]);
-    expect((await call('GET', `/v1/leads/${id}`, undefined, owner)).json().name).toBe('Once');
+  it('a retried send with the same id returns the first lead, under the CRM own id', async () => {
+    const ref = crypto.randomUUID();
+    const first = await call('POST', '/v1/intake/leads', { id: ref, name: 'Once' }, secret);
+    expect(first.statusCode).toBe(201);
+    const leadId = first.json().id;
+    expect(leadId).not.toBe(ref);
+    const again = await call('POST', '/v1/intake/leads', { id: ref, name: 'Twice' }, secret);
+    expect([again.statusCode, again.json()]).toEqual([200, { id: leadId, created: false }]);
+    expect((await call('GET', `/v1/leads/${leadId}`, undefined, owner)).json().name).toBe('Once');
   });
 
   it('refuses a missing, malformed or unknown key without saying more', async () => {

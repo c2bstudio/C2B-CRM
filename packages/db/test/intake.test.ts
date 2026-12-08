@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { auditLogs, intakeKeys, invitations, leads, users } from '../src/schema.js';
@@ -48,8 +48,8 @@ async function addKey(ws: string, actor: string): Promise<{ id: string; secret: 
   return { id, secret };
 }
 
-const intake = (secret: string, id: string, name = 'Ravi', spare = newId()) => withoutTenant(db, async (tx) => rows<{ workspace_id: string; lead_id: string; created: boolean }>(await tx.execute(sql`
-  select workspace_id, lead_id, created from intake_create_lead(${hash(secret)}, ${id}, ${spare}, ${name}, ${'ravi@example.test'}, ${null}, ${null},
+const intake = (secret: string, ref: string | null, name = 'Ravi', id = newId()) => withoutTenant(db, async (tx) => rows<{ workspace_id: string; lead_id: string; created: boolean }>(await tx.execute(sql`
+  select workspace_id, lead_id, created from intake_create_lead(${hash(secret)}, ${id}, ${ref}, ${name}, ${'ravi@example.test'}, ${null}, ${null},
     ${'website'}, ${80}::smallint, ${JSON.stringify({ utm_source: 'google' })}::jsonb, ${JSON.stringify({ service: 'Website' })}::jsonb, ${'203.0.113.9'}::inet)`)));
 
 beforeAll(async () => {
@@ -77,45 +77,45 @@ describe('intake_create_lead', () => {
   it('adds the lead to the key workspace, with its details and an audit record', async () => {
     const { id: keyId, secret } = await addKey(a.workspaceId, a.ownerId);
     const id = newId();
-    expect(await intake(secret, id)).toEqual([{ workspace_id: a.workspaceId, lead_id: id, created: true }]);
+    expect(await intake(secret, null, 'Ravi', id)).toEqual([{ workspace_id: a.workspaceId, lead_id: id, created: true }]);
     const [lead] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, id)));
-    expect(lead).toMatchObject({ name: 'Ravi', source: 'website', score: 80, status: 'new', details: { service: 'Website' }, utm: { utm_source: 'google' } });
+    expect(lead).toMatchObject({ name: 'Ravi', source: 'website', score: 80, status: 'new', intakeRef: null, details: { service: 'Website' }, utm: { utm_source: 'google' } });
     const audit = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(auditLogs).where(eq(auditLogs.entityId, id)));
     expect(audit).toMatchObject([{ actorType: 'api_key', actorId: keyId, action: 'lead.received' }]);
     const [key] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(intakeKeys).where(eq(intakeKeys.id, keyId)));
     expect(key?.lastUsedAt).toBeInstanceOf(Date);
   });
 
-  it('returns the stored lead again for a retried id', async () => {
+  it('returns the first lead for a retried ref', async () => {
     const { secret } = await addKey(a.workspaceId, a.ownerId);
-    const id = newId();
-    await intake(secret, id);
-    expect(await intake(secret, id, 'Changed')).toEqual([{ workspace_id: a.workspaceId, lead_id: id, created: false }]);
-    const [lead] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, id)));
+    const ref = randomUUID();
+    const [first] = await intake(secret, ref);
+    expect(await intake(secret, ref, 'Changed')).toEqual([{ workspace_id: a.workspaceId, lead_id: first!.lead_id, created: false }]);
+    const [lead] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, first!.lead_id)));
     expect(lead?.name).toBe('Ravi');
   });
 
-  it('makes the lead under the spare id when another workspace has the id, saying nothing about it', async () => {
+  it('keeps refs per workspace: the same ref elsewhere makes its own lead', async () => {
     const { secret } = await addKey(a.workspaceId, a.ownerId);
     const { secret: other } = await addKey(b.workspaceId, b.ownerId);
-    const id = newId();
-    const spare = newId();
-    await intake(other, id);
-    expect(await intake(secret, id, 'Ravi', spare)).toEqual([{ workspace_id: a.workspaceId, lead_id: spare, created: true }]);
-    expect(await as(b.workspaceId, b.ownerId, (tx) => tx.select({ name: leads.name }).from(leads).where(eq(leads.id, id)))).toEqual([{ name: 'Ravi' }]);
+    const ref = randomUUID();
+    const [there] = await intake(other, ref);
+    const [here] = await intake(secret, ref);
+    expect(here).toMatchObject({ workspace_id: a.workspaceId, created: true });
+    expect(here!.lead_id).not.toBe(there!.lead_id);
   });
 
   it('does nothing for an unknown or revoked key', async () => {
     const { id: keyId, secret } = await addKey(a.workspaceId, a.ownerId);
-    expect(await intake(`${secret}x`, newId())).toEqual([]);
+    expect(await intake(`${secret}x`, null)).toEqual([]);
     await as(a.workspaceId, a.ownerId, (tx) => tx.update(intakeKeys).set({ revokedAt: new Date() }).where(eq(intakeKeys.id, keyId)));
     const id = newId();
-    expect(await intake(secret, id)).toEqual([]);
+    expect(await intake(secret, null, 'Ravi', id)).toEqual([]);
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leads).where(eq(leads.id, id)))).toHaveLength(0);
   });
 
   it('keeps the lead rules: a blank name fails', async () => {
     const { secret } = await addKey(a.workspaceId, a.ownerId);
-    await expectDbError(intake(secret, newId(), ' '), /leads_name_check/);
+    await expectDbError(intake(secret, null, ' '), /leads_name_check/);
   });
 });
