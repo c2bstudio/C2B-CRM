@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  createLeadInput, listLeadsQuery, updateLeadInput,
-  type CreateLeadInput, type Lead, type LeadConversion, type LeadPage, type ListLeadsQuery, type UpdateLeadInput,
+  createLeadInput, importLeadsInput, listLeadsQuery, updateLeadInput,
+  type CreateLeadInput, type ImportLeadsInput, type ImportResult, type Lead, type LeadConversion, type LeadPage, type ListLeadsQuery, type UpdateLeadInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -34,6 +34,13 @@ export class LeadsController {
     const { lead, created } = await this.leads.create(auth, body, requestMeta(req));
     res.status(created ? 201 : 200);
     return lead;
+  }
+
+  /** Owners and admins add spreadsheet rows in batches; rows imported before are skipped. */
+  @Post('import')
+  @HttpCode(200)
+  import(@Auth() auth: AuthContext, @Body(new ZodPipe(importLeadsInput)) body: ImportLeadsInput, @Req() req: FastifyRequest): Promise<ImportResult> {
+    return this.leads.import(auth, body, requestMeta(req));
   }
 
   @Patch(':id')

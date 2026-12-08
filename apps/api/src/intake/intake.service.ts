@@ -9,7 +9,8 @@ import { checkBadIntake, limitBadIntake, limitIntake } from '../auth/rate-limit.
 
 /** c2bi_ then 32 base64url characters (24 random bytes). */
 const SECRET = /^c2bi_[A-Za-z0-9_-]{32}$/;
-const SCORE = { Hot: 80, Warm: 50, Nurture: 20 } as const;
+/** The website form's rating, as a lead score. */
+export const SCORE = { Hot: 80, Warm: 50, Nurture: 20 } as const;
 /** Keys a workspace lists at once; far more than anyone keeps live. */
 const MAX_KEYS = 100;
 
@@ -39,7 +40,7 @@ export function readPhone(typed: string | undefined): { phone: string | null; as
   return parsed.success ? { phone: parsed.data } : { phone: null, asTyped: typed };
 }
 
-const compact = <T extends object>(o: T): Partial<T> =>
+export const compact = <T extends object>(o: T): Partial<T> =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as Partial<T>;
 
 @Injectable()
