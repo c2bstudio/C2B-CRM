@@ -57,6 +57,7 @@ function InvoiceView({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   /** Bumps when the stored invoice changes, so the editor starts again from it. */
   const [version, setVersion] = useState(0);
+  const [notesVersion, setNotesVersion] = useState(0);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   /**
@@ -128,8 +129,15 @@ function InvoiceView({ id }: { id: string }) {
       if (!here.current) return;
       if (err instanceof ApiFailure && err.code === 'invoice_changed') {
         // Show what is stored now, so the next choice is made on it.
+        // Controls stay locked until it lands. A move needs clean notes, so they reload too.
         setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
-        api<Invoice>(`/v1/invoices/${invoice.id}`).then(stored, () => {});
+        try {
+          const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
+          if (here.current) setNotesVersion((n) => n + 1);
+          stored(latest);
+        } catch {
+          // Keep the message; a reload of the page shows the latest.
+        }
       } else {
         setError(errorMessage(err));
       }
@@ -216,7 +224,7 @@ function InvoiceView({ id }: { id: string }) {
               </Card>
             )}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
-          <Notes invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
+          <Notes key={notesVersion} invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
             onSaved={(i) => { if (here.current) setInvoice(i); }} />
         </div>
 
