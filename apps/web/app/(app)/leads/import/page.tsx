@@ -106,7 +106,9 @@ export default function ImportLeadsPage() {
           for (const [field] of FIELDS) {
             const at = map[field];
             // The API keeps at most 3,000 characters of any field, so one row can never outgrow a request.
-            if (at !== undefined && line.cells[at]?.trim()) row[field] = line.cells[at]!.slice(0, MAX_CELL);
+            const cell = at === undefined ? '' : line.cells[at]?.trim() ?? '';
+            // By characters, not UTF-16 units, so an emoji is never cut in half.
+            if (cell) row[field] = Array.from(cell).slice(0, MAX_CELL).join('');
           }
           const size = encoder.encode(JSON.stringify(row)).length + 1;
           if (batch.length && bytes + size > MAX_BATCH_BYTES) break;
