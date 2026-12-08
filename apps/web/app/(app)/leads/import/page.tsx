@@ -46,6 +46,8 @@ interface Line { n: number; cells: string[] }
 interface Sheet { name: string; header: string[]; rows: Line[] }
 /** Keeps each request well under the API's 1 MB body limit, whatever the script. */
 const MAX_BATCH_BYTES = 600_000;
+/** The longest field the API keeps (a message); longer cells are cut before sending. */
+const MAX_CELL = 3000;
 interface Progress { done: number; created: number; skipped: number; failed: { row: number; reason: string }[] }
 
 export default function ImportLeadsPage() {
@@ -103,7 +105,8 @@ export default function ImportLeadsPage() {
           const row: Record<string, string> = { ref: await rowRef(line.cells) };
           for (const [field] of FIELDS) {
             const at = map[field];
-            if (at !== undefined && line.cells[at]?.trim()) row[field] = line.cells[at]!;
+            // The API keeps at most 3,000 characters of any field, so one row can never outgrow a request.
+            if (at !== undefined && line.cells[at]?.trim()) row[field] = line.cells[at]!.slice(0, MAX_CELL);
           }
           const size = encoder.encode(JSON.stringify(row)).length + 1;
           if (batch.length && bytes + size > MAX_BATCH_BYTES) break;
