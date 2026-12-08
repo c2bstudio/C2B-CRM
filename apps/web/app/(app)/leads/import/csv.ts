@@ -1,7 +1,7 @@
 /**
  * Reads CSV as exported by Google Sheets or Excel: quoted fields, doubled
- * quotes, commas and line breaks inside quotes, CRLF or LF. Returns rows of
- * cells, without the trailing empty line.
+ * quotes, commas and line breaks inside quotes, CRLF or LF. Returns every
+ * row in order, blank ones included, so row numbers match the sheet.
  */
 export function parseCsv(text: string): string[][] {
   const rows: string[][] = [];
@@ -23,7 +23,7 @@ export function parseCsv(text: string): string[][] {
     } else cell += c;
   }
   if (cell !== '' || row.length) { row.push(cell); rows.push(row); }
-  return rows.filter((r) => r.some((v) => v.trim() !== ''));
+  return rows;
 }
 
 /** A stable UUID-shaped fingerprint of a row, so the same row always gets the same import ref. */

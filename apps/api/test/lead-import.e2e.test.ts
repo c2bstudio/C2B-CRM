@@ -63,6 +63,20 @@ describe('POST /v1/leads/import', () => {
     expect((await call('POST', '/v1/leads/import', { rows: [...rows, rows[0]] }, owner)).json()).toEqual({ created: 0, skipped: 3, failed: [] });
   });
 
+  it('brings a deleted lead back when its row is imported again', async () => {
+    const row = sheetRow({ name: 'Eshan' });
+    await call('POST', '/v1/leads/import', { rows: [row] }, owner);
+    const [lead] = (await call('GET', '/v1/leads?q=Eshan', undefined, owner)).json().items;
+    expect((await app.inject({ method: 'DELETE', url: `/v1/leads/${lead.id}`, headers: { authorization: `Bearer ${owner}` }, remoteAddress: '10.7.200.1' })).statusCode).toBe(204);
+    expect((await call('POST', '/v1/leads/import', { rows: [row] }, owner)).json()).toEqual({ created: 1, skipped: 0, failed: [] });
+  });
+
+  it('treats an unknown status that names an object property as unknown', async () => {
+    const res = (await call('POST', '/v1/leads/import', { rows: [sheetRow({ name: 'Proto', status: 'constructor' })] }, owner)).json();
+    expect(res).toEqual({ created: 1, skipped: 0, failed: [] });
+    expect((await call('GET', '/v1/leads?q=Proto', undefined, owner)).json().items[0]).toMatchObject({ status: 'new', details: { sheetStatus: 'constructor' } });
+  });
+
   it('reports rows it cannot read and adds the rest', async () => {
     const rows = [
       sheetRow({ name: 'Good' }),

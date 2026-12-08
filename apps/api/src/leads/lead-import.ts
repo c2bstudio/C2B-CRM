@@ -34,7 +34,7 @@ export function readRow(raw: ImportLeadRow, now = Date.now()): ReadyLead | { rea
   if (!name) return { reason: 'No name, email or phone' };
 
   const said = r.status?.toLowerCase().replace(/\s+/g, ' ');
-  const status = said ? STATUS[said] : undefined;
+  const status = said && Object.hasOwn(STATUS, said) ? STATUS[said] : undefined;
   const rating = r.leadScore && Object.keys(SCORE).find((k) => k.toLowerCase() === r.leadScore!.toLowerCase()) as keyof typeof SCORE | undefined;
   const numeric = r.leadScore && /^\d{1,3}$/.test(r.leadScore) && Number(r.leadScore) <= 100 ? Number(r.leadScore) : null;
 

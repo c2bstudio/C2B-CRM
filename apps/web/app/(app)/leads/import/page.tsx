@@ -41,7 +41,11 @@ const FIELDS: [Field, string, string[]][] = [
 const MAX_ROWS = 10_000;
 const key = (h: string) => h.toLowerCase().replace(/[\s_-]/g, '');
 
-interface Sheet { name: string; header: string[]; rows: string[][] }
+/** A data row and its number in the spreadsheet (the header is row 1). */
+interface Line { n: number; cells: string[] }
+interface Sheet { name: string; header: string[]; rows: Line[] }
+/** Keeps each request well under the API's 1 MB body limit, whatever the script. */
+const MAX_BATCH_BYTES = 600_000;
 interface Progress { done: number; created: number; skipped: number; failed: { row: number; reason: string }[] }
 
 export default function ImportLeadsPage() {
@@ -65,8 +69,10 @@ export default function ImportLeadsPage() {
     setError(null);
     setProgress(null);
     if (file.size > 10 * 1024 * 1024) return setError('That file is over 10 MB. Split it into smaller files.');
-    const cells = parseCsv(await file.text());
-    const [header, ...rows] = cells;
+    const all = parseCsv(await file.text());
+    const top = all.findIndex((r) => r.some((v) => v.trim() !== ''));
+    const header = top >= 0 ? all[top] : undefined;
+    const rows = all.map((cells, i) => ({ n: i + 1, cells })).slice(top + 1).filter((l) => l.cells.some((v) => v.trim() !== ''));
     if (!header || !rows.length) return setError('That file has no rows under its header line.');
     if (rows.length > MAX_ROWS) return setError(`That file has ${rows.length.toLocaleString()} rows. Import at most ${MAX_ROWS.toLocaleString()} at a time.`);
     const guess: Partial<Record<Field, number>> = {};
@@ -85,23 +91,33 @@ export default function ImportLeadsPage() {
     const p: Progress = { done: 0, created: 0, skipped: 0, failed: [] };
     setProgress({ ...p });
     try {
-      for (let start = 0; start < sheet.rows.length; start += IMPORT_BATCH) {
-        const batch = sheet.rows.slice(start, start + IMPORT_BATCH);
-        const rows = await Promise.all(batch.map(async (cells) => {
-          const row: Record<string, string> = { ref: await rowRef(cells) };
+      const encoder = new TextEncoder();
+      let next = 0;
+      while (next < sheet.rows.length) {
+        // Up to IMPORT_BATCH rows, and fewer when long text would make the request too big.
+        const batch: Line[] = [];
+        const rows: ImportLeadRow[] = [];
+        let bytes = 0;
+        while (next < sheet.rows.length && batch.length < IMPORT_BATCH) {
+          const line = sheet.rows[next]!;
+          const row: Record<string, string> = { ref: await rowRef(line.cells) };
           for (const [field] of FIELDS) {
             const at = map[field];
-            if (at !== undefined && cells[at]?.trim()) row[field] = cells[at]!;
+            if (at !== undefined && line.cells[at]?.trim()) row[field] = line.cells[at]!;
           }
-          return row as ImportLeadRow;
-        }));
+          const size = encoder.encode(JSON.stringify(row)).length + 1;
+          if (batch.length && bytes + size > MAX_BATCH_BYTES) break;
+          bytes += size;
+          batch.push(line);
+          rows.push(row as ImportLeadRow);
+          next += 1;
+        }
         const res = await api<ImportResult>('/v1/leads/import', { method: 'POST', body: { rows } });
         if (!here.current) return;
         p.done += batch.length;
         p.created += res.created;
         p.skipped += res.skipped;
-        // Spreadsheet row numbers: the header is row 1.
-        p.failed.push(...res.failed.map((f) => ({ row: start + f.index + 2, reason: f.reason })));
+        p.failed.push(...res.failed.map((f) => ({ row: batch[f.index]!.n, reason: f.reason })));
         setProgress({ ...p, failed: [...p.failed] });
       }
     } catch (err) {
@@ -114,8 +130,9 @@ export default function ImportLeadsPage() {
   const back = <Link href="/leads" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Leads</Link>;
   if (!allowed) return <div className="grid gap-4">{back}<Alert><AlertTitle>Only owners and admins import leads.</AlertTitle></Alert></div>;
 
-  const finished = progress && sheet && progress.done === sheet.rows.length && !running;
-  const preview = sheet?.rows.slice(0, 5) ?? [];
+  // After a full run, or one stopped by an error: what went in so far, and every row refused.
+  const finished = progress && sheet && !running && progress.done > 0;
+  const preview = sheet?.rows.slice(0, 5).map((l) => l.cells) ?? [];
   const used = FIELDS.filter(([f]) => map[f] !== undefined);
   return (
     <div className="grid gap-6">
@@ -187,7 +204,7 @@ export default function ImportLeadsPage() {
 
       {finished && (
         <Alert variant={progress.failed.length ? 'default' : 'brand'}>
-          <AlertTitle>{progress.created.toLocaleString()} leads added{progress.skipped ? `, ${progress.skipped.toLocaleString()} already in` : ''}{progress.failed.length ? `, ${progress.failed.length} not imported` : ''}.</AlertTitle>
+          <AlertTitle>{progress.done < sheet.rows.length ? `Stopped after ${progress.done.toLocaleString()} of ${sheet.rows.length.toLocaleString()} rows: ` : ''}{progress.created.toLocaleString()} leads added{progress.skipped ? `, ${progress.skipped.toLocaleString()} already in` : ''}{progress.failed.length ? `, ${progress.failed.length} not imported` : ''}.</AlertTitle>
           <AlertDescription className="grid gap-2">
             {progress.failed.length > 0 && (
               <ul className="max-h-48 list-disc overflow-y-auto pl-5 text-sm">

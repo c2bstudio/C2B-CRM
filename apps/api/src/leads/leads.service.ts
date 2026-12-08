@@ -126,10 +126,10 @@ export class LeadsService {
     if (!ready.length) return { created: 0, skipped: input.rows.length - failed.length, failed };
     return this.inTenant(ctx, async (tx) => {
       const made = await tx.insert(leads).values(ready.map((r) => ({
-        id: newId(), workspaceId: ctx.workspaceId, intakeRef: r.ref, name: r.name, email: r.email, phone: r.phone,
+        id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, email: r.email, phone: r.phone,
         companyName: r.companyName, source: r.source, status: r.status, score: r.score, utm: r.utm, details: r.details,
         ...(r.createdAt ? { createdAt: r.createdAt } : {}),
-      }))).onConflictDoNothing({ target: [leads.workspaceId, leads.intakeRef], where: sql`intake_ref is not null` }).returning({ id: leads.id });
+      }))).onConflictDoNothing({ target: [leads.workspaceId, leads.importRef], where: sql`import_ref is not null and deleted_at is null` }).returning({ id: leads.id });
       if (made.length) {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'leads.imported', meta, { type: 'lead', id: null, diff: { created: made.length } });
       }
