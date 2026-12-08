@@ -125,5 +125,8 @@ describe('POST /v1/intake/leads', () => {
     for (let i = 0; i < 21; i++) codes.push((await call('POST', '/v1/intake/leads', { name: 'X' }, 'bad', '10.250.0.1')).statusCode);
     expect(codes.slice(0, 20).every((c) => c === 401)).toBe(true);
     expect(codes[20]).toBe(429);
+    // Once blocked, a fresh well-formed key is refused before any lookup.
+    const fresh = await call('POST', '/v1/intake/leads', { name: 'X' }, `c2bi_${'B'.repeat(32)}`, '10.250.0.1');
+    expect(fresh.statusCode).toBe(429);
   });
 });

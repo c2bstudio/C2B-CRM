@@ -373,7 +373,8 @@ export interface LeadDetails {
 }
 
 const formText = (max: number) => z.optional(z.pipe(
-  z.transform((v: unknown) => (typeof v === 'string' ? v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim().slice(0, max) : undefined)),
+  // Cut by characters, not UTF-16 units, so an emoji is never split in half.
+  z.transform((v: unknown) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()).slice(0, max).join('') : undefined)),
   z.optional(z.string()),
 ));
 

@@ -5,7 +5,7 @@ import { phone, type CreateIntakeKeyInput, type IntakeKey, type IntakeLeadInput,
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { limitBadIntake, limitIntake } from '../auth/rate-limit.js';
+import { checkBadIntake, limitBadIntake, limitIntake } from '../auth/rate-limit.js';
 
 /** c2bi_ then 32 base64url characters (24 random bytes). */
 const SECRET = /^c2bi_[A-Za-z0-9_-]{32}$/;
@@ -56,6 +56,8 @@ export class IntakeService {
       await limitBadIntake(ip);
       throw badKey();
     }
+    // An address that keeps sending unknown keys stops before the database.
+    await checkBadIntake(ip);
     const hash = hashOf(secret);
     await limitIntake(hash.toString('hex'));
     const id = input.id ?? newId();
@@ -85,10 +87,11 @@ export class IntakeService {
     return { receipt: { id, created: row.created } };
   }
 
+  /** Live keys first, so every key that still works can be revoked from the list. */
   async listKeys(ctx: AuthContext): Promise<IntakeKey[]> {
     assertCan(ctx.role, 'intake.manage');
     const found = await this.inTenant(ctx, (tx) =>
-      tx.select(keyColumns).from(intakeKeys).orderBy(desc(intakeKeys.createdAt), desc(intakeKeys.id)).limit(MAX_KEYS));
+      tx.select(keyColumns).from(intakeKeys).orderBy(sql`${intakeKeys.revokedAt} is not null`, desc(intakeKeys.createdAt), desc(intakeKeys.id)).limit(MAX_KEYS));
     return found.map(toKey);
   }
 

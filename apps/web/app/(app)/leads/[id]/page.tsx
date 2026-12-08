@@ -237,7 +237,7 @@ const SOURCES: [string, string][] = [
 /** What the enquiry form said and where the visitor came from; only for leads sent in. */
 function FormAnswers({ lead }: { lead: Lead }) {
   const d = lead.details ?? {};
-  const answers = ANSWERS.filter(([k]) => d[k]);
+  const answers = ANSWERS.filter(([k]) => d[k] || (k === 'scheduledSlot' && d.scheduledStart));
   const sources = SOURCES.filter(([k]) => lead.utm?.[k]);
   if (!answers.length && !sources.length && !d.message) return null;
   const row = (label: string, value: string) => (
@@ -253,7 +253,9 @@ function FormAnswers({ lead }: { lead: Lead }) {
         {d.message && <p className="whitespace-pre-wrap rounded-md bg-muted/50 p-3">{d.message}</p>}
         {answers.length > 0 && (
           <dl className="grid gap-2">
-            {answers.map(([k, label]) => row(label, k === 'scheduledSlot' && d.scheduledStart ? `${d.scheduledSlot} (${new Date(d.scheduledStart).toLocaleString()})` : d[k]!))}
+            {answers.map(([k, label]) => row(label, k === 'scheduledSlot' && d.scheduledStart
+              ? [d.scheduledSlot, `(${new Date(d.scheduledStart).toLocaleString()})`].filter(Boolean).join(' ')
+              : d[k]!))}
           </dl>
         )}
         {sources.length > 0 && (
