@@ -343,6 +343,10 @@ export interface Lead {
   id: string; name: string; email: string | null; phone: string | null; companyName: string | null;
   source: string | null; status: LeadStatus; score: number | null; notes: string | null;
   ownerId: string | null;
+  /** What the enquiry form asked (service, budget, message, a booked time), for leads sent in. */
+  details: LeadDetails;
+  /** Where the visitor came from: utm_source, utm_medium, utm_campaign, utm_term, referrer, landingPage. */
+  utm: Record<string, string>;
   /** The contact this lead became, once converted (null if that contact was removed). */
   contactId: string | null;
   convertedAt: string | null;
@@ -355,6 +359,67 @@ export interface LeadPage { items: Lead[]; nextCursor: string | null }
  * Converting an already converted lead changes nothing and reports false.
  */
 export interface LeadConversion { lead: Lead; contactCreated: boolean }
+
+// Lead intake ----------------------------------------------------------------------
+/** Form answers kept with a lead that came in through an intake key. Every field is optional. */
+export interface LeadDetails {
+  service?: string; budget?: string; timeline?: string; message?: string; websiteUrl?: string;
+  /** The booked meeting, as the visitor saw it and as an ISO time. */
+  scheduledSlot?: string; scheduledStart?: string;
+  /** The phone as typed, when it could not be read as a full number. */
+  phoneAsTyped?: string;
+  /** The form's own rating: Hot, Warm or Nurture. */
+  rating?: string;
+}
+
+const formText = (max: number) => z.optional(z.pipe(
+  // Cut by characters, not UTF-16 units, so an emoji is never split in half.
+  z.transform((v: unknown) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()).slice(0, max).join('') : undefined)),
+  z.optional(z.string()),
+));
+
+/**
+ * What a website form sends to POST /v1/intake/leads, in the field names the
+ * C2B website already uses. Long text is cut to size rather than refused, so a
+ * real enquiry is never lost over its length; unknown fields are dropped.
+ */
+export const intakeLeadInput = z.object({
+  /** The sender's own UUID for this enquiry, so a retried send returns the first lead. Not the lead's id. */
+  id: z.optional(z.uuid({ error: 'Send a UUID, or no id' })),
+  name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200)),
+  email: optionalEmail,
+  phone: formText(40),
+  company: formText(200),
+  source: formText(100),
+  service: formText(100),
+  budget: formText(60),
+  timeline: formText(60),
+  message: formText(3000),
+  websiteUrl: formText(300),
+  scheduledSlot: formText(160),
+  scheduledStartIso: z.optional(z.iso.datetime({ offset: true, error: 'Invalid time slot' })),
+  leadScore: z.optional(z.enum(['Hot', 'Warm', 'Nurture'])),
+  attribution: z.optional(z.object({
+    utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
+    referrer: formText(300), landingPage: formText(300),
+  })),
+});
+export type IntakeLeadInput = z.infer<typeof intakeLeadInput>;
+/** What the sender gets back: the lead's id (made by the CRM) and whether this send created it. */
+export interface IntakeReceipt { id: string; created: boolean }
+
+export const createIntakeKeyInput = z.object({
+  name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Website'), z.maxLength(80, 'Keep it under 80 characters')),
+});
+export type CreateIntakeKeyInput = z.infer<typeof createIntakeKeyInput>;
+export interface IntakeKey {
+  id: string; name: string;
+  /** The start of the secret, so people can tell keys apart. */
+  prefix: string;
+  createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
+}
+/** Returned once, when the key is made: the secret is not stored and cannot be shown again. */
+export interface IssuedIntakeKey { key: IntakeKey; secret: string }
 
 // Quotes (shown as Proposals) ----------------------------------------------------
 export const quoteStatus = z.enum(['draft', 'sent', 'accepted', 'declined']);

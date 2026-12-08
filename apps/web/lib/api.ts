@@ -1,6 +1,8 @@
 import type { ApiError } from '@c2b/schemas';
 
 const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+/** Where the API is reached, for addresses shown to people (such as the lead intake URL). */
+export const API_URL = BASE;
 
 export class ApiFailure extends Error {
   constructor(

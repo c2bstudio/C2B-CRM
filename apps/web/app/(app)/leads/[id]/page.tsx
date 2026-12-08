@@ -140,6 +140,7 @@ function LeadView({ id }: { id: string }) {
       )}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
+        <div className="grid content-start gap-6">
         <Card>
           <CardHeader>
             <CardTitle>Details</CardTitle>
@@ -171,6 +172,8 @@ function LeadView({ id }: { id: string }) {
             </LeadForm>
           </CardContent>
         </Card>
+        <FormAnswers lead={lead} />
+        </div>
 
         <div className="grid content-start gap-6">
           <Card>
@@ -220,5 +223,47 @@ function LeadView({ id }: { id: string }) {
         </div>
       </div>
     </div>
+  );
+}
+
+const ANSWERS: [keyof Lead['details'], string][] = [
+  ['service', 'Service'], ['budget', 'Budget'], ['timeline', 'Timeline'], ['websiteUrl', 'Their website'],
+  ['scheduledSlot', 'Booked call'], ['phoneAsTyped', 'Phone as typed'], ['rating', 'Form rating'],
+];
+const SOURCES: [string, string][] = [
+  ['utm_source', 'Source'], ['utm_medium', 'Medium'], ['utm_campaign', 'Campaign'], ['utm_term', 'Term'], ['referrer', 'Referrer'], ['landingPage', 'Landing page'],
+];
+
+/** What the enquiry form said and where the visitor came from; only for leads sent in. */
+function FormAnswers({ lead }: { lead: Lead }) {
+  const d = lead.details ?? {};
+  const answers = ANSWERS.filter(([k]) => d[k] || (k === 'scheduledSlot' && d.scheduledStart));
+  const sources = SOURCES.filter(([k]) => lead.utm?.[k]);
+  if (!answers.length && !sources.length && !d.message) return null;
+  const row = (label: string, value: string) => (
+    <div key={label} className="grid gap-0.5 sm:grid-cols-[9rem_1fr] sm:gap-2"><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>
+  );
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">From the enquiry form</CardTitle>
+        <CardDescription>What they sent. It stays as it arrived; edit the details above.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4 text-sm">
+        {d.message && <p className="whitespace-pre-wrap rounded-md bg-muted/50 p-3">{d.message}</p>}
+        {answers.length > 0 && (
+          <dl className="grid gap-2">
+            {answers.map(([k, label]) => row(label, k === 'scheduledSlot' && d.scheduledStart
+              ? [d.scheduledSlot, `(${new Date(d.scheduledStart).toLocaleString()})`].filter(Boolean).join(' ')
+              : d[k]!))}
+          </dl>
+        )}
+        {sources.length > 0 && (
+          <dl className="grid gap-2 border-t pt-3">
+            {sources.map(([k, label]) => row(label, lead.utm[k]!))}
+          </dl>
+        )}
+      </CardContent>
+    </Card>
   );
 }

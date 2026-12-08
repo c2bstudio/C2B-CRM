@@ -221,6 +221,10 @@ export const leads = pgTable('leads', {
   status: text('status').notNull().default('new'),
   score: smallint('score'),
   utm: jsonb('utm').notNull().default({}),
+  /** The form's own answers: service, budget, timeline, message, a booked time. */
+  details: jsonb('details').notNull().default({}),
+  /** The sender's own id for an enquiry sent in, so a retried send finds the first lead. */
+  intakeRef: uuid('intake_ref'),
   notes: text('notes'),
   ownerId: uuid('owner_id'),
   contactId: uuid('contact_id'),
@@ -240,12 +244,40 @@ export const leads = pgTable('leads', {
   check('leads_source_check', sql`char_length(source) <= 100`),
   check('leads_notes_check', sql`char_length(notes) <= 5000`),
   check('leads_utm_check', sql`jsonb_typeof(utm) = 'object'`),
+  check('leads_details_check', sql`jsonb_typeof(details) = 'object'`),
   check('ck_leads_converted', sql`(status = 'converted') = (converted_at is not null)`),
   index('idx_leads_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
+  uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeRef).where(sql`intake_ref is not null`),
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
+]);
+
+/**
+ * Secrets that let a website or tool send leads into one workspace (migration 0020).
+ * Only the SHA-256 hash is stored. fk_intake_keys_creator clears only created_by on
+ * delete (`on delete set null (created_by)`), which Drizzle cannot express.
+ */
+export const intakeKeys = pgTable('intake_keys', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  prefix: text('prefix').notNull(),
+  keyHash: bytea('key_hash').notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+  lastUsedAt: ts('last_used_at'),
+  revokedAt: ts('revoked_at'),
+}, (t) => [
+  foreignKey({ name: 'intake_keys_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_intake_keys_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_intake_keys_hash').on(t.keyHash),
+  check('intake_keys_name_check', sql`btrim(name) <> '' and char_length(name) <= 80`),
+  check('intake_keys_prefix_check', sql`char_length(prefix) >= 4 and char_length(prefix) <= 16`),
+  check('intake_keys_key_hash_check', sql`octet_length(key_hash) = 32`),
+  index('idx_intake_keys_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_intake_keys_ws_creator').on(t.workspaceId, t.createdBy),
 ]);
 
 /**

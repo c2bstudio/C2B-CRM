@@ -11,7 +11,7 @@ const alreadyConverted = () => new ConflictException({ error: { code: 'lead_conv
 
 const columns = {
   id: leads.id, name: leads.name, email: leads.email, phone: leads.phone, companyName: leads.companyName,
-  source: leads.source, status: leads.status, score: leads.score, notes: leads.notes,
+  source: leads.source, status: leads.status, score: leads.score, notes: leads.notes, details: leads.details, utm: leads.utm,
   ownerId: leads.ownerId, contactId: leads.contactId, convertedAt: leads.convertedAt,
   createdAt: leads.createdAt, updatedAt: leads.updatedAt,
 };
@@ -20,6 +20,8 @@ type Row = Pick<typeof leads.$inferSelect, keyof typeof columns>;
 const toLead = (r: Row): Lead => ({
   ...r,
   status: r.status as Lead['status'],
+  details: r.details as Lead['details'],
+  utm: r.utm as Lead['utm'],
   convertedAt: r.convertedAt?.toISOString() ?? null,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),

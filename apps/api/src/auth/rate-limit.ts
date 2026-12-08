@@ -41,6 +41,22 @@ const perPasswordUser = new RateLimiterMemory({ keyPrefix: 'password_user', poin
 export const limitPasswordChange = (userId: string) => guard(() => perPasswordUser.consume(userId));
 export const limitInvites = (ip: string) => guard(() => perIpInvites.consume(ip));
 
+/**
+ * Lead intake. A website sends every visitor's enquiry from its own few
+ * addresses, so the budget is per key, not per address: generous for a busy
+ * form, small enough to stop a leaked key flooding a workspace. Unknown keys
+ * spend a per-address budget, which stops guessing.
+ */
+const perIntakeKey = new RateLimiterMemory({ keyPrefix: 'intake_key', points: 120, duration: 10 * 60 });
+const perIpBadIntake = new RateLimiterMemory({ keyPrefix: 'intake_bad_ip', points: 20, duration: 15 * 60 });
+export const limitIntake = (keyHash: string) => guard(() => perIntakeKey.consume(keyHash));
+export const limitBadIntake = (ip: string) => guard(() => perIpBadIntake.consume(ip));
+/** Refuses an address that has used up its bad-key budget, without spending any of it. */
+export const checkBadIntake = (ip: string) => guard(async () => {
+  const used = await perIpBadIntake.get(ip);
+  if (used && used.consumedPoints >= perIpBadIntake.points) throw used;
+});
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();
