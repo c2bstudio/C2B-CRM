@@ -210,11 +210,20 @@ export class ProjectsService {
     }).where(eq(projects.id, id));
   }
 
+  /**
+   * The project and its milestones in one statement, so both come from the
+   * same snapshot: progress always matches the milestones shown, even while
+   * another request ticks one off.
+   */
   private async detail(tx: Tx, id: string): Promise<ProjectDetail> {
-    const [row] = await tx.select(columns).from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt)));
-    if (!row) throw notFound();
-    const ms = await tx.select(mColumns).from(milestones).where(eq(milestones.projectId, id)).orderBy(asc(milestones.position));
-    return { ...toProject(row), milestones: ms.map(toMilestone) };
+    const rows = await tx.select({ p: columns, m: mColumns }).from(projects)
+      .leftJoin(milestones, eq(milestones.projectId, projects.id))
+      .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
+      .orderBy(asc(milestones.position));
+    const first = rows[0];
+    if (!first) throw notFound();
+    const ms = rows.flatMap((r) => (r.m ? [toMilestone(r.m)] : []));
+    return { ...toProject(first.p), milestones: ms };
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
