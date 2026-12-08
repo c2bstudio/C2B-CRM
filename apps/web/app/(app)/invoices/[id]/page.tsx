@@ -60,6 +60,8 @@ function InvoiceView({ id }: { id: string }) {
   const [notesVersion, setNotesVersion] = useState(0);
   /** The latest copy failed to load after a conflict: nothing is written until it does. */
   const [stale, setStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingNow = useRef(false);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   /**
@@ -143,7 +145,10 @@ function InvoiceView({ id }: { id: string }) {
 
   /** Loads the stored invoice over a stale one; until it lands, writes stay locked. */
   async function refresh() {
-    if (!invoice) return;
+    // One at a time, so a second answer never lands over edits made after the first.
+    if (!invoice || refreshingNow.current) return;
+    refreshingNow.current = true;
+    setRefreshing(true);
     setStale(true);
     try {
       const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
@@ -154,6 +159,9 @@ function InvoiceView({ id }: { id: string }) {
       setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
     } catch {
       if (here.current) setError('This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.');
+    } finally {
+      refreshingNow.current = false;
+      if (here.current) setRefreshing(false);
     }
   }
 
@@ -220,7 +228,7 @@ function InvoiceView({ id }: { id: string }) {
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{error}</AlertTitle>
-          {stale && !moving && <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void refresh()}>Load the latest</Button>}
+          {stale && !moving && <Button size="sm" variant="outline" className="mt-2 w-fit" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Loading…' : 'Load the latest'}</Button>}
         </Alert>
       )}
       {isOverdue(invoice) && (
