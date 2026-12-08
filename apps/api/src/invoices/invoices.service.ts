@@ -42,6 +42,9 @@ const STEPS: Record<InvoiceStatus, readonly InvoiceStatus[]> = {
 const STATUS_WORD: Record<InvoiceStatus, string> = { draft: 'a draft', sent: 'issued', paid: 'paid', void: 'void' };
 const AUDIT: Record<InvoiceStatus, string> = { draft: 'invoice.updated', sent: 'invoice.issued', paid: 'invoice.paid', void: 'invoice.voided' };
 
+/** INV/26-27/99999 is the longest number GST's 16 characters allow (migration 0019 holds it too). */
+const MAX_INVOICES_A_YEAR = 99_999;
+
 /** "INV/26-27/0012", "inv 12", "0012" or "12" finds invoice 12 (of that year, when given). */
 const NUMBER_SEARCH = /^(?:inv[/\s-]*)?(?:(\d{2})-\d{2}[/\s-]*)?0*(\d{1,9})$/i;
 
@@ -107,33 +110,23 @@ export class InvoicesService {
         const earlier = await this.replay(tx, id);
         if (earlier) return { invoice: earlier, created: false };
       }
-      let fromQuote: Pick<typeof quotes.$inferSelect, 'title' | 'contactId' | 'currency' | 'items'> | undefined;
-      if (input.quoteId) {
-        // Billing a proposal one request at a time: a retry or a second click waits here.
-        const [q] = await tx.select({ title: quotes.title, contactId: quotes.contactId, currency: quotes.currency, items: quotes.items, status: quotes.status })
-          .from(quotes).where(and(eq(quotes.id, input.quoteId), isNull(quotes.deletedAt))).for('update');
-        if (!q) throw quoteNotFound();
-        if (input.id) {
+      let draft: Awaited<ReturnType<InvoicesService['prepare']>>;
+      try {
+        draft = await this.prepare(tx, ctx, input);
+      } catch (err) {
+        // A concurrent create with this id may have committed since the first
+        // look, and the proposal, client or project changed after it: then
+        // this is a replay, not a bad reference. Look again before refusing.
+        if (input.id && (err instanceof BadRequestException || err instanceof ConflictException)) {
           const earlier = await this.replay(tx, id);
           if (earlier) return { invoice: earlier, created: false };
         }
-        if (q.status !== 'accepted') {
-          throw new ConflictException({ error: { code: 'quote_not_accepted', message: 'Only an accepted proposal can be invoiced' } });
-        }
-        const [live] = await tx.select({ id: invoices.id }).from(invoices)
-          .where(and(eq(invoices.quoteId, input.quoteId), isNull(invoices.deletedAt), sql`${invoices.status} <> 'void'`));
-        if (live) throw quoteInvoiced(live.id);
-        fromQuote = q;
+        throw err;
       }
-      const contactId = input.contactId !== undefined ? input.contactId : fromQuote?.contactId ?? null;
-      if (contactId) await lockContact(tx, contactId);
-      if (input.projectId) await lockLiveProject(tx, input.projectId);
-      const currency = input.currency ?? fromQuote?.currency
-        ?? (await tx.select({ c: workspaces.currency }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId)))[0]?.c ?? 'INR';
-      const items = input.items ?? (fromQuote?.items as InvoiceItem[] | undefined) ?? [];
+      const { title, contactId, currency, items } = draft;
       const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
       const [row] = await this.mapErrors(() => tx.insert(invoices).values({
-        id, workspaceId: ctx.workspaceId, title: input.title ?? fromQuote!.title, contactId, quoteId: input.quoteId ?? null,
+        id, workspaceId: ctx.workspaceId, title, contactId, quoteId: input.quoteId ?? null,
         projectId: input.projectId ?? null, currency, items, subtotalPaise, taxPaise, totalPaise,
         notes: input.notes ?? null, dueOn: input.dueOn ?? null,
       }).onConflictDoNothing({ target: invoices.id }).returning(columns));
@@ -146,6 +139,40 @@ export class InvoicesService {
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.created', meta, { type: 'invoice', id, diff: input.quoteId ? { quoteId: input.quoteId } : undefined });
       return { invoice: toInvoice(row), created: true };
     });
+  }
+
+  /**
+   * Checks the proposal, client and project, holding locks on them until the
+   * transaction ends, and works out what the draft says. A proposal is locked
+   * for update: billing it runs one request at a time.
+   */
+  private async prepare(tx: Tx, ctx: AuthContext, input: CreateInvoiceInput) {
+    let fromQuote: Pick<typeof quotes.$inferSelect, 'title' | 'contactId' | 'currency' | 'items'> | undefined;
+    if (input.quoteId) {
+      const [q] = await tx.select({ title: quotes.title, contactId: quotes.contactId, currency: quotes.currency, items: quotes.items, status: quotes.status })
+        .from(quotes).where(and(eq(quotes.id, input.quoteId), isNull(quotes.deletedAt))).for('update');
+      if (!q) throw quoteNotFound();
+      if (input.id) {
+        // With the proposal locked, a retry that waited here may find its own
+        // first create committed: refuse, and the caller replays it.
+        const [mine] = await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, input.id));
+        if (mine) throw quoteInvoiced(mine.id);
+      }
+      if (q.status !== 'accepted') {
+        throw new ConflictException({ error: { code: 'quote_not_accepted', message: 'Only an accepted proposal can be invoiced' } });
+      }
+      const [live] = await tx.select({ id: invoices.id }).from(invoices)
+        .where(and(eq(invoices.quoteId, input.quoteId), isNull(invoices.deletedAt), sql`${invoices.status} <> 'void'`));
+      if (live) throw quoteInvoiced(live.id);
+      fromQuote = q;
+    }
+    const contactId = input.contactId !== undefined ? input.contactId : fromQuote?.contactId ?? null;
+    if (contactId) await lockContact(tx, contactId);
+    if (input.projectId) await lockLiveProject(tx, input.projectId);
+    const currency = input.currency ?? fromQuote?.currency
+      ?? (await tx.select({ c: workspaces.currency }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId)))[0]?.c ?? 'INR';
+    const items = input.items ?? (fromQuote?.items as InvoiceItem[] | undefined) ?? [];
+    return { title: input.title ?? fromQuote!.title, contactId, currency, items };
   }
 
   /**
@@ -164,6 +191,13 @@ export class InvoicesService {
       if (!current) throw notFound();
       const from = current.status as InvoiceStatus;
       const to = changes.status ?? from;
+      const { expectedUpdatedAt, ...edits } = changes;
+      if (expectedUpdatedAt && expectedUpdatedAt !== current.updatedAt.toISOString()) {
+        // Already where this request would take it (a retry after a lost answer): report it as done.
+        const onlyStatus = Object.keys(edits).every((k) => k === 'status');
+        if (onlyStatus && edits.status === from) return toInvoice(current);
+        throw new ConflictException({ error: { code: 'invoice_changed', message: 'This invoice changed since you opened it. Reload to see the latest.' } });
+      }
       if (to !== from && !STEPS[from].includes(to)) {
         throw new ConflictException({ error: { code: 'invoice_status_step', message: `An invoice that is ${STATUS_WORD[from]} cannot become ${STATUS_WORD[to]}` } });
       }
@@ -171,7 +205,7 @@ export class InvoicesService {
       if (changes.contactId) await lockContact(tx, changes.contactId);
       if (changes.projectId) await lockLiveProject(tx, changes.projectId);
 
-      const { items, status: _s, ...rest } = changes;
+      const { items, status: _s, ...rest } = edits;
       const set: Record<string, unknown> = { ...rest };
       if (items) Object.assign(set, { items }, (({ lines: _l, ...t }) => t)(quoteTotals(items)));
       if (to !== from) {
@@ -195,7 +229,7 @@ export class InvoicesService {
 
       const [row] = await this.mapErrors(() => tx.update(invoices).set(set as Partial<typeof invoices.$inferInsert>).where(eq(invoices.id, id)).returning(columns));
       const action = to === from ? 'invoice.updated' : from === 'paid' ? 'invoice.unpaid' : AUDIT[to];
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(changes) } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(edits) } });
       return toInvoice(row!);
     });
   }
@@ -226,6 +260,9 @@ export class InvoicesService {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('invoice_number:' || ${workspaceId} || ':' || ${fy}, 0))`);
     const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${invoices.seq}), 0) + 1` })
       .from(invoices).where(eq(invoices.fy, fy)) as [{ next: number }];
+    if (Number(next) > MAX_INVOICES_A_YEAR) {
+      throw new ConflictException({ error: { code: 'invoice_numbers_full', message: `This financial year already has ${MAX_INVOICES_A_YEAR.toLocaleString('en-IN')} invoices, the most a GST number can hold. Contact support.` } });
+    }
     return { fy: Number(fy), seq: Number(next) };
   }
 

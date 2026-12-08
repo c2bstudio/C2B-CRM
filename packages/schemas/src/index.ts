@@ -576,6 +576,12 @@ export const updateInvoiceInput = z.object({
   title: z.optional(invoiceTitle),
   status: z.optional(invoiceStatus),
   ...invoiceFields,
+  /**
+   * The updatedAt the user saw. When given, the change applies only to that
+   * version: an Issue reviewed on an older draft, or a retry of Issue after
+   * the invoice was paid, is refused instead of acting on what changed.
+   */
+  expectedUpdatedAt: z.optional(z.iso.datetime({ error: 'Invalid version' })),
 });
 export type UpdateInvoiceInput = z.infer<typeof updateInvoiceInput>;
 

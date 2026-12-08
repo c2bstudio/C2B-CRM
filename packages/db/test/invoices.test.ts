@@ -1,4 +1,4 @@
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray, sql, type SQL } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { contacts, invitations, invoices, quotes, users } from '../src/schema.js';
 import { newId } from '../src/ids.js';
@@ -47,7 +47,6 @@ const addContact = (ws: string, actor: string) => {
 };
 
 const item = { description: 'Design', qty: 1, unitPaise: 10000, taxRateBp: 1800 };
-let seq = 0;
 let contactA: string;
 
 beforeAll(async () => {
@@ -63,14 +62,21 @@ const addInvoice = (ws: string, actor: string, values: Partial<typeof invoices.$
   const id = newId();
   return as(ws, actor, (tx) => tx.insert(invoices).values({ id, workspaceId: ws, title: 'Website build', ...values })).then(() => id);
 };
-/** An issued invoice for contact A, with the next number in 2026-27. */
-const issued = (values: Partial<typeof invoices.$inferInsert> = {}) => addInvoice(a.workspaceId, a.ownerId, {
-  status: 'sent', fy: 2026, seq: ++seq, issuedAt: new Date(), contactId: contactA, items: [item],
-  subtotalPaise: 10000, taxPaise: 1800, totalPaise: 11800, ...values,
-});
-const set = (id: string, values: Partial<typeof invoices.$inferInsert>, actor = a.ownerId) =>
-  as(a.workspaceId, actor, (tx) => tx.update(invoices).set(values).where(eq(invoices.id, id)).returning({ id: invoices.id }));
-
+/** Column values may be SQL, such as the next number worked out in the same statement. */
+type Values = { [K in keyof typeof invoices.$inferInsert]?: (typeof invoices.$inferInsert)[K] | SQL };
+const set = (id: string, values: Values, actor = a.ownerId) =>
+  as(a.workspaceId, actor, (tx) => tx.update(invoices).set(values as Partial<typeof invoices.$inferInsert>).where(eq(invoices.id, id)).returning({ id: invoices.id }));
+/** Workspace A's financial year now (workspaces default to Asia/Kolkata), and the next number in it. */
+const fyNow = sql<number>`(select extract(year from (now() at time zone timezone) - interval '3 months')::int from workspaces where id = workspace_id)`;
+const nextSeq = sql<number>`(select coalesce(max(i.seq), 0) + 1 from invoices i where i.workspace_id = invoices.workspace_id and i.fy = ${fyNow})`;
+/** A draft for contact A, then issued the way the API issues it; `issue` overrides the issuing write. */
+async function issued(values: Partial<typeof invoices.$inferInsert> = {}, issue: Values = {}) {
+  const id = await addInvoice(a.workspaceId, a.ownerId, {
+    contactId: contactA, items: [item], subtotalPaise: 10000, taxPaise: 1800, totalPaise: 11800, ...values,
+  });
+  await set(id, { status: 'sent', fy: fyNow, seq: nextSeq, issuedAt: new Date(), ...issue });
+  return id;
+}
 describe('roles', () => {
   it('lets a member add and change invoices, and a viewer only read them', async () => {
     const inv = await addInvoice(a.workspaceId, memberA);
@@ -95,12 +101,21 @@ describe('roles', () => {
 describe('numbers and steps', () => {
   it('gives a number only to issued invoices, unique per workspace and year', async () => {
     await expectDbError(addInvoice(a.workspaceId, a.ownerId, { fy: 2026, seq: 900 }), /ck_invoices_number/);
-    await expectDbError(issued({ fy: null }), /ck_invoices_fy/);
-    await expectDbError(issued({ issuedAt: null }), /ck_invoices_issued/);
+    await expectDbError(issued({}, { fy: null }), /ck_invoices_fy|current financial year/);
+    await expectDbError(issued({}, { issuedAt: null }), /ck_invoices_issued/);
     const first = await issued();
-    expect(first).toBeTruthy();
-    await expectDbError(issued({ seq }), /uq_invoices_ws_number/);
-    await issued({ fy: 2027, seq }); // the same number in the next year
+    const [{ fy, seq }] = await as(a.workspaceId, a.ownerId, (tx) => tx.select({ fy: invoices.fy, seq: invoices.seq }).from(invoices).where(eq(invoices.id, first))) as [{ fy: number; seq: number }];
+    expect(seq).toBeGreaterThan(0);
+    // Not the next number: a repeat, a gap, or another year.
+    await expectDbError(issued({}, { seq }), /the next number/);
+    await expectDbError(issued({}, { seq: seq + 2 }), /the next number/);
+    await expectDbError(issued({}, { fy: fy + 1, seq: 1 }), /current financial year/);
+  });
+
+  it('starts every invoice as a draft', async () => {
+    await expectDbError(addInvoice(a.workspaceId, a.ownerId, {
+      status: 'sent', fy: 2026, seq: 1, issuedAt: new Date(), contactId: contactA, items: [item], subtotalPaise: 10000, taxPaise: 1800, totalPaise: 11800,
+    }), /must start as a draft/);
   });
 
   it('issues only a draft with a client and items', async () => {
@@ -117,7 +132,7 @@ describe('numbers and steps', () => {
     expect(await set(inv, { status: 'void', voidedAt: new Date() })).toHaveLength(1);
     await expectDbError(set(inv, { status: 'sent', voidedAt: null }), /cannot move from void to sent/);
     const draft = await addInvoice(a.workspaceId, a.ownerId, { contactId: contactA, items: [item], subtotalPaise: 10000, taxPaise: 1800, totalPaise: 11800 });
-    await expectDbError(set(draft, { status: 'paid', paidAt: new Date(), fy: 2026, seq: 990, issuedAt: new Date() }), /cannot move from draft to paid/);
+    await expectDbError(set(draft, { status: 'paid', paidAt: new Date(), fy: fyNow, seq: nextSeq, issuedAt: new Date() }), /cannot move from draft to paid/);
     await expectDbError(set(inv, { status: 'draft' }), /invoices_issued|cannot move/);
   });
 

@@ -133,6 +133,28 @@ describe('issuing', () => {
     expect((await call('PATCH', `/v1/invoices/${fresh.id}`, { status: 'paid' }, owner)).json().error.code).toBe('invoice_status_step');
   });
 
+  it('applies a change only to the version the user saw, when asked', async () => {
+    const d = await draft();
+    // Issuing a draft that changed after it was reviewed is refused.
+    await call('PATCH', `/v1/invoices/${d.id}`, { title: 'Changed elsewhere' }, member);
+    const stale = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: d.updatedAt }, owner);
+    expect(stale.statusCode).toBe(409);
+    expect(stale.json().error.code).toBe('invoice_changed');
+
+    const fresh = (await call('GET', `/v1/invoices/${d.id}`, undefined, owner)).json();
+    const sent = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    expect(sent.statusCode).toBe(200);
+    // The same Issue again (its answer lost) reports it as done...
+    const again = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    expect(again.json()).toMatchObject({ status: 'sent', number: sent.json().number });
+    // ...but once paid, a late Issue no longer reads as "mark unpaid".
+    await call('PATCH', `/v1/invoices/${d.id}`, { status: 'paid' }, owner);
+    const late = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    expect(late.json().error.code).toBe('invoice_changed');
+    expect((await call('GET', `/v1/invoices/${d.id}`, undefined, owner)).json().status).toBe('paid');
+    expect((await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: 'yesterday' }, owner)).statusCode).toBe(400);
+  });
+
   it('never deletes an issued invoice', async () => {
     const inv = (await issue((await draft()).id)).json();
     const res = await call('DELETE', `/v1/invoices/${inv.id}`, undefined, owner);
@@ -174,6 +196,26 @@ describe('from a proposal', () => {
     await issue(id);
     await call('PATCH', `/v1/invoices/${id}`, { status: 'void' }, owner);
     expect((await call('POST', '/v1/invoices', { quoteId: quote.id }, owner)).statusCode).toBe(201);
+  });
+
+  it('replays a create even when its proposal or client has gone since', async () => {
+    const quote = (await call('POST', '/v1/quotes', { title: 'Logo', contactId: contact, items }, owner)).json();
+    await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'sent' }, owner);
+    await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'accepted' }, owner);
+    const id = newId();
+    expect((await call('POST', '/v1/invoices', { id, quoteId: quote.id }, owner)).statusCode).toBe(201);
+    await call('DELETE', `/v1/quotes/${quote.id}`, undefined, owner);
+    const retry = await call('POST', '/v1/invoices', { id, quoteId: quote.id }, owner);
+    expect(retry.statusCode).toBe(200);
+    expect(retry.json().id).toBe(id);
+
+    const client = (await call('POST', '/v1/contacts', { name: 'Gone soon' }, owner)).json();
+    const id2 = newId();
+    expect((await call('POST', '/v1/invoices', { id: id2, title: 'Later', contactId: client.id }, owner)).statusCode).toBe(201);
+    await call('DELETE', `/v1/contacts/${client.id}`, undefined, owner);
+    expect((await call('POST', '/v1/invoices', { id: id2, title: 'Later', contactId: client.id }, owner)).statusCode).toBe(200);
+    // A new id still gets the real answer.
+    expect((await call('POST', '/v1/invoices', { title: 'Later', contactId: client.id }, owner)).json().error.code).toBe('contact_not_found');
   });
 
   it('refuses proposals and links from other workspaces', async () => {
