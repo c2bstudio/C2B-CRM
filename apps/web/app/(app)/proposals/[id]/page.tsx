@@ -334,7 +334,12 @@ function Notes({ quote, canWrite, locked, send, onDirty, onSaved }: {
         <form method="post" noValidate className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run({ notes }, async (data: UpdateQuoteInput) => onSaved(await send(data)));
+            void run({ notes }, async (data: UpdateQuoteInput) => {
+              const saved = await send(data);
+              // The server trims notes: show what it stored, so the box is not left "unsaved".
+              setNotes(saved.notes ?? '');
+              onSaved(saved);
+            });
           }}>
           <Textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={disabled || locked || busy} maxLength={5000} />
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

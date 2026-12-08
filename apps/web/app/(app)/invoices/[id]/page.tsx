@@ -57,6 +57,11 @@ function InvoiceView({ id }: { id: string }) {
   const [deleting, setDeleting] = useState(false);
   /** Bumps when the stored invoice changes, so the editor starts again from it. */
   const [version, setVersion] = useState(0);
+  const [notesVersion, setNotesVersion] = useState(0);
+  /** The latest copy failed to load after a conflict: nothing is written until it does. */
+  const [stale, setStale] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const refreshingNow = useRef(false);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   /**
@@ -121,11 +126,42 @@ function InvoiceView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to } }));
+      // Only for the version on screen: an Issue the user reviewed, not a draft changed since,
+      // and a late retry never reads as another step (such as "mark unpaid").
+      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to, expectedUpdatedAt: invoice.updatedAt } }));
     } catch (err) {
-      if (here.current) setError(errorMessage(err));
+      if (!here.current) return;
+      if (err instanceof ApiFailure && err.code === 'invoice_changed') {
+        // Show what is stored now, so the next choice is made on it.
+        // Controls stay locked until it lands. A move needs clean notes, so they reload too.
+        await refresh();
+      } else {
+        setError(errorMessage(err));
+      }
     } finally {
       if (here.current) setMoving(false);
+    }
+  }
+
+  /** Loads the stored invoice over a stale one; until it lands, writes stay locked. */
+  async function refresh() {
+    // One at a time, so a second answer never lands over edits made after the first.
+    if (!invoice || refreshingNow.current) return;
+    refreshingNow.current = true;
+    setRefreshing(true);
+    setStale(true);
+    try {
+      const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
+      if (!here.current) return;
+      setNotesVersion((n) => n + 1);
+      stored(latest);
+      setStale(false);
+      setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
+    } catch {
+      if (here.current) setError('This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.');
+    } finally {
+      refreshingNow.current = false;
+      if (here.current) setRefreshing(false);
     }
   }
 
@@ -157,7 +193,7 @@ function InvoiceView({ id }: { id: string }) {
   }
 
   const editable = canWrite && invoice.status === 'draft';
-  const busy = moving || saving || deleting;
+  const busy = moving || saving || deleting || stale;
   const row = (label: string, value: ReactNode) => (
     <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd className="text-right">{value}</dd></div>
   );
@@ -189,7 +225,12 @@ function InvoiceView({ id }: { id: string }) {
         )}
       </header>
 
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {error && (
+        <Alert variant="destructive">
+          <AlertTitle>{error}</AlertTitle>
+          {stale && !moving && <Button size="sm" variant="outline" className="mt-2 w-fit" disabled={refreshing} onClick={() => void refresh()}>{refreshing ? 'Loading…' : 'Load the latest'}</Button>}
+        </Alert>
+      )}
       {isOverdue(invoice) && (
         <Alert><AlertTitle>Payment was due on {day(invoice.dueOn!)}.</AlertTitle></Alert>
       )}
@@ -206,9 +247,12 @@ function InvoiceView({ id }: { id: string }) {
                 </CardContent>
               </Card>
             )}
-          {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
-          <Notes invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
-            onSaved={(i) => { if (here.current) setInvoice(i); }} />
+          <Notes key={notesVersion} invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
+            onSaved={(i) => {
+              if (!here.current) return;
+              // A clean editor shows what Issue will send, so it reloads too; unsaved edits stay.
+              if (dirty) setInvoice(i); else stored(i);
+            }} />
         </div>
 
         <div className="grid content-start gap-6">
@@ -326,7 +370,12 @@ function Notes({ invoice, canWrite, locked, send, onDirty, onSaved }: {
         <form method="post" noValidate className="grid gap-3"
           onSubmit={(e) => {
             e.preventDefault();
-            void run({ notes }, async (data: UpdateInvoiceInput) => onSaved(await send(data)));
+            void run({ notes }, async (data: UpdateInvoiceInput) => {
+              const saved = await send(data);
+              // The server trims notes: show what it stored, so the box is not left "unsaved".
+              setNotes(saved.notes ?? '');
+              onSaved(saved);
+            });
           }}>
           <Textarea aria-label="Notes" value={notes} onChange={(e) => setNotes(e.target.value)} disabled={!canWrite || locked || busy} maxLength={5000} />
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

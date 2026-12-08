@@ -44,7 +44,18 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
   const [next, setNext] = useState<string | null>(null);
   const [active, setActive] = useState(-1);
   const [failed, setFailed] = useState(false);
+  /** A "Show more" request is in flight; a second click waits for it. */
+  const [loadingMore, setLoadingMore] = useState(false);
   const gen = useRef(0);
+  const input = useRef<HTMLInputElement>(null);
+  /** Set by Change: the search box appears on the next render, then takes focus. */
+  const focusSearch = useRef(false);
+  useEffect(() => {
+    if (open && focusSearch.current) {
+      focusSearch.current = false;
+      input.current?.focus();
+    }
+  }, [open]);
 
   const toOption = (r: Contact | Company): Option => ({ id: r.id, name: r.name, detail: (k.detail as (x: typeof r) => string | null)(r) });
 
@@ -71,8 +82,9 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
   }, [query, open, k.path]);
 
   async function more() {
-    if (!next) return;
+    if (!next || loadingMore) return;
     const g = gen.current;
+    setLoadingMore(true);
     try {
       const params = new URLSearchParams({ limit: String(PAGE), cursor: next, ...(query.trim() && { q: query.trim() }) });
       const p = await api<ContactPage | CompanyPage>(`${k.path}?${params}`);
@@ -81,6 +93,8 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
       setNext(p.nextCursor);
     } catch {
       if (g === gen.current) setFailed(true);
+    } finally {
+      setLoadingMore(false);
     }
   }
 
@@ -113,7 +127,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
         <span className="min-w-0 flex-1 truncate">{name ?? 'Loading…'}</span>
         {!disabled && (
           <>
-            <Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0" onClick={() => setOpen(true)}>Change</Button>
+            <Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0" onClick={() => { focusSearch.current = true; setOpen(true); }}>Change</Button>
             <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`Remove ${k.noun}`} onClick={() => choose(null)}><X /></Button>
           </>
         )}
@@ -126,12 +140,19 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     <div className="grid gap-1">
       <div className="relative">
         <Search className="pointer-events-none absolute top-2.5 left-2.5 size-4 text-muted-foreground" aria-hidden />
-        <Input id={id} value={query} disabled={disabled} autoComplete="off" className="pl-8"
+        <Input ref={input} id={id} value={query} disabled={disabled} autoComplete="off" className="pl-8"
           role="combobox" aria-expanded={open} aria-controls={listId} aria-autocomplete="list"
           aria-activedescendant={open && active >= 0 ? optionId(active) : undefined}
           placeholder={value ? `Search for another ${k.noun}` : `${emptyLabel} — search ${k.plural}`}
           onFocus={() => setOpen(true)}
-          onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+            // The matches shown were for the old text: never pick one of them with Enter.
+            setResults(null);
+            setNext(null);
+            setActive(-1);
+          }}
           onKeyDown={keys} />
       </div>
       {open && (
@@ -150,7 +171,9 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
           {!failed && results === null && <p role="status" className="px-2 py-1.5 text-muted-foreground">Searching…</p>}
           {!failed && results?.length === 0 && <p role="status" className="px-2 py-1.5 text-muted-foreground">No {k.plural} match.</p>}
           <div className="flex justify-between gap-2 border-t pt-1">
-            {next ? <Button type="button" variant="ghost" size="sm" onClick={() => void more()}>Show more</Button> : <span />}
+            {next
+              ? <Button type="button" variant="ghost" size="sm" disabled={loadingMore} onClick={() => void more()}>{loadingMore ? 'Loading…' : 'Show more'}</Button>
+              : <span />}
             <Button type="button" variant="ghost" size="sm" onClick={close}>Close</Button>
           </div>
         </div>

@@ -38,7 +38,9 @@ function Proposals() {
   /** Client names by contact id, fetched for the proposals shown. */
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
-  const [adding, setAdding] = useState<string | null>(null); // the new proposal's id while the dialog is open
+  const [adding, setAdding] = useState<string | null>(null);
+  /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
+  const [reload, setReload] = useState(0); // the new proposal's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
   const gen = useRef(0);
 
@@ -52,14 +54,16 @@ function Proposals() {
 
   useEffect(() => {
     const g = ++gen.current;
+    // The rows shown belong to the old search; never leave them under the new one.
+    setItems(null);
     setNext(null);
     setMore(false);
     api<QuotePage>(`/v1/quotes?${params()}`).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-    // params() reads q and status, both listed here.
-  }, [q, status]);
+    // params() reads q and status, both listed here; reload asks again.
+  }, [q, status, reload]);
 
   // Each client is looked up once, by id, so any contact shows by name, not only recent ones.
   useEffect(() => {
@@ -177,7 +181,7 @@ function Proposals() {
             <DialogTitle>New proposal</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen.</DialogDescription>
           </DialogHeader>
-          {adding && <NewProposal id={adding} onCancel={() => setAdding(null)} />}
+          {adding && <NewProposal id={adding} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -185,17 +189,24 @@ function Proposals() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewProposal({ id, onCancel }: { id: string; onCancel: () => void }) {
+function NewProposal({ id, onCancel, onMadeAfterClose }: { id: string; onCancel: () => void; onMadeAfterClose: () => void }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createQuoteInput);
   const [contactId, setContactId] = useState('');
+  /** False once the dialog closes: a create that finishes later refreshes the list instead of opening the draft. */
+  const open = useRef(true);
+  useEffect(() => {
+    open.current = true;
+    return () => { open.current = false; };
+  }, []);
 
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     void run({ id, title: f.get('title'), contactId: contactId || null }, async (data: CreateQuoteInput) => {
       await api<Quote>('/v1/quotes', { method: 'POST', body: data });
-      router.push(`/proposals/${id}`);
+      if (open.current) router.push(`/proposals/${id}`);
+      else onMadeAfterClose();
     });
   }
 

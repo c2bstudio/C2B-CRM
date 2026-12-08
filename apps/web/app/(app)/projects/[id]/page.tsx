@@ -329,8 +329,9 @@ function AddMilestone({ disabled, write }: { disabled: boolean; write: Write }) 
     const fields = { name: f.get('name'), weight: Number(f.get('weight') || 1), dueOn: f.get('dueOn') || null, clientVisible: f.get('clientVisible') === 'on' };
     const entry = JSON.stringify(fields);
     const id = attempt.current?.entry === entry ? attempt.current.id : uuidv7();
-    attempt.current = { id, entry };
     void run({ id, ...fields }, async (data: CreateMilestoneInput) => {
+      // Remembered only once valid and sent: an entry the form refuses never replaces it.
+      attempt.current = { id, entry };
       await write('/milestones', 'POST', data);
       if (attempt.current?.id === id) attempt.current = null;
       form.current?.reset();
