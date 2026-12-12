@@ -227,6 +227,10 @@ export const leads = pgTable('leads', {
   intakeRef: uuid('intake_ref'),
   /** A fingerprint of the CSV row a lead was imported from (migration 0021). */
   importRef: uuid('import_ref'),
+  /** The id of the Google Sheet row a lead came from (migration 0022). */
+  sheetRef: uuid('sheet_ref'),
+  /** The status the sheet last had from or gave to the CRM; a different status is written back. */
+  sheetStatus: text('sheet_status'),
   notes: text('notes'),
   ownerId: uuid('owner_id'),
   contactId: uuid('contact_id'),
@@ -254,6 +258,8 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
   uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeRef).where(sql`intake_ref is not null`),
   uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
+  uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
+  index('idx_leads_ws_sheet_pending').on(t.workspaceId).where(sql`sheet_ref is not null and deleted_at is null and sheet_status is distinct from status`),
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 
@@ -281,6 +287,27 @@ export const intakeKeys = pgTable('intake_keys', {
   check('intake_keys_key_hash_check', sql`octet_length(key_hash) = 32`),
   index('idx_intake_keys_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_intake_keys_ws_creator').on(t.workspaceId, t.createdBy),
+]);
+
+/**
+ * A workspace's Google Sheet, read through its Apps Script web app (migration 0022).
+ * The secret is sealed with the API's encryption key. fk_sheet_connections_member
+ * clears only connected_by on delete, which Drizzle cannot express.
+ */
+export const sheetConnections = pgTable('sheet_connections', {
+  workspaceId: uuid('workspace_id').primaryKey(),
+  url: text('url').notNull(),
+  secretSealed: bytea('secret_sealed').notNull(),
+  connectedBy: uuid('connected_by'),
+  createdAt: created(),
+  updatedAt: updated(),
+  lastSyncAt: ts('last_sync_at'),
+  lastCreated: integer('last_created'),
+  lastError: text('last_error'),
+}, (t) => [
+  foreignKey({ name: 'sheet_connections_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_sheet_connections_member', columns: [t.workspaceId, t.connectedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  index('idx_sheet_connections_member').on(t.workspaceId, t.connectedBy),
 ]);
 
 /**

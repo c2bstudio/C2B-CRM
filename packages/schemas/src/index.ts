@@ -456,6 +456,27 @@ export interface IntakeKey {
 /** Returned once, when the key is made: the secret is not stored and cannot be shown again. */
 export interface IssuedIntakeKey { key: IntakeKey; secret: string }
 
+// Google Sheet sync ------------------------------------------------------------------
+/** An Apps Script web app's address, as Deploy › Manage deployments shows it. */
+export const APPS_SCRIPT_URL = /^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{10,200}\/exec$/;
+export const sheetConnectionInput = z.object({
+  url: z.string().check(z.trim(), z.regex(APPS_SCRIPT_URL, 'Paste the Web app URL, ending in /exec')),
+  secret: z.string().check(z.trim(), z.minLength(16, 'Use at least 16 characters'), z.maxLength(200, 'Keep it under 200 characters')),
+});
+export type SheetConnectionInput = z.infer<typeof sheetConnectionInput>;
+/** A connected sheet. The secret is never sent back. */
+export interface SheetConnection {
+  url: string;
+  connectedAt: string;
+  lastSyncAt: string | null;
+  /** Leads the last sync brought in. */
+  lastCreated: number | null;
+  /** Why the last sync stopped, or null when it worked. */
+  lastError: string | null;
+}
+/** One sync: rows read, leads made, statuses written back, and rows that could not be read (by sheet row number). */
+export interface SheetSyncResult { rows: number; created: number; pushed: number; failed: { row: number; reason: string }[] }
+
 // Quotes (shown as Proposals) ----------------------------------------------------
 export const quoteStatus = z.enum(['draft', 'sent', 'accepted', 'declined']);
 export type QuoteStatus = z.infer<typeof quoteStatus>;

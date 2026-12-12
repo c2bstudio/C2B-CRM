@@ -5,6 +5,7 @@ import { readRow, type ReadyLead } from './lead-import.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { SheetSyncService } from '../sheet-sync/sheet-sync.service.js';
 import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Lead not found' } });
@@ -34,6 +35,7 @@ export class LeadsService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auth: AuthService,
+    private readonly sheet: SheetSyncService,
   ) {}
 
   async list(ctx: AuthContext, query: ListLeadsQuery): Promise<LeadPage> {
@@ -141,7 +143,7 @@ export class LeadsService {
     assertCan(ctx.role, 'contacts.write');
     const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateLeadInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
-    return this.inTenant(ctx, async (tx) => {
+    const lead = await this.inTenant(ctx, async (tx) => {
       const [target] = await tx.select({ status: leads.status }).from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt)));
       if (!target) throw notFound();
       if (changes.status && target.status === 'converted') throw alreadyConverted();
@@ -157,6 +159,9 @@ export class LeadsService {
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.updated', meta, { type: 'lead', id, diff: { fields: Object.keys(changes) } });
       return toLead(row);
     });
+    // A lead from the Google Sheet gets its new status written back there.
+    if (changes.status) this.sheet.soon(ctx.workspaceId);
+    return lead;
   }
 
   /**
@@ -167,6 +172,12 @@ export class LeadsService {
    */
   async convert(ctx: AuthContext, id: string, meta: RequestMeta): Promise<LeadConversion> {
     assertCan(ctx.role, 'contacts.write');
+    const done = await this.convertLead(ctx, id, meta);
+    this.sheet.soon(ctx.workspaceId);
+    return done;
+  }
+
+  private convertLead(ctx: AuthContext, id: string, meta: RequestMeta): Promise<LeadConversion> {
     return this.inTenant(ctx, async (tx) => {
       const [first] = await tx.select({ ownerId: leads.ownerId, status: leads.status }).from(leads)
         .where(and(eq(leads.id, id), isNull(leads.deletedAt)));
