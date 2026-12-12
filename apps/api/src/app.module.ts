@@ -14,6 +14,8 @@ import { IntakeController, IntakeKeysController } from './intake/intake.controll
 import { IntakeService } from './intake/intake.service.js';
 import { LeadsController } from './leads/leads.controller.js';
 import { LeadsService } from './leads/leads.service.js';
+import { SheetSyncController } from './sheet-sync/sheet-sync.controller.js';
+import { SheetSyncService } from './sheet-sync/sheet-sync.service.js';
 import { QuotesController } from './quotes/quotes.controller.js';
 import { QuotesService } from './quotes/quotes.service.js';
 import { InvoicesController } from './invoices/invoices.controller.js';
@@ -35,7 +37,7 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, QuotesController, InvoicesController, ProjectsController, ProfileController, BusinessController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, QuotesController, InvoicesController, ProjectsController, ProfileController, BusinessController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -46,6 +48,7 @@ export class AppModule {
         CompaniesService,
         LeadsService,
         IntakeService,
+        SheetSyncService,
         QuotesService,
         InvoicesService,
         ProjectsService,

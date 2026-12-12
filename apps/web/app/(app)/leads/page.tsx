@@ -16,6 +16,7 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { LeadForm } from './lead-form';
+import { SheetSyncButton } from './sheet-sync';
 import { STATUS_LABEL, StatusBadge } from './status';
 
 export default function LeadsPage() {
@@ -41,6 +42,7 @@ function Leads() {
   /** Add dialogs that have sent at least once: a retry never changes what was stored, it says so. */
   const tried = useRef(new Set<string>());
   const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
+  const [synced, setSynced] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     const t = setTimeout(() => setQ(query.trim()), 250);
@@ -93,12 +95,14 @@ function Leads() {
           <p className="text-sm text-muted-foreground">Enquiries to follow up; convert the good ones into contacts.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {(me.role === 'owner' || me.role === 'admin') && <SheetSyncButton onDone={(note) => { setSynced(note); if (note.ok) setReload((r) => r + 1); }} />}
           {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/leads/import"><Upload /> Import</Link></Button>}
           {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
         </div>
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {synced && <Alert variant={synced.ok ? 'default' : 'destructive'}><AlertTitle>{synced.text}</AlertTitle></Alert>}
       {notice && (
         <Alert>
           <AlertTitle>“{notice.name}” was saved before your last changes reached us</AlertTitle>

@@ -4,7 +4,7 @@ import { compact, readPhone, SCORE } from '../intake/intake.service.js';
 /** The old sheet's statuses, and the words people use, as lead statuses. */
 const STATUS: Record<string, Exclude<LeadStatus, 'converted'>> = {
   new: 'new', open: 'new',
-  contacted: 'contacted', 'call booked': 'contacted', 'follow up': 'contacted', 'in progress': 'contacted',
+  contacted: 'contacted', 'call booked': 'contacted', 'follow up': 'contacted', 'followed up': 'contacted', 'in progress': 'contacted',
   qualified: 'qualified', won: 'qualified', converted: 'qualified',
   unqualified: 'unqualified', lost: 'unqualified', junk: 'unqualified', spam: 'unqualified', closed: 'unqualified',
 };
