@@ -1,9 +1,12 @@
 import { randomUUID } from 'node:crypto';
+import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
+let pg: PGlite;
+const dbExec = (q: string) => pg.exec(q);
 let ip = 9000;
 
 const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
@@ -25,18 +28,21 @@ const URL_ = 'https://script.google.com/macros/s/AKfycbTESTdeployment123/exec';
 const SECRET = 'a-long-crm-sync-secret';
 
 /** A stand-in for the Apps Script web app: a Leads sheet in memory, answering the crm.* actions. */
-function fakeScript() {
+function fakeScript(opts: { duringSetStatuses?: () => Promise<void> } = {}) {
   const sheet: Record<string, string>[] = [];
-  const calls: { action: string; updates?: { ref: string; status: string }[] }[] = [];
+  const calls: { action: string; updates?: { ref: string; status: string }[]; size: number }[] = [];
   const fetchFake = vi.fn(async (url: string, init: { body: string }) => {
     expect(url).toBe(URL_);
-    const body = JSON.parse(init.body);
-    calls.push(body);
     const json = (o: unknown) => new Response(JSON.stringify(o), { status: 200, headers: { 'content-type': 'application/json' } });
+    // Code.gs refuses anything longer before it looks at the action.
+    if (init.body.length > 20000) return json({ ok: false, error: 'Payload too large' });
+    const body = JSON.parse(init.body);
+    calls.push({ ...body, size: init.body.length });
     if (body.secret !== SECRET) return json({ ok: false, error: 'Unauthorized' });
     if (body.action === 'crm.ping') return json({ ok: true, rows: sheet.length });
     if (body.action === 'crm.export') return json({ ok: true, rows: sheet.map((values, i) => ({ row: i + 2, values })) });
     if (body.action === 'crm.setStatuses') {
+      await opts.duringSetStatuses?.();
       for (const u of body.updates) {
         const row = sheet.find((r) => r.crmRef === u.ref);
         if (row) row.status = u.status;
@@ -60,7 +66,7 @@ let owner = '';
 let member = '';
 
 beforeAll(async () => {
-  ({ app } = await testApp());
+  ({ app, pg } = await testApp());
   owner = await signUp('Sana', 'sana@sheet.test');
   member = await join(owner, 'mani@sheet.test', 'member');
 });
@@ -124,6 +130,52 @@ describe('Google Sheet sync', () => {
     expect((await call('DELETE', `/v1/leads/${zoya.id}`, undefined, owner)).statusCode).toBe(204);
     expect((await call('POST', '/v1/sheet-sync/run', undefined, owner)).json()).toMatchObject({ created: 0, pushed: 0 });
     expect((await call('GET', '/v1/leads?q=Zoya', undefined, owner)).json().items).toHaveLength(0);
+  });
+
+  it('writes a big backlog back in requests the script accepts', async () => {
+    const { sheet, calls } = fakeScript();
+    for (let i = 0; i < 300; i++) sheet.push(row({ name: `Bulk ${i}`, email: `bulk${i}@example.in` }));
+    expect((await call('POST', '/v1/sheet-sync/run', undefined, owner)).json()).toMatchObject({ created: 300, pushed: 0 });
+    const { items } = (await call('GET', '/v1/leads?q=Bulk&limit=100', undefined, owner)).json();
+    expect(items.length).toBeGreaterThan(0);
+    // Simulate an outage's worth of changes: every Bulk lead moved on while the sheet was unreachable.
+    for (const r of sheet.filter((x) => x.name?.startsWith('Bulk'))) r.status = 'New';
+    await dbExec(`update leads set status = 'contacted' where name like 'Bulk %'`);
+    const res = (await call('POST', '/v1/sheet-sync/run', undefined, owner)).json();
+    expect(res).toMatchObject({ pushed: 300 });
+    const writes = calls.filter((c) => c.action === 'crm.setStatuses');
+    expect(writes.length).toBeGreaterThan(1);
+    for (const w of writes) expect(w.size).toBeLessThanOrEqual(20000);
+    expect(sheet.filter((x) => x.name?.startsWith('Bulk') && x.status !== 'Contacted')).toHaveLength(0);
+  });
+
+  it('keeps a status pending when it changed again while being written', async () => {
+    const { sheet } = fakeScript({
+      // While the sheet takes "Contacted", the lead is moved back to New.
+      duringSetStatuses: async () => {
+        if (flipped) return;
+        flipped = true;
+        expect((await call('PATCH', `/v1/leads/${lead.id}`, { status: 'new' }, owner)).statusCode).toBe(200);
+      },
+    });
+    let flipped = false;
+    sheet.push(row({ name: 'Flip Flop', email: 'flip@example.in' }));
+    await call('POST', '/v1/sheet-sync/run', undefined, owner);
+    const [lead] = (await call('GET', '/v1/leads?q=Flip', undefined, owner)).json().items;
+    await call('PATCH', `/v1/leads/${lead.id}`, { status: 'contacted' }, owner);
+    // The run sends Contacted, then sees the lead is New again and sends that too.
+    await call('POST', '/v1/sheet-sync/run', undefined, owner);
+    expect(sheet.find((x) => x.name === 'Flip Flop')!.status).toBe('New');
+    expect((await call('POST', '/v1/sheet-sync/run', undefined, owner)).json()).toMatchObject({ pushed: 0 });
+  });
+
+  it('lets the web app save a connection with PUT across origins', async () => {
+    const res = await app.inject({
+      method: 'OPTIONS', url: '/v1/sheet-sync',
+      headers: { origin: 'http://localhost:3000', 'access-control-request-method': 'PUT', 'access-control-request-headers': 'content-type' },
+    });
+    expect(res.statusCode).toBeLessThan(300);
+    expect(String(res.headers['access-control-allow-methods'])).toContain('PUT');
   });
 
   it('records why a sync stopped, and clears it once it works', async () => {

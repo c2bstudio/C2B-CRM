@@ -19,8 +19,15 @@ const TIMEOUT_MS = 60_000;
 const MAX_ANSWER = 30 * 1024 * 1024;
 /** Rows inserted per statement. */
 const INSERT_BATCH = 200;
-/** Statuses written back in one call. */
+/** Leads read per round of write-back. */
 const PUSH_BATCH = 500;
+/** Rounds of write-back per sync, so leads changed during it cannot keep it going for ever. */
+const PUSH_ROUNDS = 20;
+/**
+ * The longest request body sent to the script. Code.gs refuses bodies over
+ * 20,000 characters before it reads the action; this leaves room to spare.
+ */
+const MAX_BODY = 18_000;
 
 /** A lead status as the sheet shows it. Anything but New stops the script's follow-up email. */
 export const SHEET_STATUS: Record<LeadStatus, string> = {
@@ -60,6 +67,28 @@ export function sheetRow(values: Record<string, unknown>): ReturnType<typeof rea
   const parsed = importLeadRow.safeParse({ ...raw, ref: raw.crmRef });
   if (!parsed.success) return { reason: parsed.error.issues[0]?.path[0] === 'ref' ? 'The row has no crmRef id yet' : 'The row could not be read' };
   return readRow(parsed.data);
+}
+
+interface PendingStatus { id: string; ref: string | null; status: string }
+
+/** Splits status updates into requests whose JSON body, secret included, stays under MAX_BODY characters. */
+export function statusChunks<T extends PendingStatus>(pending: T[], secret: string, max = MAX_BODY): T[][] {
+  const envelope = JSON.stringify({ action: 'crm.setStatuses', updates: [], secret }).length;
+  const chunks: T[][] = [];
+  let chunk: T[] = [];
+  let size = envelope;
+  for (const p of pending) {
+    const item = JSON.stringify({ ref: p.ref, status: SHEET_STATUS[p.status as LeadStatus] ?? p.status }).length + 1;
+    if (chunk.length && size + item > max) {
+      chunks.push(chunk);
+      chunk = [];
+      size = envelope;
+    }
+    chunk.push(p);
+    size += item;
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
 }
 
 /**
@@ -230,28 +259,32 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
     return { rows: exported.length, created, pushed: 0, failed };
   }
 
-  /** Writes back the status of every lead whose status the sheet does not have yet. */
+  /**
+   * Writes back the status of every lead whose status the sheet does not have
+   * yet, in requests small enough for the script. Each lead is marked with
+   * the status that was sent, not its status now: one changed again while
+   * the request was out stays pending and goes in the next round.
+   */
   private async push(actor: Actor, url: string, secret: string): Promise<number> {
     let pushed = 0;
-    for (;;) {
+    for (let round = 0; round < PUSH_ROUNDS; round++) {
       const pending = await this.inTenant(actor, (tx) => tx.select({ id: leads.id, ref: leads.sheetRef, status: leads.status }).from(leads)
         .where(and(sql`${leads.sheetRef} is not null`, isNull(leads.deletedAt), sql`${leads.sheetStatus} is distinct from ${leads.status}`))
         .limit(PUSH_BATCH));
       if (!pending.length) return pushed;
-      await this.call(url, secret, {
-        action: 'crm.setStatuses',
-        updates: pending.map((p) => ({ ref: p.ref, status: SHEET_STATUS[p.status as LeadStatus] ?? p.status })),
-      });
-      // A row deleted from the sheet is marked done too, so it is not sent again and again.
-      await this.inTenant(actor, async (tx) => {
-        for (const status of new Set(pending.map((p) => p.status))) {
-          await tx.update(leads).set({ sheetStatus: status })
-            .where(and(inArray(leads.id, pending.filter((p) => p.status === status).map((p) => p.id)), eq(leads.status, status)));
-        }
-      });
-      pushed += pending.length;
-      if (pending.length < PUSH_BATCH) return pushed;
+      for (const chunk of statusChunks(pending, secret)) {
+        await this.call(url, secret, { action: 'crm.setStatuses', updates: chunk.map((p) => ({ ref: p.ref, status: SHEET_STATUS[p.status as LeadStatus] ?? p.status })) });
+        // Only the chunks the script took are marked. A row deleted from the sheet is marked too, so it is not sent again and again.
+        await this.inTenant(actor, async (tx) => {
+          for (const status of new Set(chunk.map((p) => p.status))) {
+            await tx.update(leads).set({ sheetStatus: status })
+              .where(inArray(leads.id, chunk.filter((p) => p.status === status).map((p) => p.id)));
+          }
+        });
+        pushed += chunk.length;
+      }
     }
+    return pushed;
   }
 
   /** One call to the Apps Script web app. The secret goes in the body, never the address. */
