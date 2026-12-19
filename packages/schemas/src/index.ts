@@ -636,12 +636,16 @@ export const updateMilestoneInput = z.object({
   done: z.optional(z.boolean()),
   /** Where it goes in the list, from 0; the others shift to make room. */
   position: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(10_000))),
+  /** The revision the editor opened; a save from an older one is refused (milestone_changed). */
+  expectedRevision: z.optional(z.number().check(z.int(), z.minimum(0))),
 });
 export type UpdateMilestoneInput = z.infer<typeof updateMilestoneInput>;
 
 export interface Milestone {
   id: string; name: string; position: number; weight: number; dueOn: string | null;
   doneAt: string | null; clientVisible: boolean;
+  /** Goes up by one on every change to this milestone. */
+  revision: number;
 }
 export interface Project {
   id: string; name: string; contactId: string | null; status: ProjectStatus;
@@ -709,10 +713,12 @@ export const updateInvoiceInput = z.object({
   status: z.optional(invoiceStatus),
   ...invoiceFields,
   /**
-   * The updatedAt the user saw. When given, the change applies only to that
+   * The revision the user saw. When given, the change applies only to that
    * version: an Issue reviewed on an older draft, or a retry of Issue after
    * the invoice was paid, is refused instead of acting on what changed.
    */
+  expectedRevision: z.optional(z.number().check(z.int(), z.minimum(0))),
+  /** shortcut: the version token of pages loaded before revisions (0025); drop once no cached client sends it. */
   expectedUpdatedAt: z.optional(z.iso.datetime({ error: 'Invalid version' })),
 });
 export type UpdateInvoiceInput = z.infer<typeof updateInvoiceInput>;
@@ -735,5 +741,7 @@ export interface Invoice {
   notes: string | null; dueOn: string | null;
   issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
   createdAt: string; updatedAt: string;
+  /** Goes up by one on every save. */
+  revision: number;
 }
 export interface InvoicePage { items: Invoice[]; nextCursor: string | null }

@@ -18,7 +18,7 @@ const columns = {
   quoteId: invoices.quoteId, projectId: invoices.projectId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
   notes: invoices.notes, dueOn: invoices.dueOn, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
-  createdAt: invoices.createdAt, updatedAt: invoices.updatedAt,
+  createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
 };
 type Row = Pick<typeof invoices.$inferSelect, keyof typeof columns>;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
@@ -191,12 +191,18 @@ export class InvoicesService {
       if (!current) throw notFound();
       const from = current.status as InvoiceStatus;
       const to = changes.status ?? from;
-      const { expectedUpdatedAt, ...edits } = changes;
-      if (expectedUpdatedAt && expectedUpdatedAt !== current.updatedAt.toISOString()) {
+      const { expectedRevision, expectedUpdatedAt, ...edits } = changes;
+      const stale = expectedRevision !== undefined ? expectedRevision !== current.revision
+        : expectedUpdatedAt !== undefined && expectedUpdatedAt !== current.updatedAt.toISOString();
+      if (stale) {
         // Already where this request would take it (a retry after a lost answer): report it as done.
         const onlyStatus = Object.keys(edits).every((k) => k === 'status');
         if (onlyStatus && edits.status === from) return toInvoice(current);
         throw new ConflictException({ error: { code: 'invoice_changed', message: 'This invoice changed since you opened it. Reload to see the latest.' } });
+      }
+      // Marking a paid invoice unpaid clears its payment: only from a page that shows the current version.
+      if (from === 'paid' && to === 'sent' && expectedRevision === undefined && expectedUpdatedAt === undefined) {
+        throw new ConflictException({ error: { code: 'invoice_changed', message: 'Reload the invoice before marking it unpaid.' } });
       }
       if (to !== from && !STEPS[from].includes(to)) {
         throw new ConflictException({ error: { code: 'invoice_status_step', message: `An invoice that is ${STATUS_WORD[from]} cannot become ${STATUS_WORD[to]}` } });
@@ -227,6 +233,7 @@ export class InvoicesService {
       // Only the status it already has (a retry after a lost answer): nothing to write or audit.
       if (!Object.keys(set).length) return toInvoice(current);
 
+      set.revision = sql`${invoices.revision} + 1`;
       const [row] = await this.mapErrors(() => tx.update(invoices).set(set as Partial<typeof invoices.$inferInsert>).where(eq(invoices.id, id)).returning(columns));
       const action = to === from ? 'invoice.updated' : from === 'paid' ? 'invoice.unpaid' : AUDIT[to];
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(edits) } });

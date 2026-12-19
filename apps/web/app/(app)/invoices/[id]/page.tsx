@@ -128,7 +128,7 @@ function InvoiceView({ id }: { id: string }) {
     try {
       // Only for the version on screen: an Issue the user reviewed, not a draft changed since,
       // and a late retry never reads as another step (such as "mark unpaid").
-      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to, expectedUpdatedAt: invoice.updatedAt } }));
+      stored(await api<Invoice>(`/v1/invoices/${invoice.id}`, { method: 'PATCH', body: { status: to, expectedRevision: invoice.revision } }));
     } catch (err) {
       if (!here.current) return;
       if (err instanceof ApiFailure && err.code === 'invoice_changed') {

@@ -203,7 +203,8 @@ function Details({ project, canWrite, saving, write, onSaved }: {
 
 function Milestones({ project, canWrite, saving, write }: { project: ProjectDetail; canWrite: boolean; saving: boolean; write: Write }) {
   const [error, setError] = useState<string | null>(null);
-  const [editing, setEditing] = useState<string | null>(null);
+  // The revision is the one the form opened with: a refresh while it is open must not vouch for its older values.
+  const [editing, setEditing] = useState<{ id: string; revision: number } | null>(null);
   const ms = project.milestones;
 
   async function act(path: string, method: 'PATCH' | 'DELETE', body?: UpdateMilestoneInput) {
@@ -232,9 +233,9 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
           <ol className="grid divide-y rounded-md border">
             {ms.map((m, i) => (
               <li key={m.id} className="p-2">
-                {editing === m.id
+                {editing?.id === m.id
                   ? <MilestoneForm milestone={m} disabled={saving} onCancel={() => setEditing(null)}
-                      onSubmit={async (data) => { await write(`/milestones/${m.id}`, 'PATCH', data); setEditing(null); }} />
+                      onSubmit={async (data) => { await write(`/milestones/${m.id}`, 'PATCH', { ...data, expectedRevision: editing.revision }); setEditing(null); }} />
                   : (
                     <div className="flex items-center gap-2">
                       <Button type="button" variant={m.doneAt ? 'default' : 'outline'} size="icon" className="size-7 shrink-0 rounded-full"
@@ -257,7 +258,7 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Move ${m.name} down`} disabled={saving || i === ms.length - 1}
                             onClick={() => void act(m.id, 'PATCH', { position: i + 1 })}><ArrowDown /></Button>
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Edit ${m.name}`} disabled={saving}
-                            onClick={() => setEditing(m.id)}><Pencil /></Button>
+                            onClick={() => setEditing({ id: m.id, revision: m.revision })}><Pencil /></Button>
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving}
                             onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(m.id, 'DELETE'); }}><Trash2 /></Button>
                         </div>
