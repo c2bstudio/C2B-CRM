@@ -387,8 +387,9 @@ export interface LeadDetails {
 }
 
 const formText = (max: number) => z.optional(z.pipe(
-  // Cut by characters, not UTF-16 units, so an emoji is never split in half.
-  z.transform((v: unknown) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').trim()).slice(0, max).join('') : undefined)),
+  // Cut by characters, not UTF-16 units, so an emoji is never split in half; lone surrogates
+  // (half an emoji from a broken client) are dropped, since they are not valid text.
+  z.transform((v: unknown) => (typeof v === 'string' ? Array.from(v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim()).slice(0, max).join('') : undefined)),
   z.optional(z.string()),
 ));
 

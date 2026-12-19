@@ -1,4 +1,5 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { auditLogs, intakeKeys, invitations, leads, users } from '../src/schema.js';
@@ -20,6 +21,7 @@ const hash = (secret: string) => createHash('sha256').update(secret).digest();
 const rows = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[]));
 
 let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 type Seed = Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let a: Seed;
 let b: Seed;
@@ -53,7 +55,7 @@ const intake = (secret: string, ref: string | null, name = 'Ravi', id = newId())
     ${'website'}, ${80}::smallint, ${JSON.stringify({ utm_source: 'google' })}::jsonb, ${JSON.stringify({ service: 'Website' })}::jsonb, ${'203.0.113.9'}::inet)`)));
 
 beforeAll(async () => {
-  ({ db } = await testDb());
+  ({ db, pg } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   memberA = await join(a.workspaceId, a.ownerId, 'member');
@@ -65,6 +67,13 @@ describe('intake keys', () => {
     await expectDbError(addKey(a.workspaceId, memberA), /row-level security/);
     expect(await as(a.workspaceId, memberA, (tx) => tx.select().from(intakeKeys))).toHaveLength(0);
     expect(await as(b.workspaceId, b.ownerId, (tx) => tx.select().from(intakeKeys).where(eq(intakeKeys.id, id)))).toHaveLength(0);
+  });
+
+  it('stays revoked: revoked_at can never be cleared or moved', async () => {
+    const { id } = await addKey(a.workspaceId, a.ownerId);
+    await as(a.workspaceId, a.ownerId, (tx) => tx.update(intakeKeys).set({ revokedAt: sql`now()` }).where(eq(intakeKeys.id, id)));
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.update(intakeKeys).set({ revokedAt: null }).where(eq(intakeKeys.id, id))), /un-revoked/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.update(intakeKeys).set({ revokedAt: new Date(0) }).where(eq(intakeKeys.id, id))), /un-revoked/);
   });
 
   it('cannot have the hash changed after creation', async () => {
@@ -103,6 +112,28 @@ describe('intake_create_lead', () => {
     const [here] = await intake(secret, ref);
     expect(here).toMatchObject({ workspace_id: a.workspaceId, created: true });
     expect(here!.lead_id).not.toBe(there!.lead_id);
+  });
+
+  it('keeps refs per key: two keys in one workspace may send the same ref', async () => {
+    const one = await addKey(a.workspaceId, a.ownerId);
+    const two = await addKey(a.workspaceId, a.ownerId);
+    const ref = randomUUID();
+    const [first] = await intake(one.secret, ref, 'From one');
+    const [second] = await intake(two.secret, ref, 'From two');
+    expect([first?.created, second?.created]).toEqual([true, true]);
+    expect(second?.lead_id).not.toBe(first?.lead_id);
+    const [again] = await intake(two.secret, ref, 'From two');
+    expect([again?.created, again?.lead_id]).toEqual([false, second?.lead_id]);
+  });
+
+  it('0024 gives leads from before it their key back, so a late retry still finds them', async () => {
+    const { secret } = await addKey(a.workspaceId, a.ownerId);
+    const ref = randomUUID();
+    const [first] = await intake(secret, ref, 'Before 0024');
+    await pg.query('update leads set intake_key_id = null where id = $1', [first!.lead_id]);
+    const migration = readFileSync(new URL('../migrations/0024_intake_per_key.sql', import.meta.url), 'utf8');
+    await pg.exec(migration.match(/update leads l set intake_key_id[^;]+;/)![0]);
+    expect(await intake(secret, ref, 'Late retry')).toEqual([{ workspace_id: a.workspaceId, lead_id: first!.lead_id, created: false }]);
   });
 
   it('does nothing for an unknown or revoked key', async () => {

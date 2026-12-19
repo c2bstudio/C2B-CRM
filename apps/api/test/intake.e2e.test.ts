@@ -89,6 +89,12 @@ describe('POST /v1/intake/leads', () => {
     expect(lead).toMatchObject({ phone: null, details: { phoneAsTyped: 'call after 6' }, score: null });
   });
 
+  it('drops lone surrogates from form text and keeps whole emoji', async () => {
+    const res = await call('POST', '/v1/intake/leads', { name: 'Uma', message: 'Hi \uD83D there \uD83D\uDE00' }, secret);
+    const lead = (await call('GET', `/v1/leads/${res.json().id}`, undefined, owner)).json();
+    expect(lead.details.message).toBe('Hi  there \u{1F600}');
+  });
+
   it('a retried send with the same id returns the first lead, under the CRM own id', async () => {
     const ref = crypto.randomUUID();
     const first = await call('POST', '/v1/intake/leads', { id: ref, name: 'Once' }, secret);
