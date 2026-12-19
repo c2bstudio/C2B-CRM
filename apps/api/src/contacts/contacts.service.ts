@@ -4,7 +4,7 @@ import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, Updat
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember } from '../paging.js';
+import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Contact not found' } });
 
@@ -74,10 +74,11 @@ export class ContactsService {
   async create(ctx: AuthContext, input: CreateContactInput, meta: RequestMeta): Promise<{ contact: Contact; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
+    const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
       // A replay is answered before any lock is taken.
       if (input.id) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (earlier) return { contact: earlier, created: false };
       }
       if (input.ownerId) {
@@ -88,7 +89,7 @@ export class ContactsService {
           // first look, and the owner been removed after it: then this is a
           // replay, not a bad owner. Look again before refusing.
           if (input.id && err instanceof BadRequestException) {
-            const earlier = await this.replay(tx, id);
+            const earlier = await this.replay(tx, id, hash);
             if (earlier) return { contact: earlier, created: false };
           }
           throw err;
@@ -101,19 +102,19 @@ export class ContactsService {
           // As with the owner: a concurrent create with this id may have
           // committed, and the company been deleted after it. That is a replay.
           if (input.id && err instanceof BadRequestException) {
-            const earlier = await this.replay(tx, id);
+            const earlier = await this.replay(tx, id, hash);
             if (earlier) return { contact: earlier, created: false };
           }
           throw err;
         }
       }
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
-        id, workspaceId: ctx.workspaceId, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
+        id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
       }).onConflictDoNothing({ target: contacts.id }).returning(columns));
       if (!row) {
         // The id was taken meanwhile: by a concurrent retry here, or by another workspace.
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this contact' } });
         return { contact: earlier, created: false };
       }
@@ -169,11 +170,12 @@ export class ContactsService {
    * workspace has no such contact (row-level security hides other
    * workspaces). A deleted one is a 410: the create worked, then it was deleted.
    */
-  private async replay(tx: Tx, id: string): Promise<Contact | null> {
-    const [existing] = await tx.select({ ...columns, deletedAt: contacts.deletedAt }).from(contacts).where(eq(contacts.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<Contact | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: contacts.deletedAt, createHash: contacts.createHash }).from(contacts).where(eq(contacts.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'contact_deleted', message: 'This contact was created and has since been deleted' } });
-    const { deletedAt: _deleted, ...row } = existing;
+    assertSameCreate(existing.createHash, hash);
+    const { deletedAt: _deleted, createHash: _hash, ...row } = existing;
     return toContact(row);
   }
 

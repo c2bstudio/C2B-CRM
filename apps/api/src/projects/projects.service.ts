@@ -7,7 +7,7 @@ import type {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact } from '../paging.js';
+import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Project not found' } });
 const milestoneNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Milestone not found' } });
@@ -129,14 +129,16 @@ export class ProjectsService {
     return this.inTenant(ctx, async (tx) => {
       await this.lockProject(tx, projectId);
       const id = input.id ?? newId();
+      const hash = bodyHash(input);
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(milestones).where(eq(milestones.projectId, projectId)) as [{ n: number }];
       const [row] = await tx.insert(milestones).values({
         id, workspaceId: ctx.workspaceId, projectId, name: input.name, position: n, weight: input.weight ?? 1,
-        dueOn: input.dueOn ?? null, clientVisible: input.clientVisible ?? false,
+        dueOn: input.dueOn ?? null, clientVisible: input.clientVisible ?? false, createHash: hash,
       }).onConflictDoNothing({ target: milestones.id }).returning({ id: milestones.id });
       if (!row) {
-        const [mine] = await tx.select({ id: milestones.id }).from(milestones).where(and(eq(milestones.id, id), eq(milestones.projectId, projectId)));
+        const [mine] = await tx.select({ createHash: milestones.createHash }).from(milestones).where(and(eq(milestones.id, id), eq(milestones.projectId, projectId)));
         if (!mine) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this milestone' } });
+        assertSameCreate(mine.createHash, hash);
         return this.detail(tx, projectId);
       }
       await this.recompute(tx, projectId);

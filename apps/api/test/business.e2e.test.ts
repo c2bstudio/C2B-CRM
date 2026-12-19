@@ -86,6 +86,20 @@ describe('business profile', () => {
     expect(JSON.stringify(rows)).not.toMatch(/ravistudio|29ABCDE|MG Road/i);
   });
 
+  it('refuses a save from a stale page, so two tabs cannot overwrite each other', async () => {
+    const opened = (await call('GET', '/v1/business', undefined, owner)).json().revision as number;
+    const first = await call('PATCH', '/v1/business', { legalName: 'Tab One Pvt Ltd', address: { line1: '1 Main St', city: 'Pune' }, expectedRevision: opened }, owner);
+    expect([first.statusCode, first.json().revision]).toEqual([200, opened + 1]);
+    const second = await call('PATCH', '/v1/business', { legalName: 'Tab Two Pvt Ltd', expectedRevision: opened }, owner);
+    expect([second.statusCode, second.json().error.code]).toEqual([409, 'business_changed']);
+    expect((await call('GET', '/v1/business', undefined, owner)).json().legalName).toBe('Tab One Pvt Ltd');
+    const empty = await call('PATCH', '/v1/business', { expectedRevision: opened }, owner);
+    expect([empty.statusCode, empty.json().error.code]).toEqual([409, 'business_changed']);
+    // A retry of the first save, whose answer was lost, is not a conflict.
+    const retry = await call('PATCH', '/v1/business', { legalName: 'Tab One Pvt Ltd', address: { line1: '1 Main St', city: 'Pune' }, expectedRevision: opened }, owner);
+    expect([retry.statusCode, retry.json().revision]).toEqual([200, opened + 1]);
+  });
+
   it('needs a session', async () => {
     expect((await call('GET', '/v1/business')).statusCode).toBe(401);
   });

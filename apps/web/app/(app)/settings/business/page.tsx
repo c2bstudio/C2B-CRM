@@ -44,7 +44,18 @@ export default function BusinessPage() {
 
   // Each card takes back only its own fields, so two saves answering in either order cannot undo each other.
   const saved: Saved = (next, fields) => {
-    setState((s) => s && s.ws === ws ? { ws, business: { ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])) } } : s);
+    setState((s) => {
+      // An answer older than what the page holds cannot replace fields confirmed at a newer revision.
+      if (!s || s.ws !== ws || next.revision < s.business.revision) return s;
+      // Adopt the server's revision only if nothing outside this card differs from what the page shows;
+      // otherwise the page stays stale, so a later save of unseen fields gets business_changed.
+      const unseen = (Object.keys(next) as (keyof BusinessProfile)[])
+        .some((k) => k !== 'revision' && !fields.includes(k) && JSON.stringify(next[k]) !== JSON.stringify(s.business[k]));
+      return { ws, business: {
+        ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])),
+        revision: unseen ? s.business.revision : next.revision,
+      } };
+    });
     if (fields.includes('name')) void refresh();      // the sidebar shows the name
   };
   const place = [business.address.city, business.address.state].filter(Boolean).join(', ');
@@ -103,7 +114,8 @@ function useCardSave(business: BusinessProfile, onSaved: Saved) {
     const body: Record<string, unknown> = changedOnly(data, business);
     for (const k of unsure.current) if (k in data) body[k] = data[k as keyof T];
     for (const k of Object.keys(body)) unsure.current.add(k);
-    onSaved(await patch(body), fields);
+    // A save from a stale page is refused (business_changed) rather than overwriting another person's edit.
+    onSaved(await patch({ ...body, expectedRevision: business.revision }), fields);
     unsure.current.clear();
     setVersion((v) => v + 1);
   }
