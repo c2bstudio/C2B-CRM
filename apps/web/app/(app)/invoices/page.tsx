@@ -16,7 +16,7 @@ import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
-import { uuidv7 } from '@/lib/uuid';
+import { useCreateId } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, STATUS_LABEL, StatusBadge } from './status';
 
@@ -39,6 +39,7 @@ function Invoices() {
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
   const [adding, setAdding] = useState<string | null>(null);
+  const createId = useCreateId();
   /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
   const [reload, setReload] = useState(0); // the new invoice's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
@@ -106,7 +107,7 @@ function Invoices() {
           <h1 className="text-2xl font-semibold">Invoices</h1>
           <p className="text-sm text-muted-foreground">Bills to your clients, numbered for GST when issued.</p>
         </div>
-        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> New invoice</Button>}
+        {canWrite && <Button onClick={() => setAdding(createId.next())}><Plus /> New invoice</Button>}
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
@@ -139,7 +140,7 @@ function Invoices() {
                   <p className="font-medium">No invoices yet</p>
                   <p className="text-sm text-muted-foreground">Bill an accepted proposal from its page, or start one here.</p>
                 </div>
-                {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Write your first invoice</Button>}
+                {canWrite && <Button onClick={() => setAdding(createId.next())}><Plus /> Write your first invoice</Button>}
               </div>
             )
         )}
@@ -189,7 +190,7 @@ function Invoices() {
             <DialogTitle>New invoice</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen. It gets its number when you issue it.</DialogDescription>
           </DialogHeader>
-          {adding && <NewInvoice id={adding} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
+          {adding && <NewInvoice id={adding} createId={createId} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -197,9 +198,12 @@ function Invoices() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewInvoice({ id, onCancel, onMadeAfterClose }: { id: string; onCancel: () => void; onMadeAfterClose: () => void }) {
+function NewInvoice({ id, createId, onCancel, onMadeAfterClose }: {
+  id: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
+}) {
   const router = useRouter();
   const { error, busy, run } = useSave(createInvoiceInput);
+  const [earlier, setEarlier] = useState<Invoice | null>(null);
   const [contactId, setContactId] = useState('');
   /** False once the dialog closes: a create that finishes later refreshes the list instead of opening the draft. */
   const open = useRef(true);
@@ -212,7 +216,11 @@ function NewInvoice({ id, onCancel, onMadeAfterClose }: { id: string; onCancel: 
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     void run({ id, title: f.get('title'), contactId: contactId || null }, async (data: CreateInvoiceInput) => {
-      await api<Invoice>('/v1/invoices', { method: 'POST', body: data });
+      createId.sending(id);
+      const made = await api<Invoice>('/v1/invoices', { method: 'POST', body: data });
+      createId.made(id);
+      // This id was used by an earlier try whose answer was lost: that draft exists, with its own details.
+      if (open.current && (made.title !== data.title || made.contactId !== (data.contactId ?? null))) { setEarlier(made); return; }
       if (open.current) router.push(`/invoices/${id}`);
       else onMadeAfterClose();
     });
@@ -229,6 +237,11 @@ function NewInvoice({ id, onCancel, onMadeAfterClose }: { id: string; onCancel: 
         </Field>
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      {earlier && (
+        <p role="status" className="text-sm">
+          A draft invoice from an earlier try, “{earlier.title}”, was already saved. <Link href={`/invoices/${earlier.id}`} className="font-medium underline">Open it</Link>, or cancel and start a new one.
+        </p>
+      )}
       <div className="flex flex-wrap justify-end gap-2">
         <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
         <Button type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create draft'}</Button>
