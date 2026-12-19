@@ -44,11 +44,18 @@ export default function BusinessPage() {
 
   // Each card takes back only its own fields, so two saves answering in either order cannot undo each other.
   const saved: Saved = (next, fields) => {
-    setState((s) => s && s.ws === ws ? { ws, business: {
-      ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])),
-      // A late answer never moves the revision back.
-      revision: Math.max(s.business.revision, fields.includes('revision') ? next.revision : 0),
-    } } : s);
+    setState((s) => {
+      if (!s || s.ws !== ws) return s;
+      // Adopt the server's revision only if nothing outside this card differs from what the page shows;
+      // otherwise the page stays stale, so a later save of unseen fields gets business_changed.
+      const unseen = (Object.keys(next) as (keyof BusinessProfile)[])
+        .some((k) => k !== 'revision' && !fields.includes(k) && JSON.stringify(next[k]) !== JSON.stringify(s.business[k]));
+      return { ws, business: {
+        ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])),
+        // A late answer never moves the revision back.
+        revision: unseen ? s.business.revision : Math.max(s.business.revision, next.revision),
+      } };
+    });
     if (fields.includes('name')) void refresh();      // the sidebar shows the name
   };
   const place = [business.address.city, business.address.state].filter(Boolean).join(', ');
@@ -108,9 +115,7 @@ function useCardSave(business: BusinessProfile, onSaved: Saved) {
     for (const k of unsure.current) if (k in data) body[k] = data[k as keyof T];
     for (const k of Object.keys(body)) unsure.current.add(k);
     // A save from a stale page is refused (business_changed) rather than overwriting another person's edit.
-    const next = await patch({ ...body, expectedRevision: business.revision });
-    // Adopt the new revision only if it is exactly this save: a later one means others saved fields this page has not seen.
-    onSaved(next, next.revision === business.revision + 1 ? [...fields, 'revision'] : fields);
+    onSaved(await patch({ ...body, expectedRevision: business.revision }), fields);
     unsure.current.clear();
     setVersion((v) => v + 1);
   }
