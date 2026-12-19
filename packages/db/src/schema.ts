@@ -231,6 +231,8 @@ export const leads = pgTable('leads', {
   details: jsonb('details').notNull().default({}),
   /** The sender's own id for an enquiry sent in, so a retried send finds the first lead. */
   intakeRef: uuid('intake_ref'),
+  /** The intake key that sent it (migration 0024): refs are unique per key. */
+  intakeKeyId: uuid('intake_key_id'),
   /** A fingerprint of the CSV row a lead was imported from (migration 0021). */
   importRef: uuid('import_ref'),
   /** The id of the Google Sheet row a lead came from (migration 0022). */
@@ -262,7 +264,7 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
-  uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeRef).where(sql`intake_ref is not null`),
+  uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeKeyId, t.intakeRef).where(sql`intake_ref is not null`),
   uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
   uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
   index('idx_leads_ws_sheet_pending').on(t.workspaceId).where(sql`sheet_ref is not null and deleted_at is null and sheet_status is distinct from status`),

@@ -52,15 +52,23 @@ function Leads() {
   const params = (cursor?: string) =>
     new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }), ...(cursor && { cursor }) });
 
+  const shownSearch = useRef<string | null>(null);
   useEffect(() => {
     const g = ++gen.current;
     // The rows shown belong to the old search; never leave them under the new one.
-    setItems(null);
-    setNext(null);
-    setMore(false);
+    // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
+    const search = JSON.stringify([q, status]);
+    if (shownSearch.current !== search) {
+      shownSearch.current = search;
+      setItems(null);
+      setNext(null);
+      setMore(false);
+    } else {
+      setMore(true);   // "Show more" waits: this refresh replaces the first page, and would drop rows appended meanwhile
+    }
     api<LeadPage>(`/v1/leads?${params()}`).then(
-      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
-      (err) => { if (g === gen.current) setError(errorMessage(err)); },
+      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); setMore(false); } },
+      (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
     );
     // params() reads q and status, both listed here.
   }, [q, status, reload]);
