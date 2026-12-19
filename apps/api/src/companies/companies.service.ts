@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Company, CompanyPage, CreateCompanyInput, ListCompaniesQuery, UpdateCompanyInput } from '@c2b/schemas';
+import { checkCustom, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -11,13 +12,14 @@ const notFound = () => new NotFoundException({ error: { code: 'not_found', messa
 const columns = {
   id: companies.id, name: companies.name, domain: companies.domain, phone: companies.phone, gstin: companies.gstin,
   address: companies.address, ownerId: companies.ownerId, createdAt: companies.createdAt, updatedAt: companies.updatedAt,
+  custom: companies.custom,
   // Row-level security limits this to the workspace's own contacts.
   contactCount: sql<number>`(select count(*)::int from contacts c where c.company_id = companies.id and c.deleted_at is null)`,
 };
-type Row = Omit<Company, 'createdAt' | 'updatedAt' | 'address'> & { address: unknown; createdAt: Date; updatedAt: Date };
+type Row = Omit<Company, 'createdAt' | 'updatedAt' | 'address' | 'custom'> & { address: unknown; custom: unknown; createdAt: Date; updatedAt: Date };
 
 const toCompany = (r: Row): Company => ({
-  ...r, address: r.address as Record<string, string>, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
+  ...r, address: r.address as Record<string, string>, custom: r.custom as Company['custom'], createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
 });
 
 /** Companies: same reading and writing rules as contacts (migration 0010). */
@@ -85,8 +87,9 @@ export class CompaniesService {
           throw err;
         }
       }
+      const custom = customOnCreate(await checkCustom(tx, 'company', input.custom));
       const inserted = await this.mapErrors(() => tx.insert(companies).values({
-        id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, domain: input.domain ?? null, phone: input.phone ?? null,
+        id, workspaceId: ctx.workspaceId, createHash: hash, custom, name: input.name, domain: input.domain ?? null, phone: input.phone ?? null,
         gstin: input.gstin ?? null, address: input.address ?? {}, ownerId: input.ownerId ?? null,
       }).onConflictDoNothing({ target: companies.id }).returning({ id: companies.id }));
       if (!inserted.length) {
@@ -108,7 +111,12 @@ export class CompaniesService {
       const [target] = await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.id, id), isNull(companies.deletedAt)));
       if (!target) throw notFound();
       if (changes.ownerId) await lockOwner(tx, changes.ownerId);
-      const updated = await this.mapErrors(() => tx.update(companies).set(changes)
+      const { custom, ...rest } = changes;
+      const set: Record<string, unknown> = rest;
+      const checked = await checkCustom(tx, 'company', custom);
+      // Only an empty custom object was sent: a no-op write keeps the flow below unchanged.
+      set.custom = checked ? customOnUpdate(companies.custom, checked) : companies.custom;
+      const updated = await this.mapErrors(() => tx.update(companies).set(set as Partial<typeof companies.$inferInsert>)
         .where(and(eq(companies.id, id), isNull(companies.deletedAt))).returning({ id: companies.id }));
       if (!updated.length) throw notFound();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.updated', meta, { type: 'company', id, diff: { fields: Object.keys(changes) } });

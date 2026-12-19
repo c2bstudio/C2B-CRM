@@ -107,6 +107,44 @@ const optionalEmail = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.n
 const optionalPhone = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(phone))));
 const optionalRef = z.optional(z.nullable(z.uuid({ version: 'v7', error: 'Pick from the list' })));
 
+// Custom fields ------------------------------------------------------------------
+export const CUSTOM_ENTITIES = ['contact', 'company', 'lead'] as const;
+export const CUSTOM_TYPES = ['text', 'number', 'date', 'select', 'checkbox'] as const;
+export type CustomEntity = (typeof CUSTOM_ENTITIES)[number];
+export type CustomType = (typeof CUSTOM_TYPES)[number];
+const customKey = z.string().check(z.regex(/^[a-z][a-z0-9_]{0,39}$/, 'Use lowercase letters, digits and _, starting with a letter'));
+export type CustomValue = string | number | boolean;
+/**
+ * A record's custom values by field key. The API checks each against the
+ * workspace's field definitions; null clears a value.
+ */
+export const customValues = z.optional(z.record(customKey, z.union([z.string().check(z.maxLength(1000)), z.number(), z.boolean(), z.null()]))
+  .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
+
+export const createCustomFieldInput = z.strictObject({
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  entity: z.enum(CUSTOM_ENTITIES),
+  key: customKey,
+  label: z.string().check(z.trim(), z.minLength(1, 'Enter a label'), z.maxLength(80)),
+  type: z.enum(CUSTOM_TYPES),
+  /** Dropdown choices; only for type select. */
+  options: z.optional(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(80))).check(z.maxLength(50, 'At most 50 options'))),
+});
+export type CreateCustomFieldInput = z.infer<typeof createCustomFieldInput>;
+export const updateCustomFieldInput = z.strictObject({
+  label: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter a label'), z.maxLength(80))),
+  options: z.optional(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(80))).check(z.maxLength(50, 'At most 50 options'))),
+  position: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(1000))),
+  archived: z.optional(z.boolean()),
+});
+export type UpdateCustomFieldInput = z.infer<typeof updateCustomFieldInput>;
+export const listCustomFieldsQuery = z.object({ entity: z.optional(z.enum(CUSTOM_ENTITIES)) });
+export type ListCustomFieldsQuery = z.infer<typeof listCustomFieldsQuery>;
+export interface CustomField {
+  id: string; entity: CustomEntity; key: string; label: string; type: CustomType;
+  options: string[]; position: number; archived: boolean; createdAt: string;
+}
+
 export const createContactInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same contact instead of a second one. */
   id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
@@ -116,6 +154,7 @@ export const createContactInput = z.object({
   companyId: optionalRef,
   ownerId: optionalRef,
   source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
+  custom: customValues,
 });
 export type CreateContactInput = z.infer<typeof createContactInput>;
 
@@ -126,6 +165,7 @@ export const updateContactInput = z.object({
   companyId: optionalRef,
   ownerId: optionalRef,
   source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
+  custom: customValues,
 });
 export type UpdateContactInput = z.infer<typeof updateContactInput>;
 
@@ -140,6 +180,7 @@ export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 export interface Contact {
   id: string; name: string; email: string | null; phone: string | null;
   companyId: string | null; ownerId: string | null; source: string | null;
+  custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
 export interface ContactPage { items: Contact[]; nextCursor: string | null }
@@ -279,6 +320,7 @@ export const createCompanyInput = z.object({
   gstin: nullable(gstin),
   address: z.optional(address),
   ownerId: optionalRef,
+  custom: customValues,
 });
 export type CreateCompanyInput = z.infer<typeof createCompanyInput>;
 
@@ -289,6 +331,7 @@ export const updateCompanyInput = z.object({
   gstin: nullable(gstin),
   address: z.optional(address),
   ownerId: optionalRef,
+  custom: customValues,
 });
 export type UpdateCompanyInput = z.infer<typeof updateCompanyInput>;
 
@@ -306,6 +349,7 @@ export interface Company {
   address: Record<string, string>; ownerId: string | null;
   /** How many contacts work there. */
   contactCount: number;
+  custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
 export interface CompanyPage { items: Company[]; nextCursor: string | null }
@@ -333,6 +377,7 @@ export const createLeadInput = z.object({
   name: contactName,
   status: z.optional(workingLeadStatus),
   ...leadFields,
+  custom: customValues,
 });
 export type CreateLeadInput = z.infer<typeof createLeadInput>;
 
@@ -340,6 +385,7 @@ export const updateLeadInput = z.object({
   name: z.optional(contactName),
   status: z.optional(workingLeadStatus),
   ...leadFields,
+  custom: customValues,
 });
 export type UpdateLeadInput = z.infer<typeof updateLeadInput>;
 
@@ -360,6 +406,7 @@ export interface Lead {
   /** The contact this lead became, once converted (null if that contact was removed). */
   contactId: string | null;
   convertedAt: string | null;
+  custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
 export interface LeadPage { items: Lead[]; nextCursor: string | null }
