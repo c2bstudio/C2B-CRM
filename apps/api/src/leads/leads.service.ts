@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, GoneException, Inject, Injectab
 import { and, contacts, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateLeadInput, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
 import { readRow, type ReadyLead } from './lead-import.js';
+import { checkCustom, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -14,7 +15,7 @@ const alreadyConverted = () => new ConflictException({ error: { code: 'lead_conv
 const columns = {
   id: leads.id, name: leads.name, email: leads.email, phone: leads.phone, companyName: leads.companyName,
   source: leads.source, status: leads.status, score: leads.score, notes: leads.notes, details: leads.details, utm: leads.utm,
-  ownerId: leads.ownerId, contactId: leads.contactId, convertedAt: leads.convertedAt,
+  ownerId: leads.ownerId, contactId: leads.contactId, convertedAt: leads.convertedAt, custom: leads.custom,
   createdAt: leads.createdAt, updatedAt: leads.updatedAt,
 };
 type Row = Pick<typeof leads.$inferSelect, keyof typeof columns>;
@@ -24,6 +25,7 @@ const toLead = (r: Row): Lead => ({
   status: r.status as Lead['status'],
   details: r.details as Lead['details'],
   utm: r.utm as Lead['utm'],
+  custom: r.custom as Lead['custom'],
   convertedAt: r.convertedAt?.toISOString() ?? null,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
@@ -95,8 +97,9 @@ export class LeadsService {
           throw err;
         }
       }
+      const custom = customOnCreate(await checkCustom(tx, 'lead', input.custom));
       const [row] = await this.mapErrors(() => tx.insert(leads).values({
-        id, workspaceId: ctx.workspaceId, name: input.name, status: input.status ?? 'new',
+        id, workspaceId: ctx.workspaceId, name: input.name, status: input.status ?? 'new', custom,
         email: input.email ?? null, phone: input.phone ?? null, companyName: input.companyName ?? null,
         source: input.source ?? null, notes: input.notes ?? null, score: input.score ?? null, ownerId: input.ownerId ?? null,
       }).onConflictDoNothing({ target: leads.id }).returning(columns));
@@ -151,7 +154,12 @@ export class LeadsService {
       const where = [eq(leads.id, id), isNull(leads.deletedAt)];
       // A conversion that committed since the first look keeps its status.
       if (changes.status) where.push(sql`${leads.status} <> 'converted'`);
-      const [row] = await this.mapErrors(() => tx.update(leads).set(changes).where(and(...where)).returning(columns));
+      const { custom, ...rest } = changes;
+      const set: Record<string, unknown> = rest;
+      const checked = await checkCustom(tx, 'lead', custom);
+      // Only an empty custom object was sent: a no-op write still checks the lead is live.
+      set.custom = checked ? customOnUpdate(leads.custom, checked) : leads.custom;
+      const [row] = await this.mapErrors(() => tx.update(leads).set(set as Partial<typeof leads.$inferInsert>).where(and(...where)).returning(columns));
       if (!row) {
         if (changes.status) throw alreadyConverted();
         throw notFound();

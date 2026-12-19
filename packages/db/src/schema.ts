@@ -229,6 +229,7 @@ export const leads = pgTable('leads', {
   utm: jsonb('utm').notNull().default({}),
   /** The form's own answers: service, budget, timeline, message, a booked time. */
   details: jsonb('details').notNull().default({}),
+  custom: jsonb('custom').notNull().default({}),
   /** The sender's own id for an enquiry sent in, so a retried send finds the first lead. */
   intakeRef: uuid('intake_ref'),
   /** The intake key that sent it (migration 0024): refs are unique per key. */
@@ -259,6 +260,7 @@ export const leads = pgTable('leads', {
   check('leads_notes_check', sql`char_length(notes) <= 5000`),
   check('leads_utm_check', sql`jsonb_typeof(utm) = 'object'`),
   check('leads_details_check', sql`jsonb_typeof(details) = 'object'`),
+  check('leads_custom_check', sql`jsonb_typeof(custom) = 'object'`),
   check('ck_leads_converted', sql`(status = 'converted') = (converted_at is not null)`),
   index('idx_leads_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
@@ -503,3 +505,29 @@ export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck,
 };
+
+/** A workspace's own field on contacts, companies or leads (migration 0027). Archived, never deleted. */
+export const customFields = pgTable('custom_fields', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  entity: text('entity').notNull(),
+  key: text('key').notNull(),
+  label: text('label').notNull(),
+  type: text('type').notNull(),
+  options: jsonb('options').notNull().default([]),
+  position: integer('position').notNull().default(0),
+  archivedAt: ts('archived_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_custom_fields_ws_id').on(t.workspaceId, t.id),
+  unique('uq_custom_fields_ws_entity_key').on(t.workspaceId, t.entity, t.key),
+  foreignKey({ name: 'custom_fields_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('custom_fields_entity_check', sql`entity in ('contact', 'company', 'lead')`),
+  check('custom_fields_key_check', sql`key ~ '^[a-z][a-z0-9_]{0,39}$'`),
+  check('custom_fields_label_check', sql`btrim(label) <> '' and char_length(label) <= 80`),
+  check('custom_fields_type_check', sql`type in ('text', 'number', 'date', 'select', 'checkbox')`),
+  check('custom_fields_options_check', sql`jsonb_typeof(options) = 'array' and jsonb_array_length(options) <= 50`),
+  check('custom_fields_position_check', sql`position >= 0`),
+  index('idx_custom_fields_ws_entity').on(t.workspaceId, t.entity, t.position),
+]);
