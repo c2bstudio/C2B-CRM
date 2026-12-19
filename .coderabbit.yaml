@@ -34,7 +34,7 @@ reviews:
         - Every table with a workspace_id column has ENABLE and FORCE ROW LEVEL SECURITY and a policy scoped to app_workspace_id().
         - No policy for app_user or portal_user uses `true` or otherwise lets a row from another workspace or agency be read or written.
         - Role rules (owner/admin/member/viewer) in policies match apps/api/src/permissions.ts; only owners grant or remove ownership.
-        - SECURITY DEFINER functions set search_path = public, pg_temp, are owned by auth_definer, have EXECUTE revoked from PUBLIC, and act only on app_actor_id() rather than a caller-supplied user id.
+        - SECURITY DEFINER functions set search_path = public, pg_temp, are owned by auth_definer, have EXECUTE revoked from PUBLIC, and act only on app_actor_id() rather than a caller-supplied user id. The one reviewed exception is member_reset_mfa (0026), which must check the caller outranks the person in every workspace the person is in.
         - Policies call helper functions as (select fn()) where possible so they run once per statement.
         - Existing migrations are never edited; changes come in a new numbered file. Flag missing indexes on new foreign keys and lookup columns.
     - path: "packages/db/src/**/*.ts"

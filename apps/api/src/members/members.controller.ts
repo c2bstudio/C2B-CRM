@@ -34,6 +34,12 @@ export class MembersController {
     return this.members.changeRole(auth, userId, body.role, requestMeta(req));
   }
 
+  @Post(':userId/reset-2fa')
+  @HttpCode(204)
+  resetMfa(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.members.resetMfa(auth, userId, requestMeta(req));
+  }
+
   @Delete(':userId')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string, @Req() req: FastifyRequest): Promise<void> {
