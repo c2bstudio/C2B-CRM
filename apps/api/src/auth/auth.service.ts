@@ -8,7 +8,7 @@ import {
 import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
-import { signChallenge } from '../mfa/totp.js';
+import { mfaStampOf, signChallenge } from '../mfa/totp.js';
 
 /** Idle sessions expire after 14 days; activity slides that window. */
 export const SESSION_TTL = '14 days';
@@ -96,13 +96,20 @@ export class AuthService {
     if (!user || !user.password_hash || !ok) throw this.invalid();
     const inviteHash = input.invite ? sha256(input.invite) : undefined;
     const passwordStamp = this.passwordStamp(user.password_hash);
-    const challenge = () => ({ challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp }, this.config.SESSION_SECRET) });
+    const challenge = async () => {
+      // Ties the challenge to this 2FA setup: after a reset or a new setup it is refused.
+      const [mfa] = await withoutTenant(this.db, async (tx) =>
+        rows<{ secret: Buffer | Uint8Array | null }>(await tx.execute(sql`select secret from auth_mfa_state()`)), { actorId: user.id });
+      // No secret (2FA turned off in between): a stamp no setup can match.
+      const mfaStamp = mfa?.secret ? mfaStampOf(mfa.secret) : 'none';
+      return { challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp, mfaStamp }, this.config.SESSION_SECRET) };
+    };
     if (user.mfa_enabled) return challenge();
     try {
       return { session: await this.completeSignIn(user.id, passwordStamp, meta, { inviteHash }) };
     } catch (err) {
       // 2FA was turned on between the password check and the session.
-      if (err instanceof SecondFactorNowRequired) return challenge();
+      if (err instanceof SecondFactorNowRequired) return await challenge();
       throw err;
     }
   }

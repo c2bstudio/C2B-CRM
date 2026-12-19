@@ -6,7 +6,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import {
-  base32Encode, hashRecoveryCode, matchTotp, newRecoveryCodes, newTotpSecret, openSecret, otpauthUrl, sealSecret,
+  base32Encode, hashRecoveryCode, matchTotp, mfaStampOf, newRecoveryCodes, newTotpSecret, openSecret, otpauthUrl, sealSecret,
 } from './totp.js';
 
 @Injectable()
@@ -65,13 +65,17 @@ export class MfaService {
     });
   }
 
-  /** Replaces the recovery codes. A recovery code may prove it, and is spent like any other use. */
+  /**
+   * Replaces the recovery codes. Only an authenticator code proves it: if the
+   * answer is lost, the authenticator still works to try again, whereas a
+   * spent recovery code could leave the person with no usable code at all.
+   */
   async regenerateRecoveryCodes(ctx: AuthContext, code: string, meta: RequestMeta): Promise<{ recoveryCodes: string[] }> {
     return this.inTenant(ctx, async (tx) => {
       await this.lockUser(tx, ctx.userId);
       const state = await this.state(tx);
       if (!state?.enabled || !state.secret) throw new BadRequestException({ error: { code: 'mfa_off', message: 'Two-factor sign-in is not on' } });
-      if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();
+      if (!(await this.checkTotp(tx, state.secret, code))) throw this.wrongCode();
       const codes = newRecoveryCodes();
       await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, ctx.userId));
       await tx.insert(mfaRecoveryCodes).values(codes.map((c) => ({ id: newId(), userId: ctx.userId, codeHash: hashRecoveryCode(c) })));
@@ -86,10 +90,11 @@ export class MfaService {
    * or time step is spent only if the session is then created: both commit
    * together or not at all.
    */
-  async verifySignIn(tx: Tx, code: string): Promise<void> {
+  async verifySignIn(tx: Tx, code: string, mfaStamp?: string): Promise<void> {
     const state = await this.state(tx);
-    // 2FA was turned off or reset since the challenge was issued: start sign-in again, no code will fit.
-    if (!state?.enabled || !state.secret) {
+    // 2FA was turned off, reset or set up anew since the challenge was issued: start sign-in again.
+    // shortcut: challenges from before stamps existed (none outlive 5 minutes) carry no stamp and skip this check.
+    if (!state?.enabled || !state.secret || (mfaStamp !== undefined && mfaStamp !== mfaStampOf(state.secret))) {
       throw new UnauthorizedException({ error: { code: 'challenge_expired', message: 'Sign-in timed out. Enter your password again.' } });
     }
     if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();

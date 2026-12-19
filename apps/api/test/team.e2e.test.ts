@@ -311,6 +311,16 @@ describe('retries and keys (third review)', () => {
     expect([late.statusCode, late.json().error.code]).toEqual([401, 'challenge_expired']);
     tom = (await call('POST', '/v1/auth/sign-in', { email: 'tom@reset.test', password: pass })).json().token;
     expect(tom).toBeTruthy();
+
+    // A challenge from before the reset stays refused even once he sets up 2FA again.
+    const anew = b32((await call('POST', '/v1/auth/2fa/setup', undefined, tom)).json().secret);
+    const step2 = currentStep();
+    expect((await call('POST', '/v1/auth/2fa/enable', { code: totpAt(anew, step2) }, tom)).statusCode).toBe(200);
+    const stale = await call('POST', '/v1/auth/2fa/verify', { challenge, code: totpAt(anew, step2 + 1) });
+    expect([stale.statusCode, stale.json().error.code]).toEqual([401, 'challenge_expired']);
+    // Recovery codes are replaced only with an authenticator code, never a recovery code.
+    const codes = (await call('POST', '/v1/auth/2fa/recovery-codes', { code: totpAt(anew, step2 + 1) }, tom)).json().recoveryCodes as string[];
+    expect((await call('POST', '/v1/auth/2fa/recovery-codes', { code: codes[0] }, tom)).statusCode).toBe(401);
   });
 
   it('refuses a 2FA reset where the person outranks the caller in another shared workspace', async () => {
