@@ -1,10 +1,10 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, companies, contacts, desc, eq, ilike, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Company, CompanyPage, CreateCompanyInput, ListCompaniesQuery, UpdateCompanyInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember } from '../paging.js';
+import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Company not found' } });
 
@@ -36,6 +36,7 @@ export class CompaniesService {
       const term = likeLiteral(query.q);
       where.push(or(ilike(companies.name, `%${term}%`), sql`${companies.domain}::text ilike ${`${term}%`}`)!);
     }
+    if (query.ids) where.push(inArray(companies.id, query.ids));
     if (query.cursor) {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${companies.createdAt}, ${companies.id}) < (${at}::timestamptz, ${id}::uuid)`);
@@ -66,9 +67,10 @@ export class CompaniesService {
   async create(ctx: AuthContext, input: CreateCompanyInput, meta: RequestMeta): Promise<{ company: Company; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
+    const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
       if (input.id) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (earlier) return { company: earlier, created: false };
       }
       if (input.ownerId) {
@@ -77,23 +79,23 @@ export class CompaniesService {
         } catch (err) {
           // A concurrent create with this id may have committed, then the owner left: a replay, not a bad owner.
           if (input.id && err instanceof BadRequestException) {
-            const earlier = await this.replay(tx, id);
+            const earlier = await this.replay(tx, id, hash);
             if (earlier) return { company: earlier, created: false };
           }
           throw err;
         }
       }
       const inserted = await this.mapErrors(() => tx.insert(companies).values({
-        id, workspaceId: ctx.workspaceId, name: input.name, domain: input.domain ?? null, phone: input.phone ?? null,
+        id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, domain: input.domain ?? null, phone: input.phone ?? null,
         gstin: input.gstin ?? null, address: input.address ?? {}, ownerId: input.ownerId ?? null,
       }).onConflictDoNothing({ target: companies.id }).returning({ id: companies.id }));
       if (!inserted.length) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this company' } });
         return { company: earlier, created: false };
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.created', meta, { type: 'company', id });
-      return { company: (await this.replay(tx, id))!, created: true };
+      return { company: (await this.replay(tx, id, hash))!, created: true };
     });
   }
 
@@ -139,11 +141,12 @@ export class CompaniesService {
   }
 
   /** The company an earlier create with this id made; 410 if it was deleted since. */
-  private async replay(tx: Tx, id: string): Promise<Company | null> {
-    const [existing] = await tx.select({ ...columns, deletedAt: companies.deletedAt }).from(companies).where(eq(companies.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<Company | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: companies.deletedAt, createHash: companies.createHash }).from(companies).where(eq(companies.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'company_deleted', message: 'This company was created and has since been deleted' } });
-    const { deletedAt: _deleted, ...row } = existing;
+    assertSameCreate(existing.createHash, hash);
+    const { deletedAt: _deleted, createHash: _hash, ...row } = existing;
     return toCompany(row);
   }
 

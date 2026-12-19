@@ -44,7 +44,11 @@ export default function BusinessPage() {
 
   // Each card takes back only its own fields, so two saves answering in either order cannot undo each other.
   const saved: Saved = (next, fields) => {
-    setState((s) => s && s.ws === ws ? { ws, business: { ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])) } } : s);
+    setState((s) => s && s.ws === ws ? { ws, business: {
+      ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])),
+      // A late answer never moves the revision back.
+      revision: Math.max(s.business.revision, fields.includes('revision') ? next.revision : 0),
+    } } : s);
     if (fields.includes('name')) void refresh();      // the sidebar shows the name
   };
   const place = [business.address.city, business.address.state].filter(Boolean).join(', ');
@@ -103,7 +107,10 @@ function useCardSave(business: BusinessProfile, onSaved: Saved) {
     const body: Record<string, unknown> = changedOnly(data, business);
     for (const k of unsure.current) if (k in data) body[k] = data[k as keyof T];
     for (const k of Object.keys(body)) unsure.current.add(k);
-    onSaved(await patch(body), fields);
+    // A save from a stale page is refused (business_changed) rather than overwriting another person's edit.
+    const next = await patch({ ...body, expectedRevision: business.revision });
+    // Adopt the new revision only if it is exactly this save: a later one means others saved fields this page has not seen.
+    onSaved(next, next.revision === business.revision + 1 ? [...fields, 'revision'] : fields);
     unsure.current.clear();
     setVersion((v) => v + 1);
   }

@@ -247,6 +247,8 @@ export const updateBusinessInput = z.object({
   address: z.optional(address),
   timezone: z.optional(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list'))),
   currency: z.optional(currency),
+  /** The revision the page was opened at; a save from an older one is refused. */
+  expectedRevision: z.optional(z.number().check(z.int(), z.minimum(0))),
 });
 export type UpdateBusinessInput = z.infer<typeof updateBusinessInput>;
 
@@ -254,6 +256,8 @@ export interface BusinessProfile {
   id: string; name: string; legalName: string | null; website: string | null; phone: string | null;
   email: string | null; industry: string | null; gstin: string | null; address: Record<string, string>;
   timezone: string; currency: string; createdAt: string;
+  /** Goes up by one on every save. */
+  revision: number;
 }
 
 // Companies ---------------------------------------------------------------------
@@ -288,8 +292,14 @@ export const updateCompanyInput = z.object({
 });
 export type UpdateCompanyInput = z.infer<typeof updateCompanyInput>;
 
-export const listCompaniesQuery = listContactsQuery;
-export type ListCompaniesQuery = ListContactsQuery;
+export const listCompaniesQuery = z.extend(listContactsQuery, {
+  /** Comma-separated ids (at most 100): one request names every company a page of contacts links to. */
+  ids: z.optional(z.pipe(
+    z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){0,99}$/i, 'Up to 100 ids, separated by commas')),
+    z.transform((v) => v.split(',')),
+  )),
+});
+export type ListCompaniesQuery = z.infer<typeof listCompaniesQuery>;
 
 export interface Company {
   id: string; name: string; domain: string | null; phone: string | null; gstin: string | null;

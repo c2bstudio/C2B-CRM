@@ -62,6 +62,14 @@ describe('creating and reading', () => {
     expect(rows[0]!.n).toBe(1);
   });
 
+  it('refuses a retried create whose body changed, instead of answering with the old contact', async () => {
+    const id = newId();
+    expect((await call('POST', '/v1/contacts', { id, name: 'Before' }, member)).statusCode).toBe(201);
+    const again = await call('POST', '/v1/contacts', { id, name: 'After' }, member);
+    expect([again.statusCode, again.json().error.code]).toEqual([409, 'id_reused']);
+    expect(JSON.stringify(again.json())).not.toContain('Before');
+  });
+
   it('answers a retried create with 410 if the contact was deleted in between', async () => {
     const id = newId();
     await call('POST', '/v1/contacts', { id, name: 'Short-lived' }, owner);

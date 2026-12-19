@@ -3,14 +3,14 @@
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound } from 'lucide-react';
-import type { Company, Contact, ContactPage, Member } from '@c2b/schemas';
+import type { CompanyPage, Contact, ContactPage, Member } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api } from '@/lib/api';
+import { api, ApiFailure } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
@@ -76,12 +76,18 @@ function Contacts() {
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
-  // Each company is looked up once, by id, so any company shows by name, not only recent ones.
+  // Each company is looked up once, by id, in one batch per page, so any company shows by name, not only recent ones.
   useEffect(() => {
     const ids = [...new Set((items ?? []).map((c) => c.companyId).filter((c): c is string => !!c && !askedCompanies.current.has(c)))];
-    for (const cid of ids) {
-      askedCompanies.current.add(cid);
-      api<Company>(`/v1/companies/${cid}`).then((c) => setCompanyNames((m) => new Map(m).set(cid, c.name)), () => {});
+    if (!ids.length) return;
+    ids.forEach((cid) => askedCompanies.current.add(cid));
+    // One request per 100 ids (the API's limit); on failure the ids may be asked again with the next page.
+    for (let i = 0; i < ids.length; i += 100) {
+      const batch = ids.slice(i, i + 100);
+      api<CompanyPage>(`/v1/companies?${new URLSearchParams({ ids: batch.join(','), limit: '100' })}`).then(
+        (page) => setCompanyNames((m) => new Map([...m, ...page.items.map((c) => [c.id, c.name] as const)])),
+        () => batch.forEach((cid) => askedCompanies.current.delete(cid)),
+      );
     }
   }, [items]);
 
@@ -206,7 +212,11 @@ function Contacts() {
                 const id = adding;
                 const retry = tried.current.has(id);
                 tried.current.add(id);
-                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } });
+                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } }).catch((err: unknown) => {
+                  // The first try was saved with other values: show what was saved, as for any edited retry.
+                  if (err instanceof ApiFailure && err.code === 'id_reused') return api<Contact>(`/v1/contacts/${id}`);
+                  throw err;
+                });
                 tried.current.delete(id);
                 const fields = ['name', 'email', 'phone', 'companyId', 'ownerId', 'source'] as const;
                 if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]))) setNotice({ id, name: created.name });

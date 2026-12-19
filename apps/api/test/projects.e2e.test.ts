@@ -104,6 +104,17 @@ describe('projects', () => {
     expect((await call('POST', `/v1/projects/${project}/milestones`, { name: 'Sneak' }, other)).statusCode).toBe(404);
   });
 
+  it('a retried milestone create returns the project, but a changed body is refused', async () => {
+    const p = (await call('POST', '/v1/projects', { name: 'Retries' }, owner)).json();
+    const id = newId();
+    const first = await call('POST', `/v1/projects/${p.id}/milestones`, { id, name: 'Plan' }, member);
+    const again = await call('POST', `/v1/projects/${p.id}/milestones`, { id, name: 'Plan' }, member);
+    expect([first.statusCode, again.statusCode]).toEqual([200, 200]);
+    expect(again.json().milestones).toHaveLength(1);
+    const changed = await call('POST', `/v1/projects/${p.id}/milestones`, { id, name: 'Other' }, member);
+    expect([changed.statusCode, changed.json().error.code]).toEqual([409, 'id_reused']);
+  });
+
   it('soft-deletes a project; its milestones can no longer change', async () => {
     const p = (await call('POST', '/v1/projects', { name: 'Short lived' }, owner)).json();
     expect((await call('DELETE', `/v1/projects/${p.id}`, undefined, member)).statusCode).toBe(204);

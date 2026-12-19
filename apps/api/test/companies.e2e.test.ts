@@ -59,6 +59,23 @@ describe('companies', () => {
     expect([again.statusCode, again.json().id]).toEqual([200, id]);
   });
 
+  it('refuses a retried create whose body changed', async () => {
+    const id = newId();
+    expect((await call('POST', '/v1/companies', { id, name: 'First Ltd' }, member)).statusCode).toBe(201);
+    const again = await call('POST', '/v1/companies', { id, name: 'Second Ltd' }, member);
+    expect([again.statusCode, again.json().error.code]).toEqual([409, 'id_reused']);
+  });
+
+  it('lists only the companies named by ids, in one request', async () => {
+    const a = (await call('POST', '/v1/companies', { name: 'Ids A' }, member)).json().id as string;
+    const b = (await call('POST', '/v1/companies', { name: 'Ids B' }, member)).json().id as string;
+    const theirs = (await call('POST', '/v1/companies', { name: 'Ids Theirs' }, other)).json().id as string;
+    const res = await call('GET', `/v1/companies?ids=${[a, b, theirs].join(',')}`, undefined, member);
+    expect(res.json().items.map((c: { id: string }) => c.id).sort()).toEqual([a, b].sort());
+    expect((await call('GET', '/v1/companies?ids=not-an-id', undefined, member)).statusCode).toBe(400);
+    expect((await call('DELETE', `/v1/companies/${theirs}`, undefined, other)).statusCode).toBe(204);
+  });
+
   it('counts its contacts, and searches by name or domain', async () => {
     await call('POST', '/v1/contacts', { name: 'Ann', companyId: acme }, owner);
     await call('POST', '/v1/contacts', { name: 'Ben', companyId: acme }, owner);

@@ -1,4 +1,5 @@
-import { BadRequestException } from '@nestjs/common';
+import { createHash } from 'node:crypto';
+import { BadRequestException, ConflictException } from '@nestjs/common';
 import { and, companies, contacts, eq, isNull, memberships, projects, sql, type Tx } from '@c2b/db';
 
 // Shared by the contacts and companies lists.
@@ -82,4 +83,19 @@ export async function lockOwner(tx: Tx, ownerId: string): Promise<void> {
   const [member] = await tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.userId, ownerId));
   if (!member) throw ownerNotMember();
   await tx.execute(sql`select member_lock(${ownerId})`);
+}
+
+/** SHA-256 of a body with object keys sorted at every depth, so equal values hash equal whatever their key order. */
+export function bodyHash(input: object): Buffer {
+  const sorted = (v: unknown): unknown => v && typeof v === 'object' && !Array.isArray(v)
+    ? Object.fromEntries(Object.entries(v).filter(([, x]) => x !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([k, x]) => [k, sorted(x)]))
+    : Array.isArray(v) ? v.map(sorted) : v;
+  return createHash('sha256').update(JSON.stringify(sorted(input))).digest();
+}
+
+export const idReused = () => new ConflictException({ error: { code: 'id_reused', message: 'This id was already used for a different request' } });
+
+/** A stored hash that differs from this request's means the id is being reused; rows from before 0023 have none. */
+export function assertSameCreate(stored: Uint8Array | null, hash: Buffer): void {
+  if (stored && !hash.equals(stored)) throw idReused();
 }
