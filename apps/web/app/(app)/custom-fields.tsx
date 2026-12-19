@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { CustomEntity, CustomField, CustomValue } from '@c2b/schemas';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
@@ -25,8 +25,12 @@ function fetchFields(scope: string, entity: CustomEntity): Promise<CustomField[]
   return p;
 }
 
-/** The record type's live fields, in order. Empty while loading or if the load failed: the form still works. */
-export function useCustomFields(entity: CustomEntity): CustomField[] {
+/**
+ * The record type's live fields, in order (empty while loading or if the load
+ * failed: the form still works), and the keys the person has edited.
+ */
+export function useCustomFields(entity: CustomEntity): { fields: CustomField[]; touched: Set<string> } {
+  const touched = useRef(new Set<string>()).current;
   const { me } = useSession();
   const scope = `${me.user.id}:${me.workspace.id}`;
   const [fields, setFields] = useState<CustomField[]>([]);
@@ -36,22 +40,23 @@ export function useCustomFields(entity: CustomEntity): CustomField[] {
     fetchFields(scope, entity).then((all) => { if (here) setFields(all.filter((f) => !f.archived)); }, () => {});
     return () => { here = false; };
   }, [scope, entity]);
-  return fields;
+  return { fields, touched };
 }
 
 const name = (key: string) => `custom.${key}`;
 
 /** Inputs for the custom fields, named custom.<key> inside the surrounding form. */
-export function CustomInputs({ fields, values, idPrefix }: {
-  fields: CustomField[]; values?: Record<string, CustomValue>; idPrefix: string;
+export function CustomInputs({ fields, touched, values, idPrefix }: {
+  fields: CustomField[]; touched: Set<string>; values?: Record<string, CustomValue>; idPrefix: string;
 }) {
   return fields.map((f) => {
     const id = `${idPrefix}-custom-${f.key}`;
+    const onChange = () => touched.add(f.key);
     const v = values?.[f.key];
     if (f.type === 'checkbox') {
       return (
         <label key={f.key} htmlFor={id} className="flex items-center gap-2 self-end pb-2 text-sm font-medium">
-          <input id={id} name={name(f.key)} type="checkbox" defaultChecked={v === true} className="size-4 rounded-sm border-input accent-primary" />
+          <input id={id} name={name(f.key)} type="checkbox" defaultChecked={v === true} onChange={onChange} className="size-4 rounded-sm border-input accent-primary" />
           {f.label}
         </label>
       );
@@ -61,7 +66,7 @@ export function CustomInputs({ fields, values, idPrefix }: {
       const options = typeof v === 'string' && v && !f.options.includes(v) ? [...f.options, v] : f.options;
       return (
         <Field key={f.key} label={f.label} htmlFor={id}>
-          <NativeSelect id={id} name={name(f.key)} defaultValue={typeof v === 'string' ? v : ''}>
+          <NativeSelect id={id} name={name(f.key)} defaultValue={typeof v === 'string' ? v : ''} onChange={onChange}>
             <option value="">Not set</option>
             {options.map((o) => <option key={o} value={o}>{o}</option>)}
           </NativeSelect>
@@ -70,7 +75,7 @@ export function CustomInputs({ fields, values, idPrefix }: {
     }
     return (
       <Field key={f.key} label={f.label} htmlFor={id}>
-        <Input id={id} name={name(f.key)} autoComplete="off" defaultValue={v === undefined ? '' : String(v)}
+        <Input id={id} name={name(f.key)} autoComplete="off" defaultValue={v === undefined ? '' : String(v)} onChange={onChange}
           // A number is typed as text: a number input reports half-typed input such as "1e" as empty, which would clear the value.
           type={f.type === 'date' ? 'date' : 'text'} inputMode={f.type === 'number' ? 'decimal' : undefined}
           maxLength={f.type === 'text' ? 1000 : 40} />
@@ -80,13 +85,16 @@ export function CustomInputs({ fields, values, idPrefix }: {
 }
 
 /**
- * The custom values to send: only those changed from what is stored, so a
- * field archived or an option removed meanwhile is never re-sent. An emptied
- * value is sent as null, which clears it. Undefined when nothing changed.
+ * The custom values to send: only fields the person edited, and of those only
+ * values that differ from what is stored. What a browser input cannot show
+ * as stored (a stripped newline, an out-of-range date) is never re-sent, and
+ * neither is a field archived meanwhile. An emptied value is sent as null,
+ * which clears it. Undefined when nothing changed.
  */
-export function readCustom(form: FormData, fields: CustomField[], stored: Record<string, CustomValue> = {}) {
+export function readCustom(form: FormData, fields: CustomField[], touched: Set<string>, stored: Record<string, CustomValue> = {}) {
   const out: Record<string, CustomValue | null> = {};
   for (const f of fields) {
+    if (!touched.has(f.key)) continue;
     const raw = form.get(name(f.key));
     const before = stored[f.key];
     let next: CustomValue | null;

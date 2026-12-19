@@ -28,7 +28,7 @@ interface Props {
 
 export function ContactForm({ contact, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
   const { error, busy, run } = useSave(createContactInput);
-  const fields = useCustomFields('contact');
+  const { fields, touched } = useCustomFields('contact');
   const id = contact?.id ?? 'new';
   // Held in state: the team list arriving later must not reset a choice already made.
   const initialOwner = contact ? (contact.ownerId ?? '') : (defaultOwner ?? '');
@@ -48,7 +48,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
     // company only when it changed here, so it never re-sends a stale one.
     raw.companyId = company || null;
     if (contact && raw.companyId === contact.companyId) delete raw.companyId;
-    raw.custom = readCustom(f, fields, contact?.custom);
+    raw.custom = readCustom(f, fields, touched, contact?.custom);
     void run(raw, onSubmit);
   }
 
@@ -82,7 +82,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
           <Input id={`${id}-source`} name="source" list={`${id}-sources`} defaultValue={contact?.source ?? ''} autoComplete="off" />
         </Field>
         <datalist id={`${id}-sources`}>{SOURCES.map((s) => <option key={s} value={s} />)}</datalist>
-        <CustomInputs fields={fields} values={contact?.custom} idPrefix={id} />
+        <CustomInputs fields={fields} touched={touched} values={contact?.custom} idPrefix={id} />
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!disabled && (
