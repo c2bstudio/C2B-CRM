@@ -92,6 +92,8 @@ export function readCustom(form: FormData, fields: CustomField[], stored: Record
     let next: CustomValue | null;
     if (f.type === 'checkbox') next = raw !== null;
     else {
+      // Untouched input equals what the form was filled with: never re-sent, so stored text is not trimmed or cleared.
+      if (String(raw ?? '') === (before === undefined ? '' : String(before))) continue;
       const text = String(raw ?? '').trim();
       // An unparsable number goes as typed, so the server's message says what is wrong.
       next = text === '' ? null : f.type === 'number' && Number.isFinite(Number(text)) ? Number(text) : text;
