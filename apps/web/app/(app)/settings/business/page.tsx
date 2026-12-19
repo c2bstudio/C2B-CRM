@@ -45,15 +45,15 @@ export default function BusinessPage() {
   // Each card takes back only its own fields, so two saves answering in either order cannot undo each other.
   const saved: Saved = (next, fields) => {
     setState((s) => {
-      if (!s || s.ws !== ws) return s;
+      // An answer older than what the page holds cannot replace fields confirmed at a newer revision.
+      if (!s || s.ws !== ws || next.revision < s.business.revision) return s;
       // Adopt the server's revision only if nothing outside this card differs from what the page shows;
       // otherwise the page stays stale, so a later save of unseen fields gets business_changed.
       const unseen = (Object.keys(next) as (keyof BusinessProfile)[])
         .some((k) => k !== 'revision' && !fields.includes(k) && JSON.stringify(next[k]) !== JSON.stringify(s.business[k]));
       return { ws, business: {
         ...s.business, ...Object.fromEntries(fields.map((f) => [f, next[f]])),
-        // A late answer never moves the revision back.
-        revision: unseen ? s.business.revision : Math.max(s.business.revision, next.revision),
+        revision: unseen ? s.business.revision : next.revision,
       } };
     });
     if (fields.includes('name')) void refresh();      // the sidebar shows the name
