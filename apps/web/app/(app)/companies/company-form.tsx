@@ -7,6 +7,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { useSave } from '@/lib/save';
+import { CustomInputs, readCustom, useCustomFields } from '../custom-fields';
 
 interface Props {
   /** The company being edited; absent when adding one. */
@@ -22,6 +23,7 @@ interface Props {
 
 export function CompanyForm({ company, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
   const { error, busy, run } = useSave(createCompanyInput);
+  const { fields, touched } = useCustomFields('company');
   const id = company?.id ?? 'new-company';
   // Held in state, so the team list arriving later never resets a choice; owners not in it stay pickable.
   const initialOwner = company ? (company.ownerId ?? '') : (defaultOwner ?? '');
@@ -37,6 +39,7 @@ export function CompanyForm({ company, members, defaultOwner, submitLabel, disab
       // Parts this form has no field for (set elsewhere) are kept.
       address: { ...company?.address, city: text('city'), state: text('state'), country: text('country') },
       ownerId: text('ownerId') || null,
+      custom: readCustom(f, fields, touched, company?.custom),
     }, onSubmit);
   }
 
@@ -74,6 +77,7 @@ export function CompanyForm({ company, members, defaultOwner, submitLabel, disab
         <Field label="Country" htmlFor={`${id}-country`}>
           <Input id={`${id}-country`} name="country" defaultValue={a.country ?? ''} autoComplete="off" placeholder="India" />
         </Field>
+        <CustomInputs fields={fields} touched={touched} values={company?.custom} idPrefix={id} />
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       {!disabled && (
