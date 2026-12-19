@@ -115,6 +115,19 @@ describe('projects', () => {
     expect([changed.statusCode, changed.json().error.code]).toEqual([409, 'id_reused']);
   });
 
+  it('refuses a milestone edit from an older revision, but not a retry of the same edit', async () => {
+    const p = (await call('POST', '/v1/projects', { name: 'Versions' }, owner)).json();
+    const m = (await call('POST', `/v1/projects/${p.id}/milestones`, { name: 'Draft' }, member)).json().milestones[0];
+    expect(m.revision).toBe(0);
+    const first = await call('PATCH', `/v1/projects/${p.id}/milestones/${m.id}`, { name: 'Tab one', expectedRevision: 0 }, member);
+    expect([first.statusCode, first.json().milestones[0].revision]).toEqual([200, 1]);
+    const retry = await call('PATCH', `/v1/projects/${p.id}/milestones/${m.id}`, { name: 'Tab one', expectedRevision: 0 }, member);
+    expect(retry.statusCode).toBe(200);
+    const stale = await call('PATCH', `/v1/projects/${p.id}/milestones/${m.id}`, { name: 'Tab two', expectedRevision: 0 }, member);
+    expect([stale.statusCode, stale.json().error.code]).toEqual([409, 'milestone_changed']);
+    expect((await call('GET', `/v1/projects/${p.id}`, undefined, member)).json().milestones[0].name).toBe('Tab one');
+  });
+
   it('soft-deletes a project; its milestones can no longer change', async () => {
     const p = (await call('POST', '/v1/projects', { name: 'Short lived' }, owner)).json();
     expect((await call('DELETE', `/v1/projects/${p.id}`, undefined, member)).statusCode).toBe(204);

@@ -22,7 +22,7 @@ const toProject = (r: Row): Project => ({ ...r, status: r.status as ProjectStatu
 
 const mColumns = {
   id: milestones.id, name: milestones.name, position: milestones.position, weight: milestones.weight,
-  dueOn: milestones.dueOn, doneAt: milestones.doneAt, clientVisible: milestones.clientVisible,
+  dueOn: milestones.dueOn, doneAt: milestones.doneAt, clientVisible: milestones.clientVisible, revision: milestones.revision,
 };
 type MRow = Pick<typeof milestones.$inferSelect, keyof typeof mColumns>;
 const toMilestone = (m: MRow): Milestone => ({ ...m, doneAt: m.doneAt?.toISOString() ?? null });
@@ -151,11 +151,18 @@ export class ProjectsService {
     assertCan(ctx.role, 'contacts.write');
     return this.inTenant(ctx, async (tx) => {
       await this.lockProject(tx, projectId);
-      const [m] = await tx.select({ position: milestones.position, doneAt: milestones.doneAt }).from(milestones)
+      const [m] = await tx.select(mColumns).from(milestones)
         .where(and(eq(milestones.id, id), eq(milestones.projectId, projectId)));
       if (!m) throw milestoneNotFound();
-      const { done, position, ...rest } = input;
+      const { done, position, expectedRevision, ...rest } = input;
       const set: Record<string, unknown> = Object.fromEntries(Object.entries(rest).filter(([, v]) => v !== undefined));
+      if (expectedRevision !== undefined && expectedRevision !== m.revision) {
+        // Already holds every value sent: a retry of a save whose answer was lost.
+        const same = Object.entries(set).every(([k, v]) => m[k as keyof typeof m] === v)
+          && (done === undefined || done === !!m.doneAt) && (position === undefined || position === m.position);
+        if (same) return this.detail(tx, projectId);
+        throw new ConflictException({ error: { code: 'milestone_changed', message: 'This milestone changed since you opened it. Reload to see the latest.' } });
+      }
       // Ticking a done milestone again keeps when it was first done.
       if (done === true && !m.doneAt) set.doneAt = sql`now()`;
       if (done === false) set.doneAt = null;
@@ -163,19 +170,19 @@ export class ProjectsService {
         const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(milestones).where(eq(milestones.projectId, projectId)) as [{ n: number }];
         const to = Math.min(position, n - 1);
         if (to < m.position) {
-          await tx.update(milestones).set({ position: sql`${milestones.position} + 1` })
+          await tx.update(milestones).set({ position: sql`${milestones.position} + 1`, revision: sql`${milestones.revision} + 1` })
             .where(and(eq(milestones.projectId, projectId), sql`${milestones.position} >= ${to} and ${milestones.position} < ${m.position}`));
         } else if (to > m.position) {
-          await tx.update(milestones).set({ position: sql`${milestones.position} - 1` })
+          await tx.update(milestones).set({ position: sql`${milestones.position} - 1`, revision: sql`${milestones.revision} + 1` })
             .where(and(eq(milestones.projectId, projectId), sql`${milestones.position} > ${m.position} and ${milestones.position} <= ${to}`));
         }
         set.position = to;
       }
       if (Object.keys(set).length) {
-        await tx.update(milestones).set(set as Partial<typeof milestones.$inferInsert>).where(eq(milestones.id, id));
+        await tx.update(milestones).set({ ...set, revision: sql`${milestones.revision} + 1` } as unknown as Partial<typeof milestones.$inferInsert>).where(eq(milestones.id, id));
         if ('doneAt' in set || 'weight' in set) await this.recompute(tx, projectId);
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'milestone.updated', meta,
-          { type: 'project', id: projectId, diff: { milestoneId: id, fields: Object.keys(input) } });
+          { type: 'project', id: projectId, diff: { milestoneId: id, fields: Object.keys(input).filter((k) => k !== 'expectedRevision') } });
       }
       return this.detail(tx, projectId);
     });
@@ -189,7 +196,7 @@ export class ProjectsService {
       const [gone] = await tx.delete(milestones).where(and(eq(milestones.id, id), eq(milestones.projectId, projectId)))
         .returning({ position: milestones.position });
       if (gone) {
-        await tx.update(milestones).set({ position: sql`${milestones.position} - 1` })
+        await tx.update(milestones).set({ position: sql`${milestones.position} - 1`, revision: sql`${milestones.revision} + 1` })
           .where(and(eq(milestones.projectId, projectId), gt(milestones.position, gone.position)));
         await this.recompute(tx, projectId);
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'milestone.deleted', meta, { type: 'project', id: projectId, diff: { milestoneId: id } });

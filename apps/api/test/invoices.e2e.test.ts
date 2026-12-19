@@ -124,7 +124,10 @@ describe('issuing', () => {
     const paid = (await step('paid')).json();
     expect(paid.paidAt).toBeTruthy();
     expect((await step('void')).json().error.code).toBe('invoice_status_step');
-    expect((await step('sent')).json()).toMatchObject({ status: 'sent', paidAt: null });
+    // Unpaid needs the version the page shows, since it clears the payment.
+    expect((await step('sent')).json().error.code).toBe('invoice_changed');
+    const unpaid = await call('PATCH', `/v1/invoices/${inv.id}`, { status: 'sent', expectedRevision: paid.revision }, owner);
+    expect(unpaid.json()).toMatchObject({ status: 'sent', paidAt: null });
     expect((await step('draft')).json().error.code).toBe('invoice_status_step');
     const voided = (await step('void')).json();
     expect(voided).toMatchObject({ status: 'void', number: inv.number });
@@ -137,22 +140,25 @@ describe('issuing', () => {
     const d = await draft();
     // Issuing a draft that changed after it was reviewed is refused.
     await call('PATCH', `/v1/invoices/${d.id}`, { title: 'Changed elsewhere' }, member);
-    const stale = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: d.updatedAt }, owner);
+    const stale = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedRevision: d.revision }, owner);
     expect(stale.statusCode).toBe(409);
     expect(stale.json().error.code).toBe('invoice_changed');
+    // A page cached from before revisions still sends updatedAt; a stale one is refused the same way.
+    const legacy = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: d.updatedAt }, owner);
+    expect([legacy.statusCode, legacy.json().error.code]).toEqual([409, 'invoice_changed']);
 
     const fresh = (await call('GET', `/v1/invoices/${d.id}`, undefined, owner)).json();
-    const sent = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    const sent = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedRevision: fresh.revision }, owner);
     expect(sent.statusCode).toBe(200);
     // The same Issue again (its answer lost) reports it as done...
-    const again = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    const again = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedRevision: fresh.revision }, owner);
     expect(again.json()).toMatchObject({ status: 'sent', number: sent.json().number });
     // ...but once paid, a late Issue no longer reads as "mark unpaid".
     await call('PATCH', `/v1/invoices/${d.id}`, { status: 'paid' }, owner);
-    const late = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: fresh.updatedAt }, owner);
+    const late = await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedRevision: fresh.revision }, owner);
     expect(late.json().error.code).toBe('invoice_changed');
     expect((await call('GET', `/v1/invoices/${d.id}`, undefined, owner)).json().status).toBe('paid');
-    expect((await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedUpdatedAt: 'yesterday' }, owner)).statusCode).toBe(400);
+    expect((await call('PATCH', `/v1/invoices/${d.id}`, { status: 'sent', expectedRevision: -1 }, owner)).statusCode).toBe(400);
   });
 
   it('never deletes an issued invoice', async () => {
