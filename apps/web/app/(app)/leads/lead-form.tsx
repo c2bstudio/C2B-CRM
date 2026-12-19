@@ -9,6 +9,7 @@ import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { useSave } from '@/lib/save';
 import { STATUS_LABEL } from './status';
+import { CustomInputs, readCustom, useCustomFields } from '../custom-fields';
 
 const SOURCES = ['Website', 'Referral', 'Instagram', 'Facebook', 'LinkedIn', 'Google', 'WhatsApp', 'Walk-in', 'Event', 'Cold outreach'];
 const FIELDS = ['name', 'email', 'phone', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
@@ -29,6 +30,7 @@ interface Props {
 
 export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, onSubmit, onDirty, children }: Props) {
   const { error, busy, run } = useSave(createLeadInput);
+  const fields = useCustomFields('lead');
   const id = lead?.id ?? 'new';
   const converted = lead?.status === 'converted';
   // Held in state: the team list arriving later must not reset a choice already made.
@@ -47,6 +49,7 @@ export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, o
     if (converted || raw.status === null || (lead && raw.status === lead.status)) delete raw.status;
     const score = String(raw.score ?? '').trim();
     raw.score = score === '' ? null : Number(score);
+    raw.custom = readCustom(f, fields, lead?.custom);
     void run(raw, onSubmit);
   }
 
@@ -86,6 +89,7 @@ export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, o
         <Field label="Score" htmlFor={`${id}-score`} hint="0 to 100; higher is warmer">
           <Input id={`${id}-score`} name="score" type="number" min={0} max={100} step={1} inputMode="numeric" defaultValue={lead?.score ?? ''} />
         </Field>
+        <CustomInputs fields={fields} values={lead?.custom} idPrefix={id} />
         <div className="sm:col-span-2">
           <Field label="Notes" htmlFor={`${id}-notes`}>
             <Textarea id={`${id}-notes`} name="notes" defaultValue={lead?.notes ?? ''} maxLength={5000} placeholder="What they asked for, when to call back…" />
