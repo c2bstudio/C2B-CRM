@@ -272,6 +272,59 @@ describe('retries and keys (third review)', () => {
     expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: codes[1] })).statusCode).toBe(200);
   });
 
+  it('regenerates recovery codes; owners reset a teammate 2FA only where they run every workspace', async () => {
+    const owner = await signUp('Pia', 'pia@reset.test');
+    const invite = (await call('POST', '/v1/invitations', { email: 'tom@reset.test', role: 'member' }, owner)).json().inviteUrl as string;
+    let tom = (await call('POST', '/v1/invitations/accept-new', { token: tokenFrom(invite), name: 'Tom', password: pass })).json().token as string;
+    const tomId = (await call('GET', '/v1/auth/me', undefined, tom)).json().user.id as string;
+    const ownerId = (await call('GET', '/v1/auth/me', undefined, owner)).json().user.id as string;
+    const secret = b32((await call('POST', '/v1/auth/2fa/setup', undefined, tom)).json().secret);
+    const step = currentStep();
+    const old = (await call('POST', '/v1/auth/2fa/enable', { code: totpAt(secret, step) }, tom)).json().recoveryCodes as string[];
+
+    // New codes need a current code; the old ones stop working.
+    expect((await call('POST', '/v1/auth/2fa/recovery-codes', { code: '000000' }, tom)).statusCode).toBe(401);
+    const fresh = (await call('POST', '/v1/auth/2fa/recovery-codes', { code: totpAt(secret, step + 1) }, tom)).json().recoveryCodes as string[];
+    expect(fresh).toHaveLength(old.length);
+    let challenge = (await call('POST', '/v1/auth/sign-in', { email: 'tom@reset.test', password: pass })).json().challenge;
+    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: old[0] })).statusCode).toBe(401);
+
+    // A member cannot reset anyone; nobody resets themselves.
+    expect((await call('POST', `/v1/members/${ownerId}/reset-2fa`, undefined, tom)).statusCode).toBe(403);
+    expect((await call('POST', `/v1/members/${ownerId}/reset-2fa`, undefined, owner)).statusCode).toBe(403);
+
+    // Tom also joins a workspace Pia does not run: she may no longer reset him.
+    const other = await signUp('Zed', 'zed@reset.test');
+    const elsewhere = (await call('POST', '/v1/invitations', { email: 'tom@reset.test', role: 'viewer' }, other)).json().inviteUrl as string;
+    challenge = (await call('POST', '/v1/auth/sign-in', { email: 'tom@reset.test', password: pass, invite: tokenFrom(elsewhere) })).json().challenge;
+    expect((await call('POST', '/v1/auth/2fa/verify', { challenge, code: fresh[0] })).statusCode).toBe(200);
+    expect((await call('POST', `/v1/members/${tomId}/reset-2fa`, undefined, owner)).statusCode).toBe(403);
+    const zedTom = (await call('GET', '/v1/members', undefined, other)).json().find((m: { userId: string }) => m.userId === tomId);
+    expect(zedTom).toBeTruthy();
+    expect((await call('DELETE', `/v1/members/${tomId}`, undefined, other)).statusCode).toBe(204);
+
+    // Now she can: his 2FA is off, his sessions end, and a challenge issued before is refused as expired.
+    challenge = (await call('POST', '/v1/auth/sign-in', { email: 'tom@reset.test', password: pass })).json().challenge;
+    expect((await call('POST', `/v1/members/${tomId}/reset-2fa`, undefined, owner)).statusCode).toBe(204);
+    expect((await call('GET', '/v1/auth/me', undefined, tom)).statusCode).toBe(401);
+    const late = await call('POST', '/v1/auth/2fa/verify', { challenge, code: fresh[1] });
+    expect([late.statusCode, late.json().error.code]).toEqual([401, 'challenge_expired']);
+    tom = (await call('POST', '/v1/auth/sign-in', { email: 'tom@reset.test', password: pass })).json().token;
+    expect(tom).toBeTruthy();
+  });
+
+  it('refuses a 2FA reset where the person outranks the caller in another shared workspace', async () => {
+    const ann = await signUp('Ann', 'ann@rank.test');
+    const ben = await signUp('Ben', 'ben@rank.test');
+    const toBen = (await call('POST', '/v1/invitations', { email: 'ben@rank.test', role: 'member' }, ann)).json().inviteUrl as string;
+    expect((await call('POST', '/v1/auth/sign-in', { email: 'ben@rank.test', password: pass, invite: tokenFrom(toBen) })).json().invite).toBe('joined');
+    const toAnn = (await call('POST', '/v1/invitations', { email: 'ann@rank.test', role: 'admin' }, ben)).json().inviteUrl as string;
+    expect((await call('POST', '/v1/auth/sign-in', { email: 'ann@rank.test', password: pass, invite: tokenFrom(toAnn) })).json().invite).toBe('joined');
+    const benId = (await call('GET', '/v1/auth/me', undefined, ben)).json().user.id as string;
+    // Ann owns her workspace, where Ben is a member, but Ben owns the one where she is only an admin.
+    expect((await call('POST', `/v1/members/${benId}/reset-2fa`, undefined, ann)).statusCode).toBe(403);
+  });
+
   it('records the key once, with confirmation if 2FA users already exist, then refuses any other', async () => {
     // A fresh database whose API (key 9, from testConfig) already has a 2FA user.
     const fresh = await testApp();

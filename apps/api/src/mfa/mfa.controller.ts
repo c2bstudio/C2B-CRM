@@ -37,4 +37,14 @@ export class MfaController {
     await this.mfa.disable(auth, body.code, requestMeta(req));
     await clearMfaLimit(auth.userId);
   }
+
+  /** New recovery codes for the signed-in user; the old ones stop working. Needs a current code. */
+  @Post('recovery-codes')
+  @HttpCode(200)
+  async regenerate(@Auth() auth: AuthContext, @Body(new ZodPipe(mfaCodeInput)) body: MfaCodeInput, @Req() req: FastifyRequest): Promise<{ recoveryCodes: string[] }> {
+    await limitMfa(clientIp(req), auth.userId);
+    const result = await this.mfa.regenerateRecoveryCodes(auth, body.code, requestMeta(req));
+    await clearMfaLimit(auth.userId);
+    return result;
+  }
 }

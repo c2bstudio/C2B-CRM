@@ -65,6 +65,21 @@ export class MfaService {
     });
   }
 
+  /** Replaces the recovery codes. A recovery code may prove it, and is spent like any other use. */
+  async regenerateRecoveryCodes(ctx: AuthContext, code: string, meta: RequestMeta): Promise<{ recoveryCodes: string[] }> {
+    return this.inTenant(ctx, async (tx) => {
+      await this.lockUser(tx, ctx.userId);
+      const state = await this.state(tx);
+      if (!state?.enabled || !state.secret) throw new BadRequestException({ error: { code: 'mfa_off', message: 'Two-factor sign-in is not on' } });
+      if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();
+      const codes = newRecoveryCodes();
+      await tx.delete(mfaRecoveryCodes).where(eq(mfaRecoveryCodes.userId, ctx.userId));
+      await tx.insert(mfaRecoveryCodes).values(codes.map((c) => ({ id: newId(), userId: ctx.userId, codeHash: hashRecoveryCode(c) })));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'auth.mfa_recovery_regenerated', meta);
+      return { recoveryCodes: codes };
+    });
+  }
+
   /**
    * Sign-in step two, inside the sign-in transaction (actor set to the user
    * who passed the password check). Throws on a wrong code. A recovery code
@@ -73,7 +88,11 @@ export class MfaService {
    */
   async verifySignIn(tx: Tx, code: string): Promise<void> {
     const state = await this.state(tx);
-    if (!(state?.enabled && state.secret && (await this.checkCode(tx, state.secret, code)))) throw this.wrongCode();
+    // 2FA was turned off or reset since the challenge was issued: start sign-in again, no code will fit.
+    if (!state?.enabled || !state.secret) {
+      throw new UnauthorizedException({ error: { code: 'challenge_expired', message: 'Sign-in timed out. Enter your password again.' } });
+    }
+    if (!(await this.checkCode(tx, state.secret, code))) throw this.wrongCode();
   }
 
   private async lockUser(tx: Tx, userId: string): Promise<void> {

@@ -60,6 +60,22 @@ export class MembersService {
     });
   }
 
+  /**
+   * Turns off a teammate's two-factor sign-in and ends their sessions, for a
+   * lost phone. The database decides who may (migration 0026): admins reset
+   * members and viewers, owners anyone but themselves, and only if the caller
+   * runs every workspace the person is in.
+   */
+  async resetMfa(ctx: AuthContext, userId: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'members.manage');
+    await this.inTenant(ctx, async (tx) => {
+      // The function takes its own locks, in the order the accept path uses.
+      const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select member_reset_mfa(${userId}) as ok`));
+      if (!r?.ok) throw forbidden('You cannot reset this person\'s two-factor sign-in');
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.mfa_reset', meta, { type: 'user', id: userId });
+    });
+  }
+
   /** Removes someone (owners and admins), or leaves the workspace (anyone, for themselves). */
   async remove(ctx: AuthContext, userId: string, meta: RequestMeta): Promise<void> {
     const self = userId === ctx.userId;
