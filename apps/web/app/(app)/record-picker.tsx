@@ -41,7 +41,8 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
   const [query, setQuery] = useState('');
   const [open, setOpen] = useState(false);
   const [results, setResults] = useState<Option[] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
+  /** The next page's cursor, with the search it belongs to: "Show more" always continues that search. */
+  const [next, setNext] = useState<{ cursor: string; q: string } | null>(null);
   const [active, setActive] = useState(-1);
   const [failed, setFailed] = useState(false);
   /** A "Show more" request is in flight; a second click waits for it. */
@@ -71,9 +72,10 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     if (!open) return;
     const g = ++gen.current;
     const t = setTimeout(() => {
-      const params = new URLSearchParams({ limit: String(PAGE), ...(query.trim() && { q: query.trim() }) });
+      const q = query.trim();
+      const params = new URLSearchParams({ limit: String(PAGE), ...(q && { q }) });
       api<ContactPage | CompanyPage>(`${k.path}?${params}`).then(
-        (p) => { if (g === gen.current) { setResults(p.items.map(toOption)); setNext(p.nextCursor); setActive(p.items.length ? 0 : -1); setFailed(false); } },
+        (p) => { if (g === gen.current) { setResults(p.items.map(toOption)); setNext(p.nextCursor ? { cursor: p.nextCursor, q } : null); setActive(p.items.length ? 0 : -1); setFailed(false); } },
         () => { if (g === gen.current) setFailed(true); },
       );
     }, 200);
@@ -86,11 +88,11 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     const g = gen.current;
     setLoadingMore(true);
     try {
-      const params = new URLSearchParams({ limit: String(PAGE), cursor: next, ...(query.trim() && { q: query.trim() }) });
+      const params = new URLSearchParams({ limit: String(PAGE), cursor: next.cursor, ...(next.q && { q: next.q }) });
       const p = await api<ContactPage | CompanyPage>(`${k.path}?${params}`);
       if (g !== gen.current) return;
       setResults((rs) => [...(rs ?? []), ...p.items.map(toOption)]);
-      setNext(p.nextCursor);
+      setNext(p.nextCursor ? { cursor: p.nextCursor, q: next.q } : null);
     } catch {
       if (g === gen.current) setFailed(true);
     } finally {
@@ -102,6 +104,10 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     setOpen(false);
     setQuery('');
     setActive(-1);
+    // The matches were for the old text; reopening searches afresh, and late answers are dropped.
+    gen.current++;
+    setResults(null);
+    setNext(null);
   }
   function choose(o: Option | null) {
     onChange(o?.id ?? '');
