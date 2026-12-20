@@ -118,9 +118,11 @@ export type CustomValue = string | number | boolean;
  * A record's custom values by field key. The API checks each against the
  * workspace's field definitions; null clears a value.
  */
-/** Postgres text cannot hold U+0000. */
-const noNul = z.refine((v: string) => !v.includes('\u0000'), 'Remove the null character');
-export const customValues = z.optional(z.record(customKey, z.union([z.string().check(z.maxLength(1000), noNul), z.number(), z.boolean(), z.null()]))
+export const customValues = z.optional(z.record(customKey, z.union([
+  // Postgres text cannot hold U+0000.
+  z.string().check(z.maxLength(1000), z.refine((v) => !v.includes('\u0000'), 'Remove the null character')),
+  z.number(), z.boolean(), z.null(),
+]))
   .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 
 export const createCustomFieldInput = z.strictObject({
