@@ -897,3 +897,60 @@ export interface Tag {
 }
 /** Links made and removed by an apply; links already as asked are not counted. */
 export interface ApplyTagsResult { added: number; removed: number }
+
+// Timeline: notes and calls, with each record's history (#42) ---------------
+export const NOTE_KINDS = ['note', 'call'] as const;
+export type NoteKind = (typeof NOTE_KINDS)[number];
+/** What a timeline can show: notes, logged calls, and changes from the audit log. */
+export const TIMELINE_KINDS = ['note', 'call', 'change'] as const;
+export type TimelineKind = (typeof TIMELINE_KINDS)[number];
+const noteBody = z.string().check(z.trim(), z.minLength(1, 'Write something first'), z.maxLength(10000, 'Keep it under 10,000 characters'));
+const notTooFuture = (v: string) => Date.parse(v) <= Date.now() + 86_400_000;
+const occurredAt = z.iso.datetime({ offset: true, error: 'Pick a date and time' }).check(z.refine(notTooFuture, 'That time is in the future'));
+export const createNoteInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried add returns the same note instead of a second one. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  entity: z.enum(CUSTOM_ENTITIES),
+  recordId: z.uuid({ error: 'Invalid record' }),
+  kind: z.enum(NOTE_KINDS),
+  body: noteBody,
+  /** When a call happened, if not now. */
+  occurredAt: z.optional(occurredAt),
+});
+export type CreateNoteInput = z.infer<typeof createNoteInput>;
+export const updateNoteInput = z.strictObject({
+  kind: z.optional(z.enum(NOTE_KINDS)),
+  body: z.optional(noteBody),
+  occurredAt: z.optional(occurredAt),
+}).check(z.refine((v) => Object.keys(v).length > 0, 'Nothing to change'));
+export type UpdateNoteInput = z.infer<typeof updateNoteInput>;
+export const timelineQuery = z.object({
+  entity: z.enum(CUSTOM_ENTITIES),
+  id: z.uuid({ error: 'Invalid record' }),
+  /** Comma-separated; all kinds when left out. */
+  kinds: z.optional(z.pipe(z.string().check(z.maxLength(40)), z.transform((v) => [...new Set(v.split(',').map((k) => k.trim()).filter(Boolean))]))
+    .check(z.refine((v) => v.every((k) => (TIMELINE_KINDS as readonly string[]).includes(k)), 'Unknown kind'))),
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+});
+export type TimelineQuery = z.infer<typeof timelineQuery>;
+/** One timeline entry, newest first. */
+export interface TimelineItem {
+  id: string;
+  kind: TimelineKind;
+  at: string;
+  /** Who did it; null for the system or a removed member. */
+  actorId: string | null;
+  /** Notes and calls. */
+  body?: string;
+  /** Changes: the action, like "contact.updated" or "invoice.created", and what it was done to. */
+  action?: string;
+  subject?: { type: string; id: string | null };
+  /** Changes: the fields an edit touched, when the log names them. */
+  fields?: string[];
+  /** A note or call the caller wrote, so may edit or delete. */
+  mine?: boolean;
+  edited?: boolean;
+}
+export interface TimelinePage { items: TimelineItem[]; nextCursor: string | null }
+export interface Note { id: string; entity: CustomEntity; recordId: string; kind: NoteKind; body: string; authorId: string | null; occurredAt: string; createdAt: string; updatedAt: string }
