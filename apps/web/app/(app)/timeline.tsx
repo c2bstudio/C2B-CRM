@@ -52,27 +52,30 @@ export function Timeline({ entity, recordId, members, canWrite }: { entity: Cust
   const [busy, setBusy] = useState(false);
   /** A sent add keeps its id until answered, so a retry never adds it twice. */
   const pendingId = useRef<string | null>(null);
-  /** Which list the shown rows belong to: an older answer never lands on a newer filter. */
-  const shown = useRef('');
+  /** Bumped by every fresh load: an older answer never replaces a newer list. */
+  const gen = useRef(0);
 
   const load = useCallback(async (after: string | null) => {
-    const key = `${entity}:${recordId}:${filter}`;
-    if (!after) { shown.current = key; setItems(null); }
+    const my = after ? gen.current : ++gen.current;
+    if (!after) setItems(null);
     setLoading(true);
     setError(null);
     try {
       const q = new URLSearchParams({ entity, id: recordId, ...(filter && { kinds: filter }), ...(after && { cursor: after }) });
       const page = await api<TimelinePage>(`/v1/timeline?${q}`);
-      if (shown.current !== key) return;
+      if (gen.current !== my) return;
       setItems((cur) => (after ? [...(cur ?? []), ...page.items] : page.items));
       setCursor(page.nextCursor);
     } catch (err) {
-      if (shown.current === key) setError(errorMessage(err));
+      if (gen.current === my) setError(errorMessage(err));
     } finally {
-      if (shown.current === key) setLoading(false);
+      if (gen.current === my) setLoading(false);
     }
   }, [entity, recordId, filter]);
   useEffect(() => { void load(null); }, [load]);
+  /** The load for the filter shown now, so a write's refresh follows a filter changed meanwhile. */
+  const latest = useRef(load);
+  useEffect(() => { latest.current = load; }, [load]);
 
   // A half-written note is not lost to a stray reload or tab close.
   const dirty = body.trim() !== '' || editing !== null;
@@ -90,7 +93,7 @@ export function Timeline({ entity, recordId, members, canWrite }: { entity: Cust
     try {
       await work();
       after();
-      await load(null);
+      await latest.current(null);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
