@@ -50,9 +50,12 @@ describe('notes', () => {
     await as(a.workspaceId, memberA, (tx) => tx.insert(notes).values(n));
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(notes).where(eq(notes.id, n.id)))).toHaveLength(1);
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.update(notes).set({ body: 'Changed' }).where(eq(notes.id, n.id)).returning())).toHaveLength(0);
-    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(notes).where(eq(notes.id, n.id)).returning())).toHaveLength(0);
+    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.update(notes).set({ body: null, deletedAt: new Date() }).where(eq(notes.id, n.id)).returning())).toHaveLength(0);
     expect(await as(a.workspaceId, memberA, (tx) => tx.update(notes).set({ body: 'Changed' }).where(eq(notes.id, n.id)).returning())).toHaveLength(1);
-    expect(await as(a.workspaceId, memberA, (tx) => tx.delete(notes).where(eq(notes.id, n.id)).returning())).toHaveLength(1);
+    // Deleting clears the text and keeps the id; a deleted note cannot be edited back.
+    expect(await as(a.workspaceId, memberA, (tx) => tx.update(notes).set({ body: null, deletedAt: new Date() }).where(eq(notes.id, n.id)).returning())).toHaveLength(1);
+    expect(await as(a.workspaceId, memberA, (tx) => tx.update(notes).set({ body: 'Back', deletedAt: null }).where(eq(notes.id, n.id)).returning())).toHaveLength(0);
+    await expectDbError(as(a.workspaceId, memberA, (tx) => tx.delete(notes).where(eq(notes.id, n.id))), /permission denied/);
   });
 
   it('nobody adds a note in someone else\'s name, and other workspaces see none', async () => {
@@ -82,12 +85,20 @@ describe('notes', () => {
         audit(a.workspaceId, a.ownerId, 'user', a.ownerId, 'auth.sign_in')]);
     });
     const got = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(activities).where(eq(activities.contactId, contactA)));
-    expect(got.map((g) => g.action).sort()).toEqual(['contact.updated', 'lead.created']);
-    expect(got.find((g) => g.action === 'lead.created')).toMatchObject({ leadId: lead.id, fields: ['name'] });
-    expect(JSON.stringify(got)).not.toContain('secret@x.in');
+    expect(got.map((g) => g.action)).toEqual(['contact.updated']);
+    const [leadAct] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(activities).where(eq(activities.leadId, lead.id)));
+    expect(leadAct).toMatchObject({ action: 'lead.created', contactId: null, fields: ['name'] });
+    expect(JSON.stringify([got, leadAct])).not.toContain('secret@x.in');
     expect(await as(b.workspaceId, b.ownerId, (tx) => tx.select().from(activities).where(eq(activities.contactId, contactA)))).toHaveLength(0);
     // Append-only.
     await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(activities).where(eq(activities.contactId, contactA))), /permission denied/);
+  });
+
+  it('a quote\'s history belongs to the quote, so erasing a former contact keeps it', async () => {
+    const quoteId = newId();
+    await as(a.workspaceId, a.ownerId, (tx) => tx.insert(auditLogs).values(audit(a.workspaceId, a.ownerId, 'quote', quoteId, 'quote.created')));
+    const [q] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(activities).where(eq(activities.subjectId, quoteId)));
+    expect(q).toMatchObject({ subjectType: 'quote', contactId: null, companyId: null, leadId: null });
   });
 
   it('erasing a contact erases its notes and history', async () => {

@@ -71,7 +71,10 @@ describe('timeline and notes', () => {
     expect((await timeline('contact', contact.id, owner, '&kinds=call')).items).toMatchObject([{ kind: 'call', edited: true }]);
     expect((await call('DELETE', `/v1/notes/${body.id}`, undefined, member)).statusCode).toBe(204);
     expect((await timeline('contact', contact.id, owner, '&kinds=note,call')).items).toHaveLength(0);
-    expect((await call('DELETE', `/v1/notes/${body.id}`, undefined, member)).statusCode).toBe(404);
+    expect((await call('DELETE', `/v1/notes/${body.id}`, undefined, member)).statusCode).toBe(410);
+    // A late retry of the original add does not bring the deleted note back.
+    expect((await call('POST', '/v1/notes', body, member)).statusCode).toBe(410);
+    expect((await call('PATCH', `/v1/notes/${body.id}`, { body: 'Back' }, member)).statusCode).toBe(410);
     expect((await call('PATCH', `/v1/notes/${newId()}`, { body: 'x' }, other)).statusCode).toBe(404);
   });
 

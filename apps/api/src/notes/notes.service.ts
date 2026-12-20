@@ -1,5 +1,5 @@
-import { ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq, notes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, eq, isNull, notes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateNoteInput, CustomEntity, Note, TimelineItem, TimelineKind, TimelinePage, TimelineQuery, UpdateNoteInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -9,12 +9,13 @@ import { LINK_SQL } from '../tags/tag-links.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Note not found' } });
 const recordNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Record not found' } });
+const gone = () => new GoneException({ error: { code: 'gone', message: 'That note was deleted' } });
 const notYours = () => new ForbiddenException({ error: { code: 'forbidden', message: 'Only the person who wrote it can change or delete it' } });
 
 type NoteRow = typeof notes.$inferSelect;
 const toNote = (n: NoteRow): Note => ({
   id: n.id, ...(n.contactId ? { entity: 'contact' as const, recordId: n.contactId } : n.companyId ? { entity: 'company' as const, recordId: n.companyId } : { entity: 'lead' as const, recordId: n.leadId! }),
-  kind: n.kind, body: n.body, authorId: n.authorId,
+  kind: n.kind, body: n.body ?? '', authorId: n.authorId,
   occurredAt: n.occurredAt.toISOString(), createdAt: n.createdAt.toISOString(), updatedAt: n.updatedAt.toISOString(),
 });
 
@@ -62,7 +63,7 @@ export class NotesService {
       if (noteKinds.length) {
         parts.push(sql`select n.id, n.kind, n.occurred_at as at, n.author_id as actor_id, n.body, null::text as action,
           null::text as subject_type, null::uuid as subject_id, null::jsonb as diff, n.updated_at > n.created_at as edited
-          from notes n where ${scope('n', q.entity, q.id)} and n.kind in (${sql.join(noteKinds.map((k) => sql`${k}`), sql`, `)})`);
+          from notes n where n.deleted_at is null and ${scope('n', q.entity, q.id)} and n.kind in (${sql.join(noteKinds.map((k) => sql`${k}`), sql`, `)})`);
       }
       if (kinds.has('change')) {
         parts.push(sql`select a.id, 'change' as kind, a.occurred_at as at, a.actor_id, null::text as body, a.action,
@@ -105,6 +106,8 @@ export class NotesService {
       } catch (err) {
         if (pgCode(err) !== '23505') throw err;
         const [had] = await tx.select().from(notes).where(eq(notes.id, input.id));
+        // A late retry of an add whose note was deleted since must not bring it back.
+        if (had?.deletedAt && had.authorId === ctx.userId) throw gone();
         const same = had && had.authorId === ctx.userId && had[RECORD_KEY[input.entity]] === input.recordId
           && had.kind === input.kind && had.body === input.body;
         if (!same) throw new ConflictException({ error: { code: 'id_taken', message: 'That note id is already used. Reload and try again.' } });
@@ -119,8 +122,8 @@ export class NotesService {
       const [changed] = await tx.update(notes).set({
         ...(input.kind && { kind: input.kind }), ...(input.body && { body: input.body }),
         ...(input.occurredAt && { occurredAt: new Date(input.occurredAt) }),
-      }).where(and(eq(notes.id, id), eq(notes.authorId, ctx.userId))).returning();
-      if (!changed) throw await this.whyNot(tx, id);
+      }).where(and(eq(notes.id, id), eq(notes.authorId, ctx.userId), isNull(notes.deletedAt))).returning();
+      if (!changed) throw await this.whyNot(tx, id, ctx.userId);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'note.updated', meta, { type: 'note', id, diff: { fields: Object.keys(input) } });
       return toNote(changed);
     });
@@ -129,16 +132,19 @@ export class NotesService {
   async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
-      const [gone] = await tx.delete(notes).where(and(eq(notes.id, id), eq(notes.authorId, ctx.userId))).returning({ id: notes.id });
-      if (!gone) throw await this.whyNot(tx, id);
+      // The id stays taken with the text cleared, so a late retry of an earlier request cannot revive it.
+      const [cleared] = await tx.update(notes).set({ body: null, deletedAt: new Date() })
+        .where(and(eq(notes.id, id), eq(notes.authorId, ctx.userId), isNull(notes.deletedAt))).returning({ id: notes.id });
+      if (!cleared) throw await this.whyNot(tx, id, ctx.userId);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'note.deleted', meta, { type: 'note', id });
     });
   }
 
-  /** A note there but someone else's is 403; one not there (or in another workspace) is 404. */
-  private async whyNot(tx: Tx, id: string): Promise<Error> {
-    const [there] = await tx.select({ id: notes.id }).from(notes).where(eq(notes.id, id));
-    return there ? notYours() : notFound();
+  /** Someone else's note is 403; a deleted one 410; one not there (or in another workspace) 404. */
+  private async whyNot(tx: Tx, id: string, me: string): Promise<Error> {
+    const [there] = await tx.select({ authorId: notes.authorId, deletedAt: notes.deletedAt }).from(notes).where(eq(notes.id, id));
+    if (!there) return notFound();
+    return there.authorId !== me ? notYours() : there.deletedAt ? gone() : notFound();
   }
 
   private async liveRecord(tx: Tx, entity: CustomEntity, id: string): Promise<void> {

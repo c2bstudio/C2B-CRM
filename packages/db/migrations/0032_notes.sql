@@ -10,8 +10,15 @@
 -- workspace reads them; anyone who edits records may add one; only its author
 -- edits or deletes it.
 --
--- Both point at their record through real foreign keys that cascade, so
--- erasing a contact, company or lead erases its notes and history with it.
+-- A contact's, company's or lead's own history and notes point at it through
+-- real foreign keys that cascade, so erasing one erases them with it. History
+-- of a quote, invoice or project belongs to that record (no contact column):
+-- a contact's timeline finds it through the record's current contact, so it
+-- follows a record moved between contacts and survives a former contact's
+-- erasure.
+--
+-- A deleted note keeps its id with its text cleared, so a late retry of an
+-- earlier request cannot bring it back.
 -- shortcut: activities is not yet partitioned by month (the data model's plan
 -- at scale); add partitions when it nears a few million rows.
 
@@ -28,7 +35,10 @@ create table activities (
   actor_id uuid,
   fields jsonb,                             -- names of the fields an edit touched
   occurred_at timestamptz not null,
-  constraint activities_record_check check (num_nonnulls(contact_id, company_id, lead_id) >= 1),
+  constraint activities_record_check check (case subject_type
+    when 'contact' then contact_id is not distinct from subject_id when 'company' then company_id is not distinct from subject_id
+    when 'lead' then lead_id is not distinct from subject_id
+    else num_nonnulls(contact_id, company_id, lead_id) = 0 end),
   constraint activities_fields_check check (fields is null or jsonb_typeof(fields) = 'array'),
   constraint fk_activities_contact foreign key (workspace_id, contact_id) references contacts (workspace_id, id) on delete cascade,
   constraint fk_activities_company foreign key (workspace_id, company_id) references companies (workspace_id, id) on delete cascade,
@@ -52,13 +62,12 @@ begin
   case a.entity_type
     when 'contact' then select x.id into c from contacts x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
     when 'company' then select x.id into co from companies x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
-    when 'lead' then select x.id, x.contact_id into l, c from leads x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
-    when 'quote' then select x.contact_id into c from quotes x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
-    when 'invoice' then select x.contact_id into c from invoices x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
-    when 'project' then select x.contact_id into c from projects x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
+    when 'lead' then select x.id into l from leads x where x.workspace_id = a.workspace_id and x.id = a.entity_id;
+    when 'quote', 'invoice', 'project' then null;   -- belongs to the record itself
     else return null;
   end case;
-  if num_nonnulls(c, co, l) = 0 then return null; end if;
+  -- A contact, company or lead already erased has no history to keep.
+  if a.entity_type in ('contact', 'company', 'lead') and num_nonnulls(c, co, l) = 0 then return null; end if;
   out := (a.id, a.workspace_id, c, co, l, a.entity_type, a.entity_id, a.action, a.actor_type, a.actor_id,
     case when jsonb_typeof(a.diff -> 'fields') = 'array' then a.diff -> 'fields' end, a.created_at);
   return out;
@@ -76,7 +85,9 @@ begin
   return null;
 end $$;
 
--- Existing history, before row-level security is on.
+-- Existing history, before row-level security is on. Audit writes wait until
+-- this migration commits, so none slips between the copy and the trigger.
+lock table audit_logs in share mode;
 -- Lateral, so each audit row is looked up once.
 insert into activities
 select (x.act).* from audit_logs a cross join lateral (select activity_from_audit(a) as act offset 0) x where (x.act).id is not null;
@@ -100,13 +111,16 @@ create table notes (
   company_id uuid,
   lead_id uuid,
   kind text not null check (kind = any (array['note', 'call'])),
-  body text not null check (btrim(body) <> '' and char_length(body) <= 10000),
+  body text,
   author_id uuid,
+  deleted_at timestamptz,
   occurred_at timestamptz not null default now(),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint uq_notes_ws_id unique (workspace_id, id),
   constraint notes_record_check check (num_nonnulls(contact_id, company_id, lead_id) = 1),
+  -- Text while live; none once deleted.
+  constraint notes_body_check check (case when deleted_at is null then body is not null and btrim(body) <> '' and char_length(body) <= 10000 else body is null end),
   constraint fk_notes_contact foreign key (workspace_id, contact_id) references contacts (workspace_id, id) on delete cascade,
   constraint fk_notes_company foreign key (workspace_id, company_id) references companies (workspace_id, id) on delete cascade,
   constraint fk_notes_lead foreign key (workspace_id, lead_id) references leads (workspace_id, id) on delete cascade,
@@ -121,7 +135,8 @@ create index idx_notes_lead on notes (workspace_id, lead_id, occurred_at desc, i
 -- Removing a member clears their notes' author through this.
 create index idx_notes_author on notes (workspace_id, author_id);
 
-grant select, insert, update (kind, body, occurred_at, updated_at), delete on notes to app_user;
+-- No delete for the app: a note is deleted by clearing it (erasure cascades from its record).
+grant select, insert, update (kind, body, occurred_at, updated_at, deleted_at) on notes to app_user;
 alter table notes enable row level security;
 alter table notes force row level security;
 create policy notes_read on notes for select to app_user
@@ -130,9 +145,6 @@ create policy notes_insert on notes for insert to app_user
   with check (workspace_id = (select app_workspace_id()) and author_id = (select app_actor_id())
     and (select app_role()) in ('owner', 'admin', 'member'));
 create policy notes_update on notes for update to app_user
-  using (workspace_id = (select app_workspace_id()) and author_id = (select app_actor_id())
+  using (workspace_id = (select app_workspace_id()) and author_id = (select app_actor_id()) and deleted_at is null
     and (select app_role()) in ('owner', 'admin', 'member'))
   with check (workspace_id = (select app_workspace_id()));
-create policy notes_delete on notes for delete to app_user
-  using (workspace_id = (select app_workspace_id()) and author_id = (select app_actor_id())
-    and (select app_role()) in ('owner', 'admin', 'member'));
