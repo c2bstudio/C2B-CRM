@@ -113,6 +113,7 @@ describe('custom fields', () => {
   it('lead import reads custom cells by type and refuses rows it cannot read', async () => {
     await call('POST', '/v1/custom-fields', { entity: 'lead', key: 'deal', label: 'Deal', type: 'number' }, owner);
     await call('POST', '/v1/custom-fields', { entity: 'lead', key: 'plan', label: 'Plan', type: 'select', options: ['Basic', 'Pro'] }, owner);
+    await call('POST', '/v1/custom-fields', { entity: 'lead', key: 'note', label: 'Note', type: 'text' }, owner);
     const ref = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
     const res = await call('POST', '/v1/leads/import', { rows: [
       { ref: ref(1), name: 'Imp One', custom: { deal: '1,20,000', plan: 'pro', urgent: 'Yes' } },
@@ -129,5 +130,14 @@ describe('custom fields', () => {
     await call('PATCH', `/v1/custom-fields/${plan.id}`, { options: ['Basic', 'Pro', 'pro'] }, owner);
     await call('POST', '/v1/leads/import', { rows: [{ ref: ref(6), name: 'Imp Low', custom: { plan: 'pro' } }] }, owner);
     expect((await call('GET', '/v1/leads?field=plan&value=pro', undefined, owner)).json().items.map((l: { name: string }) => l.name)).toEqual(['Imp Low']);
+    // A null character fails its row only; exponent numbers (as an export writes them) are read; the custom path is the same import.
+    const more = await call('POST', '/v1/leads/import/custom', { rows: [
+      { ref: ref(7), name: 'Imp Nul', custom: { note: 'a\u0000b' } },
+      { ref: ref(8), name: 'Imp Exp', custom: { deal: '1e-7' } },
+    ] }, owner);
+    expect(more.json()).toMatchObject({ created: 1, failed: [{ index: 0 }] });
+    expect((await call('GET', '/v1/leads?field=deal&value=1E-7', undefined, owner)).json().items.map((l: { name: string }) => l.name)).toEqual(['Imp Exp']);
+    // A record write with a null character is a 400, not a database error.
+    expect((await call('POST', '/v1/leads', { name: 'Nul', custom: { note: 'a\u0000b' } }, owner)).statusCode).toBe(400);
   });
 });

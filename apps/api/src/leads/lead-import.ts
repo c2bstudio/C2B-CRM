@@ -72,10 +72,15 @@ export function readCells(fields: Map<string, FieldDef>, cells: Record<string, s
     if (!v) continue;
     const d = fields.get(key);
     if (!d) return { reason: `There is no custom field “${key}”` };
-    if (d.type === 'text') out[key] = v;
+    if (d.type === 'text') {
+      // Checked per row, so one bad cell never fails the whole batch insert.
+      if (v.includes('\u0000')) return { reason: `“${d.key}” has a null character` };
+      if (v.length > 1000) return { reason: `“${d.key}” is over 1,000 characters` };
+      out[key] = v;
+    }
     else if (d.type === 'number') {
       const plain = v.replace(/[,\s]/g, '');
-      if (!/^-?\d+(\.\d+)?$/.test(plain) || !Number.isFinite(Number(plain))) return { reason: `“${v}” is not a number` };
+      if (!/^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(plain) || !Number.isFinite(Number(plain))) return { reason: `“${v}” is not a number` };
       out[key] = Number(plain);
     } else if (d.type === 'checkbox') {
       const said = v.toLowerCase();

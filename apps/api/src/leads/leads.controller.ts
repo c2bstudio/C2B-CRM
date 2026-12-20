@@ -36,8 +36,12 @@ export class LeadsController {
     return lead;
   }
 
-  /** Owners and admins add spreadsheet rows in batches; rows imported before are skipped. */
-  @Post('import')
+  /**
+   * Owners and admins add spreadsheet rows in batches; rows imported before are skipped.
+   * A client sending custom cells uses import/custom, so an API too old to store them
+   * answers 404 instead of adding the leads without them.
+   */
+  @Post(['import', 'import/custom'])
   @HttpCode(200)
   import(@Auth() auth: AuthContext, @Body(new ZodPipe(importLeadsInput)) body: ImportLeadsInput, @Req() req: FastifyRequest): Promise<ImportResult> {
     return this.leads.import(auth, body, requestMeta(req));

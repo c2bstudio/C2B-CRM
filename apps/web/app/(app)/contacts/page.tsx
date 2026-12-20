@@ -47,6 +47,7 @@ function Contacts() {
    * search's pages and cursor never mix with another's.
    */
   const gen = useRef(0);
+  const shownSearch = useRef<string | null>(null);
   /**
    * Add dialogs (by the new contact's id) that have sent at least once. A retry
    * after a lost answer gets back what is stored and never changes it: the
@@ -65,6 +66,9 @@ function Contacts() {
   useEffect(() => {
     const g = ++gen.current;
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
+    // Its rows go too, so a failed new search never shows them under the new filter; a reload keeps them.
+    const search = JSON.stringify([q, custom]);
+    if (shownSearch.current !== search) { shownSearch.current = search; setItems(null); }
     setNext(null);
     setMore(false);
     const params = new URLSearchParams({ limit: '50', ...filters });
@@ -244,7 +248,8 @@ function Contacts() {
                 if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]))) setNotice({ id, name: created.name });
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
-                if (!q && !custom) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                // The list shown now, not when the dialog opened, must be the unfiltered one.
+                if (shownSearch.current === JSON.stringify(['', null])) setItems((list) => list && [created, ...list.filter((c) => c.id !== created.id)]);
                 setReload((r) => r + 1);
                 // Close only this dialog: the user may have cancelled and opened another meanwhile.
                 setAdding((open) => (open === id ? null : open));

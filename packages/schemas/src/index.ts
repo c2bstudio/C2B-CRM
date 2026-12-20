@@ -118,7 +118,9 @@ export type CustomValue = string | number | boolean;
  * A record's custom values by field key. The API checks each against the
  * workspace's field definitions; null clears a value.
  */
-export const customValues = z.optional(z.record(customKey, z.union([z.string().check(z.maxLength(1000)), z.number(), z.boolean(), z.null()]))
+/** Postgres text cannot hold U+0000. */
+const noNul = z.refine((v: string) => !v.includes('\u0000'), 'Remove the null character');
+export const customValues = z.optional(z.record(customKey, z.union([z.string().check(z.maxLength(1000), noNul), z.number(), z.boolean(), z.null()]))
   .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 
 export const createCustomFieldInput = z.strictObject({
@@ -495,8 +497,11 @@ export const importLeadRow = z.object({
   service: formText(100), budget: formText(60), timeline: formText(60), message: formText(3000), websiteUrl: formText(300),
   scheduledSlot: formText(160), scheduledStartIso: formText(40), meetLink: formText(300),
   utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
-  /** Custom field cells by key, as written in the sheet; the API reads each by the field's type. */
-  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(1000)))
+  /**
+   * Custom field cells by key, as written in the sheet; the API reads each by the field's type.
+   * One more than a value's 1,000: room for the apostrophe a CSV export puts before =, +, - or @.
+   */
+  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(1001)))
     .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values'))),
 });
 export type ImportLeadRow = z.infer<typeof importLeadRow>;

@@ -53,6 +53,8 @@ const MAX_CELL = 3000;
 const MAX_CUSTOM = 1000;
 /** Characters only, so a cut never splits an emoji. */
 const cut = (v: string, max: number) => Array.from(v).slice(0, max).join('');
+/** UTF-16 units, as the API counts custom text; a cut never leaves half an emoji. */
+const cutUnits = (v: string, max: number) => (v.length <= max ? v : v.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''));
 interface Progress { done: number; created: number; skipped: number; failed: { row: number; reason: string }[] }
 
 export default function ImportLeadsPage() {
@@ -90,11 +92,13 @@ export default function ImportLeadsPage() {
       const at = header.findIndex((h) => names.includes(key(h)));
       if (at >= 0) guess[field] = at;
     }
-    // A custom field matches a column named like its label or its key.
+    // A custom field matches a free column named like its label or its key; with two
+    // such columns, or two fields wanting one column, the person picks.
+    const taken = new Set(Object.values(guess));
+    const wants = customFields.map((f) => [f.key, header.flatMap((h, i) => (!taken.has(i) && (key(h) === key(f.label) || key(h) === key(f.key)) ? [i] : []))] as const);
     const customGuess: Record<string, number> = {};
-    for (const f of customFields) {
-      const at = header.findIndex((h) => key(h) === key(f.label) || key(h) === key(f.key));
-      if (at >= 0 && !Object.values(guess).includes(at)) customGuess[f.key] = at;
+    for (const [k, cols] of wants) {
+      if (cols.length === 1 && wants.filter(([, c]) => c.includes(cols[0]!)).length === 1) customGuess[k] = cols[0]!;
     }
     setSheet({ name: file.name, header, rows });
     setMap(guess);
@@ -129,7 +133,8 @@ export default function ImportLeadsPage() {
           for (const f of customFields) {
             const at = customMap[f.key];
             const cell = at === undefined ? '' : line.cells[at]?.trim() ?? '';
-            if (cell) custom[f.key] = cut(cell, MAX_CUSTOM);
+            // The apostrophe an export puts before =, +, - or @ is not part of the value.
+            if (cell) custom[f.key] = cutUnits(cell, MAX_CUSTOM + (/^'[=+\-@\t\r]/.test(cell) ? 1 : 0));
           }
           if (Object.keys(custom).length) row.custom = custom;
           const size = encoder.encode(JSON.stringify(row)).length + 1;
@@ -139,7 +144,7 @@ export default function ImportLeadsPage() {
           rows.push(row as ImportLeadRow);
           next += 1;
         }
-        const res = await api<ImportResult>('/v1/leads/import', { method: 'POST', body: { rows } });
+        const res = await api<ImportResult>(rows.some((r) => r.custom) ? '/v1/leads/import/custom' : '/v1/leads/import', { method: 'POST', body: { rows } });
         if (!here.current) return;
         p.done += batch.length;
         p.created += res.created;

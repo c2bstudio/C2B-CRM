@@ -79,7 +79,7 @@ export async function customFilter(tx: Tx, entity: CustomEntity, column: AnyPgCo
       return sql`${column} ->> ${field} ilike ${`${likeLiteral(value)}%`}`;
     case 'number': {
       const n = Number(value);
-      if (!/^-?\d+(\.\d+)?$/.test(value) || !Number.isFinite(n)) throw badFilter('Enter a number');
+      if (!/^-?\d+(\.\d+)?(e[-+]?\d+)?$/i.test(value) || !Number.isFinite(n)) throw badFilter('Enter a number');
       return has(n);
     }
     case 'checkbox':
