@@ -15,6 +15,7 @@ import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { LeadForm } from '../lead-form';
 import { forgetTags, TagPicker } from '../../tags';
+import { Timeline } from '../../timeline';
 import { StatusBadge } from '../status';
 
 export default function LeadPage() {
@@ -234,6 +235,8 @@ function LeadView({ id }: { id: string }) {
           )}
         </div>
       </div>
+
+      <Timeline key={lead.id} entity="lead" recordId={lead.id} members={members} canWrite={canWrite} />
     </div>
   );
 }

@@ -1,0 +1,199 @@
+'use client';
+
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { History, MessageSquareText, PhoneCall, Pencil, Trash2 } from 'lucide-react';
+import type { CustomEntity, Member, Note, NoteKind, TimelineItem, TimelinePage } from '@c2b/schemas';
+import { Alert, AlertTitle } from '@c2b/ui/alert';
+import { Button } from '@c2b/ui/button';
+import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
+import { NativeSelect } from '@c2b/ui/native-select';
+import { Textarea } from '@c2b/ui/textarea';
+import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/save';
+import { uuidv7 } from '@/lib/uuid';
+
+const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
+const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', invoice: 'invoice', project: 'project' };
+const VERB: Record<string, string> = { created: 'added', updated: 'edited', deleted: 'deleted', converted: 'converted' };
+const ago = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
+
+/** "3 hours ago", "yesterday"; past a week, the date. */
+function when(iso: string): string {
+  const s = (Date.parse(iso) - Date.now()) / 1000;
+  const abs = Math.abs(s);
+  if (abs < 60) return 'just now';
+  if (abs < 3600) return ago.format(Math.round(s / 60), 'minute');
+  if (abs < 86_400) return ago.format(Math.round(s / 3600), 'hour');
+  if (abs < 7 * 86_400) return ago.format(Math.round(s / 86_400), 'day');
+  return new Date(iso).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** "edited this contact: email, phone", "added a quote". */
+function describe(item: TimelineItem, entity: CustomEntity, recordId: string): string {
+  const [, verb = ''] = (item.action ?? '').split('.');
+  const type = item.subject?.type ?? entity;
+  const self = type === entity && item.subject?.id === recordId;
+  const what = self ? `this ${NOUN[type] ?? type}` : `a ${NOUN[type] ?? type}`;
+  const done = VERB[verb] ?? verb.replace(/_/g, ' ');
+  return `${done} ${what}${item.fields?.length ? `: ${item.fields.join(', ')}` : ''}`;
+}
+
+/** A record's notes, calls and history, newest first, with adding and editing your own notes. */
+export function Timeline({ entity, recordId, members, canWrite }: { entity: CustomEntity; recordId: string; members: Member[]; canWrite: boolean }) {
+  const [filter, setFilter] = useState('');
+  const [items, setItems] = useState<TimelineItem[] | null>(null);
+  const [cursor, setCursor] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [kind, setKind] = useState<NoteKind>('note');
+  const [body, setBody] = useState('');
+  const [editing, setEditing] = useState<{ id: string; body: string } | null>(null);
+  /** One write at a time. */
+  const [busy, setBusy] = useState(false);
+  /** A sent add keeps its id until answered, so a retry never adds it twice. */
+  const pendingId = useRef<string | null>(null);
+  /** Bumped by every fresh load: an older answer never replaces a newer list. */
+  const gen = useRef(0);
+
+  const load = useCallback(async (after: string | null) => {
+    const my = after ? gen.current : ++gen.current;
+    if (!after) setItems(null);
+    setLoading(true);
+    setError(null);
+    try {
+      const q = new URLSearchParams({ entity, id: recordId, ...(filter && { kinds: filter }), ...(after && { cursor: after }) });
+      const page = await api<TimelinePage>(`/v1/timeline?${q}`);
+      if (gen.current !== my) return;
+      setItems((cur) => (after ? [...(cur ?? []), ...page.items] : page.items));
+      setCursor(page.nextCursor);
+    } catch (err) {
+      if (gen.current === my) setError(errorMessage(err));
+    } finally {
+      if (gen.current === my) setLoading(false);
+    }
+  }, [entity, recordId, filter]);
+  useEffect(() => { void load(null); }, [load]);
+  /** The load for the filter shown now, so a write's refresh follows a filter changed meanwhile. */
+  const latest = useRef(load);
+  useEffect(() => { latest.current = load; }, [load]);
+
+  // A half-written note is not lost to a stray reload or tab close.
+  const dirty = body.trim() !== '' || editing !== null;
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+
+  async function write(work: () => Promise<unknown>, after: () => void) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await work();
+      after();
+      await latest.current(null);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function add(e: FormEvent) {
+    e.preventDefault();
+    const text = body.trim();
+    if (!text) return;
+    const id = pendingId.current ?? uuidv7();
+    pendingId.current = id;
+    void write(() => api<Note>('/v1/notes', { method: 'POST', body: { id, entity, recordId, kind, body: text } }), () => { pendingId.current = null; setBody(''); });
+  }
+
+  const name = (id: string | null) => (id ? members.find((m) => m.userId === id)?.name ?? 'A former member' : 'The system');
+
+  return (
+    <Card>
+      <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+        <CardTitle className="text-base">Timeline</CardTitle>
+        <NativeSelect aria-label="Show" value={filter} onChange={(e) => setFilter(e.target.value)} className="h-8 w-auto">
+          {FILTERS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+        </NativeSelect>
+      </CardHeader>
+      <CardContent className="grid gap-4">
+        {canWrite && (
+          <form onSubmit={add} className="grid gap-2">
+            <label htmlFor={`note-${recordId}`} className="sr-only">{kind === 'call' ? 'What was said on the call' : 'Note'}</label>
+            <Textarea id={`note-${recordId}`} value={body} onChange={(e) => { setBody(e.target.value); pendingId.current = null; }} maxLength={10000} rows={3} disabled={busy}
+              placeholder={kind === 'call' ? 'What was said on the call…' : 'Add a note…'} />
+            <div className="flex flex-wrap items-center gap-2">
+              <NativeSelect aria-label="Kind" value={kind} onChange={(e) => setKind(e.target.value as NoteKind)} className="h-8 w-auto" disabled={busy}>
+                <option value="note">Note</option>
+                <option value="call">Call log</option>
+              </NativeSelect>
+              <Button type="submit" size="sm" disabled={busy || !body.trim()}>{busy ? 'Saving…' : kind === 'call' ? 'Log call' : 'Add note'}</Button>
+            </div>
+          </form>
+        )}
+
+        {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+        {items === null && !error && <p className="text-sm text-muted-foreground">Loading the timeline…</p>}
+        {items?.length === 0 && <p className="text-sm text-muted-foreground">{filter ? 'Nothing of this kind yet.' : 'Nothing has happened here yet.'}</p>}
+
+        {items && items.length > 0 && (
+          <ol className="grid gap-3">
+            {items.map((item) => {
+              const Icon = item.kind === 'call' ? PhoneCall : item.kind === 'note' ? MessageSquareText : History;
+              const mineEditing = editing?.id === item.id;
+              return (
+                <li key={item.id} className="flex gap-3">
+                  <span className="mt-0.5 grid size-7 shrink-0 place-items-center rounded-md bg-muted text-muted-foreground"><Icon className="size-4" aria-hidden /></span>
+                  <div className="grid min-w-0 flex-1 gap-1">
+                    <p className="text-sm">
+                      <span className="font-medium">{name(item.actorId)}</span>{' '}
+                      <span className="text-muted-foreground">
+                        {item.kind === 'change' ? describe(item, entity, recordId) : item.kind === 'call' ? 'logged a call' : 'added a note'}
+                        {' · '}<time dateTime={item.at} title={new Date(item.at).toLocaleString()}>{when(item.at)}</time>
+                        {item.edited && ' · edited'}
+                      </span>
+                    </p>
+                    {item.kind !== 'change' && !mineEditing && <p className="whitespace-pre-wrap break-words text-sm">{item.body}</p>}
+                    {mineEditing && (
+                      <form className="grid gap-2" onSubmit={(e) => {
+                        e.preventDefault();
+                        const text = editing.body.trim();
+                        if (text) void write(() => api(`/v1/notes/${item.id}`, { method: 'PATCH', body: { body: text } }), () => setEditing(null));
+                      }}>
+                        <label htmlFor={`edit-${item.id}`} className="sr-only">Edit note</label>
+                        <Textarea id={`edit-${item.id}`} value={editing.body} onChange={(e) => setEditing({ id: item.id, body: e.target.value })} maxLength={10000} rows={3} disabled={busy} />
+                        <div className="flex gap-2">
+                          <Button type="submit" size="sm" disabled={busy || !editing.body.trim()}>Save</Button>
+                          <Button type="button" size="sm" variant="ghost" onClick={() => setEditing(null)} disabled={busy}>Cancel</Button>
+                        </div>
+                      </form>
+                    )}
+                    {item.mine && canWrite && !mineEditing && (
+                      <div className="flex gap-1">
+                        <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy} onClick={() => setEditing({ id: item.id, body: item.body ?? '' })}>
+                          <Pencil className="size-3.5" aria-hidden /> Edit
+                        </Button>
+                        <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy}
+                          onClick={() => { if (confirm('Delete this for everyone? You cannot undo this.')) void write(() => api(`/v1/notes/${item.id}`, { method: 'DELETE' }), () => {}); }}>
+                          <Trash2 className="size-3.5" aria-hidden /> Delete
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+        {cursor && items && (
+          <Button variant="outline" size="sm" className="w-fit" disabled={loading} onClick={() => void load(cursor)}>{loading ? 'Loading…' : 'Show older'}</Button>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+

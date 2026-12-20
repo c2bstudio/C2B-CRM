@@ -15,6 +15,7 @@ import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
+import { Timeline } from '../../timeline';
 
 export default function ContactPage() {
   const { id } = useParams<{ id: string }>();
@@ -173,6 +174,8 @@ function ContactView({ id }: { id: string }) {
           )}
         </div>
       </div>
+
+      <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} />
     </div>
   );
 }
