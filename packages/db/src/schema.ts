@@ -4,7 +4,7 @@
  * exists in the migrated database with the same name.
  */
 import { sql } from 'drizzle-orm';
-import { bigint, boolean, char, check, customType, date, integer, foreignKey, index, inet, jsonb, pgTable, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
+import { bigint, boolean, char, check, customType, date, integer, foreignKey, index, inet, jsonb, pgTable, primaryKey, smallint, text, timestamp, unique, uniqueIndex, uuid } from 'drizzle-orm/pg-core';
 
 const citext = customType<{ data: string }>({ dataType: () => 'citext' });
 const bytea = customType<{ data: Buffer }>({ dataType: () => 'bytea' });
@@ -268,6 +268,7 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
+  unique('uq_leads_ws_id').on(t.workspaceId, t.id),
   uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeKeyId, t.intakeRef).where(sql`intake_ref is not null`),
   uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
   uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
@@ -504,10 +505,6 @@ export const mfaKeyCheck = pgTable('mfa_key_check', {
   createdAt: created(),
 }, () => [check('mfa_key_check_id_check', sql`id = 1`)]);
 
-export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
-  mfaRecoveryCodes, mfaKeyCheck,
-};
 
 /** A workspace's own field on contacts, companies or leads (migration 0027). Archived, never deleted. */
 export const customFields = pgTable('custom_fields', {
@@ -526,11 +523,52 @@ export const customFields = pgTable('custom_fields', {
   unique('uq_custom_fields_ws_id').on(t.workspaceId, t.id),
   unique('uq_custom_fields_ws_entity_key').on(t.workspaceId, t.entity, t.key),
   foreignKey({ name: 'custom_fields_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
-  check('custom_fields_entity_check', sql`entity in ('contact', 'company', 'lead')`),
+  check('custom_fields_entity_check', sql`entity = any (array['contact', 'company', 'lead'])`),
   check('custom_fields_key_check', sql`key ~ '^[a-z][a-z0-9_]{0,39}$'`),
   check('custom_fields_label_check', sql`btrim(label) <> '' and char_length(label) <= 80`),
-  check('custom_fields_type_check', sql`type in ('text', 'number', 'date', 'select', 'checkbox')`),
+  check('custom_fields_type_check', sql`type = any (array['text', 'number', 'date', 'select', 'checkbox'])`),
   check('custom_fields_options_check', sql`jsonb_typeof(options) = 'array' and jsonb_array_length(options) <= 50`),
-  check('custom_fields_position_check', sql`position >= 0`),
+  check('custom_fields_position_check', sql`"position" >= 0`),
   index('idx_custom_fields_ws_entity').on(t.workspaceId, t.entity, t.position),
 ]);
+
+/** A workspace's tags (migration 0030): a name unique ignoring case, and a colour. */
+export const TAG_COLOURS = ['gray', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink'] as const;
+export const tags = pgTable('tags', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: citext('name').notNull(),
+  colour: text('colour').notNull().default('gray'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_tags_ws_id').on(t.workspaceId, t.id),
+  unique('uq_tags_ws_name').on(t.workspaceId, t.name),
+  foreignKey({ name: 'tags_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('tags_name_check', sql`btrim(name::text) = name::text and name::text <> '' and char_length(name::text) <= 40`),
+  check('tags_colour_check', sql`colour = any (array['gray', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink'])`),
+]);
+
+/** A link from a record to a tag; one table per record type, removed with either side. */
+function tagLinks<N extends string>(name: N, entity: string, records: typeof contacts | typeof companies | typeof leads) {
+  const column = `${entity}_id`;
+  return pgTable(name, {
+    workspaceId: uuid('workspace_id').notNull(),
+    recordId: uuid(column).notNull(),
+    tagId: uuid('tag_id').notNull(),
+    createdAt: created(),
+  }, (t) => [
+    primaryKey({ name: `${name}_pkey`, columns: [t.workspaceId, t.recordId, t.tagId] }),
+    foreignKey({ name: `${name}_workspace_id_${column}_fkey`, columns: [t.workspaceId, t.recordId], foreignColumns: [records.workspaceId, records.id] }).onDelete('cascade'),
+    foreignKey({ name: `${name}_workspace_id_tag_id_fkey`, columns: [t.workspaceId, t.tagId], foreignColumns: [tags.workspaceId, tags.id] }).onDelete('cascade'),
+    index(`idx_${name}_tag`).on(t.workspaceId, t.tagId, t.recordId),
+  ]);
+}
+export const contactTags = tagLinks('contact_tags', 'contact', contacts);
+export const companyTags = tagLinks('company_tags', 'company', companies);
+export const leadTags = tagLinks('lead_tags', 'lead', leads);
+
+export const tables = {
+  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
+  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags,
+};

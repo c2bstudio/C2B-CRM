@@ -181,6 +181,11 @@ export const listContactsQuery = z.object({
   /** One custom-field filter: the field's key and the value to match (text matches from the start). */
   field: z.optional(customKey),
   value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
+  /** Comma-separated tag ids (at most 20): records with any of them. */
+  tags: z.optional(z.pipe(
+    z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){0,19}$/i, 'Up to 20 tag ids, separated by commas')),
+    z.transform((v) => v.toLowerCase().split(',')),
+  )),
 });
 export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 
@@ -188,6 +193,8 @@ export interface Contact {
   id: string; name: string; email: string | null; phone: string | null;
   companyId: string | null; ownerId: string | null; source: string | null;
   custom: Record<string, CustomValue>;
+  /** Ids of the record's tags. */
+  tags: string[];
   createdAt: string; updatedAt: string;
 }
 /**
@@ -362,6 +369,8 @@ export interface Company {
   /** How many contacts work there. */
   contactCount: number;
   custom: Record<string, CustomValue>;
+  /** Ids of the record's tags. */
+  tags: string[];
   createdAt: string; updatedAt: string;
 }
 export interface CompanyPage { items: Company[]; nextCursor: string | null; filter?: CustomFilterApplied }
@@ -419,6 +428,8 @@ export interface Lead {
   contactId: string | null;
   convertedAt: string | null;
   custom: Record<string, CustomValue>;
+  /** Ids of the record's tags. */
+  tags: string[];
   createdAt: string; updatedAt: string;
 }
 export interface LeadPage { items: Lead[]; nextCursor: string | null; filter?: CustomFilterApplied }
@@ -810,3 +821,46 @@ export interface Invoice {
   revision: number;
 }
 export interface InvoicePage { items: Invoice[]; nextCursor: string | null }
+
+// Tags --------------------------------------------------------------------------
+export const TAG_COLOURS = ['gray', 'red', 'orange', 'amber', 'green', 'teal', 'blue', 'violet', 'pink'] as const;
+export type TagColour = (typeof TAG_COLOURS)[number];
+/** Tags a workspace may have. */
+export const MAX_TAGS = 500;
+const tagName = z.string().check(
+  z.trim(), z.minLength(1, 'Name the tag'), z.maxLength(40, 'Keep it under 40 characters'),
+  z.refine((v) => !v.includes('\u0000'), 'Remove the null character'),
+);
+/**
+ * The server picks the id, so a deleted tag's id never returns as another tag; a retried
+ * create is still safe, since the same name gives back the same tag.
+ */
+export const createTagInput = z.strictObject({
+  name: tagName,
+  colour: z.optional(z.enum(TAG_COLOURS)),
+});
+export type CreateTagInput = z.infer<typeof createTagInput>;
+export const updateTagInput = z.strictObject({
+  name: z.optional(tagName),
+  colour: z.optional(z.enum(TAG_COLOURS)),
+});
+export type UpdateTagInput = z.infer<typeof updateTagInput>;
+export const mergeTagInput = z.strictObject({ into: z.uuid({ error: 'Invalid tag id' }) });
+export type MergeTagInput = z.infer<typeof mergeTagInput>;
+const tagIds = z.array(z.uuid({ error: 'Invalid tag id' })).check(z.maxLength(20, 'At most 20 tags at a time'));
+/** Adds and removes tags on up to 100 records of one type: a form's save or a list's bulk action. */
+export const applyTagsInput = z.strictObject({
+  entity: z.enum(CUSTOM_ENTITIES),
+  ids: z.array(z.uuid({ error: 'Invalid record id' })).check(z.minLength(1, 'Pick a record'), z.maxLength(100, 'At most 100 records at a time')),
+  add: z._default(tagIds, []),
+  remove: z._default(tagIds, []),
+}).check(z.refine((v) => v.add.length + v.remove.length > 0, 'Add or remove a tag'));
+export type ApplyTagsInput = z.infer<typeof applyTagsInput>;
+export interface Tag {
+  id: string; name: string; colour: TagColour;
+  /** Live records carrying the tag, by type. */
+  uses: Record<CustomEntity, number>;
+  createdAt: string; updatedAt: string;
+}
+/** Links made and removed by an apply; links already as asked are not counted. */
+export interface ApplyTagsResult { added: number; removed: number }
