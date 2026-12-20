@@ -190,7 +190,12 @@ export interface Contact {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface ContactPage { items: Contact[]; nextCursor: string | null }
+/**
+ * The custom-field filter the API applied, echoed so the client can tell a filtered
+ * page from one an older API sent without filtering.
+ */
+export interface CustomFilterApplied { field: string; value: string }
+export interface ContactPage { items: Contact[]; nextCursor: string | null; filter?: CustomFilterApplied }
 
 // Profile -----------------------------------------------------------------------
 export const dateFormat = z.enum(['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd']);
@@ -359,7 +364,7 @@ export interface Company {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface CompanyPage { items: Company[]; nextCursor: string | null }
+export interface CompanyPage { items: Company[]; nextCursor: string | null; filter?: CustomFilterApplied }
 
 // Leads -------------------------------------------------------------------------
 /** Where a lead is in the team's follow-up. 'converted' is set only by converting. */
@@ -416,7 +421,7 @@ export interface Lead {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface LeadPage { items: Lead[]; nextCursor: string | null }
+export interface LeadPage { items: Lead[]; nextCursor: string | null; filter?: CustomFilterApplied }
 /**
  * What converting did. contactCreated describes the call that converted the
  * lead: true if it made a new contact, false if it linked an existing one.

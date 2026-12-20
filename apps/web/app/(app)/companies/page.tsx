@@ -16,7 +16,7 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { CompanyForm } from './company-form';
-import { CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
 
 export default function CompaniesPage() {
@@ -72,7 +72,7 @@ function Companies() {
     setNext(null);
     setMore(false);
     const params = new URLSearchParams({ limit: '50', ...filters });
-    api<CompanyPage>(`/v1/companies?${params}`).then(
+    api<CompanyPage>(`/v1/companies?${params}`).then(checkFilter(params)).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
@@ -91,7 +91,7 @@ function Companies() {
     setMore(true);
     try {
       const params = new URLSearchParams({ limit: '50', cursor: next, ...filters });
-      const page = await api<CompanyPage>(`/v1/companies?${params}`);
+      const page = checkFilter(params)(await api<CompanyPage>(`/v1/companies?${params}`));
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
       setNext(page.nextCursor);

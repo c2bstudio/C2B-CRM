@@ -18,7 +18,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { LeadForm } from './lead-form';
 import { SheetSyncButton } from './sheet-sync';
 import { STATUS_LABEL, StatusBadge } from './status';
-import { CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
 
 export default function LeadsPage() {
@@ -71,7 +71,7 @@ function Leads() {
     } else {
       setMore(true);   // "Show more" waits: this refresh replaces the first page, and would drop rows appended meanwhile
     }
-    api<LeadPage>(`/v1/leads?${params()}`).then(
+    api<LeadPage>(`/v1/leads?${params()}`).then(checkFilter(params())).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); setMore(false); } },
       (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
     );
@@ -88,7 +88,7 @@ function Leads() {
     const g = gen.current;
     setMore(true);
     try {
-      const page = await api<LeadPage>(`/v1/leads?${params(next)}`);
+      const page = checkFilter(params(next))(await api<LeadPage>(`/v1/leads?${params(next)}`));
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
       setNext(page.nextCursor);

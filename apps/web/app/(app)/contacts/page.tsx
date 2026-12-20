@@ -16,7 +16,7 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactForm } from './contact-form';
-import { CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
 
 export default function ContactsPage() {
@@ -72,7 +72,7 @@ function Contacts() {
     setNext(null);
     setMore(false);
     const params = new URLSearchParams({ limit: '50', ...filters });
-    api<ContactPage>(`/v1/contacts?${params}`).then(
+    api<ContactPage>(`/v1/contacts?${params}`).then(checkFilter(params)).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
@@ -108,7 +108,7 @@ function Contacts() {
     setMore(true);
     try {
       const params = new URLSearchParams({ limit: '50', cursor: next, ...filters });
-      const page = await api<ContactPage>(`/v1/contacts?${params}`);
+      const page = checkFilter(params)(await api<ContactPage>(`/v1/contacts?${params}`));
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
       setNext(page.nextCursor);

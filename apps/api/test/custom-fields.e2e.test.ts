@@ -94,6 +94,8 @@ describe('custom fields', () => {
     await call('POST', '/v1/contacts', { name: 'Bina', custom: { budget: 900, industry: 'Retail', vip: true } }, member);
     const names = async (url: string, token = viewer) => (await call('GET', url, undefined, token)).json().items.map((c: { name: string }) => c.name).sort();
     expect(await names('/v1/contacts?field=industry&value=saas')).toEqual(['Asha']);
+    expect((await call('GET', '/v1/contacts?field=industry&value=%20saas', undefined, viewer)).json().filter).toEqual({ field: 'industry', value: 'saas' });
+    expect((await call('GET', '/v1/contacts', undefined, viewer)).json().filter).toBeUndefined();
     expect(await names('/v1/contacts?field=budget&value=900')).toEqual(['Bina']);
     expect(await names('/v1/contacts?field=vip&value=true')).toEqual(['Bina']);
     expect(await names('/v1/contacts?field=vip&value=false')).toEqual(['Asha']);

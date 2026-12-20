@@ -68,6 +68,7 @@ export class LeadsService {
     return {
       items: page.map(({ at: _at, ...r }) => toLead(r)),
       nextCursor: found.length > query.limit && last ? encodeCursor(last.at, last.id) : null,
+      ...(query.field !== undefined && query.value !== undefined && { filter: { field: query.field, value: query.value } }),
     };
   }
 

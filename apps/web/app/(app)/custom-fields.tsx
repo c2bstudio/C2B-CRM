@@ -1,11 +1,11 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import type { CustomEntity, CustomField, CustomValue } from '@c2b/schemas';
+import type { CustomEntity, CustomField, CustomFilterApplied, CustomValue } from '@c2b/schemas';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { api } from '@/lib/api';
+import { api, ApiFailure } from '@/lib/api';
 import { useSession } from '@/lib/session';
 
 // One request per person, workspace and record type per page load, so another
@@ -164,3 +164,15 @@ export function CustomFilter({ entity, onChange }: { entity: CustomEntity; onCha
     </div>
   );
 }
+
+/**
+ * Passes a list page through only if the API applied the custom filter asked for: an
+ * older API ignores it, and its unfiltered page must never be shown or exported as filtered.
+ */
+export const checkFilter = (params: URLSearchParams) => <P extends { filter?: CustomFilterApplied }>(page: P): P => {
+  const field = params.get('field');
+  if (field !== null && (page.filter?.field !== field || page.filter.value !== params.get('value'))) {
+    throw new ApiFailure(502, 'filter_not_applied', 'The server did not apply the custom field filter. Try again in a few minutes');
+  }
+  return page;
+};

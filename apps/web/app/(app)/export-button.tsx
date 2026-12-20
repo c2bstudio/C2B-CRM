@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import { Download } from 'lucide-react';
-import type { CustomField, CustomValue } from '@c2b/schemas';
+import type { CustomField, CustomFilterApplied, CustomValue } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { errorMessage } from '@/lib/save';
-import { customCell } from './custom-fields';
+import { checkFilter, customCell } from './custom-fields';
 
 /** Rows one export may hold; a filter narrows a bigger list. */
 const MAX_ROWS = 10_000;
@@ -45,8 +45,8 @@ export function ExportButton<T extends { custom: Record<string, CustomValue> }>(
       const out = [[...header, ...fields.map((f) => f.label)]];
       let cursor: string | null = null;
       do {
-        const page: { items: T[]; nextCursor: string | null } =
-          await api(`${path}?${new URLSearchParams({ ...params, limit: '100', ...(cursor && { cursor }) })}`);
+        const query: URLSearchParams = new URLSearchParams({ ...params, limit: '100', ...(cursor && { cursor }) });
+        const page: { items: T[]; nextCursor: string | null } = checkFilter(query)(await api<{ items: T[]; nextCursor: string | null; filter?: CustomFilterApplied }>(`${path}?${query}`));
         const cells = await rows(page.items);
         page.items.forEach((item, i) => out.push([...cells[i]!, ...fields.map((f) => customCell(f, item.custom[f.key]))]));
         cursor = page.nextCursor;
