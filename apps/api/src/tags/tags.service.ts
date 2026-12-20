@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import { and, asc, eq, inArray, isNull, newId, sql, tags, withTenant, type Db, type Tx } from '@c2b/db';
 import { MAX_TAGS, type ApplyTagsInput, type ApplyTagsResult, type CreateTagInput, type CustomEntity, type Tag, type TagColour, type UpdateTagInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
-import { AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { LINK_SQL, LINKS } from './tag-links.js';
 
@@ -44,23 +44,21 @@ export class TagsService {
 
   /**
    * Typing a name that exists (in any case) gives back that tag, so "Enter to
-   * create" never makes a duplicate; a retry with the same id returns the tag.
+   * create" never makes a duplicate and a retried create returns the same tag.
    */
   async create(ctx: AuthContext, input: CreateTagInput, meta: RequestMeta): Promise<{ tag: Tag; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
-    const id = input.id ?? newId();
+    const id = newId();
     return this.inTenant(ctx, async (tx) => {
       // One create per workspace at a time, so the name check and the count below hold.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tags:' || app_workspace_id()::text, 0))`);
-      const [earlier] = await tx.select(columns).from(tags).where(sql`${tags.id} = ${id} or ${tags.name} = ${input.name}::citext`)
-        .orderBy(sql`${tags.id} = ${id} desc`).limit(1);
+      const [earlier] = await tx.select(columns).from(tags).where(sql`${tags.name} = ${input.name}::citext`);
       if (earlier) return { tag: toTag(earlier), created: false };
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(tags) as [{ n: number }];
       if (n >= MAX_TAGS) throw new ConflictException({ error: { code: 'too_many_tags', message: `A workspace has at most ${MAX_TAGS} tags; merge or delete some first` } });
       try {
         await tx.insert(tags).values({ id, workspaceId: ctx.workspaceId, name: input.name, colour: input.colour ?? 'gray' });
       } catch (err) {
-        if (pgCode(err) === '23505' && pgConstraint(err) === 'tags_pkey') throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this tag' } });
         if (pgCode(err) === '23505') throw nameTaken();
         throw err;
       }
@@ -141,19 +139,30 @@ export class TagsService {
         const known = await tx.select({ id: tags.id }).from(tags).where(inArray(tags.id, add));
         if (known.length !== add.length) throw new BadRequestException({ error: { code: 'invalid_input', message: 'add: There is no such tag' } });
       }
-      const added = add.length
-        ? await tx.insert(links).values(ids.flatMap((recordId) => add.map((tagId) => ({ workspaceId: ctx.workspaceId, recordId, tagId }))))
-          .onConflictDoNothing().returning({ tagId: links.tagId })
-        : [];
-      const removed = remove.length
-        ? await tx.delete(links).where(and(inArray(links.recordId, ids), inArray(links.tagId, remove))).returning({ tagId: links.tagId })
-        : [];
-      // Row security reads the role afresh in each statement: a demotion during this request could
-      // have hidden the links to remove. Checked after the writes, it rolls them all back instead.
-      const role = rows<{ role: string | null }>(await tx.execute(sql`select app_role() as role`))[0]?.role;
-      if (role !== 'owner' && role !== 'admin' && role !== 'member') {
-        throw new ForbiddenException({ error: { code: 'forbidden', message: 'You can no longer change records here' } });
+      // Row security reads the role afresh in each statement, so write access can go mid-request.
+      // Each write is checked to have done all it should; any shortfall rolls the whole apply back.
+      const lostAccess = () => new ForbiddenException({ error: { code: 'forbidden', message: 'You can no longer change records here' } });
+      let added: { tagId: string }[] = [];
+      if (add.length) {
+        try {
+          added = await tx.insert(links).values(ids.flatMap((recordId) => add.map((tagId) => ({ workspaceId: ctx.workspaceId, recordId, tagId }))))
+            .onConflictDoNothing().returning({ tagId: links.tagId });
+        } catch (err) {
+          if (pgCode(err) === '42501') throw lostAccess();
+          throw err;
+        }
       }
+      let removed: { tagId: string }[] = [];
+      if (remove.length) {
+        const match = and(inArray(links.recordId, ids), inArray(links.tagId, remove));
+        // Reading links needs no write role; deleting does, and a demoted caller's delete silently matches nothing.
+        const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(links).where(match) as [{ n: number }];
+        removed = await tx.delete(links).where(match).returning({ tagId: links.tagId });
+        // Fewer: access went, or someone removed some meanwhile. Either way nothing is kept; a retry tells which.
+        if (removed.length !== n) throw new ConflictException({ error: { code: 'changed', message: 'Those tags changed while saving, so nothing was changed. Try again' } });
+      }
+      const role = rows<{ role: string | null }>(await tx.execute(sql`select app_role() as role`))[0]?.role;
+      if (role !== 'owner' && role !== 'admin' && role !== 'member') throw lostAccess();
       if (added.length || removed.length) {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'tags.applied', meta,
           { type: input.entity, id: ids.length === 1 ? ids[0]! : null, diff: { records: ids.length, add, remove, added: added.length, removed: removed.length } });

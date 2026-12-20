@@ -44,6 +44,8 @@ describe('tags', () => {
     vip = (await call('POST', '/v1/tags', { name: 'VIP' }, owner)).json().id;
     expect((await call('POST', '/v1/tags', { name: 'Nope' }, viewer)).statusCode).toBe(403);
     expect((await call('POST', '/v1/tags', { name: 'x', role: 'admin' }, owner)).statusCode).toBe(400);
+    // The server picks ids: a client id is refused.
+    expect((await call('POST', '/v1/tags', { name: 'x', id: '01a29237-7e9b-725c-8653-0d4e96eb263b' }, owner)).statusCode).toBe(400);
     expect((await call('GET', '/v1/tags', undefined, viewer)).json().map((t: { name: string }) => t.name)).toEqual(['Hot', 'VIP']);
     expect((await call('GET', '/v1/tags', undefined, other)).json()).toEqual([]);
   });

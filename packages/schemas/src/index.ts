@@ -831,9 +831,11 @@ const tagName = z.string().check(
   z.trim(), z.minLength(1, 'Name the tag'), z.maxLength(40, 'Keep it under 40 characters'),
   z.refine((v) => !v.includes('\u0000'), 'Remove the null character'),
 );
+/**
+ * The server picks the id, so a deleted tag's id never returns as another tag; a retried
+ * create is still safe, since the same name gives back the same tag.
+ */
 export const createTagInput = z.strictObject({
-  /** Made by the client (UUIDv7) so a retried create returns the same tag. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
   name: tagName,
   colour: z.optional(z.enum(TAG_COLOURS)),
 });
