@@ -1,8 +1,8 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, asc, eq, inArray, isNull, newId, sql, tags, withTenant, type Db, type Tx } from '@c2b/db';
 import { MAX_TAGS, type ApplyTagsInput, type ApplyTagsResult, type CreateTagInput, type CustomEntity, type Tag, type TagColour, type UpdateTagInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
-import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { LINK_SQL, LINKS } from './tag-links.js';
 
@@ -38,8 +38,8 @@ export class TagsService {
   /** Every tag, by name: at most MAX_TAGS, so one request fills a picker. */
   async list(ctx: AuthContext): Promise<Tag[]> {
     assertCan(ctx.role, 'contacts.read');
-    const rows = await this.inTenant(ctx, (tx) => tx.select(columns).from(tags).orderBy(asc(tags.name)));
-    return rows.map(toTag);
+    const found = await this.inTenant(ctx, (tx) => tx.select(columns).from(tags).orderBy(asc(tags.name)));
+    return found.map(toTag);
   }
 
   /**
@@ -148,6 +148,12 @@ export class TagsService {
       const removed = remove.length
         ? await tx.delete(links).where(and(inArray(links.recordId, ids), inArray(links.tagId, remove))).returning({ tagId: links.tagId })
         : [];
+      // Row security reads the role afresh in each statement: a demotion during this request could
+      // have hidden the links to remove. Checked after the writes, it rolls them all back instead.
+      const role = rows<{ role: string | null }>(await tx.execute(sql`select app_role() as role`))[0]?.role;
+      if (role !== 'owner' && role !== 'admin' && role !== 'member') {
+        throw new ForbiddenException({ error: { code: 'forbidden', message: 'You can no longer change records here' } });
+      }
       if (added.length || removed.length) {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'tags.applied', meta,
           { type: input.entity, id: ids.length === 1 ? ids[0]! : null, diff: { records: ids.length, add, remove, added: added.length, removed: removed.length } });
