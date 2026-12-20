@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Building2, Plus, Search } from 'lucide-react';
+import { Building2, Plus, Search, Upload } from 'lucide-react';
 import type { Company, CompanyPage, Member } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -117,6 +117,7 @@ function Companies() {
           <p className="text-sm text-muted-foreground">The businesses your contacts work for.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/companies/import"><Upload /> Import</Link></Button>}
           <ExportButton<Company> path="/v1/companies" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="companies" onError={setError}
             header={['Name', 'Domain', 'Phone', 'GSTIN', 'Address', 'Contacts', 'Owner', 'Added']}
             rows={(page) => page.map((c) => [c.name, c.domain ?? '', c.phone ?? '', c.gstin ?? '', Object.values(c.address).filter(Boolean).join(', '),
