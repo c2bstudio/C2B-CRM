@@ -14,7 +14,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { LeadForm } from '../lead-form';
-import { TagPicker } from '../../tags';
+import { forgetTags, TagPicker } from '../../tags';
 import { StatusBadge } from '../status';
 
 export default function LeadPage() {
@@ -86,6 +86,8 @@ function LeadView({ id }: { id: string }) {
     setDeleting(true);
     try {
       await api(`/v1/leads/${lead.id}`, { method: 'DELETE' });
+      // Use counts on Settings › Tags no longer include it.
+      forgetTags();
       if (here.current) router.push('/leads');
     } catch (err) {
       setError(errorMessage(err));

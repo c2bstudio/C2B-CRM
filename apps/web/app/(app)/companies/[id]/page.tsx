@@ -14,7 +14,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
-import { TagPicker } from '../../tags';
+import { forgetTags, TagPicker } from '../../tags';
 
 export default function CompanyPage() {
   const { id } = useParams<{ id: string }>();
@@ -61,6 +61,8 @@ function CompanyView({ id }: { id: string }) {
     setDeleting(true);
     try {
       await api(`/v1/companies/${company.id}`, { method: 'DELETE' });
+      // Use counts on Settings › Tags no longer include it.
+      forgetTags();
       if (here.current) router.push('/companies');
     } catch (err) {
       setError(errorMessage(err));

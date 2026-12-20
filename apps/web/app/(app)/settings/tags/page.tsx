@@ -62,7 +62,7 @@ export default function TagsSettingsPage() {
         )}
         {status === 'ready' && tags.length > 0 && (
           <ul className="divide-y">
-            {tags.map((t) => <TagRow key={`${t.id}:${t.name}:${t.colour}`} tag={t} others={tags.filter((o) => o.id !== t.id)} canManage={canManage} busy={busy} run={run} />)}
+            {tags.map((t) => <TagRow key={`${t.id}:${t.name}:${t.colour}`} tag={t} all={tags} canManage={canManage} busy={busy} run={run} />)}
           </ul>
         )}
       </Card>
@@ -70,21 +70,26 @@ export default function TagsSettingsPage() {
   );
 }
 
-function TagRow({ tag, others, canManage, busy, run }: {
-  tag: Tag; others: Tag[]; canManage: boolean; busy: boolean;
+function TagRow({ tag, all, canManage, busy, run }: {
+  tag: Tag; all: Tag[]; canManage: boolean; busy: boolean;
   run: (work: () => Promise<unknown>, done: string) => Promise<void>;
 }) {
   const [name, setName] = useState(tag.name);
   const [colour, setColour] = useState<TagColour>(tag.colour);
   const [into, setInto] = useState('');
+  /** The merge choices render only while merging: hundreds of tags times hundreds of rows otherwise. */
+  const [merging, setMerging] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const others = merging ? all.filter((o) => o.id !== tag.id) : all.length > 1 ? all : [];
   const dirty = name.trim() !== tag.name || colour !== tag.colour;
   const count = uses(tag);
 
   function save(e: FormEvent) {
     e.preventDefault();
     if (!dirty || !name.trim()) return;
-    void run(() => api(`/v1/tags/${tag.id}`, { method: 'PATCH', body: { name: name.trim(), colour } }), `Saved “${name.trim()}”.`);
+    // Only what changed, so a teammate's change to the other one is not undone.
+    const body = { ...(name.trim() !== tag.name && { name: name.trim() }), ...(colour !== tag.colour && { colour }) };
+    void run(() => api(`/v1/tags/${tag.id}`, { method: 'PATCH', body }), `Saved “${name.trim()}”.`);
   }
 
   return (
@@ -105,7 +110,8 @@ function TagRow({ tag, others, canManage, busy, run }: {
             <Button type="submit" size="sm" variant="outline" disabled={busy || !dirty || !name.trim()}>Save</Button>
           </form>
           <div className="flex flex-wrap items-center gap-2 lg:justify-end">
-            {others.length > 0 && (
+            {others.length > 0 && !merging && <Button size="sm" variant="outline" onClick={() => setMerging(true)} disabled={busy}>Merge…</Button>}
+            {others.length > 0 && merging && (
               <>
                 <NativeSelect aria-label={`Merge ${tag.name} into`} value={into} onChange={(e) => setInto(e.target.value)} className="h-8 w-auto" disabled={busy}>
                   <option value="">Merge into…</option>
@@ -116,13 +122,15 @@ function TagRow({ tag, others, canManage, busy, run }: {
                     `Merged “${tag.name}” into “${others.find((o) => o.id === into)?.name ?? 'the other tag'}”.`)}>
                   Merge
                 </Button>
+                <Button size="sm" variant="ghost" onClick={() => { setMerging(false); setInto(''); }} disabled={busy}>Cancel</Button>
               </>
             )}
             {confirming ? (
               <>
                 <Button size="sm" variant="destructive" disabled={busy}
                   onClick={() => void run(() => api(`/v1/tags/${tag.id}`, { method: 'DELETE' }), `Deleted “${tag.name}”. The records keep everything else.`)}>
-                  Delete from {count} record{count === 1 ? '' : 's'}
+                  {/* No count here: records tagged meanwhile lose the tag too. */}
+                  Delete from every record
                 </Button>
                 <Button size="sm" variant="ghost" onClick={() => setConfirming(false)} disabled={busy}>Cancel</Button>
               </>

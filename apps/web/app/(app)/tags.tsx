@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useId, useMemo, useState, type KeyboardEvent } from 'react';
 import { X } from 'lucide-react';
-import type { CustomEntity, Tag, TagColour } from '@c2b/schemas';
+import type { ApplyTagsResult, CustomEntity, Tag, TagColour } from '@c2b/schemas';
 import { cn } from '@c2b/ui/utils';
 import { Button } from '@c2b/ui/button';
 import { Input } from '@c2b/ui/input';
@@ -253,16 +253,20 @@ export function BulkTagBar({ entity, ids, onDone }: {
     setBusy(true);
     const these = ids;
     let done = 0;
+    let changed = 0;
     try {
       for (let i = 0; i < these.length; i += 100) {
-        await api('/v1/tags/apply', { method: 'POST', body: { entity, ids: these.slice(i, i + 100), [how]: [tagId] } });
+        const res = await api<ApplyTagsResult>('/v1/tags/apply', { method: 'POST', body: { entity, ids: these.slice(i, i + 100), [how]: [tagId] } });
         done = Math.min(i + 100, these.length);
+        changed += how === 'add' ? res.added : res.removed;
       }
       forgetTags();
-      onDone(`${how === 'add' ? 'Tagged' : 'Untagged'} ${these.length} record${these.length === 1 ? '' : 's'}.`, null, these);
+      const already = these.length - changed;
+      onDone(`${how === 'add' ? 'Tagged' : 'Untagged'} ${changed} record${changed === 1 ? '' : 's'}${already ? `; ${already} already ${how === 'add' ? 'had' : 'lacked'} it` : ''}.`, null, these);
     } catch (err) {
       if (done) forgetTags();
-      onDone(null, `${errorMessage(err)}.${done ? ` The first ${done} records were changed.` : ''}`, these);
+      // Only the rows handled leave the selection, so the rest can be tried again.
+      onDone(null, `${errorMessage(err)}.${done ? ` ${changed} of the first ${done} records were changed.` : ''}`, these.slice(0, done));
     } finally {
       setBusy(false);
     }
