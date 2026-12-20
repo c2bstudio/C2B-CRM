@@ -18,6 +18,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { ContactForm } from './contact-form';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
+import { BulkTagBar, TagChips, TagFilter, useTags } from '../tags';
 
 export default function ContactsPage() {
   const { me } = useSession();
@@ -31,9 +32,14 @@ function Contacts() {
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  /** Rows ticked for a bulk tag change; cleared when the search changes. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<{ ok: boolean; text: string } | null>(null);
+  const { byId: tagsById } = useTags();
   const { fields: customFields, status: fieldsStatus } = useCustomFields('contact');
   const [membersLoaded, setMembersLoaded] = useState(false);
-  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }) };
+  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }) };
   const [items, setItems] = useState<Contact[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -67,8 +73,8 @@ function Contacts() {
     const g = ++gen.current;
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
     // Its rows go too, so a failed new search never shows them under the new filter; a reload keeps them.
-    const search = JSON.stringify([q, custom]);
-    if (shownSearch.current !== search) { shownSearch.current = search; setItems(null); }
+    const search = JSON.stringify([q, custom, tagFilter]);
+    if (shownSearch.current !== search) { shownSearch.current = search; setItems(null); setSelected(new Set()); }
     setNext(null);
     setMore(false);
     const params = new URLSearchParams({ limit: '50', ...filters });
@@ -77,7 +83,7 @@ function Contacts() {
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
     // filters is made from q and custom, both listed here.
-  }, [q, custom, reload]);
+  }, [q, custom, tagFilter, reload]);
 
   /** Company names by id, looked up for the contacts shown. */
   const [companyNames, setCompanyNames] = useState<Map<string, string>>(new Map());
@@ -119,7 +125,7 @@ function Contacts() {
     }
   }
 
-  const searching = q !== '' || custom !== null;
+  const searching = q !== '' || custom !== null || tagFilter.length > 0;
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -143,6 +149,7 @@ function Contacts() {
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {bulk && <Alert variant={bulk.ok ? 'brand' : 'destructive'}><AlertTitle>{bulk.text}</AlertTitle></Alert>}
       {notice && (
         <Alert>
           <AlertTitle>“{notice.name}” was saved before your last changes reached us</AlertTitle>
@@ -160,7 +167,17 @@ function Contacts() {
               aria-label="Search contacts" className="h-8" />
           </div>
           <CustomFilter entity="contact" onChange={setCustom} />
+          <TagFilter value={tagFilter} onChange={setTagFilter} />
         </div>
+
+        {canWrite && selected.size > 0 && (
+          <BulkTagBar entity="contact" ids={[...selected]}
+            onDone={(note, err, done) => {
+              setBulk(note ? { ok: true, text: note } : { ok: false, text: err ?? '' });
+              setSelected((cur) => new Set([...cur].filter((id) => !done.includes(id))));
+              setReload((r) => r + 1);
+            }} />
+        )}
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading contacts…</p>}
 
@@ -183,6 +200,13 @@ function Contacts() {
           <Table>
             <TableHeader>
               <TableRow>
+                {canWrite && (
+                  <TableHead className="w-10">
+                    <input type="checkbox" aria-label="Select every row shown" className="size-4 accent-primary"
+                      checked={items.every((r) => selected.has(r.id))}
+                      onChange={(e) => setSelected(e.target.checked ? new Set(items.map((r) => r.id)) : new Set())} />
+                  </TableHead>
+                )}
                 <TableHead>Name</TableHead>
                 <TableHead className="hidden md:table-cell">Phone</TableHead>
                 <TableHead className="hidden lg:table-cell">Owner</TableHead>
@@ -192,12 +216,20 @@ function Contacts() {
             <TableBody>
               {items.map((c) => (
                 <TableRow key={c.id} className="relative">
+                  {canWrite && (
+                    // Above the row-wide link, so ticking never opens the record.
+                    <TableCell className="relative z-10 w-10">
+                      <input type="checkbox" aria-label={`Select ${c.name}`} className="size-4 accent-primary" checked={selected.has(c.id)}
+                        onChange={(e) => setSelected((cur) => { const next = new Set(cur); if (e.target.checked) next.add(c.id); else next.delete(c.id); return next; })} />
+                    </TableCell>
+                  )}
                   <TableCell>
                     <div className="flex items-center gap-3">
                       <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{initials(c.name)}</span>
                       <div className="min-w-0">
                         {/* The link covers the whole row. */}
                         <Link href={`/contacts/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link>
+                        {c.tags.length > 0 && <div className="mt-1"><TagChips ids={c.tags} byId={tagsById} max={3} /></div>}
                         {(c.email || c.companyId) && (
                           <div className="truncate text-xs text-muted-foreground">
                             {[c.email, c.companyId && companyNames.get(c.companyId)].filter(Boolean).join(' · ')}
@@ -249,7 +281,7 @@ function Contacts() {
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 // The list shown now, not when the dialog opened, must be the unfiltered one.
-                if (shownSearch.current === JSON.stringify(['', null])) setItems((list) => list && [created, ...list.filter((c) => c.id !== created.id)]);
+                if (shownSearch.current === JSON.stringify(['', null, []])) setItems((list) => list && [created, ...list.filter((c) => c.id !== created.id)]);
                 setReload((r) => r + 1);
                 // Close only this dialog: the user may have cancelled and opened another meanwhile.
                 setAdding((open) => (open === id ? null : open));

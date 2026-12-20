@@ -20,6 +20,7 @@ import { SheetSyncButton } from './sheet-sync';
 import { STATUS_LABEL, StatusBadge } from './status';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
+import { BulkTagBar, TagChips, TagFilter, useTags } from '../tags';
 
 export default function LeadsPage() {
   const { me } = useSession();
@@ -33,6 +34,11 @@ function Leads() {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<LeadStatus | ''>('');
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
+  const [tagFilter, setTagFilter] = useState<string[]>([]);
+  /** Rows ticked for a bulk tag change; cleared when the search changes. */
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulk, setBulk] = useState<{ ok: boolean; text: string } | null>(null);
+  const { byId: tagsById } = useTags();
   const { fields: customFields, status: fieldsStatus } = useCustomFields('lead');
   const [membersLoaded, setMembersLoaded] = useState(false);
   const [items, setItems] = useState<Lead[] | null>(null);
@@ -54,7 +60,7 @@ function Leads() {
     return () => clearTimeout(t);
   }, [query]);
 
-  const filters = { ...(q && { q }), ...(status && { status }), ...(custom && { field: custom.field, value: custom.value }) };
+  const filters = { ...(q && { q }), ...(status && { status }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }) };
   const params = (cursor?: string) => new URLSearchParams({ limit: '50', ...filters, ...(cursor && { cursor }) });
 
   const shownSearch = useRef<string | null>(null);
@@ -62,10 +68,11 @@ function Leads() {
     const g = ++gen.current;
     // The rows shown belong to the old search; never leave them under the new one.
     // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
-    const search = JSON.stringify([q, status, custom]);
+    const search = JSON.stringify([q, status, custom, tagFilter]);
     if (shownSearch.current !== search) {
       shownSearch.current = search;
       setItems(null);
+      setSelected(new Set());
       setNext(null);
       setMore(false);
     } else {
@@ -76,7 +83,7 @@ function Leads() {
       (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
     );
     // params() reads q, status and custom, all listed here.
-  }, [q, status, custom, reload]);
+  }, [q, status, custom, tagFilter, reload]);
 
   useEffect(() => {
     api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
@@ -99,7 +106,7 @@ function Leads() {
     }
   }
 
-  const filtered = q !== '' || status !== '' || custom !== null;
+  const filtered = q !== '' || status !== '' || custom !== null || tagFilter.length > 0;
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -119,6 +126,7 @@ function Leads() {
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {bulk && <Alert variant={bulk.ok ? 'brand' : 'destructive'}><AlertTitle>{bulk.text}</AlertTitle></Alert>}
       {synced && <Alert variant={synced.ok ? 'default' : 'destructive'}><AlertTitle>{synced.text}</AlertTitle></Alert>}
       {notice && (
         <Alert>
@@ -145,7 +153,17 @@ function Leads() {
             ))}
           </div>
           <CustomFilter entity="lead" onChange={setCustom} />
+          <TagFilter value={tagFilter} onChange={setTagFilter} />
         </div>
+
+        {canWrite && selected.size > 0 && (
+          <BulkTagBar entity="lead" ids={[...selected]}
+            onDone={(note, err, done) => {
+              setBulk(note ? { ok: true, text: note } : { ok: false, text: err ?? '' });
+              setSelected((cur) => new Set([...cur].filter((id) => !done.includes(id))));
+              setReload((r) => r + 1);
+            }} />
+        )}
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
 
@@ -168,6 +186,13 @@ function Leads() {
           <Table>
             <TableHeader>
               <TableRow>
+                {canWrite && (
+                  <TableHead className="w-10">
+                    <input type="checkbox" aria-label="Select every row shown" className="size-4 accent-primary"
+                      checked={items.every((r) => selected.has(r.id))}
+                      onChange={(e) => setSelected(e.target.checked ? new Set(items.map((r) => r.id)) : new Set())} />
+                  </TableHead>
+                )}
                 <TableHead>Name</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="hidden md:table-cell">Source</TableHead>
@@ -178,11 +203,19 @@ function Leads() {
             <TableBody>
               {items.map((l) => (
                 <TableRow key={l.id} className="relative">
+                  {canWrite && (
+                    // Above the row-wide link, so ticking never opens the record.
+                    <TableCell className="relative z-10 w-10">
+                      <input type="checkbox" aria-label={`Select ${l.name}`} className="size-4 accent-primary" checked={selected.has(l.id)}
+                        onChange={(e) => setSelected((cur) => { const next = new Set(cur); if (e.target.checked) next.add(l.id); else next.delete(l.id); return next; })} />
+                    </TableCell>
+                  )}
                   <TableCell>
                     <div className="flex items-center gap-3">
                       <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{initials(l.name)}</span>
                       <div className="min-w-0">
                         <Link href={`/leads/${l.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{l.name}</Link>
+                        {l.tags.length > 0 && <div className="mt-1"><TagChips ids={l.tags} byId={tagsById} max={3} /></div>}
                         {(l.companyName || l.email || l.phone) && (
                           <div className="truncate text-xs text-muted-foreground">{[l.companyName, l.email ?? l.phone].filter(Boolean).join(' · ')}</div>
                         )}

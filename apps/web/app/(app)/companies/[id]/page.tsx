@@ -14,6 +14,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
+import { TagPicker } from '../../tags';
 
 export default function CompanyPage() {
   const { id } = useParams<{ id: string }>();
@@ -26,6 +27,8 @@ function CompanyView({ id }: { id: string }) {
   const router = useRouter();
   const canWrite = me.role !== 'viewer';
   const [company, setCompany] = useState<Company | null>(null);
+  /** Tags as last saved by the picker: a details save answering later never brings back older ones. */
+  const [tags, setTags] = useState<{ id: string; ids: string[] } | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -124,6 +127,13 @@ function CompanyView({ id }: { id: string }) {
         </Card>
 
         <div className="grid content-start gap-6">
+          <Card>
+            <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
+            <CardContent>
+              <TagPicker entity="company" recordId={company.id} value={tags?.id === company.id ? tags.ids : company.tags} disabled={!canWrite}
+                onChange={(ids) => setTags({ id: company.id, ids })} />
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>
