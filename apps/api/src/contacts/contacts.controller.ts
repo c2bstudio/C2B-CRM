@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   createContactInput, listContactsQuery, updateContactInput,
   type Contact, type ContactPage, type CreateContactInput, type ListContactsQuery, type UpdateContactInput,
+  importContactsInput, type ImportContactsInput, type RecordImportResult,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -20,6 +21,13 @@ export class ContactsController {
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listContactsQuery)) query: ListContactsQuery): Promise<ContactPage> {
     return this.contacts.list(auth, query);
+  }
+
+  /** A batch of up to 200 sheet rows; owners and admins only. */
+  @Post('import')
+  @HttpCode(200)
+  import(@Auth() auth: AuthContext, @Body(new ZodPipe(importContactsInput)) body: ImportContactsInput, @Req() req: FastifyRequest): Promise<RecordImportResult> {
+    return this.contacts.import(auth, body, requestMeta(req));
   }
 
   @Get(':id')

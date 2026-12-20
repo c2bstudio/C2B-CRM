@@ -14,6 +14,9 @@ const RULES = {
   'workspace.update': ['owner', 'admin'],
   'intake.manage': ['owner', 'admin'],
   'leads.import': ['owner', 'admin'],
+  // Bringing whole lists in or taking them out.
+  'records.import': ['owner', 'admin'],
+  'records.export': ['owner', 'admin'],
   'sheet.manage': ['owner', 'admin'],
   // Contacts and companies (migration 0010 enforces the same in row-level security).
   'contacts.read': ['owner', 'admin', 'member', 'viewer'],

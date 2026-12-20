@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, desc, eq, ilike, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, UpdateContactInput } from '@c2b/schemas';
+import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, ListContactsQuery, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
+import { readContactRow, type ReadyContact } from './record-import.js';
+import { readCells } from '../leads/lead-import.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
-import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
+import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -171,6 +173,118 @@ export class ContactsService {
       }
       const [exists] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, id));
       if (!exists) throw notFound();
+    });
+  }
+
+  /**
+   * Adds a batch of sheet rows as contacts. A row whose email or phone belongs to a
+   * live contact is a match: skipped, or with onMatch 'fill' it fills that contact's
+   * empty fields. A row imported before is skipped, so a file can be sent again;
+   * a row that cannot be read is reported and the rest still go in. A company
+   * named in a row is linked by name, and made when the workspace has none.
+   */
+  async import(ctx: AuthContext, input: ImportContactsInput, meta: RequestMeta): Promise<RecordImportResult> {
+    assertCan(ctx.role, 'records.import');
+    return this.inTenant(ctx, async (tx) => {
+      // One import per workspace at a time, so the company names and matches read below hold until commit.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('import:' || app_workspace_id()::text, 0))`);
+      const fields = input.rows.some((r) => r.custom && Object.keys(r.custom).length) ? await liveFields(tx, 'contact') : new Map();
+      const failed: RecordImportResult['failed'] = [];
+      const ready: (ReadyContact & { index: number; custom: Record<string, CustomValue> })[] = [];
+      const seen = new Set<string>();
+      input.rows.forEach((row, index) => {
+        const read = readContactRow(row);
+        if ('reason' in read) return void failed.push({ index, reason: read.reason });
+        const custom = readCells(fields, row.custom);
+        if ('reason' in custom) return void failed.push({ index, reason: custom.reason });
+        if (!seen.has(read.ref)) { seen.add(read.ref); ready.push({ ...read, index, custom: custom.values }); }
+      });
+
+      // A row imported before is skipped by its reference alone, whatever its email or phone now match.
+      const known = ready.length
+        ? new Set((await tx.select({ ref: contacts.importRef }).from(contacts)
+          .where(and(isNull(contacts.deletedAt), inArray(contacts.importRef, ready.map((r) => r.ref))))).map((c) => c.ref))
+        : new Set();
+      const rows = ready.filter((r) => !known.has(r.ref));
+
+      const emails = rows.flatMap((r) => (r.email ? [r.email] : []));
+      const phones = rows.flatMap((r) => (r.phone ? [r.phone] : []));
+      const existing = emails.length || phones.length
+        ? await tx.select({ id: contacts.id, email: contacts.email, phone: contacts.phone, companyId: contacts.companyId, source: contacts.source, custom: contacts.custom })
+          .from(contacts).where(and(isNull(contacts.deletedAt), or(
+            emails.length ? inArray(contacts.email, emails) : undefined,
+            phones.length ? inArray(contacts.phone, phones) : undefined,
+          )))
+        : [];
+      const byEmail = new Map(existing.flatMap((c) => (c.email ? [[c.email.toLowerCase(), c] as const] : [])));
+      const byPhone = new Map(existing.flatMap((c) => (c.phone ? [[c.phone, c] as const] : [])));
+      const fresh: typeof rows = [];
+      const fills: { r: (typeof rows)[number]; match: (typeof existing)[number] }[] = [];
+      for (const r of rows) {
+        const match = (r.email && byEmail.get(r.email)) || (r.phone && byPhone.get(r.phone)) || undefined;
+        if (!match) fresh.push(r);
+        else if (input.onMatch === 'fill') fills.push({ r, match });
+      }
+
+      // Companies only for rows that may link one; any made here that end up unlinked are removed below.
+      const companyIds = new Map<string, string>();
+      const names = [...new Set([...fresh, ...fills.filter((f) => !f.match.companyId).map((f) => f.r)]
+        .flatMap((r) => (r.company ? [r.company.toLowerCase()] : [])))];
+      let madeCompanies: string[] = [];
+      if (names.length) {
+        // Shared locks, so a company deleted meanwhile is not linked (as a single contact create does).
+        const found = await tx.select({ id: companies.id, name: companies.name }).from(companies)
+          .where(and(isNull(companies.deletedAt), inArray(sql`lower(${companies.name})`, names))).for('share');
+        for (const c of found) if (!companyIds.has(c.name.toLowerCase())) companyIds.set(c.name.toLowerCase(), c.id);
+        const made = names.filter((n) => !companyIds.has(n))
+          .map((n) => ({ id: newId(), workspaceId: ctx.workspaceId, name: rows.find((r) => r.company?.toLowerCase() === n)!.company! }));
+        if (made.length) await tx.insert(companies).values(made);
+        for (const m of made) companyIds.set(m.name.toLowerCase(), m.id);
+        madeCompanies = made.map((m) => m.id);
+      }
+      const companyOf = (r: ReadyContact) => (r.company ? companyIds.get(r.company.toLowerCase()) ?? null : null);
+
+      let updated = 0;
+      for (const { r, match } of fills) {
+        // Fill only what the contact lacks; nothing it has is changed.
+        const set: Partial<typeof contacts.$inferInsert> = {};
+        if (!match.email && r.email) set.email = r.email;
+        if (!match.phone && r.phone) set.phone = r.phone;
+        if (!match.companyId && companyOf(r)) set.companyId = companyOf(r);
+        if (!match.source && r.source) set.source = r.source;
+        const had = match.custom as Record<string, unknown>;
+        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !(k in had)));
+        if (!Object.keys(set).length && !Object.keys(extra).length) continue;
+        try {
+          // A savepoint, so an email or phone held by another contact fails this row only.
+          await tx.transaction((sp) => sp.update(contacts).set({
+            ...set, ...(Object.keys(extra).length && { custom: sql`${JSON.stringify(extra)}::jsonb || ${contacts.custom}` }),
+          }).where(eq(contacts.id, match.id)));
+          Object.assign(match, set, { custom: { ...extra, ...had } });
+          updated += 1;
+        } catch (err) {
+          if (pgCode(err) !== '23505') throw err;
+          failed.push({ index: r.index, reason: 'Its email or phone belongs to another contact' });
+        }
+      }
+
+      const made = fresh.length
+        ? await tx.insert(contacts).values(fresh.map((r) => ({
+          id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, email: r.email, phone: r.phone,
+          companyId: companyOf(r), source: r.source, custom: r.custom,
+        // Any clash (an email or phone repeated in the batch, or a concurrent write) skips the row.
+        }))).onConflictDoNothing().returning({ id: contacts.id })
+        : [];
+      if (madeCompanies.length) {
+        await tx.delete(companies).where(and(inArray(companies.id, madeCompanies),
+          // Written out: Drizzle would leave these columns unqualified inside the subquery.
+          sql`not exists (select 1 from contacts linked where linked.company_id = companies.id)`));
+      }
+      if (made.length || updated) {
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contacts.imported', meta, { type: 'contact', id: null, diff: { created: made.length, updated } });
+      }
+      failed.sort((a, b) => a.index - b.index);
+      return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });
   }
 

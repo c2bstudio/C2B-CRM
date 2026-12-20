@@ -13,7 +13,7 @@ const STATUS: Record<string, Exclude<LeadStatus, 'converted'>> = {
 const EARLIEST = Date.UTC(2000, 0, 1);
 
 /** Google Sheets keeps a leading apostrophe that stops formulas; the value is what follows. */
-const unquote = (v: string | undefined) => (v && /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v);
+export const unquote = (v: string | undefined) => (v && /^'[=+\-@\t\r]/.test(v) ? v.slice(1) : v);
 
 export interface ReadyLead {
   ref: string; name: string; email: string | null; phone: string | null; companyName: string | null; source: string | null;

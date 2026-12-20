@@ -3,6 +3,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   createCompanyInput, listCompaniesQuery, updateCompanyInput,
   type Company, type CompanyPage, type CreateCompanyInput, type ListCompaniesQuery, type UpdateCompanyInput,
+  importCompaniesInput, type ImportCompaniesInput, type RecordImportResult,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -20,6 +21,13 @@ export class CompaniesController {
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listCompaniesQuery)) query: ListCompaniesQuery): Promise<CompanyPage> {
     return this.companies.list(auth, query);
+  }
+
+  /** A batch of up to 200 sheet rows; owners and admins only. */
+  @Post('import')
+  @HttpCode(200)
+  import(@Auth() auth: AuthContext, @Body(new ZodPipe(importCompaniesInput)) body: ImportCompaniesInput, @Req() req: FastifyRequest): Promise<RecordImportResult> {
+    return this.companies.import(auth, body, requestMeta(req));
   }
 
   @Get(':id')
