@@ -14,6 +14,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { LeadForm } from '../lead-form';
+import { forgetTags, TagPicker } from '../../tags';
 import { StatusBadge } from '../status';
 
 export default function LeadPage() {
@@ -27,6 +28,8 @@ function LeadView({ id }: { id: string }) {
   const router = useRouter();
   const canWrite = me.role !== 'viewer';
   const [lead, setLead] = useState<Lead | null>(null);
+  /** Tags as last saved by the picker: a details save answering later never brings back older ones. */
+  const [tags, setTags] = useState<{ id: string; ids: string[] } | null>(null);
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
@@ -83,6 +86,8 @@ function LeadView({ id }: { id: string }) {
     setDeleting(true);
     try {
       await api(`/v1/leads/${lead.id}`, { method: 'DELETE' });
+      // Use counts on Settings › Tags no longer include it.
+      forgetTags();
       if (here.current) router.push('/leads');
     } catch (err) {
       setError(errorMessage(err));
@@ -198,6 +203,13 @@ function LeadView({ id }: { id: string }) {
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
                   </div>
                 )}
+            </CardContent>
+          </Card>
+          <Card>
+            <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
+            <CardContent>
+              <TagPicker entity="lead" recordId={lead.id} value={tags?.id === lead.id ? tags.ids : lead.tags} disabled={!canWrite}
+                onChange={(ids) => setTags({ id: lead.id, ids })} />
             </CardContent>
           </Card>
           <Card>
