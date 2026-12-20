@@ -572,7 +572,31 @@ export const contactTags = tagLinks('contact_tags', 'contact', contacts);
 export const companyTags = tagLinks('company_tags', 'company', companies);
 export const leadTags = tagLinks('lead_tags', 'lead', leads);
 
+/** A note or logged call on a contact, company or lead (migration 0032); with the audit log, a record's timeline. */
+export const notes = pgTable('notes', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  entityType: text('entity_type', { enum: ['contact', 'company', 'lead'] }).notNull(),
+  entityId: uuid('entity_id').notNull(),
+  kind: text('kind', { enum: ['note', 'call'] }).notNull(),
+  body: text('body').notNull(),
+  authorId: uuid('author_id'),
+  occurredAt: ts('occurred_at').notNull().defaultNow(),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_notes_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'notes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // on delete set null (author_id) lives in the SQL; Drizzle cannot express the column list.
+  foreignKey({ name: 'fk_notes_author', columns: [t.workspaceId, t.authorId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('notes_entity_type_check', sql`entity_type = any (array['contact', 'company', 'lead'])`),
+  check('notes_kind_check', sql`kind = any (array['note', 'call'])`),
+  check('notes_body_check', sql`btrim(body) <> '' and char_length(body) <= 10000`),
+  index('idx_notes_entity').on(t.workspaceId, t.entityType, t.entityId, t.occurredAt.desc(), t.id.desc()),
+  index('idx_notes_author').on(t.workspaceId, t.authorId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
-  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags,
+  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes,
 };
