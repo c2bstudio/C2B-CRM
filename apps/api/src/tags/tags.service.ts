@@ -116,7 +116,9 @@ export class TagsService {
           select workspace_id, ${sql.identifier(links.recordId.name)}, ${into}::uuid from ${links} where ${links.tagId} = ${id}
           on conflict do nothing`);
       }
-      await tx.delete(tags).where(eq(tags.id, id));
+      // Nothing deleted (the role changed meanwhile, say): the copied links roll back with the error.
+      const [gone] = await tx.delete(tags).where(eq(tags.id, id)).returning({ id: tags.id });
+      if (!gone) throw notFound();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'tag.merged', meta, { type: 'tag', id: into, diff: { from: id } });
       return this.read(tx, into);
     });
