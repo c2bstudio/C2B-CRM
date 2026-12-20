@@ -16,6 +16,8 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { CompanyForm } from './company-form';
+import { CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { ExportButton } from '../export-button';
 
 export default function CompaniesPage() {
   const { me } = useSession();
@@ -28,6 +30,10 @@ function Companies() {
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
+  const [custom, setCustom] = useState<CustomFilterValue | null>(null);
+  const { fields: customFields, status: fieldsStatus } = useCustomFields('company');
+  const [membersLoaded, setMembersLoaded] = useState(false);
+  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }) };
   const [items, setItems] = useState<Company[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -61,15 +67,16 @@ function Companies() {
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
     setNext(null);
     setMore(false);
-    const params = new URLSearchParams({ limit: '50', ...(q && { q }) });
+    const params = new URLSearchParams({ limit: '50', ...filters });
     api<CompanyPage>(`/v1/companies?${params}`).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-  }, [q, reload]);
+    // filters is made from q and custom, both listed here.
+  }, [q, custom, reload]);
 
   useEffect(() => {
-    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+    api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
@@ -79,7 +86,7 @@ function Companies() {
     const g = gen.current;
     setMore(true);
     try {
-      const params = new URLSearchParams({ limit: '50', cursor: next, ...(q && { q }) });
+      const params = new URLSearchParams({ limit: '50', cursor: next, ...filters });
       const page = await api<CompanyPage>(`/v1/companies?${params}`);
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
@@ -91,7 +98,7 @@ function Companies() {
     }
   }
 
-  const searching = q !== '';
+  const searching = q !== '' || custom !== null;
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -99,7 +106,13 @@ function Companies() {
           <h1 className="text-2xl font-semibold">Companies</h1>
           <p className="text-sm text-muted-foreground">The businesses your contacts work for.</p>
         </div>
-        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add company</Button>}
+        <div className="flex flex-wrap gap-2">
+          <ExportButton<Company> path="/v1/companies" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="companies" onError={setError}
+            header={['Name', 'Domain', 'Phone', 'GSTIN', 'Address', 'Contacts', 'Owner', 'Added']}
+            rows={(page) => page.map((c) => [c.name, c.domain ?? '', c.phone ?? '', c.gstin ?? '', Object.values(c.address).filter(Boolean).join(', '),
+              String(c.contactCount), (c.ownerId && owners.get(c.ownerId)) || '', c.createdAt.slice(0, 10)])} />
+          {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add company</Button>}
+        </div>
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
@@ -113,17 +126,20 @@ function Companies() {
       )}
 
       <Card className="gap-0 py-0">
-        <div className="flex items-center gap-2 border-b p-3">
-          <Search className="size-4 text-muted-foreground" aria-hidden />
-          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or domain"
-            aria-label="Search companies" className="h-8" />
+        <div className="grid gap-3 border-b p-3">
+          <div className="flex items-center gap-2">
+            <Search className="size-4 text-muted-foreground" aria-hidden />
+            <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name or domain"
+              aria-label="Search companies" className="h-8" />
+          </div>
+          <CustomFilter entity="company" onChange={setCustom} />
         </div>
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading companies…</p>}
 
         {items?.length === 0 && (
           searching
-            ? <p className="p-8 text-center text-sm text-muted-foreground">No companies match “{q}”.</p>
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No companies match{q && <> “{q}”</>}{custom && <> that custom filter</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
                 <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><Building2 className="size-6" aria-hidden /></span>
@@ -201,7 +217,7 @@ function Companies() {
                 if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]) || JSON.stringify(data.address ?? {}) !== JSON.stringify(created.address))) setNotice({ id, name: created.name });
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
-                if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                if (!q && !custom) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
                 setReload((r) => r + 1);
                 // Close only this dialog: the user may have cancelled and opened another meanwhile.
                 setAdding((open) => (open === id ? null : open));

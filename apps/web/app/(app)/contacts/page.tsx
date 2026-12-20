@@ -16,6 +16,8 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactForm } from './contact-form';
+import { CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { ExportButton } from '../export-button';
 
 export default function ContactsPage() {
   const { me } = useSession();
@@ -28,6 +30,10 @@ function Contacts() {
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
+  const [custom, setCustom] = useState<CustomFilterValue | null>(null);
+  const { fields: customFields, status: fieldsStatus } = useCustomFields('contact');
+  const [membersLoaded, setMembersLoaded] = useState(false);
+  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }) };
   const [items, setItems] = useState<Contact[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -61,18 +67,19 @@ function Contacts() {
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
     setNext(null);
     setMore(false);
-    const params = new URLSearchParams({ limit: '50', ...(q && { q }) });
+    const params = new URLSearchParams({ limit: '50', ...filters });
     api<ContactPage>(`/v1/contacts?${params}`).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-  }, [q, reload]);
+    // filters is made from q and custom, both listed here.
+  }, [q, custom, reload]);
 
   /** Company names by id, looked up for the contacts shown. */
   const [companyNames, setCompanyNames] = useState<Map<string, string>>(new Map());
   const askedCompanies = useRef(new Set<string>());
   useEffect(() => {
-    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+    api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
   }, []);
 
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
@@ -96,7 +103,7 @@ function Contacts() {
     const g = gen.current;
     setMore(true);
     try {
-      const params = new URLSearchParams({ limit: '50', cursor: next, ...(q && { q }) });
+      const params = new URLSearchParams({ limit: '50', cursor: next, ...filters });
       const page = await api<ContactPage>(`/v1/contacts?${params}`);
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
@@ -108,7 +115,7 @@ function Contacts() {
     }
   }
 
-  const searching = q !== '';
+  const searching = q !== '' || custom !== null;
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -116,7 +123,19 @@ function Contacts() {
           <h1 className="text-2xl font-semibold">Contacts</h1>
           <p className="text-sm text-muted-foreground">The people you sell to and work with.</p>
         </div>
-        {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add contact</Button>}
+        <div className="flex flex-wrap gap-2">
+          <ExportButton<Contact> path="/v1/contacts" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="contacts" onError={setError}
+            header={['Name', 'Email', 'Phone', 'Company', 'Source', 'Owner', 'Added']}
+            rows={async (page) => {
+              const ids = [...new Set(page.map((c) => c.companyId).filter((c): c is string => !!c))];
+              const names = new Map(ids.length
+                ? (await api<CompanyPage>(`/v1/companies?${new URLSearchParams({ ids: ids.join(','), limit: '100' })}`)).items.map((c) => [c.id, c.name])
+                : []);
+              return page.map((c) => [c.name, c.email ?? '', c.phone ?? '', (c.companyId && names.get(c.companyId)) || '', c.source ?? '',
+                (c.ownerId && owners.get(c.ownerId)) || '', c.createdAt.slice(0, 10)]);
+            }} />
+          {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add contact</Button>}
+        </div>
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
@@ -130,17 +149,20 @@ function Contacts() {
       )}
 
       <Card className="gap-0 py-0">
-        <div className="flex items-center gap-2 border-b p-3">
-          <Search className="size-4 text-muted-foreground" aria-hidden />
-          <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
-            aria-label="Search contacts" className="h-8" />
+        <div className="grid gap-3 border-b p-3">
+          <div className="flex items-center gap-2">
+            <Search className="size-4 text-muted-foreground" aria-hidden />
+            <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
+              aria-label="Search contacts" className="h-8" />
+          </div>
+          <CustomFilter entity="contact" onChange={setCustom} />
         </div>
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading contacts…</p>}
 
         {items?.length === 0 && (
           searching
-            ? <p className="p-8 text-center text-sm text-muted-foreground">No contacts match “{q}”.</p>
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No contacts match{q && <> “{q}”</>}{custom && <> that custom filter</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
                 <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><UsersRound className="size-6" aria-hidden /></span>
@@ -222,7 +244,7 @@ function Contacts() {
                 if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]))) setNotice({ id, name: created.name });
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
-                if (!q) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
+                if (!q && !custom) setItems((list) => [created, ...(list ?? []).filter((c) => c.id !== created.id)]);
                 setReload((r) => r + 1);
                 // Close only this dialog: the user may have cancelled and opened another meanwhile.
                 setAdding((open) => (open === id ? null : open));

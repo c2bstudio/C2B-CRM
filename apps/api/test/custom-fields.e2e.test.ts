@@ -89,4 +89,45 @@ describe('custom fields', () => {
     // A contact field is not a lead field.
     expect((await call('POST', '/v1/leads', { name: 'Lead', custom: { vip: true } }, member)).statusCode).toBe(400);
   });
+
+  it('lists filter by one custom field, by its type', async () => {
+    await call('POST', '/v1/contacts', { name: 'Bina', custom: { budget: 900, industry: 'Retail', vip: true } }, member);
+    const names = async (url: string, token = viewer) => (await call('GET', url, undefined, token)).json().items.map((c: { name: string }) => c.name).sort();
+    expect(await names('/v1/contacts?field=industry&value=saas')).toEqual(['Asha']);
+    expect(await names('/v1/contacts?field=budget&value=900')).toEqual(['Bina']);
+    expect(await names('/v1/contacts?field=vip&value=true')).toEqual(['Bina']);
+    expect(await names('/v1/contacts?field=vip&value=false')).toEqual(['Asha']);
+    expect(await names('/v1/contacts?field=met_on&value=2026-03-01')).toEqual(['Asha']);
+    expect(await names('/v1/contacts?field=notes_x&value=PREF')).toEqual(['Asha']);
+    // A % in a text filter is a literal, not a wildcard.
+    expect(await names('/v1/contacts?field=notes_x&value=%25')).toEqual([]);
+    expect(await names('/v1/companies?field=tier&value=Gold')).toEqual(['Acme']);
+    expect(await names('/v1/leads?field=urgent&value=true')).toEqual(['Lead']);
+    for (const q of ['field=budget', 'value=1', 'field=budget&value=lots', 'field=vip&value=yes', 'field=met_on&value=2026-02-30', 'field=industry&value=Mining', 'field=nope&value=1', 'field=tier&value=Gold']) {
+      expect([q, (await call('GET', `/v1/contacts?${q}`, undefined, viewer)).statusCode]).toEqual([q, 400]);
+    }
+    // Another workspace has no such field.
+    expect((await call('GET', '/v1/contacts?field=industry&value=SaaS', undefined, other)).statusCode).toBe(400);
+  });
+
+  it('lead import reads custom cells by type and refuses rows it cannot read', async () => {
+    await call('POST', '/v1/custom-fields', { entity: 'lead', key: 'deal', label: 'Deal', type: 'number' }, owner);
+    await call('POST', '/v1/custom-fields', { entity: 'lead', key: 'plan', label: 'Plan', type: 'select', options: ['Basic', 'Pro'] }, owner);
+    const ref = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const res = await call('POST', '/v1/leads/import', { rows: [
+      { ref: ref(1), name: 'Imp One', custom: { deal: '1,20,000', plan: 'pro', urgent: 'Yes' } },
+      { ref: ref(2), name: 'Imp Two', custom: { deal: '', plan: '' } },
+      { ref: ref(3), name: 'Imp Bad', custom: { deal: 'lots' } },
+      { ref: ref(4), name: 'Imp Bad', custom: { plan: 'Gold' } },
+      { ref: ref(5), name: 'Imp Bad', custom: { vip: 'x' } },
+    ] }, owner);
+    expect(res.json()).toMatchObject({ created: 2, skipped: 0, failed: [{ index: 2 }, { index: 3 }, { index: 4 }] });
+    const items = (await call('GET', '/v1/leads?q=Imp', undefined, owner)).json().items as { name: string; custom: object }[];
+    expect(Object.fromEntries(items.map((l) => [l.name, l.custom]))).toEqual({ 'Imp One': { deal: 120000, plan: 'Pro', urgent: true }, 'Imp Two': {} });
+    // An exact option wins over one that differs only in case.
+    const plan = ((await call('GET', '/v1/custom-fields?entity=lead', undefined, owner)).json() as { id: string; key: string }[]).find((f) => f.key === 'plan')!;
+    await call('PATCH', `/v1/custom-fields/${plan.id}`, { options: ['Basic', 'Pro', 'pro'] }, owner);
+    await call('POST', '/v1/leads/import', { rows: [{ ref: ref(6), name: 'Imp Low', custom: { plan: 'pro' } }] }, owner);
+    expect((await call('GET', '/v1/leads?field=plan&value=pro', undefined, owner)).json().items.map((l: { name: string }) => l.name)).toEqual(['Imp Low']);
+  });
 });

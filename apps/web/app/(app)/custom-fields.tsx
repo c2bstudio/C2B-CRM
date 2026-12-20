@@ -27,20 +27,26 @@ function fetchFields(scope: string, entity: CustomEntity): Promise<CustomField[]
 
 /**
  * The record type's live fields, in order (empty while loading or if the load
- * failed: the form still works), and the keys the person has edited.
+ * failed: the form still works), the keys the person has edited, and whether
+ * the load is done, for screens that must not go on without the fields.
  */
-export function useCustomFields(entity: CustomEntity): { fields: CustomField[]; touched: Set<string> } {
+export function useCustomFields(entity: CustomEntity): { fields: CustomField[]; touched: Set<string>; status: 'loading' | 'ready' | 'failed' } {
   const touched = useRef(new Set<string>()).current;
   const { me } = useSession();
   const scope = `${me.user.id}:${me.workspace.id}`;
   const [fields, setFields] = useState<CustomField[]>([]);
+  const [status, setStatus] = useState<'loading' | 'ready' | 'failed'>('loading');
   useEffect(() => {
     let here = true;
     setFields([]);
-    fetchFields(scope, entity).then((all) => { if (here) setFields(all.filter((f) => !f.archived)); }, () => {});
+    setStatus('loading');
+    fetchFields(scope, entity).then(
+      (all) => { if (here) { setFields(all.filter((f) => !f.archived)); setStatus('ready'); } },
+      () => { if (here) setStatus('failed'); },
+    );
     return () => { here = false; };
   }, [scope, entity]);
-  return { fields, touched };
+  return { fields, touched, status };
 }
 
 const name = (key: string) => `custom.${key}`;
@@ -110,4 +116,51 @@ export function readCustom(form: FormData, fields: CustomField[], touched: Set<s
     if (!same) out[f.key] = next;
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/** A custom value as a CSV cell: ticks as Yes or No, which the importer reads back. */
+export const customCell = (f: CustomField, v: CustomValue | undefined) =>
+  v === undefined ? '' : f.type === 'checkbox' ? (v ? 'Yes' : 'No') : String(v);
+
+export interface CustomFilterValue { field: string; value: string }
+
+/**
+ * Pick one custom field and a value to filter a list by. Typed values wait for a
+ * pause in typing. Hidden when the record type has no custom fields.
+ */
+export function CustomFilter({ entity, onChange }: { entity: CustomEntity; onChange: (f: CustomFilterValue | null) => void }) {
+  const { fields } = useCustomFields(entity);
+  const [key, setKey] = useState('');
+  const [draft, setDraft] = useState('');
+  const type = fields.find((f) => f.key === key)?.type;
+  useEffect(() => {
+    const value = draft.trim();
+    const t = setTimeout(() => onChange(type && value ? { field: key, value } : null), type === 'text' || type === 'number' ? 250 : 0);
+    return () => clearTimeout(t);
+  }, [key, type, draft, onChange]);
+  if (!fields.length) return null;
+  const field = fields.find((f) => f.key === key);
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <NativeSelect aria-label="Filter by custom field" className="h-8 w-auto" value={key}
+        onChange={(e) => { setKey(e.target.value); setDraft(''); }}>
+        <option value="">Any custom field</option>
+        {fields.map((f) => <option key={f.key} value={f.key}>{f.label}</option>)}
+      </NativeSelect>
+      {field && (field.type === 'select' || field.type === 'checkbox'
+        ? (
+          <NativeSelect aria-label={`${field.label} value`} className="h-8 w-auto" value={draft} onChange={(e) => setDraft(e.target.value)}>
+            <option value="">Any</option>
+            {field.type === 'checkbox'
+              ? <><option value="true">Ticked</option><option value="false">Not ticked</option></>
+              : field.options.map((o) => <option key={o} value={o}>{o}</option>)}
+          </NativeSelect>
+        )
+        : (
+          <Input aria-label={`${field.label} value`} className="h-8 w-48" value={draft} onChange={(e) => setDraft(e.target.value)}
+            type={field.type === 'date' ? 'date' : 'text'} inputMode={field.type === 'number' ? 'decimal' : undefined}
+            placeholder={field.type === 'text' ? 'Starts with…' : undefined} maxLength={200} />
+        ))}
+    </div>
+  );
 }

@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { CreateLeadInput, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
-import { readRow, type ReadyLead } from './lead-import.js';
-import { checkCustom, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
+import type { CreateLeadInput, CustomValue, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
+import { readCells, readRow, type ReadyLead } from './lead-import.js';
+import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -55,12 +55,14 @@ export class LeadsService {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${leads.createdAt}, ${leads.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
-    const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${leads.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+    const found = await this.inTenant(ctx, async (tx) => {
+      const custom = await customFilter(tx, 'lead', leads.custom, query.field, query.value);
+      return tx.select({ ...columns, at: sql<string>`to_char(${leads.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(leads)
-        .where(and(...where))
+        .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(leads.createdAt), desc(leads.id))
-        .limit(query.limit + 1));
+        .limit(query.limit + 1);
+    });
     const page = found.slice(0, query.limit);
     const last = page.at(-1);
     return {
@@ -120,19 +122,22 @@ export class LeadsService {
    */
   async import(ctx: AuthContext, input: ImportLeadsInput, meta: RequestMeta): Promise<ImportResult> {
     assertCan(ctx.role, 'leads.import');
-    const failed: ImportResult['failed'] = [];
-    const ready: ReadyLead[] = [];
-    const seen = new Set<string>();
-    input.rows.forEach((row, index) => {
-      const read = readRow(row);
-      if ('reason' in read) failed.push({ index, reason: read.reason });
-      else if (!seen.has(read.ref)) { seen.add(read.ref); ready.push(read); }
-    });
-    if (!ready.length) return { created: 0, skipped: input.rows.length - failed.length, failed };
     return this.inTenant(ctx, async (tx) => {
+      const fields = input.rows.some((r) => r.custom && Object.keys(r.custom).length) ? await liveFields(tx, 'lead') : new Map();
+      const failed: ImportResult['failed'] = [];
+      const ready: (ReadyLead & { custom: Record<string, CustomValue> })[] = [];
+      const seen = new Set<string>();
+      input.rows.forEach((row, index) => {
+        const read = readRow(row);
+        if ('reason' in read) return void failed.push({ index, reason: read.reason });
+        const custom = readCells(fields, row.custom);
+        if ('reason' in custom) return void failed.push({ index, reason: custom.reason });
+        if (!seen.has(read.ref)) { seen.add(read.ref); ready.push({ ...read, custom: custom.values }); }
+      });
+      if (!ready.length) return { created: 0, skipped: input.rows.length - failed.length, failed };
       const made = await tx.insert(leads).values(ready.map((r) => ({
         id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, email: r.email, phone: r.phone,
-        companyName: r.companyName, source: r.source, status: r.status, score: r.score, utm: r.utm, details: r.details,
+        companyName: r.companyName, source: r.source, status: r.status, score: r.score, utm: r.utm, details: r.details, custom: r.custom,
         ...(r.createdAt ? { createdAt: r.createdAt } : {}),
       }))).onConflictDoNothing({ target: [leads.workspaceId, leads.importRef], where: sql`import_ref is not null and deleted_at is null` }).returning({ id: leads.id });
       if (made.length) {

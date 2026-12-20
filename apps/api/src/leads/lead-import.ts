@@ -1,5 +1,6 @@
 import { email as emailSchema, type ImportLeadRow, type LeadDetails, type LeadStatus } from '@c2b/schemas';
 import { compact, readPhone, SCORE } from '../intake/intake.service.js';
+import { isDay, matchOption, type FieldDef } from '../custom-fields/custom-values.js';
 
 /** The old sheet's statuses, and the words people use, as lead statuses. */
 const STATUS: Record<string, Exclude<LeadStatus, 'converted'>> = {
@@ -58,4 +59,36 @@ export function readRow(raw: ImportLeadRow, now = Date.now()): ReadyLead | { rea
       sheetStatus: said && !status ? r.status : undefined,
     }),
   };
+}
+
+const YES = new Set(['true', 'yes', 'y', '1', 'x', '✓']);
+const NO = new Set(['false', 'no', 'n', '0']);
+
+/** Reads a row's custom cells by each field's type; blank cells are left out. */
+export function readCells(fields: Map<string, FieldDef>, cells: Record<string, string> | undefined): { values: Record<string, string | number | boolean> } | { reason: string } {
+  const out: Record<string, string | number | boolean> = {};
+  for (const [key, raw] of Object.entries(cells ?? {})) {
+    const v = unquote(raw)!.trim();
+    if (!v) continue;
+    const d = fields.get(key);
+    if (!d) return { reason: `There is no custom field “${key}”` };
+    if (d.type === 'text') out[key] = v;
+    else if (d.type === 'number') {
+      const plain = v.replace(/[,\s]/g, '');
+      if (!/^-?\d+(\.\d+)?$/.test(plain) || !Number.isFinite(Number(plain))) return { reason: `“${v}” is not a number` };
+      out[key] = Number(plain);
+    } else if (d.type === 'checkbox') {
+      const said = v.toLowerCase();
+      if (!YES.has(said) && !NO.has(said)) return { reason: `“${v}” is not yes or no` };
+      out[key] = YES.has(said);
+    } else if (d.type === 'date') {
+      if (!isDay(v)) return { reason: `“${v}” is not a date as YYYY-MM-DD` };
+      out[key] = v;
+    } else {
+      const option = matchOption(d.options, v);
+      if (option === undefined) return { reason: `“${v}” is not one of the options` };
+      out[key] = option;
+    }
+  }
+  return { values: out };
 }

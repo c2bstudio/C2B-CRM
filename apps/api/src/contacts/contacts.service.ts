@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, desc, eq, ilike, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, UpdateContactInput } from '@c2b/schemas';
-import { checkCustom, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
+import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -44,12 +44,14 @@ export class ContactsService {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${contacts.createdAt}, ${contacts.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
-    const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+    const found = await this.inTenant(ctx, async (tx) => {
+      const custom = await customFilter(tx, 'contact', contacts.custom, query.field, query.value);
+      return tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(contacts)
-        .where(and(...where))
+        .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(contacts.createdAt), desc(contacts.id))
-        .limit(query.limit + 1));
+        .limit(query.limit + 1);
+    });
     const page = found.slice(0, query.limit);
     const last = page.at(-1);
     return {

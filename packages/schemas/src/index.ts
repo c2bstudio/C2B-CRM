@@ -174,6 +174,9 @@ export const listContactsQuery = z.object({
   /** Opaque, from the previous page's nextCursor. */
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
+  /** One custom-field filter: the field's key and the value to match (text matches from the start). */
+  field: z.optional(customKey),
+  value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
 });
 export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 
@@ -492,6 +495,9 @@ export const importLeadRow = z.object({
   service: formText(100), budget: formText(60), timeline: formText(60), message: formText(3000), websiteUrl: formText(300),
   scheduledSlot: formText(160), scheduledStartIso: formText(40), meetLink: formText(300),
   utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
+  /** Custom field cells by key, as written in the sheet; the API reads each by the field's type. */
+  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(1000)))
+    .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values'))),
 });
 export type ImportLeadRow = z.infer<typeof importLeadRow>;
 export const importLeadsInput = z.object({
