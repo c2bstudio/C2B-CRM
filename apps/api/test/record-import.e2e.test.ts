@@ -112,5 +112,11 @@ describe('POST /v1/companies/import', () => {
     expect(acme[0]).toMatchObject({ name: 'Acme Labs', domain: 'acme.in' });
     expect(acme[0].phone).toBeTruthy();
     expect((await call('POST', '/v1/companies/import', { rows }, member)).statusCode).toBe(403);
+    await call('POST', '/v1/companies', { name: 'Twin' }, owner);
+    await call('POST', '/v1/companies', { name: 'twin' }, owner);
+    expect((await call('POST', '/v1/companies/import', { rows: [{ ref: randomUUID(), name: 'Twin' }] }, owner)).json().failed)
+      .toEqual([{ index: 0, reason: 'Its name and domain match more than one company' }]);
+    expect((await call('POST', '/v1/contacts/import', { rows: [contactRow({ email: 'twin@x.in', phone: '', company: 'TWIN' })] }, owner)).json())
+      .toMatchObject({ created: 0, failed: [{ index: 0, reason: 'More than one company is named “TWIN”' }] });
   });
 });

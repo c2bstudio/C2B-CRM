@@ -229,6 +229,7 @@ export class ContactsService {
 
       // Companies only for rows that may link one; any made here that end up unlinked are removed below.
       const companyIds = new Map<string, string>();
+      const ambiguous = new Set<string>();
       const names = [...new Set([...fresh, ...fills.filter((f) => !f.match.companyId).map((f) => f.r)]
         .flatMap((r) => (r.company ? [r.company.toLowerCase()] : [])))];
       let madeCompanies: string[] = [];
@@ -236,7 +237,11 @@ export class ContactsService {
         // Shared locks, so a company deleted meanwhile is not linked (as a single contact create does).
         const found = await tx.select({ id: companies.id, name: companies.name }).from(companies)
           .where(and(isNull(companies.deletedAt), inArray(sql`lower(${companies.name})`, names))).for('share');
-        for (const c of found) if (!companyIds.has(c.name.toLowerCase())) companyIds.set(c.name.toLowerCase(), c.id);
+        // A name two companies share is ambiguous: those rows fail rather than guess.
+        for (const c of found) {
+          const n = c.name.toLowerCase();
+          if (companyIds.has(n)) ambiguous.add(n); else companyIds.set(n, c.id);
+        }
         const made = names.filter((n) => !companyIds.has(n))
           .map((n) => ({ id: newId(), workspaceId: ctx.workspaceId, name: rows.find((r) => r.company?.toLowerCase() === n)!.company! }));
         if (made.length) await tx.insert(companies).values(made);
@@ -245,8 +250,13 @@ export class ContactsService {
       }
       const companyOf = (r: ReadyContact) => (r.company ? companyIds.get(r.company.toLowerCase()) ?? null : null);
 
+      const clear = (r: ReadyContact & { index: number }) => {
+        if (!r.company || !ambiguous.has(r.company.toLowerCase())) return true;
+        failed.push({ index: r.index, reason: `More than one company is named “${r.company}”` });
+        return false;
+      };
       let updated = 0;
-      for (const { r, match } of fills) {
+      for (const { r, match } of fills.filter((f) => f.match.companyId || clear(f.r))) {
         // Fill only what the contact lacks; nothing it has is changed.
         const set: Partial<typeof contacts.$inferInsert> = {};
         if (!match.email && r.email) set.email = r.email;
@@ -269,8 +279,9 @@ export class ContactsService {
         }
       }
 
-      const made = fresh.length
-        ? await tx.insert(contacts).values(fresh.map((r) => ({
+      const toMake = fresh.filter(clear);
+      const made = toMake.length
+        ? await tx.insert(contacts).values(toMake.map((r) => ({
           id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, email: r.email, phone: r.phone,
           companyId: companyOf(r), source: r.source, custom: r.custom,
         // Any clash (an email or phone repeated in the batch, or a concurrent write) skips the row.

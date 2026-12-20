@@ -190,15 +190,23 @@ export class CompaniesService {
           // Locked, so an edit cannot land between reading which fields are empty and filling them.
           ))).for('update')
         : [];
-      const byName = new Map(existing.map((c) => [c.name.toLowerCase(), c] as const));
-      const byDomain = new Map(existing.flatMap((c) => (c.domain ? [[c.domain.toLowerCase(), c] as const] : [])));
+      const group = (pairs: [string, (typeof existing)[number]][]) => {
+        const m = new Map<string, (typeof existing)[number][]>();
+        for (const [k, c] of pairs) m.set(k, [...(m.get(k) ?? []), c]);
+        return m;
+      };
+      const byName = group(existing.map((c) => [c.name.toLowerCase(), c]));
+      const byDomain = group(existing.flatMap((c) => (c.domain ? [[c.domain.toLowerCase(), c] as [string, (typeof existing)[number]]] : [])));
       const refs = new Set(existing.flatMap((c) => (c.importRef ? [c.importRef] : [])));
 
       let updated = 0;
       const fresh: typeof ready = [];
       for (const r of ready) {
         if (refs.has(r.ref)) continue;
-        const match = byName.get(r.name.toLowerCase()) ?? (r.domain ? byDomain.get(r.domain) : undefined);
+        // Every company the name or domain points at; more than one is ambiguous, and the row fails rather than guess.
+        const hits = new Set([...(byName.get(r.name.toLowerCase()) ?? []), ...(r.domain ? byDomain.get(r.domain) ?? [] : [])]);
+        if (hits.size > 1) { failed.push({ index: r.index, reason: 'Its name and domain match more than one company' }); continue; }
+        const [match] = hits;
         if (!match) { fresh.push(r); continue; }
         if (input.onMatch === 'skip') continue;
         // Fill only what the company lacks; nothing it has is changed.
