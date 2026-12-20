@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Company, CompanyPage, CreateCompanyInput, ListCompaniesQuery, UpdateCompanyInput } from '@c2b/schemas';
+import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -15,6 +16,7 @@ const columns = {
   custom: companies.custom,
   // Row-level security limits this to the workspace's own contacts.
   contactCount: sql<number>`(select count(*)::int from contacts c where c.company_id = companies.id and c.deleted_at is null)`,
+  tags: tagsColumn('company'),
 };
 type Row = Omit<Company, 'createdAt' | 'updatedAt' | 'address' | 'custom'> & { address: unknown; custom: unknown; createdAt: Date; updatedAt: Date };
 
@@ -39,6 +41,7 @@ export class CompaniesService {
       where.push(or(ilike(companies.name, `%${term}%`), sql`${companies.domain}::text ilike ${`${term}%`}`)!);
     }
     if (query.ids) where.push(inArray(companies.id, query.ids));
+    if (query.tags) where.push(hasAnyTag('company', query.tags));
     if (query.cursor) {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${companies.createdAt}, ${companies.id}) < (${at}::timestamptz, ${id}::uuid)`);

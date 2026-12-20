@@ -1,6 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, desc, eq, ilike, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Contact, ContactPage, CreateContactInput, ListContactsQuery, UpdateContactInput } from '@c2b/schemas';
+import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -10,13 +11,14 @@ import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Contact not found' } });
 
 
-/** What a contact looks like to the client: no custom fields or consent yet (later sprint parts). */
+/** What a contact looks like to the client. */
 const columns = {
   id: contacts.id, name: contacts.name, email: contacts.email, phone: contacts.phone,
   companyId: contacts.companyId, ownerId: contacts.ownerId, source: contacts.source,
   createdAt: contacts.createdAt, updatedAt: contacts.updatedAt, custom: contacts.custom,
+  tags: tagsColumn('contact'),
 };
-type Row = Pick<typeof contacts.$inferSelect, keyof typeof columns>;
+type Row = Pick<typeof contacts.$inferSelect, Exclude<keyof typeof columns, 'tags'>> & { tags: string[] };
 
 const toContact = (r: Row): Contact => ({ ...r, custom: r.custom as Contact['custom'], createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() });
 
@@ -40,6 +42,7 @@ export class ContactsService {
       if (digits) match.push(sql`${contacts.phone} like ${`${digits}%`}`);
       where.push(or(...match)!);
     }
+    if (query.tags) where.push(hasAnyTag('contact', query.tags));
     if (query.cursor) {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${contacts.createdAt}, ${contacts.id}) < (${at}::timestamptz, ${id}::uuid)`);

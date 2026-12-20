@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, GoneException, Inject, Injectab
 import { and, contacts, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateLeadInput, CustomValue, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
 import { readCells, readRow, type ReadyLead } from './lead-import.js';
+import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -16,9 +17,9 @@ const columns = {
   id: leads.id, name: leads.name, email: leads.email, phone: leads.phone, companyName: leads.companyName,
   source: leads.source, status: leads.status, score: leads.score, notes: leads.notes, details: leads.details, utm: leads.utm,
   ownerId: leads.ownerId, contactId: leads.contactId, convertedAt: leads.convertedAt, custom: leads.custom,
-  createdAt: leads.createdAt, updatedAt: leads.updatedAt,
+  createdAt: leads.createdAt, updatedAt: leads.updatedAt, tags: tagsColumn('lead'),
 };
-type Row = Pick<typeof leads.$inferSelect, keyof typeof columns>;
+type Row = Pick<typeof leads.$inferSelect, Exclude<keyof typeof columns, 'tags'>> & { tags: string[] };
 
 const toLead = (r: Row): Lead => ({
   ...r,
@@ -51,6 +52,7 @@ export class LeadsService {
       if (digits) match.push(sql`${leads.phone} like ${`${digits}%`}`);
       where.push(or(...match)!);
     }
+    if (query.tags) where.push(hasAnyTag('lead', query.tags));
     if (query.cursor) {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${leads.createdAt}, ${leads.id}) < (${at}::timestamptz, ${id}::uuid)`);
