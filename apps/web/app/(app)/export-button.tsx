@@ -7,6 +7,7 @@ import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { errorMessage } from '@/lib/save';
+import { useSession } from '@/lib/session';
 import { checkFilter, customCell } from './custom-fields';
 
 /** Rows one export may hold; a filter narrows a bigger list. */
@@ -28,6 +29,7 @@ export function ExportButton<T extends { custom: Record<string, CustomValue> }>(
   /** The page's error setter, shared with its other messages. */
   onError: Dispatch<SetStateAction<string | null>>;
 }) {
+  const { me } = useSession();
   const [busy, setBusy] = useState(false);
   // The "not loaded" message goes once everything has loaded.
   const waiting = useRef(false);
@@ -59,5 +61,7 @@ export function ExportButton<T extends { custom: Record<string, CustomValue> }>(
       setBusy(false);
     }
   }
+  // Taking a whole list out is for owners and admins (#41).
+  if (me.role !== 'owner' && me.role !== 'admin') return null;
   return <Button variant="outline" onClick={() => void run()} disabled={busy}><Download /> {busy ? 'Exporting…' : 'Export'}</Button>;
 }
