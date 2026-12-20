@@ -13,30 +13,30 @@ const notYours = () => new ForbiddenException({ error: { code: 'forbidden', mess
 
 type NoteRow = typeof notes.$inferSelect;
 const toNote = (n: NoteRow): Note => ({
-  id: n.id, entity: n.entityType, recordId: n.entityId, kind: n.kind, body: n.body, authorId: n.authorId,
+  id: n.id, ...(n.contactId ? { entity: 'contact' as const, recordId: n.contactId } : n.companyId ? { entity: 'company' as const, recordId: n.companyId } : { entity: 'lead' as const, recordId: n.leadId! }),
+  kind: n.kind, body: n.body, authorId: n.authorId,
   occurredAt: n.occurredAt.toISOString(), createdAt: n.createdAt.toISOString(), updatedAt: n.updatedAt.toISOString(),
 });
 
+/** The column that ties a note or activity to each kind of record. */
+const RECORD_COLUMN = { contact: 'contact_id', company: 'company_id', lead: 'lead_id' } as const;
+const RECORD_KEY = { contact: 'contactId', company: 'companyId', lead: 'leadId' } as const;
+
 /**
- * Where a record's history lives in the audit log: its own entries, and for a
- * contact also those of its leads, quotes, invoices and projects (deleted ones
- * included, so their history stays). Table names written out: Drizzle leaves
- * columns unqualified inside subqueries.
+ * The record's own entries, and for a contact also those of the leads, quotes,
+ * invoices and projects linked to it now, so a record moved to this contact
+ * brings its history along. Table names are written out: Drizzle leaves columns
+ * unqualified inside subqueries.
  */
-function auditScope(entity: CustomEntity, id: string): SQL {
-  const own = sql`(a.entity_type = ${entity} and a.entity_id = ${id})`;
+function scope(alias: 'a' | 'n', entity: CustomEntity, id: string): SQL {
+  const own = sql`${sql.identifier(alias)}.${sql.identifier(RECORD_COLUMN[entity])} = ${id}`;
   if (entity !== 'contact') return own;
-  return sql`(${own}
-    or (a.entity_type = 'lead' and a.entity_id in (select x.id from leads x where x.contact_id = ${id}))
-    or (a.entity_type = 'quote' and a.entity_id in (select x.id from quotes x where x.contact_id = ${id}))
-    or (a.entity_type = 'invoice' and a.entity_id in (select x.id from invoices x where x.contact_id = ${id}))
-    or (a.entity_type = 'project' and a.entity_id in (select x.id from projects x where x.contact_id = ${id})))`;
-}
-/** Notes on the record, and for a contact also on its leads. */
-function noteScope(entity: CustomEntity, id: string): SQL {
-  const own = sql`(n.entity_type = ${entity} and n.entity_id = ${id})`;
-  if (entity !== 'contact') return own;
-  return sql`(${own} or (n.entity_type = 'lead' and n.entity_id in (select x.id from leads x where x.contact_id = ${id})))`;
+  const leadsOf = sql`${sql.identifier(alias)}.lead_id in (select x.id from leads x where x.contact_id = ${id})`;
+  if (alias === 'n') return sql`(${own} or ${leadsOf})`;
+  return sql`(${own} or ${leadsOf}
+    or (a.subject_type = 'quote' and a.subject_id in (select x.id from quotes x where x.contact_id = ${id}))
+    or (a.subject_type = 'invoice' and a.subject_id in (select x.id from invoices x where x.contact_id = ${id}))
+    or (a.subject_type = 'project' and a.subject_id in (select x.id from projects x where x.contact_id = ${id})))`;
 }
 
 interface Row { id: string; kind: TimelineKind; at: Date | string; actor_id: string | null; body: string | null; action: string | null;
@@ -62,12 +62,12 @@ export class NotesService {
       if (noteKinds.length) {
         parts.push(sql`select n.id, n.kind, n.occurred_at as at, n.author_id as actor_id, n.body, null::text as action,
           null::text as subject_type, null::uuid as subject_id, null::jsonb as diff, n.updated_at > n.created_at as edited
-          from notes n where ${noteScope(q.entity, q.id)} and n.kind in (${sql.join(noteKinds.map((k) => sql`${k}`), sql`, `)})`);
+          from notes n where ${scope('n', q.entity, q.id)} and n.kind in (${sql.join(noteKinds.map((k) => sql`${k}`), sql`, `)})`);
       }
       if (kinds.has('change')) {
-        parts.push(sql`select a.id, 'change' as kind, a.created_at as at, a.actor_id, null::text as body, a.action,
-          a.entity_type as subject_type, a.entity_id as subject_id, a.diff, false as edited
-          from audit_logs a where ${auditScope(q.entity, q.id)}`);
+        parts.push(sql`select a.id, 'change' as kind, a.occurred_at as at, a.actor_id, null::text as body, a.action,
+          a.subject_type, a.subject_id, a.fields as diff, false as edited
+          from activities a where ${scope('a', q.entity, q.id)}`);
       }
       // The cursor carries the time to the microsecond (as the other lists do), so paging never skips or repeats an entry.
       const found = rows<Row & { at_text: string }>(await tx.execute(sql`select t.*, to_char(t.at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as at_text
@@ -77,10 +77,10 @@ export class NotesService {
       const items = page.map((r): TimelineItem => {
         const at = new Date(r.at).toISOString();
         if (r.kind !== 'change') return { id: r.id, kind: r.kind, at, actorId: r.actor_id, body: r.body ?? '', mine: r.actor_id === ctx.userId, edited: r.edited };
-        const fields = (r.diff as { fields?: unknown } | null)?.fields;
+        const fields = r.diff;
         return {
           id: r.id, kind: 'change', at, actorId: r.actor_id, action: r.action ?? '', subject: { type: r.subject_type ?? q.entity, id: r.subject_id },
-          // Only the names of fields an edit touched: the log's values stay out of the timeline.
+          // Only the names of fields an edit touched; values are never kept.
           ...(Array.isArray(fields) && fields.every((f) => typeof f === 'string') && { fields: fields as string[] }),
         };
       });
@@ -96,7 +96,7 @@ export class NotesService {
       await this.liveRecord(tx, input.entity, input.recordId);
       try {
         const [made] = await tx.transaction((sp) => sp.insert(notes).values({
-          id: input.id, workspaceId: ctx.workspaceId, entityType: input.entity, entityId: input.recordId, kind: input.kind, body: input.body,
+          id: input.id, workspaceId: ctx.workspaceId, [RECORD_KEY[input.entity]]: input.recordId, kind: input.kind, body: input.body,
           authorId: ctx.userId, ...(input.occurredAt && { occurredAt: new Date(input.occurredAt) }),
         }).returning());
         // The text stays out of the audit log; the timeline shows the note itself.
@@ -105,7 +105,7 @@ export class NotesService {
       } catch (err) {
         if (pgCode(err) !== '23505') throw err;
         const [had] = await tx.select().from(notes).where(eq(notes.id, input.id));
-        const same = had && had.authorId === ctx.userId && had.entityType === input.entity && had.entityId === input.recordId
+        const same = had && had.authorId === ctx.userId && had[RECORD_KEY[input.entity]] === input.recordId
           && had.kind === input.kind && had.body === input.body;
         if (!same) throw new ConflictException({ error: { code: 'id_taken', message: 'That note id is already used. Reload and try again.' } });
         return { note: toNote(had), created: false };

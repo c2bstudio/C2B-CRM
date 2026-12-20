@@ -572,12 +572,43 @@ export const contactTags = tagLinks('contact_tags', 'contact', contacts);
 export const companyTags = tagLinks('company_tags', 'company', companies);
 export const leadTags = tagLinks('lead_tags', 'lead', leads);
 
-/** A note or logged call on a contact, company or lead (migration 0032); with the audit log, a record's timeline. */
+/**
+ * A record's history (migration 0032): a trigger copies each audit entry about a contact,
+ * company, lead, quote, invoice or project here; kept while the workspace exists.
+ */
+export const activities = pgTable('activities', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  leadId: uuid('lead_id'),
+  subjectType: text('subject_type').notNull(),
+  subjectId: uuid('subject_id').notNull(),
+  action: text('action').notNull(),
+  actorType: text('actor_type').notNull(),
+  actorId: uuid('actor_id'),
+  fields: jsonb('fields'),
+  occurredAt: ts('occurred_at').notNull(),
+}, (t) => [
+  foreignKey({ name: 'activities_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_activities_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_activities_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_activities_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
+  check('activities_record_check', sql`num_nonnulls(contact_id, company_id, lead_id) >= 1`),
+  check('activities_fields_check', sql`fields is null or jsonb_typeof(fields) = 'array'`),
+  index('idx_activities_contact').on(t.workspaceId, t.contactId, t.occurredAt.desc(), t.id.desc()).where(sql`contact_id is not null`),
+  index('idx_activities_company').on(t.workspaceId, t.companyId, t.occurredAt.desc(), t.id.desc()).where(sql`company_id is not null`),
+  index('idx_activities_lead').on(t.workspaceId, t.leadId, t.occurredAt.desc(), t.id.desc()).where(sql`lead_id is not null`),
+  index('idx_activities_subject').on(t.workspaceId, t.subjectType, t.subjectId),
+]);
+
+/** A note or logged call on one contact, company or lead (migration 0032). */
 export const notes = pgTable('notes', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
-  entityType: text('entity_type', { enum: ['contact', 'company', 'lead'] }).notNull(),
-  entityId: uuid('entity_id').notNull(),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  leadId: uuid('lead_id'),
   kind: text('kind', { enum: ['note', 'call'] }).notNull(),
   body: text('body').notNull(),
   authorId: uuid('author_id'),
@@ -587,16 +618,21 @@ export const notes = pgTable('notes', {
 }, (t) => [
   unique('uq_notes_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'notes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_notes_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_notes_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_notes_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
   // on delete set null (author_id) lives in the SQL; Drizzle cannot express the column list.
   foreignKey({ name: 'fk_notes_author', columns: [t.workspaceId, t.authorId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
-  check('notes_entity_type_check', sql`entity_type = any (array['contact', 'company', 'lead'])`),
+  check('notes_record_check', sql`num_nonnulls(contact_id, company_id, lead_id) = 1`),
   check('notes_kind_check', sql`kind = any (array['note', 'call'])`),
   check('notes_body_check', sql`btrim(body) <> '' and char_length(body) <= 10000`),
-  index('idx_notes_entity').on(t.workspaceId, t.entityType, t.entityId, t.occurredAt.desc(), t.id.desc()),
+  index('idx_notes_contact').on(t.workspaceId, t.contactId, t.occurredAt.desc(), t.id.desc()).where(sql`contact_id is not null`),
+  index('idx_notes_company').on(t.workspaceId, t.companyId, t.occurredAt.desc(), t.id.desc()).where(sql`company_id is not null`),
+  index('idx_notes_lead').on(t.workspaceId, t.leadId, t.occurredAt.desc(), t.id.desc()).where(sql`lead_id is not null`),
   index('idx_notes_author').on(t.workspaceId, t.authorId),
 ]);
 
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
-  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes,
+  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
 };
