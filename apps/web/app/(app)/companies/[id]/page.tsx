@@ -15,6 +15,7 @@ import { errorMessage, SavedNote } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
 import { forgetTags, TagPicker } from '../../tags';
+import { Timeline } from '../../timeline';
 
 export default function CompanyPage() {
   const { id } = useParams<{ id: string }>();
@@ -159,6 +160,8 @@ function CompanyView({ id }: { id: string }) {
           )}
         </div>
       </div>
+
+      <Timeline key={company.id} entity="company" recordId={company.id} members={members} canWrite={canWrite} />
     </div>
   );
 }
