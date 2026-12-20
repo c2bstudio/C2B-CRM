@@ -18,6 +18,8 @@ import { uuidv7 } from '@/lib/uuid';
 import { LeadForm } from './lead-form';
 import { SheetSyncButton } from './sheet-sync';
 import { STATUS_LABEL, StatusBadge } from './status';
+import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
+import { ExportButton } from '../export-button';
 
 export default function LeadsPage() {
   const { me } = useSession();
@@ -30,6 +32,9 @@ function Leads() {
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<LeadStatus | ''>('');
+  const [custom, setCustom] = useState<CustomFilterValue | null>(null);
+  const { fields: customFields, status: fieldsStatus } = useCustomFields('lead');
+  const [membersLoaded, setMembersLoaded] = useState(false);
   const [items, setItems] = useState<Lead[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -49,15 +54,15 @@ function Leads() {
     return () => clearTimeout(t);
   }, [query]);
 
-  const params = (cursor?: string) =>
-    new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }), ...(cursor && { cursor }) });
+  const filters = { ...(q && { q }), ...(status && { status }), ...(custom && { field: custom.field, value: custom.value }) };
+  const params = (cursor?: string) => new URLSearchParams({ limit: '50', ...filters, ...(cursor && { cursor }) });
 
   const shownSearch = useRef<string | null>(null);
   useEffect(() => {
     const g = ++gen.current;
     // The rows shown belong to the old search; never leave them under the new one.
     // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
-    const search = JSON.stringify([q, status]);
+    const search = JSON.stringify([q, status, custom]);
     if (shownSearch.current !== search) {
       shownSearch.current = search;
       setItems(null);
@@ -66,15 +71,15 @@ function Leads() {
     } else {
       setMore(true);   // "Show more" waits: this refresh replaces the first page, and would drop rows appended meanwhile
     }
-    api<LeadPage>(`/v1/leads?${params()}`).then(
+    api<LeadPage>(`/v1/leads?${params()}`).then(checkFilter(params())).then(
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); setMore(false); } },
       (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
     );
-    // params() reads q and status, both listed here.
-  }, [q, status, reload]);
+    // params() reads q, status and custom, all listed here.
+  }, [q, status, custom, reload]);
 
   useEffect(() => {
-    api<Member[]>('/v1/members').then(setMembers, () => setMembers([]));
+    api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
   }, []);
   const owners = useMemo(() => new Map(members.map((m) => [m.userId, m.name])), [members]);
 
@@ -83,7 +88,7 @@ function Leads() {
     const g = gen.current;
     setMore(true);
     try {
-      const page = await api<LeadPage>(`/v1/leads?${params(next)}`);
+      const page = checkFilter(params(next))(await api<LeadPage>(`/v1/leads?${params(next)}`));
       if (g !== gen.current) return;
       setItems((list) => [...(list ?? []), ...page.items]);
       setNext(page.nextCursor);
@@ -94,7 +99,7 @@ function Leads() {
     }
   }
 
-  const filtered = q !== '' || status !== '';
+  const filtered = q !== '' || status !== '' || custom !== null;
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -105,6 +110,10 @@ function Leads() {
         <div className="flex flex-wrap gap-2">
           {(me.role === 'owner' || me.role === 'admin') && <SheetSyncButton onDone={(note) => { setSynced(note); if (note.ok) setReload((r) => r + 1); }} />}
           {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/leads/import"><Upload /> Import</Link></Button>}
+          <ExportButton<Lead> path="/v1/leads" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="leads" onError={setError}
+            header={['Name', 'Email', 'Phone', 'Company', 'Source', 'Status', 'Score', 'Owner', 'Added']}
+            rows={(page) => page.map((l) => [l.name, l.email ?? '', l.phone ?? '', l.companyName ?? '', l.source ?? '', STATUS_LABEL[l.status],
+              l.score === null ? '' : String(l.score), (l.ownerId && owners.get(l.ownerId)) || '', l.createdAt.slice(0, 10)])} />
           {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
         </div>
       </header>
@@ -135,13 +144,14 @@ function Leads() {
               </Button>
             ))}
           </div>
+          <CustomFilter entity="lead" onChange={setCustom} />
         </div>
 
         {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
 
         {items?.length === 0 && (
           filtered
-            ? <p className="p-8 text-center text-sm text-muted-foreground">No leads match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}.</p>
+            ? <p className="p-8 text-center text-sm text-muted-foreground">No leads match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}{custom && <> that custom filter</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
                 <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><Target className="size-6" aria-hidden /></span>

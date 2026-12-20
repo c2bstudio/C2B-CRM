@@ -118,7 +118,11 @@ export type CustomValue = string | number | boolean;
  * A record's custom values by field key. The API checks each against the
  * workspace's field definitions; null clears a value.
  */
-export const customValues = z.optional(z.record(customKey, z.union([z.string().check(z.maxLength(1000)), z.number(), z.boolean(), z.null()]))
+export const customValues = z.optional(z.record(customKey, z.union([
+  // Postgres text cannot hold U+0000.
+  z.string().check(z.maxLength(1000), z.refine((v) => !v.includes('\u0000'), 'Remove the null character')),
+  z.number(), z.boolean(), z.null(),
+]))
   .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 
 export const createCustomFieldInput = z.strictObject({
@@ -174,6 +178,9 @@ export const listContactsQuery = z.object({
   /** Opaque, from the previous page's nextCursor. */
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 50),
+  /** One custom-field filter: the field's key and the value to match (text matches from the start). */
+  field: z.optional(customKey),
+  value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
 });
 export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 
@@ -183,7 +190,12 @@ export interface Contact {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface ContactPage { items: Contact[]; nextCursor: string | null }
+/**
+ * The custom-field filter the API applied, echoed so the client can tell a filtered
+ * page from one an older API sent without filtering.
+ */
+export interface CustomFilterApplied { field: string; value: string }
+export interface ContactPage { items: Contact[]; nextCursor: string | null; filter?: CustomFilterApplied }
 
 // Profile -----------------------------------------------------------------------
 export const dateFormat = z.enum(['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd']);
@@ -352,7 +364,7 @@ export interface Company {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface CompanyPage { items: Company[]; nextCursor: string | null }
+export interface CompanyPage { items: Company[]; nextCursor: string | null; filter?: CustomFilterApplied }
 
 // Leads -------------------------------------------------------------------------
 /** Where a lead is in the team's follow-up. 'converted' is set only by converting. */
@@ -409,7 +421,7 @@ export interface Lead {
   custom: Record<string, CustomValue>;
   createdAt: string; updatedAt: string;
 }
-export interface LeadPage { items: Lead[]; nextCursor: string | null }
+export interface LeadPage { items: Lead[]; nextCursor: string | null; filter?: CustomFilterApplied }
 /**
  * What converting did. contactCreated describes the call that converted the
  * lead: true if it made a new contact, false if it linked an existing one.
@@ -492,6 +504,12 @@ export const importLeadRow = z.object({
   service: formText(100), budget: formText(60), timeline: formText(60), message: formText(3000), websiteUrl: formText(300),
   scheduledSlot: formText(160), scheduledStartIso: formText(40), meetLink: formText(300),
   utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
+  /**
+   * Custom field cells by key, as written in the sheet; the API reads each by the field's type
+   * and refuses a value over 1,000 characters for that row only. This cap only bounds the request.
+   */
+  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(4000)))
+    .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values'))),
 });
 export type ImportLeadRow = z.infer<typeof importLeadRow>;
 export const importLeadsInput = z.object({

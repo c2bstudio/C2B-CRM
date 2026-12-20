@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Company, CompanyPage, CreateCompanyInput, ListCompaniesQuery, UpdateCompanyInput } from '@c2b/schemas';
-import { checkCustom, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
+import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -43,17 +43,20 @@ export class CompaniesService {
       const [at, id] = decodeCursor(query.cursor);
       where.push(sql`(${companies.createdAt}, ${companies.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
-    const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${companies.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+    const found = await this.inTenant(ctx, async (tx) => {
+      const custom = await customFilter(tx, 'company', companies.custom, query.field, query.value);
+      return tx.select({ ...columns, at: sql<string>`to_char(${companies.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(companies)
-        .where(and(...where))
+        .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(companies.createdAt), desc(companies.id))
-        .limit(query.limit + 1));
+        .limit(query.limit + 1);
+    });
     const page = found.slice(0, query.limit);
     const last = page.at(-1);
     return {
       items: page.map(({ at: _at, ...r }) => toCompany(r)),
       nextCursor: found.length > query.limit && last ? encodeCursor(last.at, last.id) : null,
+      ...(query.field !== undefined && query.value !== undefined && { filter: { field: query.field, value: query.value } }),
     };
   }
 

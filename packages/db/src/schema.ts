@@ -180,6 +180,7 @@ export const companies = pgTable('companies', {
   index('idx_companies_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_companies_ws_domain').on(t.workspaceId, t.domain),
   index('idx_companies_ws_owner').on(t.workspaceId, t.ownerId),
+  index('idx_companies_custom').using('gin', t.custom.op('jsonb_path_ops')).where(sql`deleted_at is null`),
 ]);
 
 export const contacts = pgTable('contacts', {
@@ -213,6 +214,7 @@ export const contacts = pgTable('contacts', {
   index('idx_contacts_ws_company').on(t.workspaceId, t.companyId),
   index('idx_contacts_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_contacts_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
+  index('idx_contacts_custom').using('gin', t.custom.op('jsonb_path_ops')).where(sql`deleted_at is null`),
 ]);
 
 /** Enquiries that are not yet contacts (migration 0015). Same key rules as contacts. */
@@ -271,6 +273,7 @@ export const leads = pgTable('leads', {
   uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
   index('idx_leads_ws_sheet_pending').on(t.workspaceId).where(sql`sheet_ref is not null and deleted_at is null and sheet_status is distinct from status`),
   index('idx_leads_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
+  index('idx_leads_custom').using('gin', t.custom.op('jsonb_path_ops')).where(sql`deleted_at is null`),
 ]);
 
 /**

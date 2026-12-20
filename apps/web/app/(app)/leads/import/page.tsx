@@ -11,7 +11,8 @@ import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, ApiFailure } from '@/lib/api';
 import { useSession } from '@/lib/session';
-import { parseCsv, rowRef } from './csv';
+import { parseCsv, rowRef } from '@/lib/csv';
+import { useCustomFields } from '../../custom-fields';
 
 type Field = Exclude<keyof ImportLeadRow, 'ref'>;
 /** Lead fields, in the order shown, with the column names each usually has (lower case, no spaces). */
@@ -48,6 +49,12 @@ interface Sheet { name: string; header: string[]; rows: Line[] }
 const MAX_BATCH_BYTES = 600_000;
 /** The longest field the API keeps (a message); longer cells are cut before sending. */
 const MAX_CELL = 3000;
+/** The longest custom value the API keeps. */
+const MAX_CUSTOM = 1000;
+/** Characters only, so a cut never splits an emoji. */
+const cut = (v: string, max: number) => Array.from(v).slice(0, max).join('');
+/** UTF-16 units, as the API counts custom text; a cut never leaves half an emoji. */
+const cutUnits = (v: string, max: number) => (v.length <= max ? v : v.slice(0, max).replace(/[\uD800-\uDBFF]$/, ''));
 interface Progress { done: number; created: number; skipped: number; failed: { row: number; reason: string }[] }
 
 export default function ImportLeadsPage() {
@@ -55,6 +62,9 @@ export default function ImportLeadsPage() {
   const allowed = me.role === 'owner' || me.role === 'admin';
   const [sheet, setSheet] = useState<Sheet | null>(null);
   const [map, setMap] = useState<Partial<Record<Field, number>>>({});
+  const { fields: customFields, status: fieldsStatus } = useCustomFields('lead');
+  /** Columns matched to custom fields, by field key. */
+  const [customMap, setCustomMap] = useState<Record<string, number>>({});
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
   const [progress, setProgress] = useState<Progress | null>(null);
@@ -82,8 +92,17 @@ export default function ImportLeadsPage() {
       const at = header.findIndex((h) => names.includes(key(h)));
       if (at >= 0) guess[field] = at;
     }
+    // A custom field matches a free column named like its label or its key; with two
+    // such columns, or two fields wanting one column, the person picks.
+    const taken = new Set(Object.values(guess));
+    const wants = customFields.map((f) => [f.key, header.flatMap((h, i) => (!taken.has(i) && (key(h) === key(f.label) || key(h) === key(f.key)) ? [i] : []))] as const);
+    const customGuess: Record<string, number> = {};
+    for (const [k, cols] of wants) {
+      if (cols.length === 1 && wants.filter(([, c]) => c.includes(cols[0]!)).length === 1) customGuess[k] = cols[0]!;
+    }
     setSheet({ name: file.name, header, rows });
     setMap(guess);
+    setCustomMap(customGuess);
   }
 
   async function run() {
@@ -102,14 +121,22 @@ export default function ImportLeadsPage() {
         let bytes = 0;
         while (next < sheet.rows.length && batch.length < IMPORT_BATCH) {
           const line = sheet.rows[next]!;
-          const row: Record<string, string> = { ref: await rowRef(line.cells) };
+          const row: Record<string, string | Record<string, string>> = { ref: await rowRef(line.cells) };
           for (const [field] of FIELDS) {
             const at = map[field];
             // The API keeps at most 3,000 characters of any field, so one row can never outgrow a request.
             const cell = at === undefined ? '' : line.cells[at]?.trim() ?? '';
             // By characters, not UTF-16 units, so an emoji is never cut in half.
-            if (cell) row[field] = Array.from(cell).slice(0, MAX_CELL).join('');
+            if (cell) row[field] = cut(cell, MAX_CELL);
           }
+          const custom: Record<string, string> = {};
+          for (const f of customFields) {
+            const at = customMap[f.key];
+            const cell = at === undefined ? '' : line.cells[at]?.trim() ?? '';
+            // The apostrophe an export puts before =, +, - or @ is not part of the value.
+            if (cell) custom[f.key] = cutUnits(cell, MAX_CUSTOM + (/^'[=+\-@\t\r]/.test(cell) ? 1 : 0));
+          }
+          if (Object.keys(custom).length) row.custom = custom;
           const size = encoder.encode(JSON.stringify(row)).length + 1;
           if (batch.length && bytes + size > MAX_BATCH_BYTES) break;
           bytes += size;
@@ -117,7 +144,7 @@ export default function ImportLeadsPage() {
           rows.push(row as ImportLeadRow);
           next += 1;
         }
-        const res = await api<ImportResult>('/v1/leads/import', { method: 'POST', body: { rows } });
+        const res = await api<ImportResult>(rows.some((r) => r.custom) ? '/v1/leads/import/custom' : '/v1/leads/import', { method: 'POST', body: { rows } });
         if (!here.current) return;
         p.done += batch.length;
         p.created += res.created;
@@ -138,7 +165,11 @@ export default function ImportLeadsPage() {
   // After a full run, or one stopped by an error: what went in so far, and every row refused.
   const finished = progress && sheet && !running && progress.done > 0;
   const preview = sheet?.rows.slice(0, 5).map((l) => l.cells) ?? [];
-  const used = FIELDS.filter(([f]) => map[f] !== undefined);
+  // Every matched column, standard then custom, as [react key, label, column].
+  const used = [
+    ...FIELDS.filter(([f]) => map[f] !== undefined).map(([f, label]) => [f, label, map[f]!] as const),
+    ...customFields.filter((f) => customMap[f.key] !== undefined).map((f) => [`custom.${f.key}`, f.label, customMap[f.key]!] as const),
+  ];
   return (
     <div className="grid gap-6">
       {back}
@@ -155,11 +186,14 @@ export default function ImportLeadsPage() {
           <CardDescription>The first line must name the columns. Importing the same file again skips rows already in.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
-          <Button variant="outline" asChild disabled={running}>
+          <Button variant="outline" asChild disabled={running || fieldsStatus !== 'ready'}>
             <label className="cursor-pointer"><FileUp /> {sheet ? 'Choose another file' : 'Choose CSV file'}
-              <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => void pick(e)} disabled={running} />
+              {/* Custom columns are matched when the file is read, so the field list must be in first. */}
+              <input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => void pick(e)} disabled={running || fieldsStatus !== 'ready'} />
             </label>
           </Button>
+          {fieldsStatus === 'loading' && <span className="text-sm text-muted-foreground">Loading custom fields…</span>}
+          {fieldsStatus === 'failed' && <span className="text-sm text-destructive">Could not load the custom fields. Reload the page to try again.</span>}
           {sheet && <span className="text-sm text-muted-foreground">{sheet.name}: {sheet.rows.length.toLocaleString()} rows</span>}
         </CardContent>
       </Card>
@@ -168,7 +202,7 @@ export default function ImportLeadsPage() {
         <Card>
           <CardHeader>
             <CardTitle className="text-base">2. Match the columns</CardTitle>
-            <CardDescription>Columns with familiar names are matched already. Rows need a name, email or phone.</CardDescription>
+            <CardDescription>Columns with familiar names are matched already. Rows need a name, email or phone.{customFields.length > 0 && " Custom dates go in as YYYY-MM-DD, and ticks as yes or no."}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             {FIELDS.map(([field, label]) => (
@@ -176,6 +210,19 @@ export default function ImportLeadsPage() {
                 <span className="text-muted-foreground">{label}</span>
                 <NativeSelect value={map[field] ?? ''} disabled={running}
                   onChange={(e) => setMap((m) => ({ ...m, [field]: e.target.value === '' ? undefined : Number(e.target.value) }))}>
+                  <option value="">Not imported</option>
+                  {sheet.header.map((h, i) => <option key={i} value={i}>{h || `Column ${i + 1}`}</option>)}
+                </NativeSelect>
+              </label>
+            ))}
+            {customFields.map((f) => (
+              <label key={f.key} className="grid gap-1 text-sm">
+                <span className="text-muted-foreground">{f.label}</span>
+                <NativeSelect value={customMap[f.key] ?? ''} disabled={running}
+                  onChange={(e) => setCustomMap((m) => {
+                    const { [f.key]: _old, ...rest } = m;
+                    return e.target.value === '' ? rest : { ...rest, [f.key]: Number(e.target.value) };
+                  })}>
                   <option value="">Not imported</option>
                   {sheet.header.map((h, i) => <option key={i} value={i}>{h || `Column ${i + 1}`}</option>)}
                 </NativeSelect>
@@ -190,10 +237,10 @@ export default function ImportLeadsPage() {
           <CardHeader className="py-4"><CardTitle className="text-base">3. Check the first rows, then import</CardTitle></CardHeader>
           <div className="overflow-x-auto border-y">
             <Table>
-              <TableHeader><TableRow>{used.map(([f, label]) => <TableHead key={f} className="whitespace-nowrap">{label}</TableHead>)}</TableRow></TableHeader>
+              <TableHeader><TableRow>{used.map(([k, label]) => <TableHead key={k} className="whitespace-nowrap">{label}</TableHead>)}</TableRow></TableHeader>
               <TableBody>
                 {preview.map((cells, r) => (
-                  <TableRow key={r}>{used.map(([f]) => <TableCell key={f} className="max-w-56 truncate">{cells[map[f]!]}</TableCell>)}</TableRow>
+                  <TableRow key={r}>{used.map(([k, , at]) => <TableCell key={k} className="max-w-56 truncate">{cells[at]}</TableCell>)}</TableRow>
                 ))}
               </TableBody>
             </Table>

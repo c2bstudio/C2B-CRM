@@ -3,6 +3,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { testApp } from './helpers.js';
+import { sheetRow } from '../src/sheet-sync/sheet-sync.service.js';
 
 let app: NestFastifyApplication;
 let pg: PGlite;
@@ -74,6 +75,10 @@ afterEach(() => vi.unstubAllGlobals());
 afterAll(() => app?.close());
 
 describe('Google Sheet sync', () => {
+  it('reads a row with a column named custom like any unknown column', () => {
+    expect(sheetRow({ crmRef: randomUUID(), name: 'Asha', custom: 'anything' })).toMatchObject({ name: 'Asha' });
+  });
+
   it('refuses a wrong secret before saving anything', async () => {
     fakeScript();
     const res = await call('PUT', '/v1/sheet-sync', { url: URL_, secret: 'not-the-right-secret' }, owner);

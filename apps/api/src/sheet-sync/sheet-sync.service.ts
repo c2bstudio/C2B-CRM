@@ -64,7 +64,8 @@ function cellText(v: unknown): string | undefined {
 export function sheetRow(values: Record<string, unknown>): ReturnType<typeof readRow> {
   const raw: Record<string, string | undefined> = {};
   for (const [k, v] of Object.entries(values)) raw[COLUMN[k] ?? k] = cellText(v);
-  const parsed = importLeadRow.safeParse({ ...raw, ref: raw.crmRef });
+  // A sheet column named "custom" is not custom field cells: the sheet has no field mapping.
+  const parsed = importLeadRow.safeParse({ ...raw, ref: raw.crmRef, custom: undefined });
   if (!parsed.success) return { reason: parsed.error.issues[0]?.path[0] === 'ref' ? 'The row has no crmRef id yet' : 'The row could not be read' };
   return readRow(parsed.data);
 }
