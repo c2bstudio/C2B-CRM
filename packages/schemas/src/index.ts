@@ -502,6 +502,8 @@ export const IMPORT_BATCH = 200;
  * way intake does. `ref` is a fingerprint of the row, so importing the same
  * file again skips rows already imported.
  */
+const importCustomCells = z.optional(z.record(customKey, z.string().check(z.maxLength(4000)))
+  .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 export const importLeadRow = z.object({
   ref: z.uuid({ error: 'Invalid row reference' }),
   name: formText(200),
@@ -519,8 +521,7 @@ export const importLeadRow = z.object({
    * Custom field cells by key, as written in the sheet; the API reads each by the field's type
    * and refuses a value over 1,000 characters for that row only. This cap only bounds the request.
    */
-  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(4000)))
-    .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values'))),
+  custom: importCustomCells,
 });
 export type ImportLeadRow = z.infer<typeof importLeadRow>;
 export const importLeadsInput = z.object({
@@ -529,6 +530,38 @@ export const importLeadsInput = z.object({
 export type ImportLeadsInput = z.infer<typeof importLeadsInput>;
 /** Per batch: rows added, rows already imported before, and rows refused (by their place in the batch). */
 export interface ImportResult { created: number; skipped: number; failed: { index: number; reason: string }[] }
+
+/** What an imported row that matches an existing record does: nothing, or fill the record's empty fields. */
+export const IMPORT_MATCH = ['skip', 'fill'] as const;
+/** A contact sheet row; an existing contact with the same email or phone is a match. */
+export const importContactRow = z.object({
+  ref: z.uuid({ error: 'Invalid row reference' }),
+  name: formText(200), email: formText(254), phone: formText(40),
+  /** A company's name: linked to the company with that name, made if there is none. */
+  company: formText(200),
+  source: formText(100),
+  custom: importCustomCells,
+});
+export type ImportContactRow = z.infer<typeof importContactRow>;
+export const importContactsInput = z.strictObject({
+  rows: z.array(importContactRow).check(z.minLength(1, 'Nothing to import'), z.maxLength(IMPORT_BATCH, `Send at most ${IMPORT_BATCH} rows at a time`)),
+  onMatch: z._default(z.enum(IMPORT_MATCH), 'skip'),
+});
+export type ImportContactsInput = z.infer<typeof importContactsInput>;
+/** A company sheet row; an existing company with the same name (any case) or domain is a match. */
+export const importCompanyRow = z.object({
+  ref: z.uuid({ error: 'Invalid row reference' }),
+  name: formText(200), domain: formText(253), phone: formText(40), gstin: formText(20),
+  custom: importCustomCells,
+});
+export type ImportCompanyRow = z.infer<typeof importCompanyRow>;
+export const importCompaniesInput = z.strictObject({
+  rows: z.array(importCompanyRow).check(z.minLength(1, 'Nothing to import'), z.maxLength(IMPORT_BATCH, `Send at most ${IMPORT_BATCH} rows at a time`)),
+  onMatch: z._default(z.enum(IMPORT_MATCH), 'skip'),
+});
+export type ImportCompaniesInput = z.infer<typeof importCompaniesInput>;
+/** A contact or company import batch: as for leads, plus matches whose empty fields were filled. */
+export interface RecordImportResult extends ImportResult { updated: number }
 
 export const createIntakeKeyInput = z.object({
   name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Website'), z.maxLength(80, 'Keep it under 80 characters')),

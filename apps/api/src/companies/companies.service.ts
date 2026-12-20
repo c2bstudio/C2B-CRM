@@ -1,8 +1,10 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { Company, CompanyPage, CreateCompanyInput, ListCompaniesQuery, UpdateCompanyInput } from '@c2b/schemas';
+import type { Company, CompanyPage, CreateCompanyInput, CustomValue, ImportCompaniesInput, ListCompaniesQuery, RecordImportResult, UpdateCompanyInput } from '@c2b/schemas';
+import { readCompanyRow, type ReadyCompany } from '../contacts/record-import.js';
+import { readCells } from '../leads/lead-import.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
-import { checkCustom, customFilter, customOnCreate, customOnUpdate } from '../custom-fields/custom-values.js';
+import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -147,6 +149,89 @@ export class CompaniesService {
       // Also on a repeat: clears any link that slipped in, so a retry repairs it.
       await tx.update(contacts).set({ companyId: null }).where(eq(contacts.companyId, id));
       if (deleted.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.deleted', meta, { type: 'company', id });
+    });
+  }
+
+  /**
+   * Adds a batch of sheet rows as companies. A row whose name (any case) or domain
+   * belongs to a live company is a match: skipped, or with onMatch 'fill' it fills
+   * that company's empty fields. A row imported before, or a name repeated in the
+   * batch, is skipped; a row that cannot be read is reported and the rest go in.
+   */
+  async import(ctx: AuthContext, input: ImportCompaniesInput, meta: RequestMeta): Promise<RecordImportResult> {
+    assertCan(ctx.role, 'records.import');
+    return this.inTenant(ctx, async (tx) => {
+      // One import per workspace at a time: companies have no unique name, so the match below must hold until commit.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('import:' || app_workspace_id()::text, 0))`);
+      const fields = input.rows.some((r) => r.custom && Object.keys(r.custom).length) ? await liveFields(tx, 'company') : new Map();
+      const failed: RecordImportResult['failed'] = [];
+      const ready: (ReadyCompany & { index: number; custom: Record<string, CustomValue> })[] = [];
+      const seen = new Set<string>();
+      input.rows.forEach((row, index) => {
+        const read = readCompanyRow(row);
+        if ('reason' in read) return void failed.push({ index, reason: read.reason });
+        const custom = readCells(fields, row.custom);
+        if ('reason' in custom) return void failed.push({ index, reason: custom.reason });
+        // A reference, name or domain repeated in the batch is the same company: the first row wins.
+        const keys = [read.ref, `n:${read.name.toLowerCase()}`, ...(read.domain ? [`d:${read.domain}`] : [])];
+        if (keys.some((k) => seen.has(k))) return;
+        for (const k of keys) seen.add(k);
+        ready.push({ ...read, index, custom: custom.values });
+      });
+
+      const names = ready.map((r) => r.name.toLowerCase());
+      const domains = ready.flatMap((r) => (r.domain ? [r.domain] : []));
+      const existing = ready.length
+        ? await tx.select({ id: companies.id, name: companies.name, domain: companies.domain, phone: companies.phone, gstin: companies.gstin, importRef: companies.importRef, custom: companies.custom })
+          .from(companies).where(and(isNull(companies.deletedAt), or(
+            inArray(sql`lower(${companies.name})`, names),
+            domains.length ? inArray(companies.domain, domains) : undefined,
+            inArray(companies.importRef, ready.map((r) => r.ref)),
+          // Locked, so an edit cannot land between reading which fields are empty and filling them.
+          ))).for('update')
+        : [];
+      const group = (pairs: [string, (typeof existing)[number]][]) => {
+        const m = new Map<string, (typeof existing)[number][]>();
+        for (const [k, c] of pairs) m.set(k, [...(m.get(k) ?? []), c]);
+        return m;
+      };
+      const byName = group(existing.map((c) => [c.name.toLowerCase(), c]));
+      const byDomain = group(existing.flatMap((c) => (c.domain ? [[c.domain.toLowerCase(), c] as [string, (typeof existing)[number]]] : [])));
+      const refs = new Set(existing.flatMap((c) => (c.importRef ? [c.importRef] : [])));
+
+      let updated = 0;
+      const fresh: typeof ready = [];
+      for (const r of ready) {
+        if (refs.has(r.ref)) continue;
+        // Every company the name or domain points at; more than one is ambiguous, and the row fails rather than guess.
+        const hits = new Set([...(byName.get(r.name.toLowerCase()) ?? []), ...(r.domain ? byDomain.get(r.domain) ?? [] : [])]);
+        if (hits.size > 1) { failed.push({ index: r.index, reason: 'Its name and domain match more than one company' }); continue; }
+        const [match] = hits;
+        if (!match) { fresh.push(r); continue; }
+        if (input.onMatch === 'skip') continue;
+        // Fill only what the company lacks; nothing it has is changed.
+        const set: Partial<typeof companies.$inferInsert> = {};
+        if (!match.domain && r.domain) set.domain = r.domain;
+        if (!match.phone && r.phone) set.phone = r.phone;
+        if (!match.gstin && r.gstin) set.gstin = r.gstin;
+        const had = match.custom as Record<string, unknown>;
+        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !Object.hasOwn(had, k)));
+        if (!Object.keys(set).length && !Object.keys(extra).length) continue;
+        await tx.update(companies).set({
+          ...set, ...(Object.keys(extra).length && { custom: sql`${JSON.stringify(extra)}::jsonb || ${companies.custom}` }),
+        }).where(eq(companies.id, match.id));
+        Object.assign(match, set, { custom: { ...extra, ...had } });
+        updated += 1;
+      }
+
+      const made = fresh.length
+        ? await tx.insert(companies).values(fresh.map((r) => ({
+          id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, domain: r.domain, phone: r.phone, gstin: r.gstin, custom: r.custom,
+        }))).onConflictDoNothing().returning({ id: companies.id })
+        : [];
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'companies.imported', meta, { type: 'company', id: null, diff: { created: made.length, updated, failed: failed.length } });
+      failed.sort((a, b) => a.index - b.index);
+      return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });
   }
 
