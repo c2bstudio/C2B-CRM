@@ -136,8 +136,9 @@ describe('custom fields', () => {
     const more = await call('POST', '/v1/leads/import/custom', { rows: [
       { ref: ref(7), name: 'Imp Nul', custom: { note: 'a\u0000b' } },
       { ref: ref(8), name: 'Imp Exp', custom: { deal: '1e-7' } },
+      { ref: ref(9), name: 'Imp Long', custom: { note: 'x'.repeat(1500) } },
     ] }, owner);
-    expect(more.json()).toMatchObject({ created: 1, failed: [{ index: 0 }] });
+    expect(more.json()).toMatchObject({ created: 1, failed: [{ index: 0 }, { index: 2 }] });
     expect((await call('GET', '/v1/leads?field=deal&value=1E-7', undefined, owner)).json().items.map((l: { name: string }) => l.name)).toEqual(['Imp Exp']);
     // A record write with a null character is a 400, not a database error.
     expect((await call('POST', '/v1/leads', { name: 'Nul', custom: { note: 'a\u0000b' } }, owner)).statusCode).toBe(400);

@@ -505,10 +505,10 @@ export const importLeadRow = z.object({
   scheduledSlot: formText(160), scheduledStartIso: formText(40), meetLink: formText(300),
   utm_source: formText(60), utm_medium: formText(60), utm_campaign: formText(60), utm_term: formText(60),
   /**
-   * Custom field cells by key, as written in the sheet; the API reads each by the field's type.
-   * One more than a value's 1,000: room for the apostrophe a CSV export puts before =, +, - or @.
+   * Custom field cells by key, as written in the sheet; the API reads each by the field's type
+   * and refuses a value over 1,000 characters for that row only. This cap only bounds the request.
    */
-  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(1001)))
+  custom: z.optional(z.record(customKey, z.string().check(z.maxLength(4000)))
     .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values'))),
 });
 export type ImportLeadRow = z.infer<typeof importLeadRow>;
