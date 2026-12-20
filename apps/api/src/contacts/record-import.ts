@@ -28,7 +28,7 @@ export function readContactRow(raw: ImportContactRow): ReadyContact | { reason: 
   if ('reason' in phone) return phone;
   const name = cell(raw.name) || email.value || phone.value;
   if (!name) return { reason: 'No name, email or phone' };
-  return { ref: raw.ref, name, email: email.value, phone: phone.value, company: cell(raw.company) ?? null, source: cell(raw.source) ?? null };
+  return { ref: raw.ref.toLowerCase(), name, email: email.value, phone: phone.value, company: cell(raw.company) ?? null, source: cell(raw.source) ?? null };
 }
 
 /** Turns one sheet row into a company, or says why it cannot be one. */
@@ -43,5 +43,5 @@ export function readCompanyRow(raw: ImportCompanyRow): ReadyCompany | { reason: 
   if (g && !gstinSchema.safeParse(g).success) return { reason: `“${raw.gstin}” is not a GSTIN` };
   const phone = readPhoneCell(cell(raw.phone));
   if ('reason' in phone) return phone;
-  return { ref: raw.ref, name, domain: d ?? null, phone: phone.value, gstin: g ?? null };
+  return { ref: raw.ref.toLowerCase(), name, domain: d ?? null, phone: phone.value, gstin: g ?? null };
 }

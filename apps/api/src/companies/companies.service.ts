@@ -187,7 +187,8 @@ export class CompaniesService {
             inArray(sql`lower(${companies.name})`, names),
             domains.length ? inArray(companies.domain, domains) : undefined,
             inArray(companies.importRef, ready.map((r) => r.ref)),
-          )))
+          // Locked, so an edit cannot land between reading which fields are empty and filling them.
+          ))).for('update')
         : [];
       const byName = new Map(existing.map((c) => [c.name.toLowerCase(), c] as const));
       const byDomain = new Map(existing.flatMap((c) => (c.domain ? [[c.domain.toLowerCase(), c] as const] : [])));
@@ -206,7 +207,7 @@ export class CompaniesService {
         if (!match.phone && r.phone) set.phone = r.phone;
         if (!match.gstin && r.gstin) set.gstin = r.gstin;
         const had = match.custom as Record<string, unknown>;
-        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !(k in had)));
+        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !Object.hasOwn(had, k)));
         if (!Object.keys(set).length && !Object.keys(extra).length) continue;
         await tx.update(companies).set({
           ...set, ...(Object.keys(extra).length && { custom: sql`${JSON.stringify(extra)}::jsonb || ${companies.custom}` }),
@@ -220,9 +221,7 @@ export class CompaniesService {
           id: newId(), workspaceId: ctx.workspaceId, importRef: r.ref, name: r.name, domain: r.domain, phone: r.phone, gstin: r.gstin, custom: r.custom,
         }))).onConflictDoNothing().returning({ id: companies.id })
         : [];
-      if (made.length || updated) {
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'companies.imported', meta, { type: 'company', id: null, diff: { created: made.length, updated } });
-      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'companies.imported', meta, { type: 'company', id: null, diff: { created: made.length, updated, failed: failed.length } });
       failed.sort((a, b) => a.index - b.index);
       return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });

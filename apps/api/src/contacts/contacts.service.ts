@@ -214,7 +214,8 @@ export class ContactsService {
           .from(contacts).where(and(isNull(contacts.deletedAt), or(
             emails.length ? inArray(contacts.email, emails) : undefined,
             phones.length ? inArray(contacts.phone, phones) : undefined,
-          )))
+          // Locked, so an edit cannot land between reading which fields are empty and filling them.
+          ))).for('update')
         : [];
       const byEmail = new Map(existing.flatMap((c) => (c.email ? [[c.email.toLowerCase(), c] as const] : [])));
       const byPhone = new Map(existing.flatMap((c) => (c.phone ? [[c.phone, c] as const] : [])));
@@ -253,7 +254,7 @@ export class ContactsService {
         if (!match.companyId && companyOf(r)) set.companyId = companyOf(r);
         if (!match.source && r.source) set.source = r.source;
         const had = match.custom as Record<string, unknown>;
-        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !(k in had)));
+        const extra = Object.fromEntries(Object.entries(r.custom).filter(([k]) => !Object.hasOwn(had, k)));
         if (!Object.keys(set).length && !Object.keys(extra).length) continue;
         try {
           // A savepoint, so an email or phone held by another contact fails this row only.
@@ -280,9 +281,7 @@ export class ContactsService {
           // Written out: Drizzle would leave these columns unqualified inside the subquery.
           sql`not exists (select 1 from contacts linked where linked.company_id = companies.id)`));
       }
-      if (made.length || updated) {
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contacts.imported', meta, { type: 'contact', id: null, diff: { created: made.length, updated } });
-      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contacts.imported', meta, { type: 'contact', id: null, diff: { created: made.length, updated, failed: failed.length } });
       failed.sort((a, b) => a.index - b.index);
       return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });
