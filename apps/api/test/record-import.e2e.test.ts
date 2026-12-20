@@ -62,14 +62,14 @@ describe('POST /v1/contacts/import', () => {
     expect(meera[0]).toMatchObject({ name: 'Meera', email: 'meera@x.in', phone: '+919845022222', source: 'expo' });
   });
 
-  it('fails only the row whose filled phone belongs to another contact', async () => {
+  it('fails only the row whose phone belongs to another contact', async () => {
     await call('POST', '/v1/contacts', { name: 'Phone Owner', phone: '+919845033333' }, owner);
     await call('POST', '/v1/contacts', { name: 'No Phone', email: 'nophone@x.in' }, owner);
     const res = await call('POST', '/v1/contacts/import', { onMatch: 'fill', rows: [
       contactRow({ name: 'x', email: 'nophone@x.in', phone: '98450 33333', company: '' }),
       contactRow({ name: 'Fresh', email: 'fresh@x.in', phone: '', company: '' }),
     ] }, owner);
-    expect(res.json()).toEqual({ created: 1, updated: 0, skipped: 0, failed: [{ index: 0, reason: 'Its email or phone belongs to another contact' }] });
+    expect(res.json()).toEqual({ created: 1, updated: 0, skipped: 0, failed: [{ index: 0, reason: 'Its email and phone belong to two different contacts' }] });
   });
 
   it('skips a row imported before even after its contact changed email, and keeps no unlinked new company', async () => {
@@ -84,6 +84,13 @@ describe('POST /v1/contacts/import', () => {
     expect((await call('GET', '/v1/companies?q=Ghost', undefined, owner)).json().items).toHaveLength(0);
     expect((await call('POST', '/v1/contacts/import', { rows: [contactRow({ email: '', phone: '123', company: '' })] }, owner)).json().failed)
       .toEqual([{ index: 0, reason: '“123” is not a phone number' }]);
+  });
+
+  it('fails a row whose email and phone belong to two different contacts', async () => {
+    await call('POST', '/v1/contacts', { name: 'By Mail', email: 'split@x.in' }, owner);
+    await call('POST', '/v1/contacts', { name: 'By Phone', phone: '+919845044444' }, owner);
+    const res = await call('POST', '/v1/contacts/import', { onMatch: 'fill', rows: [contactRow({ email: 'split@x.in', phone: '98450 44444', company: '' })] }, owner);
+    expect(res.json()).toEqual({ created: 0, updated: 0, skipped: 0, failed: [{ index: 0, reason: 'Its email and phone belong to two different contacts' }] });
   });
 
   it('is for owners and admins only', async () => {

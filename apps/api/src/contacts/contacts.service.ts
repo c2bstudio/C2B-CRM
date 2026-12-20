@@ -222,7 +222,11 @@ export class ContactsService {
       const fresh: typeof rows = [];
       const fills: { r: (typeof rows)[number]; match: (typeof existing)[number] }[] = [];
       for (const r of rows) {
-        const match = (r.email && byEmail.get(r.email)) || (r.phone && byPhone.get(r.phone)) || undefined;
+        const byE = r.email ? byEmail.get(r.email) : undefined;
+        const byP = r.phone ? byPhone.get(r.phone) : undefined;
+        // Email and phone naming two different contacts: the row fails rather than guess.
+        if (byE && byP && byE.id !== byP.id) { failed.push({ index: r.index, reason: 'Its email and phone belong to two different contacts' }); continue; }
+        const match = byE ?? byP;
         if (!match) fresh.push(r);
         else if (input.onMatch === 'fill') fills.push({ r, match });
       }
