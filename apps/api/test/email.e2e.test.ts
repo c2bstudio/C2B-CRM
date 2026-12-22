@@ -31,7 +31,7 @@ beforeAll(async () => {
 afterAll(() => app?.close());
 
 it('emails an invitation with the same link the inviter sees', async () => {
-  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false, payments: true, billing: false });
+  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false, payments: true, billing: false, google: false });
   const res = (await call('POST', '/v1/invitations', { email: 'new@mail.test', role: 'member' })).json();
   expect(res.emailed).toBe(true);
   const [mail] = await mails('invitation');

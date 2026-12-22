@@ -1,0 +1,116 @@
+import { randomBytes } from 'node:crypto';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import {
+  and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleRevoke, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db,
+} from '@c2b/db';
+import type { FinishGoogleInput, GoogleConnection } from '@c2b/schemas';
+import { CONFIG, DB } from '../tokens.js';
+import type { Config } from '../config.js';
+import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { mac, sameMac } from '../forms/opened.js';
+import { assertCan } from '../permissions.js';
+
+const STATE_MS = 10 * 60_000;
+
+/** Connects a person's own Google account, and reads its busy times for their booking pages. */
+@Injectable()
+export class GoogleService {
+  private readonly setup = googleSetup();
+  private readonly key = credentialsKey();
+  private readonly log = new Logger('google');
+  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService) {}
+
+  get on(): boolean {
+    return this.setup !== null && this.key !== null;
+  }
+  private ready() {
+    if (!this.setup || !this.key) throw new ConflictException({ error: { code: 'google_off', message: 'Google is not set up on this server yet.' } });
+    return { setup: this.setup, key: this.key };
+  }
+  /** One address for every workspace, as Google wants it registered. */
+  private get redirect(): string {
+    return `${this.config.WEB_ORIGIN}/settings/google`;
+  }
+
+  async mine(ctx: AuthContext): Promise<{ account: GoogleConnection | null }> {
+    assertCan(ctx.role, 'google.connect');
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      const [a] = await tx.select({ email: googleAccounts.email, broken: googleAccounts.broken, createdAt: googleAccounts.createdAt }).from(googleAccounts);
+      return { account: a ? { email: a.email, broken: a.broken, connectedAt: a.createdAt.toISOString() } : null };
+    });
+  }
+
+  /** Where to send the person. The state names this session, so nobody can finish it in another one. */
+  start(ctx: AuthContext): { url: string } {
+    assertCan(ctx.role, 'google.connect');
+    const { setup } = this.ready();
+    const part = `${Date.now()}.${randomBytes(16).toString('base64url')}`;
+    const state = `${part}.${this.sign(ctx, part)}`;
+    return { url: googleConsentUrl(setup, this.redirect, state, this.verifier(state)) };
+  }
+
+  async finish(ctx: AuthContext, { code, state }: FinishGoogleInput, meta: RequestMeta): Promise<{ account: GoogleConnection | null }> {
+    assertCan(ctx.role, 'google.connect');
+    const { setup, key } = this.ready();
+    const [at, nonce, signed] = state.split('.');
+    if (!at || !nonce || !signed || !sameMac(mac(this.config.SESSION_SECRET, this.stateText(ctx, `${at}.${nonce}`)), signed) || Date.now() - Number(at) > STATE_MS)
+      throw new BadRequestException({ error: { code: 'google_stale', message: 'That took too long, or was started somewhere else. Connect again.' } });
+    const grant = await googleExchange(setup, code, this.verifier(state), this.redirect).catch(() => {
+      throw new ServiceUnavailableException({ error: { code: 'google_down', message: 'Google is not answering. Try again in a minute.' } });
+    });
+    if (!grant) throw new BadRequestException({ error: { code: 'google_refused', message: 'Google did not accept this. Connect again.' } });
+    if (!grant.allowed) {
+      await googleRevoke(grant.refreshToken);
+      throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick both calendar boxes on Google’s page, so that your busy times and meetings can be kept in step.' } });
+    }
+    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('google:' || app_workspace_id()::text || ${ctx.userId}, 0))`);
+      const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email }).from(googleAccounts).for('update');
+      // The same account keeps its place, and with it what is linked to it.
+      if (had && had.email.toLowerCase() === grant.email.toLowerCase()) {
+        await tx.update(googleAccounts).set({ refreshToken: sealCredential(key, googleOwner(had.id), grant.refreshToken), broken: false }).where(eq(googleAccounts.id, had.id));
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta);
+        return;
+      }
+      if (had) await tx.delete(googleAccounts).where(eq(googleAccounts.id, had.id));
+      const id = newId();
+      // In plain SQL: only these columns may be set.
+      await tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token) values (${id}, ${ctx.workspaceId}, ${ctx.userId}, ${grant.email}, ${sealCredential(key, googleOwner(id), grant.refreshToken)})`);
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta);
+    });
+    return this.mine(ctx);
+  }
+
+  async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'google.connect');
+    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      const gone = await tx.delete(googleAccounts).where(and(eq(googleAccounts.workspaceId, ctx.workspaceId), eq(googleAccounts.userId, ctx.userId))).returning({ id: googleAccounts.id });
+      if (gone.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.disconnected', meta);
+    });
+  }
+
+  /** Reads the calendar behind a page again when what we know is older than this. A failure is not the visitor's: old knowledge counts for a while, then there are no times. */
+  async refreshBusy(pageId: string, seconds: number): Promise<void> {
+    if (!this.setup || !this.key) return;
+    const [due] = await withoutTenant(this.db, async (tx) => rows<{ id: string; refresh_token: Uint8Array; until: string | Date }>(await tx.execute(sql`select * from calendar_due(${pageId}::uuid, ${seconds})`)));
+    if (!due) return;
+    try {
+      const busy = await googleBusy(this.setup, this.key, due, new Date(due.until));
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${JSON.stringify(busy)}::jsonb)`));
+    } catch (err) {
+      if (err instanceof GoogleRefused) await withoutTenant(this.db, (tx) => tx.execute(sql`select google_refused(${due.id}::uuid)`));
+      this.log.warn(`calendar not read: ${err instanceof Error ? err.message.split('\n')[0] : 'unknown'}`);
+    }
+  }
+
+  private stateText(ctx: AuthContext, part: string): string {
+    return `google.${ctx.sessionId}.${ctx.workspaceId}.${ctx.userId}.${part}`;
+  }
+  private sign(ctx: AuthContext, part: string): string {
+    return mac(this.config.SESSION_SECRET, this.stateText(ctx, part)).toString('base64url');
+  }
+  /** Worked out from the state again when the code comes back, so nothing waits in between. */
+  private verifier(state: string): string {
+    return mac(this.config.SESSION_SECRET, `google-pkce.${state}`).toString('base64url');
+  }
+}

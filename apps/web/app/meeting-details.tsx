@@ -26,6 +26,7 @@ export function MeetingDetails({ meeting: m, zone }: { meeting: BookingReceipt; 
       </div>
       <p>{meetingTime(m.startsAt, zone)}</p>
       {m.location && <p className="max-w-full text-sm break-words">Where: {link ? <a href={link} target="_blank" rel="noreferrer" className="underline">{link}</a> : m.location}</p>}
+      {m.meetSoon && <p className="text-sm">Where: a Google Meet call. The link is on its way in the invitation from Google Calendar, and shows here once it is made.</p>}
       {m.status === 'booked' && <Button asChild variant="outline" size="sm"><a href={calendarFile(m)} download="meeting.ics"><CalendarPlus /> Add to your calendar</a></Button>}
     </div>
   );

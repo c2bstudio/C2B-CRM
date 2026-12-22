@@ -187,7 +187,7 @@ export class TasksService {
           if (n.lead_id) return [{ ...base, kind: 'lead_new' as const, lead: { id: n.lead_id, name: n.lead_name! } }];
           if (n.conversation_id) return [{ ...base, kind: 'message_new' as const, conversation: { id: n.conversation_id, name: n.chat_name, preview: n.preview ?? '' } }];
           if (n.booking_id) return [{ ...base, kind: n.kind as 'booking_new', booking: { id: n.booking_id, name: n.booking_name!, startsAt: new Date(n.starts_at!).toISOString() } }];
-          if (n.kind === 'support_reply') return [{ ...base, kind: 'support_reply' as const }];
+          if (n.kind === 'support_reply' || n.kind === 'google_broken') return [{ ...base, kind: n.kind }];
           const task = about.get(n.task_id!);
           return task ? [{ ...base, kind: 'task_due' as const, task }] : [];
         }),

@@ -13,6 +13,7 @@ import { subjectOf } from '../email/email.service.js';
 import { MIN_FILL_MS, mac, openedAt, sameMac, signOpened } from '../forms/opened.js';
 import { leadParts } from '../intake/intake.service.js';
 import { decodeCursor, encodeCursor, lockOwner } from '../paging.js';
+import { GoogleService } from '../google/google.service.js';
 import { assertCan } from '../permissions.js';
 
 const MAX_PAGES = 50;
@@ -50,7 +51,7 @@ const toBooking = (r: BookingRow): Booking => ({
 /** Pages that offer someone's free times, and the meetings visitors book on them. */
 @Injectable()
 export class BookingsService {
-  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService, private readonly google: GoogleService) {}
 
   /** Open pages first, newest first. */
   async pages(ctx: AuthContext): Promise<BookingPage[]> {
@@ -142,6 +143,7 @@ export class BookingsService {
 
   async times(id: string, { from, to }: BookingTimesQuery, ip: string): Promise<BookingTimes> {
     await limitBookingRead(ip);
+    await this.google.refreshBusy(id, 60);
     const found = await withoutTenant(this.db, async (tx) => rows<{ at: string | Date }>(await tx.execute(sql`select t.at from booking_times(${id}::uuid, ${from}::date, ${to}::date) t(at)`)));
     return { times: found.map((r) => new Date(r.at).toISOString()) };
   }
@@ -160,6 +162,7 @@ export class BookingsService {
 
     const lead = intakeLeadInput.parse({ name: input.name, email: input.email, phone: input.phone, attribution: input.attribution });
     const { number, details, utm } = leadParts(lead);
+    await this.google.refreshBusy(page.id, 15);
     const said = await withoutTenant(this.db, async (tx) => {
       const [r] = rows<{ said: string }>(await tx.execute(sql`
       select booking_make(${id}::uuid, ${input.id}::uuid, ${input.startsAt}::timestamptz, ${lead.name}, ${input.email}::citext, ${number}, ${JSON.stringify(answers.filter((a) => a.answer))}::jsonb,
@@ -183,6 +186,7 @@ export class BookingsService {
   async change(id: string, token: string, startsAt: string | null, meta: RequestMeta): Promise<BookingReceipt> {
     await limitFormSend(meta.ip ?? 'unknown');
     this.check(id, token);
+    if (startsAt) await this.google.refreshBusy((await this.receipt(id)).pageId, 15);
     const said = await withoutTenant(this.db, async (tx) => {
       const [r] = rows<{ said: string }>(await tx.execute(sql`select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet) as said`));
       if (r!.said === 'ok') await this.tell(tx, id);
@@ -204,7 +208,7 @@ export class BookingsService {
     const place = `${when} (${b.timeZone.replaceAll('_', ' ')})`;
     const button = { label: 'Move or cancel', url: `${this.config.WEB_ORIGIN}/meeting/${id}#${this.token(id).toString('base64url')}` };
     const who = `${b.pageName} with ${b.host ? `${b.host}, ` : ''}${b.businessName}`;
-    const lines = [`Hi ${b.name},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : [])];
+    const lines = [`Hi ${b.name},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : b.meetSoon ? ['Where: a Google Meet call. The link is in the invitation from Google Calendar, and on the page below.'] : [])];
     const off = b.status === 'cancelled';
     const subject = off ? `Cancelled: ${b.pageName}` : `Your meeting: ${b.pageName}, ${when}`;
     const content: EmailContent = off

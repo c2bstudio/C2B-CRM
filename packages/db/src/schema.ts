@@ -979,7 +979,7 @@ export const notifications = pgTable('notifications', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   userId: uuid('user_id').notNull(),
-  kind: text('kind', { enum: ['task_due', 'lead_new', 'message_new', 'support_reply', 'booking_new', 'booking_moved', 'booking_cancelled'] }).notNull(),
+  kind: text('kind', { enum: ['task_due', 'lead_new', 'message_new', 'support_reply', 'booking_new', 'booking_moved', 'booking_cancelled', 'google_broken'] }).notNull(),
   taskId: uuid('task_id'),
   leadId: uuid('lead_id'),
   conversationId: uuid('conversation_id'),
@@ -994,8 +994,8 @@ export const notifications = pgTable('notifications', {
   foreignKey({ name: 'fk_notifications_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
   foreignKey({ name: 'fk_notifications_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
   foreignKey({ name: 'fk_notifications_booking', columns: [t.workspaceId, t.bookingId], foreignColumns: [bookings.workspaceId, bookings.id] }).onDelete('cascade'),
-  check('notifications_kind_check', sql`kind = any (array['task_due', 'lead_new', 'message_new', 'support_reply', 'booking_new', 'booking_moved', 'booking_cancelled'])`),
-  check('ck_notifications_about', sql`num_nonnulls(task_id, lead_id, conversation_id, booking_id) = (case when kind = 'support_reply' then 0 else 1 end) and (kind = 'task_due') = (task_id is not null) and (kind = 'lead_new') = (lead_id is not null) and (kind = any (array['booking_new', 'booking_moved', 'booking_cancelled'])) = (booking_id is not null)`),
+  check('notifications_kind_check', sql`kind = any (array['task_due', 'lead_new', 'message_new', 'support_reply', 'booking_new', 'booking_moved', 'booking_cancelled', 'google_broken'])`),
+  check('ck_notifications_about', sql`num_nonnulls(task_id, lead_id, conversation_id, booking_id) = (case when kind = any (array['support_reply', 'google_broken']) then 0 else 1 end) and (kind = 'task_due') = (task_id is not null) and (kind = 'lead_new') = (lead_id is not null) and (kind = any (array['booking_new', 'booking_moved', 'booking_cancelled'])) = (booking_id is not null)`),
   index('idx_notifications_mine').on(t.workspaceId, t.userId, t.createdAt.desc(), t.id.desc()),
   index('idx_notifications_unread').on(t.workspaceId, t.userId).where(sql`read_at is null`),
   index('idx_notifications_task').on(t.workspaceId, t.taskId),
@@ -1132,6 +1132,7 @@ export const bookings = pgTable('bookings', {
   answers: jsonb('answers').notNull().default([]),
   timeZone: text('time_zone').notNull(),
   revision: integer('revision').notNull().default(0),
+  meetUrl: text('meet_url'),
   createdAt: created(),
   updatedAt: updated(),
 }, (t) => [
@@ -1151,6 +1152,7 @@ export const bookings = pgTable('bookings', {
   check('bookings_answers_check', sql`jsonb_typeof(answers) = 'array' and char_length(answers::text) <= 30000`),
   check('bookings_time_zone_check', sql`char_length(time_zone) <= 64`),
   check('bookings_revision_check', sql`revision >= 0`),
+  check('bookings_meet_url_check', sql`meet_url ~ '^https://meet\\.google\\.com/' and char_length(meet_url) <= 300`),
   check('ck_bookings_span', sql`ends_at > starts_at`),
   check('ck_bookings_cancelled', sql`(status = 'cancelled') = (cancelled_by is not null)`),
   check('ck_bookings_who', sql`num_nonnulls(contact_id, lead_id) = 1`),
@@ -2047,6 +2049,65 @@ export const billingCharges = pgTable('billing_charges', {
   check('ck_billing_charges_refund', sql`refunded_paise <= amount_paise`),
 ]);
 
+/** Someone's Google account in one workspace (migration 0058); the token is sealed. */
+export const googleAccounts = pgTable('google_accounts', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  email: citext('email').notNull(),
+  refreshToken: bytea('refresh_token').notNull(),
+  calendar: boolean('calendar').notNull().default(true),
+  broken: boolean('broken').notNull().default(false),
+  busyAt: ts('busy_at'),
+  checkingAt: ts('checking_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_google_accounts_ws_id').on(t.workspaceId, t.id),
+  unique('uq_google_accounts_user').on(t.workspaceId, t.userId),
+  foreignKey({ name: 'google_accounts_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_google_accounts_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
+  check('google_accounts_email_check', sql`char_length(email::text) >= 3 and char_length(email::text) <= 254`),
+  check('google_accounts_refresh_token_check', sql`octet_length(refresh_token) >= 29 and octet_length(refresh_token) <= 2100`),
+]);
+
+/** When that calendar is taken, as last read. */
+export const calendarBusy = pgTable('calendar_busy', {
+  workspaceId: uuid('workspace_id').notNull(),
+  accountId: uuid('account_id').notNull(),
+  startsAt: ts('starts_at').notNull(),
+  endsAt: ts('ends_at').notNull(),
+}, (t) => [
+  primaryKey({ name: 'calendar_busy_pkey', columns: [t.accountId, t.startsAt] }),
+  foreignKey({ name: 'calendar_busy_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_calendar_busy_account', columns: [t.workspaceId, t.accountId], foreignColumns: [googleAccounts.workspaceId, googleAccounts.id] }).onDelete('cascade'),
+  check('ck_calendar_busy_span', sql`ends_at > starts_at`),
+  index('idx_calendar_busy_account').on(t.workspaceId, t.accountId, t.endsAt),
+]);
+
+/** Meetings to write to a calendar; the worker works through them. */
+export const calendarEvents = pgTable('calendar_events', {
+  workspaceId: uuid('workspace_id').notNull(),
+  bookingId: uuid('booking_id').notNull(),
+  accountId: uuid('account_id').notNull(),
+  due: boolean('due').notNull().default(true),
+  there: boolean('there').notNull().default(false),
+  lease: integer('lease').notNull().default(0),
+  tries: integer('tries').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  createdAt: created(),
+}, (t) => [
+  primaryKey({ name: 'calendar_events_pkey', columns: [t.bookingId, t.accountId] }),
+  foreignKey({ name: 'calendar_events_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_calendar_events_booking', columns: [t.workspaceId, t.bookingId], foreignColumns: [bookings.workspaceId, bookings.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_calendar_events_account', columns: [t.workspaceId, t.accountId], foreignColumns: [googleAccounts.workspaceId, googleAccounts.id] }).onDelete('cascade'),
+  check('calendar_events_lease_check', sql`lease >= 0`),
+  check('calendar_events_tries_check', sql`tries >= 0`),
+  index('idx_calendar_events_due').on(t.nextAt).where(sql`due`),
+  index('idx_calendar_events_booking').on(t.workspaceId, t.bookingId),
+  index('idx_calendar_events_account').on(t.workspaceId, t.accountId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -2057,4 +2118,5 @@ export const tables = {
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
+  googleAccounts, calendarBusy, calendarEvents,
 };

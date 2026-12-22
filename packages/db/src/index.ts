@@ -15,6 +15,7 @@ export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,
   type StorageFetch, type StorageSetup, type VirusScan,
 } from './storage.js';
+export { googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleRevoke, googleSetup, GoogleTrouble, runCalendar, type GoogleSetup } from './google.js';
 export { credentialsKey, openCredential, razorpayCall, razorpaySays, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential, type RazorpayAnswer } from './razorpay.js';
 export { billingKeys, BillingTrouble, runBilling, syncRefund, syncSubscription, syncTopUp, type BillingKeys, type Run } from './billing.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';

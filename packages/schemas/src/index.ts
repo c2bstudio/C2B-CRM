@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -1270,7 +1270,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
-  | { kind: 'support_reply' });
+  | { kind: 'support_reply' | 'google_broken' });
 export interface NotificationList {
   unread: number; items: Notification[];
   /** Open conversations with something I have not read, counted up to 100. */
@@ -2132,9 +2132,19 @@ export const moveBookingInput = z.strictObject({ ...bookingToken, startsAt: z.is
 export type MoveBookingInput = z.infer<typeof moveBookingInput>;
 /** A meeting as its visitor sees it. */
 export interface BookingReceipt {
-  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; location: string | null; timeZone: string;
+  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; timeZone: string;
+  location: string | null;
+  /** A video link is being made and is not here yet. */
+  meetSoon: boolean;
   pageId: string; pageName: string; businessName: string; host: string | null;
 }
+
+// Google -------------------------------------------------------------------------------
+/** My own Google account in this workspace. */
+export interface GoogleConnection { email: string; broken: boolean; connectedAt: string }
+/** What Google sends back in the address. */
+export const finishGoogleInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), state: z.string().check(z.regex(/^\d{13}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Connect again.')) });
+export type FinishGoogleInput = z.infer<typeof finishGoogleInput>;
 
 // Agency mode --------------------------------------------------------------------------
 /** What a snapshot holds: how a workspace is set up, never its records. */

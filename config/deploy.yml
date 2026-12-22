@@ -70,6 +70,8 @@ env:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
     - CREDENTIALS_KEY       # the API seals what the worker opens
     - TURNSTILE_SECRET_KEY
+    - GOOGLE_CLIENT_ID
+    - GOOGLE_CLIENT_SECRET
     - BILLING_RAZORPAY_KEY_ID
     - BILLING_RAZORPAY_KEY_SECRET
     - BILLING_RAZORPAY_WEBHOOK_SECRET

@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, newId, pushKey, removeFiles, runBilling, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -90,6 +90,16 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = credentialsKey();
       return key ? `went through ${await forMostOfAMinute(() => runPaymentLinks(db, key))} payment links` : 'payments are not set up';
+    },
+  },
+  {
+    // Writes booked, moved and cancelled meetings to Google calendars.
+    name: 'calendar.write',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      const google = googleSetup();
+      return key && google ? `went through ${await forMostOfAMinute(() => runCalendar(db, google, key))} calendar changes` : 'Google is not set up';
     },
   },
   {
