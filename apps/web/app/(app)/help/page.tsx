@@ -65,7 +65,7 @@ export default function HelpPage() {
     <div className="grid grid-cols-1 gap-6">
       <header>
         <h1 className="text-2xl font-semibold">Help and feedback</h1>
-        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/changelog" className="underline underline-offset-4">what is new</Link> and <Link href="/developers" className="underline underline-offset-4">the API</Link>.</p>
+        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/guide" className="underline underline-offset-4">the guide</Link>, <Link href="/changelog" className="underline underline-offset-4">what is new</Link> and <Link href="/developers" className="underline underline-offset-4">the API</Link>.</p>
       </header>
       {chat === undefined && (error
         ? <div className="flex flex-wrap items-center gap-3">{problem}<Button size="sm" variant="outline" onClick={() => { setError(null); void load(); }}>Try again</Button></div>
