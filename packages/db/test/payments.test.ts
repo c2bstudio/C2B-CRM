@@ -1,0 +1,218 @@
+import { sql } from 'drizzle-orm';
+import { beforeAll, beforeEach, expect, it } from 'vitest';
+import { newId } from '../src/ids.js';
+import { credentialsKey, openCredential, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential } from '../src/razorpay.js';
+import { contacts } from '../src/schema.js';
+import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+// Migration 0055 and the worker's talk with Razorpay: one link, one count per payment, whatever is lost on the way.
+
+let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
+let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let b: typeof a;
+let viewer = '';
+let client = '';
+let seq = 0;
+const key = credentialsKey({ NODE_ENV: 'test' })!;
+const account = newId();
+const as = <T>(actorId: string, fn: Parameters<typeof withTenant<T>>[2], w = a) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
+async function refused(work: Promise<unknown>, pattern: RegExp) {
+  const err = await work.then(() => null, (e: unknown) => e as Error & { cause?: Error });
+  expect(`${err?.message} ${err?.cause?.message}`).toMatch(pattern);
+}
+
+/** Razorpay: links by reference. */
+interface Kept { id: string; reference_id: string; amount: number; short_url: string; status: string; payments: object[] | null }
+const kept = new Map<string, Kept>();
+let trouble: 'none' | 'down' | 'keys' | 'lost' | 'refuse' = 'none';
+let calls: string[] = [];
+const go = (async (input: string, init: RequestInit) => {
+  const url = new URL(input);
+  calls.push(`${init.method} ${url.pathname.replace('/v1/', '')}`);
+  expect((init.headers as Record<string, string>).authorization).toBe(`Basic ${Buffer.from('rzp_test_abcdef123:shhh').toString('base64')}`);
+  const say = (status: number, body: object) => new Response(JSON.stringify(body), { status });
+  if (trouble === 'down') throw new TypeError('fetch failed');
+  if (trouble === 'keys') return say(401, { error: { code: 'BAD_REQUEST_ERROR', description: 'Authentication failed' } });
+  const [, , , id, verb] = url.pathname.split('/');
+  if (init.method === 'POST' && !id) {
+    if (trouble === 'refuse') return say(400, { error: { description: 'amount exceeds maximum amount allowed' } });
+    const body = JSON.parse(String(init.body)) as { reference_id: string; amount: number };
+    if (kept.has(body.reference_id)) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
+    const link: Kept = { id: `plink_${kept.size + 1}`, short_url: `https://rzp.io/i/${kept.size + 1}`, status: 'created', payments: null, reference_id: body.reference_id, amount: body.amount };
+    kept.set(body.reference_id, link);
+    if (trouble === 'lost') { trouble = 'none'; throw new TypeError('socket hang up'); }
+    return say(200, link);
+  }
+  if (!id) return say(200, { payment_links: [...kept.values()].filter((l) => l.reference_id === url.searchParams.get('reference_id')) });
+  const link = [...kept.values()].find((l) => l.id === id);
+  if (!link) return say(400, { error: { description: 'The id provided does not exist' } });
+  if (verb === 'cancel') {
+    if (link.status !== 'created') return say(400, { error: { description: 'cannot cancel or expire an already paid/partially paid link' } });
+    link.status = 'cancelled';
+  }
+  return say(200, link);
+}) as unknown as typeof fetch;
+const run = async () => { await pg.query('update payment_links set next_at = now()'); return runPaymentLinks(db, key, go); };
+
+const issue = async (total = 10_000) => {
+  const id = newId();
+  const items = JSON.stringify([{ description: 'Work', qty: 1, unitPaise: total, taxRateBp: 0 }]);
+  await as(a.ownerId, async (tx) => {
+    await tx.execute(sql`insert into invoices (id, workspace_id, title, contact_id, items, subtotal_paise, total_paise) values (${id}, ${a.workspaceId}, 'Site', ${client}, ${items}::jsonb, ${total}, ${total})`);
+    await tx.execute(sql`update invoices set status = 'sent', seq = ${++seq}, issued_at = now(), fy = extract(year from (now() at time zone 'Asia/Kolkata') - interval '3 months')::int where id = ${id}`);
+  });
+  return id;
+};
+const link = async (invoice: string) => (await pg.query<{ id: string; state: string; url: string | null; error: string | null }>('select id, state, url, error from payment_links where invoice_id = $1 order by created_at desc, id limit 1', [invoice])).rows[0]!;
+const invoiceNow = async (id: string) => (await pg.query<{ status: string; paid: number; back: number }>('select status, paid_paise::int as paid, refunded_paise::int as back from invoices where id = $1', [id])).rows[0]!;
+const told = (l: string, payment: string, amount: number, of = account, currency = 'INR') => withoutTenant(db, async (tx) =>
+  ((await tx.execute(sql`select payment_received(${newId()}::uuid, ${of}::uuid, ${l}::uuid, ${`plink_told_${payment}`}, ${payment}, ${amount}, ${currency}, 'upi', now()) as ok`)) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok);
+const pay = (invoice: string, amount: number, who = a.ownerId, w = a) => { const id = newId(); return as(who, (tx) => tx.execute(sql`insert into payments (id, workspace_id, invoice_id, amount_paise, currency, method, paid_on, create_hash, created_by)
+  values (${id}, ${w.workspaceId}, ${invoice}, ${amount}, 'INR', 'cash', current_date, sha256('x'), ${who})`), w).then(() => id); };
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  a = await seedWorkspaceWithOwner(db, 'Alpha');
+  b = await seedWorkspaceWithOwner(db, 'Beta');
+  viewer = newId();
+  client = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'v@alpha.test', 'V')`, [viewer]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer]);
+  await as(a.ownerId, (tx) => tx.insert(contacts).values({ id: client, workspaceId: a.workspaceId, name: 'Asha', email: 'asha@client.test' }));
+  await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_accounts (workspace_id, id, key_id, key_secret, auto_link) values (${a.workspaceId}, ${account}, 'rzp_test_abcdef123', ${sealCredential(key, a.workspaceId, 'shhh')}, true)`));
+});
+beforeEach(async () => { trouble = 'none'; calls = []; await pg.query(`update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')`); });
+
+it('seals keys so they open only for their own workspace', () => {
+  const sealed = sealCredential(key, a.workspaceId, 'shhh');
+  expect(sealed.includes('shhh')).toBe(false);
+  expect(openCredential(key, a.workspaceId, sealed)).toBe('shhh');
+  expect(() => openCredential(key, b.workspaceId, sealed)).toThrow();
+  expect(() => openCredential(Buffer.alloc(32, 1), a.workspaceId, sealed)).toThrow();
+  expect(credentialsKey({ NODE_ENV: 'production' })).toBeNull();
+  expect(() => credentialsKey({ NODE_ENV: 'production', CREDENTIALS_KEY: 'c2hvcnQ=' })).toThrow(/CREDENTIALS_KEY/);
+  const secret = razorpayWebhookSecret(key, account);
+  expect(razorpaySigned(secret, Buffer.from('{}'), 'ab')).toBe(false);
+});
+
+it('keeps the keys and money to those who may', async () => {
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`select key_secret from payment_accounts`)), /permission denied/);
+  expect((await as(b.ownerId, (tx) => tx.execute(sql`select id from payment_accounts`), b) as unknown as { rows: unknown[] }).rows).toEqual([]);
+  const invoice = await issue();
+  await refused(pay(invoice, 100, viewer), /row-level security/);
+  await refused(pay(invoice, 100, b.ownerId, b), /foreign key|row-level security|currency/);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`update invoices set paid_paise = 5 where id = ${invoice}`)), /worked out from the payments/);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`insert into payments (id, workspace_id, invoice_id, amount_paise, currency, method, paid_on, created_by)
+    values (${newId()}, ${a.workspaceId}, ${invoice}, 100, 'INR', 'razorpay', current_date, ${a.ownerId})`)), /row-level security|ck_payments/);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`select * from payment_link_claim(5)`)), /permission denied/);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`update payment_links set state = 'paid' where invoice_id = ${invoice}`)), /row-level security/);
+});
+
+it('makes a link when an invoice is issued, once', async () => {
+  const invoice = await issue();
+  trouble = 'lost'; // made at Razorpay, but the answer never came
+  await run();
+  expect((await link(invoice)).state).toBe('making');
+  await run();
+  const made = await link(invoice);
+  expect(made).toMatchObject({ state: 'open', url: expect.stringMatching(/^https:\/\/rzp\.io\//) });
+  expect([...kept.values()].filter((l) => l.reference_id === made.id)).toHaveLength(1);
+  const doc = (await pg.query<{ d: { payUrl: string; paidPaise: number } }>('select document_json($1, $2, null) as d', [a.workspaceId, invoice])).rows[0]!.d;
+  expect(doc).toMatchObject({ payUrl: made.url, paidPaise: 0 });
+});
+
+it('counts each payment once, whoever tells it first', async () => {
+  const invoice = await issue();
+  const l = await link(invoice);
+  // Told before our own call to make it came back.
+  expect(await told(l.id, 'pay_1', 10_000)).toBe(true);
+  expect(await told(l.id, 'pay_1', 10_000)).toBe(true);
+  expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 0 });
+  expect(await link(invoice)).toMatchObject({ state: 'paid' });
+  expect(await told(l.id, 'pay_2', 10_000, newId())).toBe(false);
+  expect(await told(l.id, 'pay_3', 10_000, account, 'USD')).toBe(false);
+
+  // Nobody told us: the worker finds it.
+  const second = await issue();
+  await run();
+  const s = await link(second);
+  Object.assign(kept.get(s.id)!, { status: 'paid', payments: [{ payment_id: 'pay_9', amount: '10000', method: 'card', status: 'captured', created_at: 1_797_000_000 }] });
+  await run();
+  expect(await invoiceNow(second)).toMatchObject({ status: 'paid', paid: 10_000 });
+});
+
+it('takes refunds from Razorpay and by hand, never more than was paid', async () => {
+  const invoice = await issue();
+  await told((await link(invoice)).id, 'pay_r', 10_000);
+  const back = (refund: string, amount: number) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${account}::uuid, 'pay_r', ${refund}, ${amount}, now())`));
+  await back('rfnd_1', 4000);
+  await back('rfnd_1', 4000);
+  expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 4000 });
+  await refused(back('rfnd_2', 7000), /More refunded/);
+  const other = await issue();
+  const p = await pay(other, 3000);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${p}, 3001, current_date, ${a.ownerId})`)), /More refunded/);
+});
+
+it('gives up a link that asks too much, and cancels it at Razorpay', async () => {
+  const invoice = await issue();
+  await run();
+  const { id } = await link(invoice);
+  const p = await pay(invoice, 2500);
+  expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 2500, back: 0 });
+  expect((await link(invoice)).state).toBe('cancelling');
+  await run();
+  expect((await link(invoice)).state).toBe('closed');
+  expect(kept.get(id)!.status).toBe('cancelled');
+  await pay(invoice, 7500);
+  expect((await invoiceNow(invoice)).status).toBe('paid');
+  await as(a.ownerId, (tx) => tx.execute(sql`update payments set deleted_at = now() where id = ${p}`));
+  expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 7500, back: 0 });
+
+  // Voided while the worker was making it: found by its reference, then cancelled.
+  const second = await issue();
+  trouble = 'lost';
+  await run();
+  await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${second}`));
+  await run();
+  const gone = await link(second);
+  expect(gone.state).toBe('closed');
+  expect(kept.get(gone.id)!.status).toBe('cancelled');
+  // Paid in that moment all the same: the money is noted.
+  expect(await told(gone.id, 'pay_late', 10_000)).toBe(true);
+  expect(await invoiceNow(second)).toMatchObject({ status: 'void', paid: 10_000 });
+});
+
+it('says why when a link cannot be made, and tries again when Razorpay is away', async () => {
+  const invoice = await issue();
+  trouble = 'down';
+  await run();
+  expect((await link(invoice)).state).toBe('making');
+  trouble = 'keys';
+  await run();
+  expect((await pg.query('select refused from payment_accounts')).rows).toEqual([{ refused: true }]);
+  trouble = 'refuse';
+  await run();
+  expect(await link(invoice)).toMatchObject({ state: 'failed', error: 'amount exceeds maximum amount allowed' });
+  expect((await pg.query('select refused from payment_accounts')).rows).toEqual([{ refused: false }]);
+  const second = await issue();
+  trouble = 'down';
+  for (let i = 0; i < 9; i++) await run();
+  expect(await link(second)).toMatchObject({ state: 'failed', error: 'Razorpay could not be reached' });
+});
+
+it('forgets the keys only after the open links are cancelled', async () => {
+  const invoice = await issue();
+  await run();
+  await as(a.ownerId, (tx) => tx.execute(sql`update payment_accounts set closing = true`));
+  trouble = 'down';
+  await run();
+  expect((await pg.query('select 1 from payment_accounts')).rows).toHaveLength(1);
+  trouble = 'none';
+  await run();
+  await run();
+  expect((await link(invoice)).state).toBe('closed');
+  expect((await pg.query('select 1 from payment_accounts')).rows).toHaveLength(0);
+});

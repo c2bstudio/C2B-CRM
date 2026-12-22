@@ -17,7 +17,7 @@ const columns = {
   id: invoices.id, fy: invoices.fy, seq: invoices.seq, title: invoices.title, contactId: invoices.contactId,
   quoteId: invoices.quoteId, projectId: invoices.projectId, retainerId: invoices.retainerId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
-  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, template: invoices.template, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
+  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, template: invoices.template, paidPaise: invoices.paidPaise, refundedPaise: invoices.refundedPaise, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
   createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
 };
 type Row = Pick<typeof invoices.$inferSelect, keyof typeof columns>;
@@ -216,6 +216,12 @@ export class InvoicesService {
       }
       if (to !== from && !STEPS[from].includes(to)) {
         throw new ConflictException({ error: { code: 'invoice_status_step', message: `An invoice that is ${STATUS_WORD[from]} cannot become ${STATUS_WORD[to]}` } });
+      }
+      if (from === 'paid' && to === 'sent' && current.paidPaise >= current.totalPaise) {
+        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Its payments cover this invoice. Remove a payment to make it owed again.' } });
+      }
+      if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
+        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
       if (changes.contactId) await lockContact(tx, changes.contactId);

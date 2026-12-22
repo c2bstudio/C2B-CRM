@@ -34,7 +34,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -901,6 +901,8 @@ export interface Invoice {
   notes: string | null; dueOn: string | null; placeOfSupply: string | null;
   /** Its own layout, or null for the workspace's. */
   template: DocumentTemplate | null;
+  /** What came in, and what of it went back. */
+  paidPaise: number; refundedPaise: number;
   issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
   createdAt: string; updatedAt: string;
   /** Goes up by one on every save. */
@@ -1325,6 +1327,8 @@ export interface PrintDocument {
   /** Kept from the day it was issued or sent; missing on documents from before there were any. */
   terms?: string | null; bank?: string | null;
   template: DocumentTemplate; color: string; logo: string | null;
+  /** What came in so far, and where to pay the rest while a payment link is open. */
+  paidPaise: number; payUrl: string | null;
 }
 
 export const DOCUMENT_TEMPLATES = ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] as const;
@@ -1590,6 +1594,47 @@ export const EXPENSE_CATEGORIES = ['software', 'advertising', 'contractors', 'sa
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 const expenseCategory = z.enum(EXPENSE_CATEGORIES, { error: 'Pick a category' });
 const paise = z.number({ error: 'Enter an amount like 1499.50' }).check(z.int('Enter an amount like 1499.50'), z.minimum(0, 'Enter an amount like 1499.50'), z.maximum(100_000_000_000, 'That amount is too large'));
+// Payments ------------------------------------------------------------------------------
+/** How money can come in by hand; Razorpay's own payments write themselves down. */
+export const PAYMENT_METHODS = ['bank_transfer', 'upi', 'cash', 'cheque', 'card', 'other'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number] | 'razorpay';
+const pastDay = isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000'));
+const someMoney = paise.check(z.minimum(1, 'Enter an amount like 1499.50'));
+export const addPaymentInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  invoiceId: z.uuid({ error: 'Pick an invoice' }),
+  amountPaise: someMoney,
+  method: z.enum(PAYMENT_METHODS, { error: 'Pick how it was paid' }),
+  paidOn: pastDay,
+  reference: nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(100, 'Keep it under 100 characters'))),
+});
+export type AddPaymentInput = z.infer<typeof addPaymentInput>;
+export const addRefundInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay });
+export type AddRefundInput = z.infer<typeof addRefundInput>;
+export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
+export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
+export const savePaymentAccountInput = z.strictObject({
+  keyId: z.string().check(z.trim(), z.regex(/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, 'A key id looks like rzp_live_ and then letters and digits')),
+  /** Left out to keep the one already saved. */
+  keySecret: z.optional(z.string().check(z.trim(), z.regex(/^[A-Za-z0-9]{8,100}$/, 'Paste the key secret exactly as Razorpay shows it'))),
+  autoLink: z.boolean(),
+  /** Null when connecting for the first time. */
+  expectedRevision: z.nullable(z.number().check(z.int(), z.minimum(1))),
+});
+export type SavePaymentAccountInput = z.infer<typeof savePaymentAccountInput>;
+export const listPaymentsQuery = z.strictObject({ ...pageQuery, from: z.optional(isoDate), to: z.optional(isoDate), method: z.optional(z.enum(['razorpay', ...PAYMENT_METHODS])) });
+export type ListPaymentsQuery = z.infer<typeof listPaymentsQuery>;
+/** The webhook secret is for owners and admins only. */
+export interface PaymentAccount { id: string; keyId: string; mode: 'test' | 'live'; autoLink: boolean; refused: boolean; closing: boolean; revision: number; webhookSecret: string | null }
+export interface PaymentLink { id: string; amountPaise: number; currency: string; state: 'making' | 'open' | 'paid' | 'cancelling' | 'closed' | 'failed'; url: string | null; error: string | null; createdAt: string }
+export interface Payment {
+  id: string; invoiceId: string; invoiceTitle: string; invoiceNumber: string; amountPaise: number; refundedPaise: number; currency: string; method: PaymentMethod;
+  /** How it was paid at Razorpay, and Razorpay's own id for it. */
+  channel: string | null; providerId: string | null; paidOn: string; reference: string | null;
+}
+export interface PaymentPage { items: Payment[]; nextCursor: string | null; totals: { currency: string; payments: number; amountPaise: number; refundedPaise: number }[] | null }
+export interface InvoicePayments { payments: Payment[]; link: PaymentLink | null; canLink: boolean }
+
 const expenseFields = {
   spentOn: isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000')),
   category: expenseCategory,

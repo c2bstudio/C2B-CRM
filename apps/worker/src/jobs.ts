@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, emailSetup, newId, pushKey, removeFiles, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, credentialsKey, emailSetup, newId, pushKey, removeFiles, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -84,6 +84,15 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = webhookKey();
       return `tried ${await forMostOfAMinute(() => sendWebhooks(db, key))} webhook deliveries`;
+    },
+  },
+  {
+    // Makes, cancels and checks Razorpay links.
+    name: 'payments.links',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      return key ? `went through ${await forMostOfAMinute(() => runPaymentLinks(db, key))} payment links` : 'payments are not set up';
     },
   },
   {

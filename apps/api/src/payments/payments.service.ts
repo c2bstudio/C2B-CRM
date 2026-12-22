@@ -1,0 +1,288 @@
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  and, credentialsKey, desc, eq, invoices, isNull, newId, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
+  sealCredential, sql, withTenant, withoutTenant, type Db, type SQL, type Tx,
+} from '@c2b/db';
+import {
+  invoiceNumber, type AddPaymentInput, type AddRefundInput, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink,
+  type PaymentPage, type SavePaymentAccountInput,
+} from '@c2b/schemas';
+import { DB } from '../tokens.js';
+import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { assertCan, can } from '../permissions.js';
+
+const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
+const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This was already saved. Reload to see it.' } });
+const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
+const off = () => refuse('not_set_up', 'Online payments are not set up on this server');
+
+const accountColumns = {
+  id: paymentAccounts.id, keyId: paymentAccounts.keyId, autoLink: paymentAccounts.autoLink, refused: paymentAccounts.refused, closing: paymentAccounts.closing, revision: paymentAccounts.revision,
+};
+const linkColumns = { id: paymentLinks.id, amountPaise: paymentLinks.amountPaise, currency: paymentLinks.currency, state: paymentLinks.state, url: paymentLinks.url, error: paymentLinks.error, createdAt: paymentLinks.createdAt };
+const refunded = sql<number>`coalesce((select sum(r.amount_paise) from payment_refunds r where r.workspace_id = "payments"."workspace_id" and r.payment_id = "payments"."id"), 0)`.mapWith(Number);
+const columns = {
+  id: payments.id, invoiceId: payments.invoiceId, invoiceTitle: invoices.title, fy: invoices.fy, seq: invoices.seq, amountPaise: payments.amountPaise, currency: payments.currency,
+  method: payments.method, channel: payments.channel, providerId: payments.providerId, paidOn: payments.paidOn, reference: payments.reference, refundedPaise: refunded,
+};
+type LinkRow = Omit<PaymentLink, 'createdAt'> & { createdAt: Date };
+const toLink = (l: LinkRow): PaymentLink => ({ ...l, createdAt: l.createdAt.toISOString() });
+/** The parts of Razorpay's calls that are read. */
+interface RazorpayEvent {
+  event?: unknown;
+  payload?: {
+    payment_link?: { entity?: { id?: unknown; reference_id?: unknown } };
+    payment?: { entity?: { id?: unknown; amount?: unknown; currency?: unknown; method?: unknown; created_at?: unknown } };
+    refund?: { entity?: { id?: unknown; payment_id?: unknown; amount?: unknown; created_at?: unknown } };
+  };
+}
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const text = (v: unknown): string | null => (typeof v === 'string' && v.length >= 1 && v.length <= 60 ? v : null);
+const whole = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) ? v : 0);
+const at = (v: unknown): string => new Date((whole(v) > 946_684_800 && whole(v) < 4_102_444_800 ? whole(v) : Date.now() / 1000) * 1000).toISOString();
+
+/** Razorpay links on invoices, what was paid through them, and payments written down by hand. The worker makes and checks the links. */
+@Injectable()
+export class PaymentsService {
+  /** Read at the start, so a bad key stops the API then. Null while online payments are not set up. */
+  private readonly key = credentialsKey();
+  /** Tests answer for Razorpay. */
+  fetcher: typeof fetch = fetch;
+  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+
+  get on(): boolean {
+    return this.key !== null;
+  }
+
+  async account(ctx: AuthContext): Promise<{ account: PaymentAccount | null }> {
+    assertCan(ctx.role, 'payments.read');
+    return this.inTenant(ctx, async (tx) => ({ account: await this.readAccount(tx, ctx) }));
+  }
+
+  /** Saves the keys once Razorpay has accepted them. Leaving the secret out keeps the one there is. */
+  async saveAccount(ctx: AuthContext, input: SavePaymentAccountInput, meta: RequestMeta): Promise<PaymentAccount> {
+    assertCan(ctx.role, 'payments.manage');
+    const key = this.key;
+    if (!key) throw off();
+    const stale = () => refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+    const had = await this.inTenant(ctx, (tx) => this.readAccount(tx, ctx));
+    if ((had?.revision ?? null) !== input.expectedRevision) throw stale();
+    if (!input.keySecret && had?.keyId !== input.keyId) throw new BadRequestException({ error: { code: 'invalid_input', message: 'keySecret: Enter the key secret that belongs to this key id' } });
+    if (input.keySecret) {
+      const said = await razorpayCall(input.keyId, input.keySecret, 'GET', 'payment_links/?count=1', undefined, this.fetcher).catch(() => null);
+      if (said?.status === 401) throw new BadRequestException({ error: { code: 'keys_refused', message: 'Razorpay does not accept these keys. Check both and try again.' } });
+      if (said?.status !== 200) throw new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
+    }
+    const sealed = input.keySecret ? sealCredential(key, ctx.workspaceId, input.keySecret) : null;
+    return this.inTenant(ctx, async (tx) => {
+      if (!had) {
+        // Named columns only: the role may not write the rest, not even as defaults.
+        const made = await tx.execute(sql`insert into payment_accounts (workspace_id, id, key_id, key_secret, auto_link)
+          values (${ctx.workspaceId}, ${newId()}, ${input.keyId}, ${sealed}, ${input.autoLink}) on conflict (workspace_id) do nothing returning id`) as unknown as { rows: unknown[] };
+        if (!made.rows.length) throw stale();
+      } else {
+        const [saved] = await tx.update(paymentAccounts).set({
+          keyId: input.keyId, autoLink: input.autoLink, closing: false, revision: had.revision + 1, ...(sealed && { keySecret: sealed, refused: false }),
+        }).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.revision, had.revision))).returning({ id: paymentAccounts.id });
+        if (!saved) throw stale();
+      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'payment_account.updated' : 'payment_account.connected', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['keyId', ...(sealed ? ['keySecret'] : []), 'autoLink'] } });
+      return (await this.readAccount(tx, ctx))!;
+    });
+  }
+
+  /** The worker cancels the open links first, then forgets the keys. */
+  async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'payments.manage');
+    await this.inTenant(ctx, async (tx) => {
+      const [gone] = await tx.update(paymentAccounts).set({ closing: true, revision: sql`${paymentAccounts.revision} + 1` })
+        .where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.closing, false))).returning({ id: paymentAccounts.id });
+      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'payment_account.disconnected', meta, { type: 'workspace', id: ctx.workspaceId });
+    });
+  }
+
+  /** Latest day first; the first page also carries the totals of everything that matches. */
+  async list(ctx: AuthContext, q: ListPaymentsQuery): Promise<PaymentPage> {
+    assertCan(ctx.role, 'payments.read');
+    const after = q.cursor ? decodeCursor(q.cursor) : null;
+    const match: SQL[] = [isNull(payments.deletedAt)];
+    if (q.from) match.push(sql`${payments.paidOn} >= ${q.from}::date`);
+    if (q.to) match.push(sql`${payments.paidOn} <= ${q.to}::date`);
+    if (q.method) match.push(eq(payments.method, q.method));
+    return this.inTenant(ctx, async (tx) => {
+      const found = await this.read(tx, and(...match, after ? sql`(${payments.paidOn}, ${payments.id}) < (left(${after[0]}, 10)::date, ${after[1]}::uuid)` : undefined), q.limit + 1);
+      const totals = after ? null : await tx.select({ currency: payments.currency, payments: sql<number>`count(*)::int`, amountPaise: sql`sum(${payments.amountPaise})`.mapWith(Number), refundedPaise: sql`sum(${refunded})`.mapWith(Number) })
+        .from(payments).where(and(...match)).groupBy(payments.currency).orderBy(payments.currency);
+      const items = found.slice(0, q.limit);
+      const last = items.at(-1);
+      return { items, nextCursor: found.length > q.limit && last ? encodeCursor(`${last.paidOn} 00:00:00+00`, last.id) : null, totals };
+    });
+  }
+
+  /** What an invoice's page shows: its payments and its latest link. */
+  async ofInvoice(ctx: AuthContext, invoiceId: string): Promise<InvoicePayments> {
+    assertCan(ctx.role, 'payments.read');
+    return this.inTenant(ctx, async (tx) => {
+      const [invoice] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.id, invoiceId), isNull(invoices.deletedAt)));
+      if (!invoice) throw notFound('Invoice');
+      const account = await this.readAccount(tx, ctx);
+      return { payments: await this.read(tx, and(eq(payments.invoiceId, invoiceId), isNull(payments.deletedAt)), 100), link: await this.latestLink(tx, invoiceId), canLink: Boolean(this.key && account && !account.closing) };
+    });
+  }
+
+  async add(ctx: AuthContext, input: AddPaymentInput, meta: RequestMeta): Promise<{ payment: Payment; created: boolean }> {
+    assertCan(ctx.role, 'payments.write');
+    const hash = bodyHash(input);
+    return this.inTenant(ctx, async (tx) => {
+      const earlier = async () => {
+        const [had] = await tx.select({ hash: payments.createHash, deletedAt: payments.deletedAt }).from(payments).where(eq(payments.id, input.id));
+        if (had && (had.deletedAt || !had.hash || !hash.equals(had.hash))) throw idTaken();
+        return Boolean(had);
+      };
+      if (await earlier()) return { payment: await this.one(tx, input.id), created: false };
+      const i = await this.lockInvoice(tx, input.invoiceId);
+      // A retry that waited for the first one finds it here.
+      if (await earlier()) return { payment: await this.one(tx, input.id), created: false };
+      if (i.status === 'void') throw refuse('invoice_void', 'This invoice is void');
+      if (input.amountPaise > i.totalPaise - i.paidPaise) throw refuse('more_than_owed', 'This is more than is still owed on the invoice');
+      const made = await tx.execute(sql`insert into payments (id, workspace_id, invoice_id, amount_paise, currency, method, paid_on, reference, create_hash, created_by)
+        values (${input.id}, ${ctx.workspaceId}, ${input.invoiceId}, ${input.amountPaise}, ${i.currency}, ${input.method}, ${input.paidOn}, ${input.reference ?? null}, ${hash}, ${ctx.userId})
+        on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
+      if (!made.rows.length) throw idTaken(); // the id belongs to another workspace
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_added', meta, { type: 'invoice', id: input.invoiceId });
+      return { payment: await this.one(tx, input.id), created: true };
+    });
+  }
+
+  /** Takes back one written down by mistake. What Razorpay reported stays. */
+  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'payments.write');
+    await this.inTenant(ctx, async (tx) => {
+      const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method }).from(payments).where(eq(payments.id, id));
+      if (!p) throw notFound('Payment');
+      if (p.method === 'razorpay') throw refuse('from_razorpay', 'A payment made through Razorpay cannot be removed. Refund it in Razorpay instead.');
+      await this.lockInvoice(tx, p.invoiceId);
+      const [gone] = await tx.update(payments).set({ deletedAt: sql`now()` }).where(and(eq(payments.id, id), isNull(payments.deletedAt))).returning({ id: payments.id });
+      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_removed', meta, { type: 'invoice', id: p.invoiceId });
+    });
+  }
+
+  /** Writes down money given back by hand. Refunds made in Razorpay come in by themselves. */
+  async refund(ctx: AuthContext, id: string, input: AddRefundInput, meta: RequestMeta): Promise<Payment> {
+    assertCan(ctx.role, 'payments.write');
+    return this.inTenant(ctx, async (tx) => {
+      const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method }).from(payments).where(and(eq(payments.id, id), isNull(payments.deletedAt)));
+      if (!p) throw notFound('Payment');
+      if (p.method === 'razorpay') throw refuse('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
+      await this.lockInvoice(tx, p.invoiceId);
+      const [had] = await tx.select().from(paymentRefunds).where(eq(paymentRefunds.id, input.id));
+      if (had) {
+        if (had.paymentId !== id || had.amountPaise !== input.amountPaise || had.refundedOn !== input.refundedOn) throw idTaken();
+        return this.one(tx, id);
+      }
+      const now = await this.one(tx, id); // read again: the lock may have waited for another refund
+      if (input.amountPaise > now.amountPaise - now.refundedPaise) throw refuse('more_than_paid', 'This is more than is left of the payment');
+      const made = await tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by)
+        values (${input.id}, ${ctx.workspaceId}, ${id}, ${input.amountPaise}, ${input.refundedOn}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
+      if (!made.rows.length) throw idTaken();
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_refunded', meta, { type: 'invoice', id: p.invoiceId });
+      return this.one(tx, id);
+    });
+  }
+
+  /** Asks for a link; the worker makes it within seconds. */
+  async createLink(ctx: AuthContext, invoiceId: string, input: CreatePaymentLinkInput, meta: RequestMeta): Promise<{ link: PaymentLink; created: boolean }> {
+    assertCan(ctx.role, 'payments.write');
+    if (!this.key) throw off();
+    return this.inTenant(ctx, async (tx) => {
+      const i = await this.lockInvoice(tx, invoiceId);
+      const [had] = await tx.select({ ...linkColumns, invoiceId: paymentLinks.invoiceId }).from(paymentLinks).where(eq(paymentLinks.id, input.id));
+      if (had) {
+        const { invoiceId: of, ...link } = had;
+        if (of !== invoiceId || link.amountPaise !== input.amountPaise) throw idTaken();
+        return { link: toLink(link), created: false };
+      }
+      const account = await this.readAccount(tx, ctx);
+      if (!account || account.closing) throw refuse('not_connected', 'Connect Razorpay in Settings first');
+      if (i.status !== 'sent') throw refuse('not_owed', 'Only an issued invoice that is not paid yet can have a payment link');
+      if (input.amountPaise > i.totalPaise - i.paidPaise) throw refuse('more_than_owed', 'This is more than is still owed on the invoice');
+      const [live] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open'])`));
+      if (live) throw refuse('link_exists', 'This invoice already has a payment link. Cancel it first.');
+      const made = await tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by)
+        values (${input.id}, ${ctx.workspaceId}, ${invoiceId}, ${input.amountPaise}, ${i.currency}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
+      if (!made.rows.length) throw idTaken();
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_link_made', meta, { type: 'invoice', id: invoiceId });
+      return { link: (await this.latestLink(tx, invoiceId))!, created: true };
+    });
+  }
+
+  async cancelLink(ctx: AuthContext, invoiceId: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'payments.write');
+    await this.inTenant(ctx, async (tx) => {
+      await this.lockInvoice(tx, invoiceId);
+      // One a worker may be making right now keeps its turn, so it is not looked for before it exists.
+      const [gone] = await tx.update(paymentLinks).set({ state: 'cancelling', tries: 0, nextAt: sql`case when ${paymentLinks.state} = 'open' then now() else ${paymentLinks.nextAt} end` })
+        .where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open'])`)).returning({ id: paymentLinks.id });
+      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_link_cancelled', meta, { type: 'invoice', id: invoiceId });
+    });
+  }
+
+  /** Razorpay's own calls. The signature covers the bytes as sent, and a payment told twice counts once. */
+  async webhook(accountId: string, body: Buffer | undefined, signature: unknown): Promise<void> {
+    if (!this.key || !body || typeof signature !== 'string' || !razorpaySigned(razorpayWebhookSecret(this.key, accountId), body, signature)) {
+      throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    }
+    let e: RazorpayEvent;
+    try { e = JSON.parse(body.toString('utf8')) as RazorpayEvent; } catch { return; }
+    const link = e.payload?.payment_link?.entity;
+    const paid = e.payload?.payment?.entity;
+    const back = e.payload?.refund?.entity;
+    // The account may have links that were not made here; those carry another reference.
+    const linkId = typeof link?.reference_id === 'string' && UUID.test(link.reference_id) ? link.reference_id : null;
+    await withoutTenant(this.db, async (tx) => {
+      if ((e.event === 'payment_link.paid' || e.event === 'payment_link.partially_paid') && linkId && text(paid?.id)) {
+        await tx.execute(sql`select payment_received(${newId()}::uuid, ${accountId}::uuid, ${linkId}::uuid, ${text(link?.id)}, ${text(paid?.id)}, ${whole(paid?.amount)}, ${text(paid?.currency)}, ${text(paid?.method)}, ${at(paid?.created_at)}::timestamptz)`);
+      } else if ((e.event === 'payment_link.cancelled' || e.event === 'payment_link.expired') && linkId) {
+        await tx.execute(sql`select payment_link_closed(${accountId}::uuid, ${linkId}::uuid)`);
+      } else if (e.event === 'refund.processed' && text(back?.payment_id) && text(back?.id)) {
+        await tx.execute(sql`select payment_refunded(${accountId}::uuid, ${text(back?.payment_id)}, ${text(back?.id)}, ${whole(back?.amount)}, ${at(back?.created_at)}::timestamptz)`);
+      }
+    });
+  }
+
+  private async readAccount(tx: Tx, ctx: AuthContext): Promise<PaymentAccount | null> {
+    const [a] = await tx.select(accountColumns).from(paymentAccounts).where(eq(paymentAccounts.workspaceId, ctx.workspaceId));
+    if (!a) return null;
+    return { ...a, mode: a.keyId.startsWith('rzp_live_') ? 'live' : 'test', webhookSecret: this.key && can(ctx.role, 'payments.manage') ? razorpayWebhookSecret(this.key, a.id) : null };
+  }
+
+  private async lockInvoice(tx: Tx, id: string) {
+    const [i] = await tx.select({ status: invoices.status, currency: invoices.currency, totalPaise: invoices.totalPaise, paidPaise: invoices.paidPaise }).from(invoices)
+      .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
+    if (!i) throw notFound('Invoice');
+    if (i.status === 'draft') throw refuse('invoice_draft', 'Issue the invoice first');
+    return i;
+  }
+
+  private async read(tx: Tx, where: SQL | undefined, limit: number): Promise<Payment[]> {
+    const found = await tx.select(columns).from(payments).innerJoin(invoices, and(eq(invoices.workspaceId, payments.workspaceId), eq(invoices.id, payments.invoiceId)))
+      .where(where).orderBy(desc(payments.paidOn), desc(payments.id)).limit(limit);
+    return found.map(({ fy, seq, ...p }) => ({ ...p, invoiceNumber: invoiceNumber(fy!, seq!) }));
+  }
+
+  private async one(tx: Tx, id: string): Promise<Payment> {
+    const [p] = await this.read(tx, eq(payments.id, id), 1);
+    if (!p) throw notFound('Payment');
+    return p;
+  }
+
+  private async latestLink(tx: Tx, invoiceId: string): Promise<PaymentLink | null> {
+    const [l] = await tx.select(linkColumns).from(paymentLinks).where(eq(paymentLinks.invoiceId, invoiceId)).orderBy(desc(paymentLinks.createdAt), desc(paymentLinks.id)).limit(1);
+    return l ? toLink(l) : null;
+  }
+
+  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+  }
+}
