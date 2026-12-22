@@ -1,4 +1,4 @@
-import { asJobRunner, newId, runWorkflows, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, newId, pushKey, runWorkflows, sendPushes, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -8,6 +8,18 @@ export interface ScheduledJob {
 }
 
 const REMINDER_BATCH = 500;
+
+/** Looks for work every three seconds until the next minute's run takes over, so what is new goes out within seconds. */
+async function forMostOfAMinute(work: () => Promise<number>): Promise<number> {
+  const until = Date.now() + 50_000;
+  let done = 0;
+  while (Date.now() < until) {
+    const n = await work();
+    done += n;
+    if (!n) await new Promise((r) => setTimeout(r, 3000));
+  }
+  return done;
+}
 
 export const scheduledJobs: ScheduledJob[] = [
   {
@@ -64,19 +76,19 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
-    // Looks every three seconds for most of the minute, so an event is on its way within seconds.
     name: 'webhooks.send',
     cron: '* * * * *',
     async run(db) {
       const key = webhookKey();
-      const until = Date.now() + 50_000;
-      let sent = 0;
-      while (Date.now() < until) {
-        const n = await sendWebhooks(db, key);
-        sent += n;
-        if (!n) await new Promise((r) => setTimeout(r, 3000));
-      }
-      return `tried ${sent} webhook deliveries`;
+      return `tried ${await forMostOfAMinute(() => sendWebhooks(db, key))} webhook deliveries`;
+    },
+  },
+  {
+    name: 'push.send',
+    cron: '* * * * *',
+    async run(db) {
+      const key = pushKey();
+      return key ? `woke ${await forMostOfAMinute(() => sendPushes(db, key))} devices` : 'push is not set up';
     },
   },
   {
