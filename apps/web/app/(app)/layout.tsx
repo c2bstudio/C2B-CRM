@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
@@ -47,7 +47,7 @@ const SECTIONS: NavSection[] = [
     label: 'Work',
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, ready: true },
-      { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: false },
+      { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: true },
     ],
   },
   {
@@ -71,6 +71,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
+      { href: '/settings/booking', label: 'Booking pages', icon: CalendarClock, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
@@ -251,6 +252,10 @@ function notice(n: Notification): { title: string; text: string; href: string } 
   switch (n.kind) {
     case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
     case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
+    case 'booking_new': case 'booking_moved': case 'booking_cancelled': return {
+      title: n.booking.name, href: '/meetings',
+      text: `${{ booking_new: 'Booked a meeting', booking_moved: 'Moved the meeting', booking_cancelled: 'Meeting cancelled' }[n.kind]} · ${new Date(n.booking.startsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
+    };
     case 'support_reply': return { title: 'Your question was answered', text: 'Help and feedback', href: '/help' };
     case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
   }
@@ -269,7 +274,7 @@ function NotificationBell({ list, markRead, className }: ReturnType<typeof useNo
       <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
         <DropdownMenuLabel>Notifications</DropdownMenuLabel>
         {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
-        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in or a visitor writes.</p>}
+        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in, or a visitor writes or books a meeting.</p>}
         {list?.items.map((n) => (
           <DropdownMenuItem key={n.id} asChild>
             <Link href={notice(n).href} className="grid gap-0.5">

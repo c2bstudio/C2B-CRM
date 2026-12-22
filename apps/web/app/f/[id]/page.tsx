@@ -12,30 +12,12 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
-
-/** The campaign, from this page's address: the embed script passes on the outer page's. */
-function attribution() {
-  const q = new URLSearchParams(window.location.search);
-  const got = {
-    utm_source: q.get('utm_source'), utm_medium: q.get('utm_medium'), utm_campaign: q.get('utm_campaign'), utm_term: q.get('utm_term'),
-    landingPage: q.get('landing'), referrer: q.get('referrer'),
-  };
-  return Object.fromEntries(Object.entries(got).filter(([, v]) => v));
-}
+import { attribution, useFrame } from '../visitor';
 
 /** /f/:id, a workspace's form for its visitors: on its own, or in a frame on their website. */
 export default function FormPage() {
   const { id } = useParams<{ id: string }>();
-  const root = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (window.parent === window || !root.current) return;
-    // Plain white sits better on most websites than the app's own background.
-    document.body.style.background = '#fff';
-    // Any site may frame this page, and a height gives nothing away.
-    const tell = new ResizeObserver(() => { if (root.current) window.parent.postMessage({ c2bFormHeight: root.current.offsetHeight }, '*'); });
-    tell.observe(root.current);
-    return () => tell.disconnect();
-  }, []);
+  const root = useFrame();
   return <main ref={root} className="mx-auto w-full max-w-xl p-4 sm:p-6"><VisitorForm key={id} id={id} /></main>;
 }
 

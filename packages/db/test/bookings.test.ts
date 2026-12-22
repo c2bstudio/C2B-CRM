@@ -1,0 +1,125 @@
+import { eq, sql } from 'drizzle-orm';
+import { beforeAll, describe, expect, it } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
+import { bookingPages, bookings } from '../src/schema.js';
+import { newId } from '../src/ids.js';
+import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+// Migration 0048: free times, and one visitor per time.
+
+let db: Db;
+let pg: PGlite;
+let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let b: typeof a;
+const as = <T>(w: typeof a, fn: Parameters<typeof withTenant<T>>[2], actorId = w.ownerId) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
+const visitor = async <T>(query: ReturnType<typeof sql>) => ((await withoutTenant(db, (tx) => tx.execute(query))) as unknown as { rows: T[] }).rows;
+const ALL_DAY = [1, 2, 3, 4, 5, 6, 7].map(() => [[0, 1440]]);
+const page = async (over: Partial<typeof bookingPages.$inferInsert> = {}, w = a) => {
+  const id = newId();
+  await as(w, (tx) => tx.insert(bookingPages).values({ id, workspaceId: w.workspaceId, name: 'Call', ownerId: w.ownerId, createdBy: w.ownerId, timeZone: 'UTC', hours: ALL_DAY, noticeMin: 0, ...over }));
+  return id;
+};
+const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+const times = async (id: string, from: string, to = from) => (await visitor<{ at: string }>(sql`select t.at from booking_times(${id}::uuid, ${from}::date, ${to}::date) t(at)`)).map((r) => new Date(r.at).toISOString());
+const make = async (id: string, start: string, email = 'v@x.test', booking = newId()) =>
+  ({ id: booking, said: (await visitor<{ said: string }>(sql`select booking_make(${id}::uuid, ${booking}::uuid, ${start}::timestamptz, 'Vera', ${email}::citext, null, '[]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null) as said`))[0]!.said });
+const change = async (id: string, start: string | null) => (await visitor<{ said: string }>(sql`select booking_change(${id}::uuid, ${start}::timestamptz, null) as said`))[0]!.said;
+const clear = () => pg.query('delete from bookings');
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  a = await seedWorkspaceWithOwner(db, 'Alpha');
+  b = await seedWorkspaceWithOwner(db, 'Beta');
+});
+
+describe('free times', () => {
+  it('follow the hours of each day on the page’s own clock, notice and range', async () => {
+    const d = day(3);
+    const hours = ALL_DAY.map(() => [[600, 720], [840, 900]]);
+    expect(await times(await page({ hours, timeZone: 'Asia/Kolkata' }), d)).toEqual(['04:30', '05:00', '05:30', '06:00', '08:30', '09:00'].map((t) => `${d}T${t}:00.000Z`));
+    expect(await times(await page({ hours: [[], [], [], [], [], [], []] }), day(0), day(20))).toEqual([]);
+    expect(await times(await page({ hours, daysAhead: 2 }), d)).toEqual([]);
+    expect((await times(await page({ noticeMin: 2880 }), day(0), day(3)))[0]! >= new Date(Date.now() + 2 * 86_400_000).toISOString()).toBe(true);
+    expect(await times(await page({ hours, durationMin: 90 }), d)).toHaveLength(2); // 10:00 and 10:30; an hour is too short
+    expect(await times(await page({ hours, archivedAt: new Date() }), d)).toEqual([]);
+  });
+
+  it('leave out what is booked with the same person, the gap around it, and full days', async () => {
+    await clear();
+    const d = day(4);
+    const id = await page({ bufferMin: 30, hours: ALL_DAY.map(() => [[600, 840]]) });
+    const other = await page({ hours: ALL_DAY.map(() => [[600, 840]]) });
+    expect((await make(id, `${d}T11:00:00Z`)).said).toBe('ok');
+    expect(await times(id, d)).toEqual(['10:00', '12:00', '12:30', '13:00', '13:30'].map((t) => `${d}T${t}:00.000Z`));
+    expect(await times(other, d)).toHaveLength(7);
+    const single = await page({ maxPerDay: 1 });
+    expect((await make(single, `${d}T20:00:00Z`)).said).toBe('ok');
+    expect(await times(single, d)).toEqual([]);
+    expect((await times(single, day(5))).length).toBeGreaterThan(40);
+  });
+});
+
+describe('booking', () => {
+  it('gives a time to one visitor only, and a retry the same meeting', async () => {
+    await clear();
+    const id = await page();
+    const at = `${day(5)}T10:00:00Z`;
+    const said = await Promise.all([make(id, at, 'one@x.test'), make(id, at, 'two@x.test')]);
+    expect(said.map((s) => s.said).sort()).toEqual(['ok', 'taken']);
+    const first = said.find((s) => s.said === 'ok')!;
+    const who = first === said[0] ? 'one@x.test' : 'two@x.test';
+    expect((await make(id, at, who, first.id)).said).toBe('ok');
+    expect((await make(id, at, 'other@x.test', first.id)).said).toBe('id_taken');
+    expect((await make(id, `${day(5)}T10:07:00Z`)).said).toBe('taken');
+    expect((await make(newId(), at)).said).toBe('closed');
+    expect((await pg.query('select 1 from bookings')).rows).toHaveLength(1);
+  });
+
+  it('finds the contact or lead by email, else adds a lead, with a task and one notice', async () => {
+    await clear();
+    const id = await page();
+    const contact = newId();
+    await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Cara', 'cara@x.test')`, [contact, a.workspaceId]);
+    await pg.query('delete from notifications');
+    const one = await make(id, `${day(6)}T10:00:00Z`, 'Cara@x.test');
+    const two = await make(id, `${day(6)}T11:00:00Z`, 'new@x.test');
+    const three = await make(id, `${day(6)}T12:00:00Z`, 'new@x.test');
+    const rows = (await pg.query<{ id: string; contact_id: string; lead_id: string; task_id: string }>('select id, contact_id, lead_id, task_id from bookings order by starts_at')).rows;
+    expect(rows.map((r) => r.id)).toEqual([one.id, two.id, three.id]);
+    expect(rows[0]!.contact_id).toBe(contact);
+    expect(rows[1]!.lead_id).toBe(rows[2]!.lead_id);
+    expect((await pg.query(`select kind from notifications order by created_at`)).rows).toEqual([{ kind: 'booking_new' }, { kind: 'booking_new' }, { kind: 'booking_new' }]);
+
+    expect(await change(one.id, `${day(7)}T09:00:00Z`)).toBe('ok');
+    expect(await change(one.id, `${day(7)}T09:00:00Z`)).toBe('ok');
+    expect(await change(one.id, `${day(6)}T11:00:00Z`)).toBe('taken');
+    const task = async (n: number) => (await pg.query<{ due_at: Date; deleted_at: Date | null }>('select due_at, deleted_at from tasks where id = $1', [rows[n]!.task_id])).rows[0]!;
+    expect((await task(0)).due_at.toISOString()).toBe(`${day(7)}T09:00:00.000Z`);
+    expect(await change(two.id, null)).toBe('ok');
+    expect(await change(two.id, null)).toBe('ok');
+    expect(await change(two.id, `${day(7)}T10:00:00Z`)).toBe('over');
+    expect((await task(1)).deleted_at).not.toBeNull();
+    expect(await times(id, day(6))).toContain(`${day(6)}T11:00:00.000Z`);
+    expect((await pg.query(`select kind from notifications where booking_id in ($1, $2) and kind <> 'booking_new' order by kind`, [one.id, two.id])).rows).toEqual([{ kind: 'booking_cancelled' }, { kind: 'booking_moved' }]);
+    expect(await change(newId(), null)).toBe('not_found');
+  });
+});
+
+it('keeps each workspace to its own, and times to the functions', async () => {
+  await clear();
+  const id = await page();
+  const { id: meeting } = await make(id, `${day(8)}T10:00:00Z`);
+  const viewer = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'viewer@book.test', 'V')`, [viewer]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer]);
+  expect(await as(b, (tx) => tx.select().from(bookings))).toEqual([]);
+  expect((await as(b, (tx) => tx.select().from(bookingPages))).map((p) => p.id)).not.toContain(id);
+  expect(await as(a, (tx) => tx.select().from(bookings), viewer)).toHaveLength(1);
+  expect(await as(a, (tx) => tx.update(bookings).set({ status: 'cancelled', cancelledBy: 'team' }).where(eq(bookings.id, meeting)).returning(), viewer)).toEqual([]);
+  await expect(as(a, (tx) => tx.update(bookings).set({ startsAt: new Date() }))).rejects.toThrow();
+  await expect(as(a, (tx) => tx.update(bookings).set({ status: 'cancelled' }))).rejects.toThrow();
+  await expect(page({ ownerId: b.ownerId })).rejects.toThrow();
+  await expect(page({ durationMin: 1 })).rejects.toThrow();
+  await expect(page({ hours: [] })).rejects.toThrow();
+});

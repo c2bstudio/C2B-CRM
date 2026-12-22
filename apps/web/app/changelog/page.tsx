@@ -7,6 +7,8 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Booking pages', 'Let people pick a free time with you. They can move or cancel it themselves.'],
+      ['Client workspaces', 'Agencies run a workspace for each client and copy their setup into it.'],
       ['Help inside the app', 'Ask a question or send an idea from the account menu, and get the answer in the same place.'],
       ['Notifications on your phone', 'Install the app and turn on notifications for new leads, chat messages and due tasks.'],
       ['Public API and webhooks', 'Connect your own tools with keys that do only what you allow.'],
