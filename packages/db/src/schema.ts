@@ -55,6 +55,21 @@ export const agencyMembers = pgTable('agency_members', {
   createdAt: created(),
 });
 
+/** Setup an agency copies into its clients' workspaces; it belongs to the agency (migration 0047). */
+export const snapshots = pgTable('snapshots', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  name: text('name').notNull(),
+  content: jsonb('content').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'snapshots_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('cascade'),
+  unique('uq_snapshots_agency_id').on(t.agencyId, t.id),
+  unique('uq_snapshots_agency_name').on(t.agencyId, t.name),
+  check('snapshots_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 100`),
+  check('snapshots_content_check', sql`jsonb_typeof(content) = 'object' and char_length(content::text) <= 1000000`),
+]);
+
 export const workspaces = pgTable('workspaces', {
   id: uuid('id').primaryKey(),
   agencyId: uuid('agency_id').notNull(),
@@ -76,7 +91,8 @@ export const workspaces = pgTable('workspaces', {
   revision: integer('revision').notNull().default(0),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
-}, () => [
+}, (t) => [
+  index('idx_workspaces_agency_live').on(t.agencyId, t.createdAt).where(sql`deleted_at is null`),
   check('workspaces_revision_check', sql`revision >= 0`),
   check('workspaces_legal_name_check', sql`char_length(legal_name) <= 200`),
   check('workspaces_website_check', sql`website ~ '^https?://[^\\s]+$' and char_length(website) <= 200`),
@@ -1379,7 +1395,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 ]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
+  agencies, users, agencyMembers, snapshots, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,

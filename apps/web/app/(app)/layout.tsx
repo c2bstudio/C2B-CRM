@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
-  Download, Webhook, Gauge, LifeBuoy
+  Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -367,6 +367,7 @@ function UserMenu() {
         <DropdownMenuItem asChild><Link href="/settings/profile"><UserRound /> Your profile</Link></DropdownMenuItem>
         <DropdownMenuItem asChild><Link href="/settings/security"><ShieldCheck /> Security</Link></DropdownMenuItem>
         <DropdownMenuItem asChild><Link href="/help"><LifeBuoy /> Help and feedback</Link></DropdownMenuItem>
+        {me.agency && <DropdownMenuItem asChild><Link href="/agency"><Network /> Client workspaces</Link></DropdownMenuItem>}
         {me.operator && (me.role === 'owner' || me.role === 'admin') && <DropdownMenuItem asChild><Link href="/product"><Gauge /> Product metrics</Link></DropdownMenuItem>}
         <DropdownMenuSeparator />
         {install && <DropdownMenuItem onSelect={install}><Download /> Install the app</DropdownMenuItem>}

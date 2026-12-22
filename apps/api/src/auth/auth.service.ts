@@ -47,7 +47,7 @@ export const pgConstraint = (err: unknown): string | undefined =>
 /** Both drivers (node-postgres, PGlite) return { rows } from execute(). */
 export const rows = <T>(result: unknown): T[] => (result as { rows: T[] }).rows;
 
-function slugify(name: string, id: string): string {
+export function slugify(name: string, id: string): string {
   const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
   return `${base || 'workspace'}-${id.slice(-6)}`;
 }
@@ -238,6 +238,7 @@ export class AuthService {
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
           operator: sql<boolean>`is_operator()`,
+          agency: sql<boolean>`my_agency() is not null`,
         })
         .from(users)
         .innerJoin(workspaces, sql`true`)
@@ -251,6 +252,7 @@ export class AuthService {
         workspace: row.workspace,
         role: auth.role,
         operator: row.operator,
+        agency: row.agency,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),

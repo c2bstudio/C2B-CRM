@@ -1,0 +1,69 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import {
+  addAgencyPersonInput, createAccountInput, createSnapshotInput, pushSnapshotInput,
+  type AddAgencyPersonInput, type Agency, type CreateAccountInput, type CreateSnapshotInput, type PushSnapshotInput, type SnapshotPushed, type SnapshotTaken,
+} from '@c2b/schemas';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
+import type { AuthContext } from '../auth/auth.service.js';
+import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { requestMeta } from '../auth/session-cookie.js';
+import { AgencyService } from './agency.service.js';
+
+const uuid = new IdPipe();
+
+@Controller('v1/agency')
+@UseGuards(SessionGuard)
+export class AgencyController {
+  constructor(private readonly agency: AgencyService) {}
+
+  @Get()
+  get(@Auth() auth: AuthContext): Promise<Agency> {
+    return this.agency.get(auth);
+  }
+
+  /** 201 when made; 200 when a retry finds it already there. */
+  @Post('accounts')
+  async createAccount(@Auth() auth: AuthContext, @Body(new ZodPipe(createAccountInput)) body: CreateAccountInput, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<{ id: string }> {
+    const { id, created } = await this.agency.createAccount(auth, body, requestMeta(req));
+    res.status(created ? 201 : 200);
+    return { id };
+  }
+
+  @Post('accounts/:id/release')
+  @HttpCode(204)
+  release(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.agency.release(auth, id, requestMeta(req));
+  }
+
+  @Post('people')
+  @HttpCode(204)
+  addPerson(@Auth() auth: AuthContext, @Body(new ZodPipe(addAgencyPersonInput)) body: AddAgencyPersonInput, @Req() req: FastifyRequest): Promise<void> {
+    return this.agency.addPerson(auth, body, requestMeta(req));
+  }
+
+  @Delete('people/:id')
+  @HttpCode(204)
+  removePerson(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.agency.removePerson(auth, id, requestMeta(req));
+  }
+
+  @Post('snapshots')
+  async takeSnapshot(@Auth() auth: AuthContext, @Body(new ZodPipe(createSnapshotInput)) body: CreateSnapshotInput, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<SnapshotTaken> {
+    const { created, ...taken } = await this.agency.takeSnapshot(auth, body, requestMeta(req));
+    res.status(created ? 201 : 200);
+    return taken;
+  }
+
+  @Delete('snapshots/:id')
+  @HttpCode(204)
+  removeSnapshot(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.agency.removeSnapshot(auth, id, requestMeta(req));
+  }
+
+  @Post('snapshots/:id/push')
+  @HttpCode(200)
+  push(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(pushSnapshotInput)) body: PushSnapshotInput, @Req() req: FastifyRequest): Promise<SnapshotPushed> {
+    return this.agency.push(auth, id, body.workspaceIds, requestMeta(req));
+  }
+}
