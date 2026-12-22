@@ -21,6 +21,8 @@ const RULES = {
   'bookings.read': ['owner', 'admin', 'member', 'viewer'],
   'bookings.write': ['owner', 'admin', 'member'],
   'booking_pages.manage': ['owner', 'admin'],
+  // One's own Google account.
+  'google.connect': ['owner', 'admin', 'member'],
   'forms.read': ['owner', 'admin', 'member', 'viewer'],
   'forms.manage': ['owner', 'admin'],
   'leads.import': ['owner', 'admin'],
