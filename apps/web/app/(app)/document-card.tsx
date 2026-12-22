@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Link2, Printer, X } from 'lucide-react';
-import type { DocumentLink, IssuedDocumentLink } from '@c2b/schemas';
+import { Copy, Link2, Mail, Printer, X } from 'lucide-react';
+import type { DocumentLink, Features, IssuedDocumentLink } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
@@ -20,6 +20,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   const [days, setDays] = useState('30');
   const [made, setMade] = useState<IssuedDocumentLink | null>(null);
   const [copied, setCopied] = useState(false);
+  const [canEmail, setCanEmail] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const url = useRef<HTMLInputElement>(null);
@@ -34,6 +35,8 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     setError(null);
     if (draft) return;
     let live = true;
+    // Without an answer the button just stays away; the link still works.
+    api<Features>('/v1/features').then((f) => { if (live) setCanEmail(f.email); }, () => {});
     api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); }).finally(() => { if (live) setSettled(true); });
     return () => { live = false; };
   }, [base, draft, sentAt]);
@@ -44,9 +47,9 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     setError(null);
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
-  const share = () => act(async () => {
+  const share = (email: boolean) => act(async () => {
     const now = sending.current;
-    const make = (checked?: true) => api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), checked } });
+    const make = (checked?: true) => api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), email, checked } });
     const next = await make().catch((err: unknown) => {
       if (!(err instanceof ApiFailure && err.code === 'check_buyer')) throw err;
       return confirm(err.message) ? make(true) : null;
@@ -78,11 +81,12 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
       <CardContent className="grid gap-3">
         <Button asChild variant="outline"><Link href={`/print/${kind}/${id}`} target="_blank"><Printer /> {draft ? 'Preview' : 'Print or PDF'}</Link></Button>
         {!draft && canWrite && (
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             <NativeSelect aria-label="Link works for" value={days} disabled={busy} onChange={(e) => setDays(e.target.value)}>
               <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
             </NativeSelect>
-            <Button variant="outline" disabled={busy || !settled} onClick={() => void share()}><Link2 /> Make link</Button>
+            <Button variant="outline" disabled={busy || !settled} onClick={() => void share(false)}><Link2 /> Make link</Button>
+            {canEmail && <Button disabled={busy || !settled} onClick={() => void share(true)}><Mail /> Email it</Button>}
           </div>
         )}
         {made && (
@@ -91,7 +95,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
               <Input ref={url} readOnly aria-label="Link for the client" value={made.url} onFocus={(e) => e.target.select()} />
               <Button variant="outline" size="icon" aria-label="Copy the link" onClick={() => void copy()}><Copy /></Button>
             </div>
-            <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : 'Copy it now: it is not shown again.'}</p>
+            <p role="status" className="text-xs text-muted-foreground">{made.emailed ? 'On its way to the client by email. ' : ''}{copied ? 'Copied.' : 'Copy it now: it is not shown again.'}</p>
           </div>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

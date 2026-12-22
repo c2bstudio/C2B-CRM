@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
-import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
   invoiceNumber, type ClientAnswer, type ClientAnswerKind, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
@@ -10,6 +10,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
+import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
@@ -39,6 +40,7 @@ export class PortalService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
   ) {}
 
   // For the client ------------------------------------------------------------
@@ -161,12 +163,13 @@ export class PortalService {
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update'); // held, so a link used just now counts
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
+      const reset = !!had?.passwordSetAt && !moved;
       // A login that ended, a password to replace, or no login so far with work already there: whoever has this address now may be someone else.
       const unsure = had ? moved || !!had.disabledAt || !!had.passwordSetAt : await this.hasWork(tx, contactId);
       if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
         throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and the proposals and invoices sent to that address, and can answer the open ones. What was sent to another address stays hidden. Is it the same client?` } });
       }
-      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
+      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${reset ? 1 : 7 * 24})` };
       let row;
       try {
         [row] = had
@@ -182,7 +185,17 @@ export class PortalService {
         throw err;
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(unsure && { diff: { checked: true } }) });
-      return { access: toAccess(row!), url: `${this.config.WEB_ORIGIN}/portal/link#${token}` };
+      const url = `${this.config.WEB_ORIGIN}/portal/link#${token}`;
+      const [ws] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
+      const emailed = await this.email.queue(tx, ctx, {
+        kind: 'portal_link', to: c.email, aboutId: contactId, subject: reset ? `Choose a new password for ${ws!.name}` : `Your client area at ${ws!.name}`,
+        content: {
+          heading: reset ? 'Choose a new password' : `Welcome to ${ws!.name}`,
+          lines: [reset ? 'Use the link below to choose a new password for your client area.' : 'Follow your projects, answer proposals and see your invoices in one place. Choose a password to get in.'],
+          button: { label: 'Choose a password', url }, note: `The link works once, for ${reset ? 'an hour' : '7 days'}.`,
+        },
+      });
+      return { access: toAccess(row!), url, emailed };
     });
   }
 

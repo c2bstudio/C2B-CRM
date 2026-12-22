@@ -1,0 +1,36 @@
+'use client';
+
+import { useEffect, useState } from 'react';
+import { Button } from '@c2b/ui/button';
+import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/save';
+import { AuthShell } from '../auth-form';
+
+/** /unsubscribe#<token>, from the foot of an email. A press is asked for, so a mail scanner that opens links stops nothing. */
+export default function UnsubscribePage() {
+  const [token, setToken] = useState<string | null>(null);
+  const [business, setBusiness] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => setToken(window.location.hash.slice(1)), []);
+
+  async function stop() {
+    setBusy(true);
+    setError(null);
+    try {
+      setBusiness((await api<{ business: string }>('/v1/email/unsubscribe', { method: 'POST', body: { token } })).business);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (business) return <AuthShell eyebrow={business} title="Done" intro={<p role="status">You will get no more of these emails from {business}. Invoices and meetings you ask for still arrive.</p>}>{null}</AuthShell>;
+  return (
+    <AuthShell eyebrow="Email" title="Stop these emails?" intro="Invoices and meetings you ask for still arrive.">
+      {error && <p role="alert" className="mt-6 text-sm text-destructive">{error}</p>}
+      <Button size="lg" className="mt-6" disabled={busy || !token} onClick={() => void stop()}>{busy ? 'Please wait…' : 'Stop these emails'}</Button>
+    </AuthShell>
+  );
+}

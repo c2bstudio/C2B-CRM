@@ -33,6 +33,12 @@ jobs:
       MFA_ENCRYPTION_KEY: ${{ secrets.MFA_ENCRYPTION_KEY }}
       WEBHOOK_SIGNING_KEY: ${{ secrets.WEBHOOK_SIGNING_KEY }}
       PUSH_PRIVATE_KEY: ${{ secrets.PUSH_PRIVATE_KEY }}
+      AWS_ACCESS_KEY_ID: ${{ secrets.AWS_ACCESS_KEY_ID }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+      EMAIL_FROM: ${{ vars.EMAIL_FROM }}
+      AWS_REGION: ${{ vars.AWS_REGION || 'ap-south-1' }}
+      SES_CONFIGURATION_SET: ${{ vars.SES_CONFIGURATION_SET }}
+      SES_TOPIC_ARN: ${{ vars.SES_TOPIC_ARN }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       GIT_SHA: ${{ github.sha }}
     steps:

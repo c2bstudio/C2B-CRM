@@ -27,6 +27,17 @@ export const signInInput = z.object({
   invite: z.optional(inviteToken),
 });
 export type SignInInput = z.infer<typeof signInInput>;
+export const forgotPasswordInput = z.strictObject({ email: signInInput.shape.email });
+export type ForgotPasswordInput = z.infer<typeof forgotPasswordInput>;
+export const resetPasswordInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')), password });
+export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
+
+// Email ------------------------------------------------------------------------------
+/** What this server can do; asked before signing in too. */
+export interface Features { email: boolean }
+/** `<email id>.<signature>`, from the foot of an email. */
+export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
+export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
 
 export const role = z.enum(['owner', 'admin', 'member', 'viewer']);
 export type Role = z.infer<typeof role>;
@@ -63,7 +74,8 @@ export interface Invitation { id: string; email: string; role: Role; invitedBy: 
 export const createInvitationInput = z.object({ email, role: inviteRole });
 export type CreateInvitationInput = z.infer<typeof createInvitationInput>;
 /** Returned once, when the invitation is created: email delivery comes with the email sprint. */
-export interface CreatedInvitation { invitation: Invitation; inviteUrl: string }
+/** `emailed`: the link is also on its way to them by email. */
+export interface CreatedInvitation { invitation: Invitation; inviteUrl: string; emailed: boolean }
 
 export const updateMemberInput = z.object({ role });
 /** Ids in URL paths. UUIDv7, like every id this app creates. */
@@ -1349,11 +1361,13 @@ export const createDocumentLinkInput = z.strictObject({
   sentAt: z.optional(z.iso.datetime()),
   /** The person has checked the buyer, on an invoice from before invoices kept who they were for. */
   checked: z.optional(z.boolean()),
+  /** Also sends it to the contact it is for. */
+  email: z.optional(z.boolean()),
 });
 export type CreateDocumentLinkInput = z.infer<typeof createDocumentLinkInput>;
 export interface DocumentLink { id: string; createdAt: string; expiresAt: string }
 /** Returned once, when the link is made: the address is not stored and cannot be shown again. */
-export interface IssuedDocumentLink { link: DocumentLink; url: string }
+export interface IssuedDocumentLink { link: DocumentLink; url: string; emailed: boolean }
 export const openDocumentInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type OpenDocumentInput = z.infer<typeof openDocumentInput>;
 
@@ -1558,7 +1572,8 @@ export interface ExpensePage { items: Expense[]; nextCursor: string | null; tota
 // Workflows ---------------------------------------------------------------------
 /** What starts a workflow, and the kind of record it is then about. */
 export const WORKFLOW_TRIGGERS = {
-  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', lead_missed: 'lead',
+  contact_tagged: 'contact', contact_missed: 'contact', deal_stage: 'deal', deal_won: 'deal',
   quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
 } as const;
 export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
@@ -1574,12 +1589,12 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
 export const WORKFLOW_ACTIONS = {
-  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  contact: ['create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  deal: ['create_task', 'assign_owner', 'tell_webhooks'],
-  quote: ['create_task', 'tell_webhooks'],
-  project: ['create_task', 'tell_webhooks'],
-  invoice: ['create_task', 'tell_webhooks'],
+  lead: ['send_email', 'create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  contact: ['send_email', 'create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  deal: ['send_email', 'create_task', 'assign_owner', 'tell_webhooks'],
+  quote: ['send_email', 'create_task', 'tell_webhooks'],
+  project: ['send_email', 'create_task', 'tell_webhooks'],
+  invoice: ['send_email', 'create_task', 'tell_webhooks'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
 
@@ -1596,6 +1611,11 @@ const simpleSteps = [
   z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
   z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
   z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+  z.strictObject({
+    id: stepId, kind: z.literal('send_email'),
+    subject: z.string().check(z.trim(), z.minLength(1, 'Write a subject'), z.maxLength(150, 'Keep the subject under 150 characters'), z.regex(/^[^\r\n]*$/, 'Keep the subject on one line')),
+    body: z.string().check(z.trim(), z.minLength(1, 'Write the email'), z.maxLength(5000, 'Keep the email under 5000 characters')),
+  }),
   z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
 ] as const;
 type SimpleStep = z.infer<(typeof simpleSteps)[number]>;
@@ -1629,7 +1649,7 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
-    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'deal_stage'];
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'lead_missed', 'contact_missed', 'deal_stage'];
     if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {
@@ -1675,12 +1695,11 @@ export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuery>;
 
 export interface WorkflowTemplate {
   key: string; name: string; about: string;
-  /** What must be connected first; such a template cannot be used yet. */
-  needs?: string;
   trigger: WorkflowTrigger; steps: WorkflowStepInput[];
 }
 const taskStep = (id: string, title: string, dueInDays: number, priority: 'normal' | 'high' = 'normal', assign: 'owner' | 'nobody' = 'nobody'): SimpleStep =>
   ({ id, kind: 'create_task', title, dueInDays, priority, assign });
+const emailStep = (id: string, subject: string, body: string): SimpleStep => ({ id, kind: 'send_email', subject, body });
 const waitDays = (id: string, days: number): SimpleStep => ({ id, kind: 'wait', minutes: days * 1440 });
 /** Ready-made drafts for the gallery. */
 export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
@@ -1714,9 +1733,24 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     key: 'review-request', name: 'Ask for a review', about: 'Three days after a project is done, a task to ask the client for a review.',
     trigger: { kind: 'project_done', match: null }, steps: [waitDays('wait', 3), taskStep('ask', 'Ask the client of {name} for a review', 1)],
   },
-  { key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  {
+    key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.',
+    trigger: { kind: 'lead_created', match: null },
+    steps: [emailStep('reply', 'We got your message', 'Hi {person},\n\nThank you for writing to us. Your message has reached the team and one of us will get back to you soon.\n\nIf it is urgent, reply to this email.')],
+  },
+  {
+    key: 'no-show', name: 'Follow up on no-shows', about: 'When someone misses a meeting, an email to find another time and a task to call them the next day.',
+    trigger: { kind: 'lead_missed', match: null },
+    steps: [emailStep('sorry', 'Sorry we missed you', 'Hi {person},\n\nWe were expecting you for our meeting and could not reach you. Reply to this email with a time that suits you and we will set up another.'), waitDays('wait', 1),
+      taskStep('call', 'Call {name} about the missed meeting', 0, 'normal', 'owner')],
+  },
+  {
+    key: 'invoice-reminder', name: 'Remind clients of overdue invoices', about: 'An email the day after an invoice was due, and another a week later if it is still unpaid.',
+    trigger: { kind: 'invoice_overdue', match: null },
+    steps: [emailStep('first', 'A reminder about your invoice: {name}', 'Hi {person},\n\nThe invoice for {name} was due yesterday. If you have paid it already, thank you, and please ignore this email.\n\nIf you need another copy or have a question, just reply.'), waitDays('wait', 7),
+      { id: 'check', kind: 'if', field: 'status', op: 'is', value: 'sent', else: [],
+        then: [emailStep('second', 'Your invoice is still open: {name}', 'Hi {person},\n\nThe invoice for {name} is now more than a week past its due date. Please let us know when we can expect the payment.'), taskStep('call', 'Call about the unpaid invoice {name}', 1, 'high')] }],
+  },
 ];
 
 export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
@@ -2023,7 +2057,7 @@ export const moveBookingInput = z.strictObject({ ...bookingToken, startsAt: z.is
 export type MoveBookingInput = z.infer<typeof moveBookingInput>;
 /** A meeting as its visitor sees it. */
 export interface BookingReceipt {
-  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; location: string | null;
+  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; location: string | null; timeZone: string;
   pageId: string; pageName: string; businessName: string; host: string | null;
 }
 
@@ -2094,7 +2128,7 @@ export interface PortalHome { workspaceId: string; name: string; email: string; 
 
 /** Seen by the team: a contact's portal access, or null when never invited. */
 export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
-export interface IssuedPortalLink { access: PortalAccess; url: string }
+export interface IssuedPortalLink { access: PortalAccess; url: string; emailed: boolean }
 export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; /** About the work as it is now, not an earlier version. */ current: boolean; createdAt: string }
 
 // The public API and webhooks ----------------------------------------------------------

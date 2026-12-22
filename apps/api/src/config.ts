@@ -17,6 +17,10 @@ const env = z.object({
   MFA_ENCRYPTION_KEY: z.string().refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64').optional(),
   /** Confirms, once, that MFA_ENCRYPTION_KEY is the original key when 2FA users exist but no key is recorded. */
   MFA_RECORD_KEY: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** Who email comes from. Email is off when unset; the worker sends it and needs the AWS keys too. */
+  EMAIL_FROM: z.string().email().optional(),
+  /** The SNS topic SES reports bounces and complaints to. */
+  SES_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[\w-]+$/).optional(),
   /** Error tracking; off when unset. */
   SENTRY_DSN: z.string().url().optional(),
 });

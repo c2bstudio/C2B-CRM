@@ -38,7 +38,7 @@ pnpm dev                     # web on :3000, API on :4000, worker
 
 Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migrations 0004 and 0005), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
 
-Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). Until the email sprint, the inviter copies the link.
+Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). The link is emailed when email is set up, and the inviter can always copy it.
 
 Nobody can leave their only workspace. Someone an admin removes from their only workspace can no longer sign in on its own (`no_workspace`); a new invitation brings them back, because signing in from an invitation link accepts it in the same step (after the second factor, if they use one).
 
@@ -52,6 +52,17 @@ ALTER ROLE crm_worker LOGIN PASSWORD '<another one>';
 ```
 
 Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. Migrations still run as the owner role, from CI only.
+
+### Email
+
+Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is set, and everything else works without it: links are then copied by hand.
+
+1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access.
+2. Give an IAM user only `ses:SendEmail` on that identity; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
+3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
+4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it.
+
+An address that bounces or complains gets nothing more from that workspace. The text of an email is wiped from the database once it is sent.
 
 ### Logs and tracing
 
@@ -96,7 +107,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

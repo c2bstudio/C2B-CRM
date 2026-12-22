@@ -1,4 +1,4 @@
-import { asJobRunner, newId, pushKey, runWorkflows, sendPushes, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, emailSetup, newId, pushKey, runWorkflows, sendEmails, sendPushes, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -84,6 +84,22 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = webhookKey();
       return `tried ${await forMostOfAMinute(() => sendWebhooks(db, key))} webhook deliveries`;
+    },
+  },
+  {
+    name: 'emails.send',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = emailSetup(webhookKey());
+      return setup ? `tried ${await forMostOfAMinute(() => sendEmails(db, setup))} emails` : 'email is not set up';
+    },
+  },
+  {
+    name: 'emails.sweep',
+    cron: '41 3 * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select email_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
+      return `removed ${res.rows[0]?.removed ?? 0} old emails`;
     },
   },
   {

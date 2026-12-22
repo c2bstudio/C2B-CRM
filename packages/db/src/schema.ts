@@ -1278,7 +1278,7 @@ export const workflowVersions = pgTable('workflow_versions', {
   // "on delete set null (published_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_workflow_versions_publisher', columns: [t.workspaceId, t.publishedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('workflow_versions_version_check', sql`version >= 1`),
-  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'lead_booked', 'contact_tagged', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
+  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'lead_booked', 'lead_missed', 'contact_tagged', 'contact_missed', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
   check('workflow_versions_trigger_match_check', sql`char_length(trigger_match) <= 100`),
   check('workflow_versions_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30`),
   index('idx_workflow_versions_trigger').on(t.workspaceId, t.triggerKind),
@@ -1612,6 +1612,80 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   index('idx_webhook_deliveries_out').on(t.webhookId).where(sql`claim is not null`),
 ]);
 
+/** Email waiting to go and gone (migration 0052). The text is wiped once sent; no app role reads it. */
+export const emails = pgTable('emails', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'] }).notNull(),
+  toEmail: citext('to_email').notNull(),
+  subject: text('subject').notNull(),
+  content: jsonb('content'),
+  aboutId: uuid('about_id'),
+  optional: boolean('optional').notNull().default(false),
+  status: text('status', { enum: ['pending', 'sent', 'failed', 'suppressed', 'cancelled'] }).notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  providerId: text('provider_id'),
+  lastError: text('last_error'),
+  sentAt: ts('sent_at'),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'emails_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_emails_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_emails_ws_id').on(t.workspaceId, t.id),
+  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'])`),
+  check('emails_to_email_check', sql`to_email::text ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(to_email::text) <= 254`),
+  check('emails_subject_check', sql`btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\\r\\n]'`),
+  check('emails_content_check', sql`jsonb_typeof(content) = 'object'`),
+  check('emails_status_check', sql`status = any (array['pending', 'sent', 'failed', 'suppressed', 'cancelled'])`),
+  check('emails_attempts_check', sql`attempts >= 0`),
+  check('emails_provider_id_check', sql`char_length(provider_id) <= 200`),
+  check('emails_last_error_check', sql`char_length(last_error) <= 60`),
+  check('ck_emails_sent', sql`(status = 'sent') = (sent_at is not null)`),
+  check('ck_emails_content', sql`(status = 'pending') = (content is not null)`),
+  index('idx_emails_due').on(t.nextAt).where(sql`status = 'pending'`),
+  index('idx_emails_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
+  index('idx_emails_about').on(t.workspaceId, t.aboutId, t.createdAt.desc()).where(sql`about_id is not null`),
+  index('idx_emails_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+  uniqueIndex('uq_emails_provider').on(t.providerId).where(sql`provider_id is not null`),
+]);
+
+/** Addresses a workspace must not write to again (migration 0052). */
+export const emailSuppressions = pgTable('email_suppressions', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  email: citext('email').notNull(),
+  reason: text('reason', { enum: ['bounce', 'complaint', 'unsubscribe'] }).notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'email_suppressions_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_email_suppressions_ws_id').on(t.workspaceId, t.id),
+  unique('uq_email_suppressions_email').on(t.workspaceId, t.email, t.reason),
+  check('email_suppressions_email_check', sql`char_length(email::text) <= 254`),
+  check('email_suppressions_reason_check', sql`reason = any (array['bounce', 'complaint', 'unsubscribe'])`),
+]);
+
+/** Links to choose a new password (migration 0052). Reached only through the auth_* functions. */
+export const passwordResets = pgTable('password_resets', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'password_resets_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('cascade'),
+  foreignKey({ name: 'password_resets_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  unique('password_resets_token_hash_key').on(t.tokenHash),
+  unique('uq_password_resets_ws_id').on(t.workspaceId, t.id),
+  check('password_resets_token_hash_check', sql`token_hash ~ '^[0-9a-f]{64}$'`),
+  check('ck_password_resets_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
+  index('idx_password_resets_user').on(t.userId),
+  index('idx_password_resets_ws').on(t.workspaceId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1619,4 +1693,5 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
+  emails, emailSuppressions, passwordResets,
 };

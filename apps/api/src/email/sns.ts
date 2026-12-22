@@ -1,0 +1,36 @@
+import { createVerify, X509Certificate } from 'node:crypto';
+
+export interface SnsMessage {
+  Type: string; MessageId: string; TopicArn: string; Message: string; Timestamp: string; SignatureVersion: string; Signature: string; SigningCertURL: string;
+  Subject?: string; SubscribeURL?: string; Token?: string;
+}
+const FIELDS: Record<string, (keyof SnsMessage)[]> = {
+  Notification: ['Message', 'MessageId', 'Subject', 'Timestamp', 'TopicArn', 'Type'],
+  SubscriptionConfirmation: ['Message', 'MessageId', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'],
+};
+const CERT = /^https:\/\/sns\.[a-z0-9-]{4,30}\.amazonaws\.com\/SimpleNotificationService-[A-Za-z0-9]{1,80}\.pem$/;
+const SUBSCRIBE = /^https:\/\/sns\.[a-z0-9-]{4,30}\.amazonaws\.com\/\?Action=ConfirmSubscription&/;
+const HOUR = 60 * 60 * 1000;
+
+/** Reads and checks what Amazon SNS posts to us; null for anything not signed by Amazon, for our topic, within the hour. */
+export async function openSns(body: unknown, topic: string, getCert: (url: string) => Promise<string>, now = Date.now()): Promise<SnsMessage | null> {
+  let m: SnsMessage;
+  try {
+    m = (typeof body === 'string' ? JSON.parse(body) : body) as SnsMessage;
+  } catch {
+    return null;
+  }
+  const fields = m && typeof m === 'object' && Object.hasOwn(FIELDS, m.Type) ? FIELDS[m.Type]! : null;
+  if (!fields || fields.some((f) => m[f] !== undefined && typeof m[f] !== 'string') || typeof m.Signature !== 'string') return null;
+  // Version 1 signs with SHA-1; the topic is set to version 2.
+  if (m.TopicArn !== topic || m.SignatureVersion !== '2' || typeof m.SigningCertURL !== 'string' || !CERT.test(m.SigningCertURL)) return null;
+  if (!(Math.abs(now - Date.parse(m.Timestamp)) < HOUR)) return null;
+  const signed = fields.filter((f) => m[f] !== undefined).map((f) => `${f}\n${m[f]}\n`).join('');
+  try {
+    const key = new X509Certificate(await getCert(m.SigningCertURL)).publicKey;
+    if (!createVerify('RSA-SHA256').update(signed).verify(key, m.Signature, 'base64')) return null;
+  } catch {
+    return null;
+  }
+  return m.Type === 'SubscriptionConfirmation' && !SUBSCRIBE.test(m.SubscribeURL ?? '') ? null : m;
+}

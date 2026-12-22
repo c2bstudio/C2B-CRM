@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, documentLinks, eq, gt, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
 
 export type DocumentKind = PrintDocument['kind'];
@@ -36,6 +37,7 @@ export class DocumentsService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
   ) {}
 
   async get(ctx: AuthContext, kind: DocumentKind, id: string): Promise<PrintDocument> {
@@ -55,7 +57,7 @@ export class DocumentsService {
     });
   }
 
-  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
+  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked, email }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
@@ -85,7 +87,24 @@ export class DocumentsService {
       }).returning(linkColumns);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days, ...(doc.assumed && { checked: true }) } });
       // In the fragment, which browsers never send to a server or put in a referrer.
-      return { link: toLink(made!), url: `${this.config.WEB_ORIGIN}/share#${token}` };
+      const url = `${this.config.WEB_ORIGIN}/share#${token}`;
+      return { link: toLink(made!), url, emailed: email === true && await this.send(tx, ctx, kind, id, toDocument(doc), url, made!.expiresAt) };
+    });
+  }
+
+  /** To the contact it is for; the address never comes from the request. */
+  private async send(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string, doc: PrintDocument, url: string, until: Date): Promise<boolean> {
+    if (!this.email.on) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up yet. Copy the link and send it yourself.' } });
+    const [to] = rows<{ name: string; email: string | null }>(await tx.execute(sql`select c.name, c.email::text as email from ${sql.identifier(kind === 'invoice' ? 'invoices' : 'quotes')} d
+      join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id and c.deleted_at is null where d.id = ${id}`));
+    if (!to?.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to the contact first' } });
+    const what = kind === 'invoice' ? 'invoice' : 'proposal';
+    return this.email.queue(tx, ctx, {
+      kind: 'document', to: to.email, aboutId: id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
+      content: {
+        heading: doc.title, lines: [`Hi ${to.name},`, `Here is your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}. You can read, print or save it from the link below.`],
+        button: { label: `Open the ${what}`, url }, note: `The link works until ${until.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
+      },
     });
   }
 

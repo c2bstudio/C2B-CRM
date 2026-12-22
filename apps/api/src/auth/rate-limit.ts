@@ -107,6 +107,17 @@ export const limitPortalSignIn = (ip: string, account: string) => guard(async ()
 export const limitPortalLinks = (ip: string) => guard(() => perIpPortalLinks.consume(ip));
 export const limitPortalAnswers = (portalUserId: string) => guard(() => perPortalAnswers.consume(portalUserId));
 
+/** Forgotten passwords: few enough that nobody can fill someone else's mailbox. */
+const perForgottenEmail = new RateLimiterMemory({ keyPrefix: 'forgot_email', points: 3, duration: 60 * 60 });
+export const limitForgot = (ip: string, email: string) => guard(async () => {
+  await perIp.consume(ip);
+  await perForgottenEmail.consume(email);
+});
+const perIpEmailLinks = new RateLimiterMemory({ keyPrefix: 'email_link_ip', points: 30, duration: 15 * 60 });
+export const limitEmailLinks = (ip: string) => guard(() => perIpEmailLinks.consume(ip));
+const perIpEmailFeedback = new RateLimiterMemory({ keyPrefix: 'email_feedback_ip', points: 600, duration: 60 });
+export const limitEmailFeedback = (ip: string) => guard(() => perIpEmailFeedback.consume(ip));
+
 /** The public API: per key, whatever address it is used from. */
 export const API_CALLS_PER_MINUTE = 120;
 const perApiKey = new RateLimiterMemory({ keyPrefix: 'api_key', points: API_CALLS_PER_MINUTE, duration: 60 });

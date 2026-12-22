@@ -29,7 +29,7 @@ const lead = async (over: object = {}, token = owner) => (await call('POST', '/v
 const runs = async (w: Workflow) => ((await call('GET', `/v1/workflows/${w.id}/runs`, undefined, viewer)).json() as WorkflowRunPage).items;
 
 beforeAll(async () => {
-  ({ app } = await testApp());
+  ({ app } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com' } }));
   db = app.get<Db>(DB);
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@workflows.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
   owner = await signUp('ravi');
@@ -146,10 +146,8 @@ describe('workflows', () => {
   });
 
   it('come ready-made: each template installs, publishes and starts', async () => {
-    const ready = WORKFLOW_TEMPLATES.filter((t) => !t.needs);
-    expect([WORKFLOW_TEMPLATES.length, ready.length]).toEqual([8, 5]);
     const live = new Map<string, Workflow>();
-    for (const { name, trigger, steps, key } of ready) {
+    for (const { name, trigger, steps, key } of WORKFLOW_TEMPLATES) {
       const res = await setLive(await add({ name, trigger, steps }), true);
       expect([key, res.statusCode]).toEqual([key, 200]);
       live.set(key, res.json());
