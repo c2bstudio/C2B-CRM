@@ -9,9 +9,9 @@ const url = process.env.DATABASE_URL;
 if (!url) throw new Error('DATABASE_URL is not set');
 
 const { db, pool } = createDb({ url, max: 4, applicationName: 'c2b-worker' });
-await assertSafeConnection(db, { strict: process.env.NODE_ENV === 'production' });
-// pg-boss keeps its queue tables in the "pgboss" schema of the same database.
-const boss = new PgBoss({ connectionString: url, schema: 'pgboss', max: 4, application_name: 'c2b-worker-queue' });
+await assertSafeConnection(db, 'worker', { strict: process.env.NODE_ENV === 'production' });
+// pg-boss keeps its queue tables in the "pgboss" schema of the same database, which migration 0035 makes and gives to this login.
+const boss = new PgBoss({ connectionString: url, schema: 'pgboss', createSchema: false, max: 4, application_name: 'c2b-worker-queue' });
 // First line only: driver errors can carry query text.
 boss.on('error', (err) => log.error({ error: `${err.name}: ${String(err.message).split('\n')[0]?.slice(0, 200)}` }, 'pg-boss error'));
 

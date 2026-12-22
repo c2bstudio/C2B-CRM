@@ -126,11 +126,12 @@ describe('auth functions (audit findings 2, 12)', () => {
 });
 
 describe('connection safety check (audit finding 6)', () => {
-  it.each(['crm_app', 'crm_worker'])('flags a superuser login and passes the %s role', async (login) => {
-    expect(connectionProblems(await inspectConnection(db))).toContain('is a superuser');
+  it.each([['crm_app', 'api', 'worker'], ['crm_worker', 'worker', 'api']] as const)('flags a superuser login and passes %s for the %s only', async (login, own, other) => {
+    expect(connectionProblems(await inspectConnection(db), own)).toContain('is a superuser');
     await pg.exec(`set role ${login}`);
     try {
-      expect(connectionProblems(await inspectConnection(db))).toEqual([]);
+      expect(connectionProblems(await inspectConnection(db), own)).toEqual([]);
+      expect(connectionProblems(await inspectConnection(db), other)).toHaveLength(1);
       await expectDbError(db.execute(sql`select * from contacts`), /permission denied/);
     } finally {
       await pg.exec('reset role');

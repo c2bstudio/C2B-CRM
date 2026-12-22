@@ -124,10 +124,24 @@ $$;
 grant app_user, job_runner to crm_worker;
 grant usage on schema public to job_runner;
 
+-- The job queue (pg-boss) belongs to the worker's login too, which upgrades its
+-- tables. An older worker made them as crm_app, the only things that login owns.
+do $$
+begin
+  execute format('grant crm_app, crm_worker to %I', current_user);
+  if exists (select from pg_namespace where nspname = 'pgboss') then
+    reassign owned by crm_app to crm_worker;
+  else
+    create schema pgboss authorization crm_worker;
+  end if;
+end
+$$;
+
 -- Sends the reminders that are due: at the exact time, or for a whole-day task
 -- at 9 in the morning where its person is. Marking the task and making the
 -- notification are one statement and rows being changed elsewhere are skipped,
--- so a restart or a second worker never sends one twice.
+-- so a restart or a second worker never sends one twice. The membership is held
+-- too: removing someone holds it before their tasks, and neither may wait for the other.
 create function send_task_reminders(p_limit integer) returns integer
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -137,13 +151,14 @@ create function send_task_reminders(p_limit integer) returns integer
       from tasks t
       join workspaces w on w.id = t.workspace_id
       join users u on u.id = t.assignee_id
+      join memberships m on m.workspace_id = t.workspace_id and m.user_id = t.assignee_id
       where t.done_at is null and t.deleted_at is null and t.reminded_at is null
         and (t.due_at <= now()
           -- No zone is more than 14 hours ahead of UTC, so later days cannot be due yet.
           or (t.due_on <= (now() at time zone 'UTC')::date + 1
             and (t.due_on + time '09:00') at time zone known_time_zone(coalesce(u.timezone, w.timezone)) <= now()))
       limit least(p_limit, 1000)
-      for update of t skip locked
+      for update of t skip locked for key share of m skip locked
     ), marked as (
       update tasks t set reminded_at = now() from due where t.id = due.id
       returning t.id, t.workspace_id, t.assignee_id
@@ -156,6 +171,9 @@ create function send_task_reminders(p_limit integer) returns integer
   $$;
 
 grant select, update (reminded_at) on tasks to auth_definer;
+-- Enough to hold a membership, and to change nothing of it.
+grant update (created_at) on memberships to auth_definer;
+create policy auth_definer_memberships_hold on memberships for update to auth_definer using (true) with check (false);
 create policy auth_definer_tasks_read on tasks for select to auth_definer using (true);
 create policy auth_definer_tasks_remind on tasks for update to auth_definer using (true) with check (true);
 grant insert on notifications to auth_definer;
