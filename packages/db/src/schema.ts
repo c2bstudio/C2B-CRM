@@ -977,8 +977,116 @@ export const documentLinks = pgTable('document_links', {
   index('idx_document_links_creator').on(t.workspaceId, t.createdBy),
 ]);
 
+/** Workflows (migration 0040): a draft, versions that never change, and their runs. */
+export const workflows = pgTable('workflows', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  trigger: jsonb('trigger').notNull(),
+  steps: jsonb('steps').notNull(),
+  liveVersion: integer('live_version'),
+  lastVersion: integer('last_version').notNull().default(0),
+  revision: integer('revision').notNull().default(0),
+  createHash: bytea('create_hash').notNull(),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_workflows_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'workflows_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('workflows_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 100`),
+  check('workflows_trigger_check', sql`jsonb_typeof(trigger) = 'object'`),
+  check('workflows_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) <= 30`),
+  check('workflows_last_version_check', sql`last_version >= 0`),
+  check('workflows_revision_check', sql`revision >= 0`),
+  check('workflows_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('ck_workflows_live', sql`live_version is null or (live_version >= 1 and live_version <= last_version and deleted_at is null)`),
+  index('idx_workflows_ws_created').on(t.workspaceId, t.createdAt.desc()).where(sql`deleted_at is null`),
+]);
+
+export const workflowVersions = pgTable('workflow_versions', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  workflowId: uuid('workflow_id').notNull(),
+  version: integer('version').notNull(),
+  triggerKind: text('trigger_kind').notNull(),
+  triggerMatch: text('trigger_match'),
+  steps: jsonb('steps').notNull(),
+  publishedBy: uuid('published_by'),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_workflow_versions_ws_id').on(t.workspaceId, t.id),
+  unique('uq_workflow_versions_number').on(t.workspaceId, t.workflowId, t.version),
+  foreignKey({ name: 'workflow_versions_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_workflow_versions_workflow', columns: [t.workspaceId, t.workflowId], foreignColumns: [workflows.workspaceId, workflows.id] }).onDelete('cascade'),
+  // "on delete set null (published_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_workflow_versions_publisher', columns: [t.workspaceId, t.publishedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('workflow_versions_version_check', sql`version >= 1`),
+  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'invoice_overdue'])`),
+  check('workflow_versions_trigger_match_check', sql`char_length(trigger_match) <= 100`),
+  check('workflow_versions_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30`),
+  index('idx_workflow_versions_trigger').on(t.workspaceId, t.triggerKind),
+  index('idx_workflow_versions_publisher').on(t.workspaceId, t.publishedBy),
+]);
+
+export const workflowRuns = pgTable('workflow_runs', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  workflowId: uuid('workflow_id').notNull(),
+  version: integer('version').notNull(),
+  subjectType: text('subject_type').notNull(),
+  subjectId: uuid('subject_id').notNull(),
+  eventKey: text('event_key').notNull(),
+  chain: uuid('chain').array().notNull().default([]),
+  status: text('status').notNull().default('waiting'),
+  todo: jsonb('todo').notNull(),
+  dueAt: ts('due_at').notNull().defaultNow(),
+  attempts: integer('attempts').notNull().default(0),
+  lockedUntil: ts('locked_until'),
+  lease: integer('lease').notNull().default(0),
+  stepsDone: integer('steps_done').notNull().default(0),
+  error: text('error'),
+  createdAt: created(),
+  finishedAt: ts('finished_at'),
+}, (t) => [
+  unique('uq_workflow_runs_ws_id').on(t.workspaceId, t.id),
+  unique('uq_workflow_runs_event').on(t.workspaceId, t.workflowId, t.eventKey),
+  foreignKey({ name: 'workflow_runs_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_workflow_runs_version', columns: [t.workspaceId, t.workflowId, t.version], foreignColumns: [workflowVersions.workspaceId, workflowVersions.workflowId, workflowVersions.version] }).onDelete('cascade'),
+  check('workflow_runs_subject_type_check', sql`subject_type = any (array['lead', 'contact', 'deal', 'invoice'])`),
+  check('workflow_runs_event_key_check', sql`event_key <> '' and char_length(event_key) <= 200`),
+  check('workflow_runs_status_check', sql`status = any (array['waiting', 'done', 'failed', 'stopped'])`),
+  check('workflow_runs_todo_check', sql`jsonb_typeof(todo) = 'array'`),
+  check('workflow_runs_attempts_check', sql`attempts >= 0`),
+  check('workflow_runs_steps_done_check', sql`steps_done >= 0`),
+  check('workflow_runs_error_check', sql`char_length(error) <= 300`),
+  check('ck_workflow_runs_finished', sql`(status = 'waiting') = (finished_at is null)`),
+  index('idx_workflow_runs_due').on(t.dueAt).where(sql`status = 'waiting'`),
+  index('idx_workflow_runs_ws_workflow').on(t.workspaceId, t.workflowId, t.createdAt.desc(), t.id.desc()),
+]);
+
+export const workflowRunSteps = pgTable('workflow_run_steps', {
+  workspaceId: uuid('workspace_id').notNull(),
+  runId: uuid('run_id').notNull(),
+  n: integer('n').notNull(),
+  stepId: text('step_id').notNull(),
+  kind: text('kind').notNull(),
+  outcome: text('outcome', { enum: ['done', 'failed'] }).notNull(),
+  detail: text('detail'),
+  at: ts('at').notNull().defaultNow(),
+}, (t) => [
+  primaryKey({ name: 'workflow_run_steps_pkey', columns: [t.workspaceId, t.runId, t.n] }),
+  foreignKey({ name: 'fk_workflow_run_steps_run', columns: [t.workspaceId, t.runId], foreignColumns: [workflowRuns.workspaceId, workflowRuns.id] }).onDelete('cascade'),
+  check('workflow_run_steps_n_check', sql`n >= 1`),
+  check('workflow_run_steps_step_id_check', sql`char_length(step_id) <= 40`),
+  check('workflow_run_steps_kind_check', sql`char_length(kind) <= 40`),
+  check('workflow_run_steps_outcome_check', sql`outcome = any (array['done', 'failed'])`),
+  check('workflow_run_steps_detail_check', sql`char_length(detail) <= 300`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
+  workflows, workflowVersions, workflowRuns, workflowRunSteps,
 };

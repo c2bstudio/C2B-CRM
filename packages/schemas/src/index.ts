@@ -1494,3 +1494,132 @@ export interface Expense {
 }
 /** Totals cover everything that matches, not only this page; null on later pages. */
 export interface ExpensePage { items: Expense[]; nextCursor: string | null; totals: { currency: string; expenses: number; amountPaise: number; gstPaise: number }[] | null }
+
+// Workflows ---------------------------------------------------------------------
+/** What starts a workflow, and the kind of record it is then about. */
+export const WORKFLOW_TRIGGERS = {
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', invoice_overdue: 'invoice',
+} as const;
+export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
+export type WorkflowSubject = (typeof WORKFLOW_TRIGGERS)[WorkflowTriggerKind];
+/** What a condition may look at. Numbers compare with more and less. */
+export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'number'>> = {
+  lead: { status: 'text', source: 'text', score: 'number', email: 'text', phone: 'text' },
+  contact: { source: 'text', email: 'text', phone: 'text' },
+  deal: { status: 'text', value: 'number' },
+  invoice: { status: 'text', total: 'number' },
+};
+/** The actions each kind of record can have done to it. Waits and conditions work for all. */
+export const WORKFLOW_ACTIONS = {
+  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner'],
+  contact: ['create_task', 'add_tag', 'assign_owner'],
+  deal: ['create_task', 'assign_owner'],
+  invoice: ['create_task'],
+} as const satisfies Record<WorkflowSubject, readonly string[]>;
+export const MAX_WORKFLOW_STEPS = 30;
+
+const stepId = z.string().check(z.regex(/^[A-Za-z0-9_-]{1,40}$/, 'Invalid step'));
+const simpleSteps = [
+  z.strictObject({ id: stepId, kind: z.literal('wait'), minutes: z.number({ error: 'Enter how long to wait' }).check(z.int('Use whole numbers for the wait'), z.minimum(1, 'Wait at least a minute'), z.maximum(525_600, 'Wait at most a year')) }),
+  z.strictObject({ id: stepId, kind: z.literal('wait_until'), on: isoDate }),
+  z.strictObject({
+    id: stepId, kind: z.literal('create_task'),
+    title: z.string().check(z.trim(), z.minLength(1, 'Give the task a title'), z.maxLength(200, 'Keep the title under 200 characters')),
+    dueInDays: z.nullable(z.number({ error: 'Enter the days until it is due' }).check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(365, 'Use at most 365 days'))),
+    priority: z.enum(['low', 'normal', 'high']), assign: z.enum(['owner', 'nobody']),
+  }),
+  z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
+  z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+] as const;
+type SimpleStep = z.infer<(typeof simpleSteps)[number]>;
+interface Condition<T> { id: string; kind: 'if'; field: string; op: WorkflowOp; value: string; then: T[]; else: T[] }
+export const WORKFLOW_OPS = ['is', 'is_not', 'more', 'less', 'set', 'not_set'] as const;
+export type WorkflowOp = (typeof WORKFLOW_OPS)[number];
+const condition = <T extends z.ZodMiniType>(step: T) => z.strictObject({
+  id: stepId, kind: z.literal('if'), field: z.string().check(z.maxLength(40)), op: z.enum(WORKFLOW_OPS), value: z.string().check(z.maxLength(200)),
+  then: z.array(step).check(z.maxLength(MAX_WORKFLOW_STEPS)), else: z.array(step).check(z.maxLength(MAX_WORKFLOW_STEPS)),
+});
+// Conditions go two deep. Spelled out instead of recursive, so no input can nest without end.
+const innerStep = z.discriminatedUnion('kind', [...simpleSteps, condition(z.discriminatedUnion('kind', [...simpleSteps]))]);
+const workflowStep = z.discriminatedUnion('kind', [...simpleSteps, condition(innerStep)]);
+export type WorkflowStepInput = SimpleStep | Condition<SimpleStep | Condition<SimpleStep>>;
+
+/** Every step, those inside conditions too, in the order they are read. */
+export const allWorkflowSteps = (steps: readonly WorkflowStepInput[]): WorkflowStepInput[] =>
+  steps.flatMap((s) => (s.kind === 'if' ? [s, ...allWorkflowSteps(s.then), ...allWorkflowSteps(s.else)] : [s]));
+
+const workflowTrigger = z.strictObject({
+  kind: z.enum(Object.keys(WORKFLOW_TRIGGERS) as [WorkflowTriggerKind, ...WorkflowTriggerKind[]]),
+  /** Only this status, tag, stage or form; any when null. */
+  match: z.nullable(z.string().check(z.minLength(1), z.maxLength(100))),
+});
+export type WorkflowTrigger = z.infer<typeof workflowTrigger>;
+
+/** The first thing wrong with how trigger and steps go together, or null. */
+export function workflowProblem(trigger: WorkflowTrigger, steps: readonly WorkflowStepInput[]): string | null {
+  const subject = WORKFLOW_TRIGGERS[trigger.kind];
+  const all = allWorkflowSteps(steps);
+  if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
+  if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
+  if (trigger.match !== null) {
+    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success
+      : trigger.kind === 'lead_created' || trigger.kind === 'invoice_overdue' ? true : !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
+  }
+  for (const s of all) {
+    if (s.kind === 'wait' || s.kind === 'wait_until') continue;
+    if (s.kind !== 'if') {
+      if (!(WORKFLOW_ACTIONS[subject] as readonly string[]).includes(s.kind)) return 'One of the actions does not fit what starts this workflow';
+      continue;
+    }
+    const type = Object.hasOwn(WORKFLOW_FIELDS[subject], s.field) ? WORKFLOW_FIELDS[subject][s.field] : null;
+    if (!type) return 'A condition looks at something this record does not have';
+    const compares = s.op === 'more' || s.op === 'less';
+    if (compares && type !== 'number') return 'Only numbers can be more or less';
+    if (s.op !== 'set' && s.op !== 'not_set' && !s.value.trim()) return 'Say what the condition compares with';
+    if (type === 'number' && s.op !== 'set' && s.op !== 'not_set' && !/^\d{1,12}(\.\d{1,2})?$/.test(s.value.trim())) return 'Compare with a number';
+  }
+  return null;
+}
+
+const workflowFields = {
+  name: z.string().check(z.trim(), z.minLength(1, 'Give the workflow a name'), z.maxLength(100, 'Keep the name under 100 characters')),
+  trigger: workflowTrigger,
+  steps: z.array(workflowStep).check(z.maxLength(MAX_WORKFLOW_STEPS, `Use at most ${MAX_WORKFLOW_STEPS} steps`)),
+};
+const fits = z.superRefine((v: { trigger: WorkflowTrigger; steps: WorkflowStepInput[] }, ctx) => {
+  const problem = workflowProblem(v.trigger, v.steps);
+  if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['steps'], input: v.steps });
+});
+export const createWorkflowInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried create returns the same workflow. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }), ...workflowFields,
+}).check(fits);
+export type CreateWorkflowInput = z.infer<typeof createWorkflowInput>;
+/** Saves the whole draft; runs and the published version stay as they are. */
+export const updateWorkflowInput = z.strictObject({ ...workflowFields, expectedRevision }).check(fits);
+export type UpdateWorkflowInput = z.infer<typeof updateWorkflowInput>;
+/** Publishing puts the draft as it was seen live; turning off keeps it. */
+export const workflowStateInput = z.strictObject({ live: z.boolean(), expectedRevision });
+export type WorkflowStateInput = z.infer<typeof workflowStateInput>;
+export const testWorkflowInput = z.strictObject({ recordId: z.uuid({ error: 'Pick a record' }) });
+export type TestWorkflowInput = z.infer<typeof testWorkflowInput>;
+export const listWorkflowsQuery = z.strictObject(pageQuery);
+export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuery>;
+
+export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
+export interface Workflow {
+  id: string; name: string; trigger: WorkflowTrigger; steps: WorkflowStepInput[];
+  live: boolean;
+  /** The draft differs from what is live. */
+  unpublished: boolean;
+  waiting: number; failed: number; createdAt: string; revision: number;
+}
+export interface WorkflowPage { items: Workflow[]; nextCursor: string | null }
+export interface WorkflowRun {
+  id: string; version: number; subjectType: WorkflowSubject; subjectId: string; subjectName: string | null;
+  status: WorkflowRunStatus; dueAt: string; error: string | null; createdAt: string; finishedAt: string | null;
+}
+export interface WorkflowRunPage { items: WorkflowRun[]; nextCursor: string | null }
+export interface WorkflowRunStep { n: number; stepId: string; kind: string; outcome: 'done' | 'failed'; detail: string | null; at: string }
+export interface WorkflowTest { recordName: string; steps: { stepId: string; kind: string; detail: string }[] }
