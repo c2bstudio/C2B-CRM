@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node';
 import { PgBoss } from 'pg-boss';
-import { assertSafeConnection, createDb } from '@c2b/db';
+import { assertSafeConnection, createDb, takeOverQueue } from '@c2b/db';
 import { acceptTraceId, createLogger, newTraceId, runWithTrace } from '@c2b/log';
 import { scheduledJobs } from './jobs.js';
 
@@ -40,6 +40,8 @@ for (const job of scheduledJobs) {
     }
   });
 }
+// Only now: until here a worker from before migration 0035 could still be needed.
+await takeOverQueue(db);
 log.info({ jobs: scheduledJobs.map((j) => j.name) }, 'worker running');
 
 const stop = async () => {

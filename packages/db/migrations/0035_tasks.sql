@@ -126,11 +126,18 @@ grant usage on schema public to job_runner;
 
 -- The job queue (pg-boss) belongs to the worker's login too, which upgrades its
 -- tables. An older worker made them as crm_app, the only things that login owns.
+-- That worker still runs until the new one replaces it, and must go on if the
+-- deploy stops here: it keeps the use of the queue until the new worker has
+-- started, which then takes it away (takeOverQueue).
 do $$
 begin
   execute format('grant crm_app, crm_worker to %I', current_user);
   if exists (select from pg_namespace where nspname = 'pgboss') then
     reassign owned by crm_app to crm_worker;
+    grant usage, create on schema pgboss to crm_app;
+    grant all on all tables in schema pgboss to crm_app;
+    grant all on all sequences in schema pgboss to crm_app;
+    grant execute on all functions in schema pgboss to crm_app;
   else
     create schema pgboss authorization crm_worker;
   end if;

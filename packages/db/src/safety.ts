@@ -50,3 +50,16 @@ export async function assertSafeConnection(db: Db, app: 'api' | 'worker', { stri
   if (strict) throw new Error(message);
   console.warn(`[security] ${message} Allowed outside production only.`);
 }
+
+/**
+ * Takes the job queue away from the API's login. An older worker used it as
+ * crm_app, and migration 0035 leaves it that until the new worker is running.
+ */
+export async function takeOverQueue(db: Db): Promise<void> {
+  await db.transaction(async (tx) => {
+    await tx.execute(sql`revoke all on all tables in schema pgboss from crm_app`);
+    await tx.execute(sql`revoke all on all sequences in schema pgboss from crm_app`);
+    await tx.execute(sql`revoke all on all functions in schema pgboss from crm_app`);
+    await tx.execute(sql`revoke all on schema pgboss from crm_app`);
+  });
+}
