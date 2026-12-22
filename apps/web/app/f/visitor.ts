@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
 
-/** The campaign, from this page's address: the embed script passes on the outer page's. */
+/** The campaign, from this page's address: the embed script passes on the outer page's. A landing page names itself, which its lead count goes by. */
 export function attribution() {
   const q = new URLSearchParams(window.location.search);
+  const here = window.location.pathname.startsWith('/p/') ? window.location.origin + window.location.pathname.toLowerCase() : null;
   const got = {
     utm_source: q.get('utm_source'), utm_medium: q.get('utm_medium'), utm_campaign: q.get('utm_campaign'), utm_term: q.get('utm_term'),
-    landingPage: q.get('landing'), referrer: q.get('referrer'),
+    landingPage: here ?? q.get('landing'), referrer: q.get('referrer'),
   };
   return Object.fromEntries(Object.entries(got).filter(([, v]) => v));
 }

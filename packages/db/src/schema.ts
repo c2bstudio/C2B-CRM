@@ -1012,6 +1012,47 @@ export const notifications = pgTable('notifications', {
   index('idx_notifications_to_push').on(t.createdAt).where(sql`pushed_at is null`),
 ]);
 
+/** A page built from blocks; `live` is the published copy (migration 0050). */
+export const landingPages = pgTable('landing_pages', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  blocks: jsonb('blocks').notNull().default([]),
+  live: jsonb('live'),
+  publishedAt: ts('published_at'),
+  revision: integer('revision').notNull().default(0),
+  createdBy: uuid('created_by'),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_landing_pages_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'landing_pages_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_landing_pages_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('landing_pages_title_check', sql`btrim(title) = title and title <> '' and char_length(title) <= 100`),
+  check('landing_pages_description_check', sql`char_length(description) <= 200`),
+  check('landing_pages_blocks_check', sql`jsonb_typeof(blocks) = 'array' and jsonb_array_length(blocks) <= 40`),
+  check('landing_pages_live_check', sql`jsonb_typeof(live) = 'object'`),
+  check('landing_pages_revision_check', sql`revision >= 0`),
+  check('ck_landing_pages_live', sql`(live is null) = (published_at is null) and (deleted_at is null or live is null)`),
+  index('idx_landing_pages_list').on(t.workspaceId, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_landing_pages_creator').on(t.workspaceId, t.createdBy),
+]);
+
+/** Visits of a landing page on one day. */
+export const landingVisits = pgTable('landing_visits', {
+  workspaceId: uuid('workspace_id').notNull(),
+  pageId: uuid('page_id').notNull(),
+  day: date('day').notNull(),
+  visits: integer('visits').notNull(),
+}, (t) => [
+  primaryKey({ name: 'landing_visits_pkey', columns: [t.workspaceId, t.pageId, t.day] }),
+  foreignKey({ name: 'fk_landing_visits_page', columns: [t.workspaceId, t.pageId], foreignColumns: [landingPages.workspaceId, landingPages.id] }).onDelete('cascade'),
+  check('landing_visits_visits_check', sql`visits > 0`),
+]);
+
 /** A saved group of contacts, kept as rules (migration 0049). */
 export const segments = pgTable('segments', {
   id: uuid('id').primaryKey(),
@@ -1570,7 +1611,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 ]);
 
 export const tables = {
-  agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
+  agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
