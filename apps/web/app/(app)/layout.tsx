@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Tags, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
 import type { Me } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -31,6 +31,7 @@ const SECTIONS: NavSection[] = [
     label: 'Sales',
     items: [
       { href: '/leads', label: 'Leads', icon: Target, ready: true },
+      { href: '/deals', label: 'Deals', icon: SquareKanban, ready: true },
       { href: '/contacts', label: 'Contacts', icon: UsersRound, ready: true },
       { href: '/companies', label: 'Companies', icon: Building2, ready: true },
       { href: '/proposals', label: 'Proposals', icon: FileSignature, ready: true },
@@ -59,6 +60,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
       { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
+      { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },

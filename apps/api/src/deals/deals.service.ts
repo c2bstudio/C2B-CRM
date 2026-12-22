@@ -45,11 +45,15 @@ const dealColumns = {
   status: deals.status, lostReason: deals.lostReason, wonAt: deals.wonAt, lostAt: deals.lostAt,
   projectId: deals.projectId, quoteId: deals.quoteId, revision: deals.revision,
   createdAt: deals.createdAt, updatedAt: deals.updatedAt,
+  // Names spelled out: Drizzle leaves columns unqualified inside a subquery.
+  contactName: sql<string | null>`(select c.name from contacts c where c.workspace_id = deals.workspace_id and c.id = deals.contact_id and c.deleted_at is null)`,
+  companyName: sql<string | null>`(select c.name from companies c where c.workspace_id = deals.workspace_id and c.id = deals.company_id and c.deleted_at is null)`,
 };
 
 type PipelineRow = Pick<typeof pipelines.$inferSelect, keyof typeof pipelineColumns>;
 type StageRow = Pick<typeof stages.$inferSelect, keyof typeof stageColumns>;
-type DealRow = Pick<typeof deals.$inferSelect, keyof typeof dealColumns>;
+type DealRow = Pick<typeof deals.$inferSelect, Exclude<keyof typeof dealColumns, 'contactName' | 'companyName'>>
+  & { contactName: string | null; companyName: string | null };
 
 interface BoardDealRow {
   id: string; pipeline_id: string; stage_id: string; title: string;
@@ -59,6 +63,7 @@ interface BoardDealRow {
   won_at: Date | string | null; lost_at: Date | string | null;
   project_id: string | null; quote_id: string | null; revision: number;
   created_at: Date | string; updated_at: Date | string; at_text: string;
+  contact_name: string | null; company_name: string | null;
 }
 
 const iso = (d: Date | string | null): string | null =>
@@ -80,7 +85,7 @@ const toPipeline = (p: PipelineRow, stageRows: StageRow[]): Pipeline => ({
 
 const toDeal = (d: DealRow): Deal => ({
   id: d.id, pipelineId: d.pipelineId, stageId: d.stageId, title: d.title,
-  contactId: d.contactId, companyId: d.companyId, valuePaise: d.valuePaise,
+  contactId: d.contactId, contactName: d.contactName, companyId: d.companyId, companyName: d.companyName, valuePaise: d.valuePaise,
   currency: d.currency, ownerId: d.ownerId, expectedClose: d.expectedClose,
   status: d.status as DealStatus, lostReason: d.lostReason,
   wonAt: d.wonAt?.toISOString() ?? null, lostAt: d.lostAt?.toISOString() ?? null,
@@ -90,7 +95,7 @@ const toDeal = (d: DealRow): Deal => ({
 
 const toBoardDeal = (r: BoardDealRow): Deal => ({
   id: r.id, pipelineId: r.pipeline_id, stageId: r.stage_id, title: r.title,
-  contactId: r.contact_id, companyId: r.company_id, valuePaise: Number(r.value_paise),
+  contactId: r.contact_id, contactName: r.contact_name, companyId: r.company_id, companyName: r.company_name, valuePaise: Number(r.value_paise),
   currency: r.currency, ownerId: r.owner_id, expectedClose: r.expected_close,
   status: r.status, lostReason: r.lost_reason,
   wonAt: iso(r.won_at), lostAt: iso(r.lost_at),
@@ -149,7 +154,9 @@ export class DealsService {
         nextPos: sql<number>`coalesce(max(${pipelines.position}), -1) + 1`,
       }).from(pipelines) as [{ nextPos: number }];
       try {
-        await tx.insert(pipelines).values({ id, workspaceId: ctx.workspaceId, name: input.name, position: Number(nextPos) });
+        const made = await tx.insert(pipelines).values({ id, workspaceId: ctx.workspaceId, name: input.name, position: Number(nextPos) })
+          .onConflictDoNothing({ target: pipelines.id }).returning({ id: pipelines.id });
+        if (!made.length) throw idTaken('pipeline');
       } catch (err) {
         if (pgCode(err) === '23505') throw nameTaken();
         throw err;
@@ -223,7 +230,7 @@ export class DealsService {
       if (input.id) {
         const [existing] = await tx.select(stageColumns).from(stages).where(eq(stages.id, id));
         if (existing) {
-          if (existing.pipelineId !== pipelineId || existing.name !== input.name || existing.probability !== input.probability) {
+          if (existing.kind !== 'open' || existing.pipelineId !== pipelineId || existing.name !== input.name || existing.probability !== input.probability) {
             throw idTaken('stage');
           }
           return { stage: toStage(existing), created: false };
@@ -241,10 +248,11 @@ export class DealsService {
       const [created] = await tx.insert(stages).values({
         id, workspaceId: ctx.workspaceId, pipelineId, name: input.name,
         position: insertPos, probability: input.probability, kind: 'open',
-      }).returning(stageColumns);
+      }).onConflictDoNothing({ target: stages.id }).returning(stageColumns);
+      if (!created) throw idTaken('stage');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'stage.created', meta,
         { type: 'stage', id, diff: { fields: ['name', 'probability', 'position'] } });
-      return { stage: toStage(created!), created: true };
+      return { stage: toStage(created), created: true };
     });
   }
 
@@ -369,9 +377,10 @@ export class DealsService {
           .orderBy(asc(stages.position)).limit(1);
       if (!stage) throw badStage();
 
-      if (input.contactId) await this.lockContact(tx, input.contactId);
-      if (input.companyId) await this.lockCompany(tx, input.companyId);
+      // Owner, company, contact: the order removing a member and deleting a company take them in, so none deadlock.
       if (input.ownerId) await this.lockOwner(tx, input.ownerId);
+      if (input.companyId) await this.lockCompany(tx, input.companyId);
+      if (input.contactId) await this.lockContact(tx, input.contactId);
 
       const [inserted] = await this.mapDealErrors(() => tx.insert(deals).values({
         id: input.id, workspaceId: ctx.workspaceId, pipelineId: input.pipelineId, stageId: stage.id,
@@ -444,7 +453,7 @@ export class DealsService {
         select d.id, d.pipeline_id, d.stage_id, d.title, d.contact_id, d.company_id,
                d.value_paise::text as value_paise, d.currency, d.owner_id, d.expected_close::text as expected_close,
                d.status, d.lost_reason, d.won_at, d.lost_at, d.project_id, d.quote_id,
-               d.revision, d.created_at, d.updated_at,
+               d.revision, d.created_at, d.updated_at, c.name as contact_name, co.name as company_name,
                to_char(d.updated_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as at_text
         from (
           select deals.*,
@@ -452,6 +461,8 @@ export class DealsService {
           from deals
           where deals.pipeline_id = ${pipelineId} and deals.deleted_at is null
         ) d
+        left join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id and c.deleted_at is null
+        left join companies co on co.workspace_id = d.workspace_id and co.id = d.company_id and co.deleted_at is null
         where d.rn <= ${BOARD_PAGE_SIZE + 1}
         order by d.stage_id, d.rn
       `));
@@ -490,6 +501,11 @@ export class DealsService {
   async update(ctx: AuthContext, id: string, input: UpdateDealInput, meta: RequestMeta): Promise<Deal> {
     assertCan(ctx.role, 'deals.write');
     return this.inTenant(ctx, async (tx) => {
+      // Owner, company, contact: the order removing a member and deleting a company take them in, before their deals, so none deadlock.
+      if (input.ownerId) await this.lockOwner(tx, input.ownerId);
+      if (input.companyId) await this.lockCompany(tx, input.companyId);
+      if (input.contactId) await this.lockContact(tx, input.contactId);
+
       const [current] = await tx.select(dealColumns).from(deals)
         .where(and(eq(deals.id, id), isNull(deals.deletedAt))).for('update');
       if (!current) throw notFound('Deal');
@@ -502,10 +518,6 @@ export class DealsService {
           },
         });
       }
-
-      if (input.contactId) await this.lockContact(tx, input.contactId);
-      if (input.companyId) await this.lockCompany(tx, input.companyId);
-      if (input.ownerId) await this.lockOwner(tx, input.ownerId);
 
       const set: Record<string, unknown> = {};
       const otherFields: string[] = [];

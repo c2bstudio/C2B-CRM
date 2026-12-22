@@ -34,6 +34,27 @@ export function useSave<T>(schema: Validator<T>) {
   return { error, busy, done, run };
 }
 
+/** Asks before the page is left while something on it is not saved. */
+export function useUnloadWarning(dirty: boolean) {
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, [dirty]);
+}
+
+/** A field that follows the saved value until someone types in it. */
+export function useDraft(saved: string) {
+  const [base, setBase] = useState(saved);
+  const [value, setValue] = useState(saved);
+  if (base !== saved) {
+    setBase(saved);
+    if (value === base) setValue(saved);
+  }
+  return [value, setValue] as const;
+}
+
 export function SavedNote({ show, text = 'Saved' }: { show: boolean; text?: string }) {
   return (
     <span role="status" className="flex items-center gap-1 text-sm text-muted-foreground">

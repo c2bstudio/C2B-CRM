@@ -47,6 +47,21 @@ describe('deal pipelines', () => {
     stageByName = Object.fromEntries(sales.stages.map((s) => [s.name, s]));
   });
 
+  it('leaves the name of a deleted contact or company off its deals', async () => {
+    const contact = (await call('POST', '/v1/contacts', { name: 'Gone Contact' }, member)).json();
+    const company = (await call('POST', '/v1/companies', { name: 'Gone Company' }, member)).json();
+    const id = newId();
+    const made = await call('POST', '/v1/deals', { id, pipelineId: sales.id, title: 'Left behind', contactId: contact.id, companyId: company.id }, member);
+    expect(made.json()).toMatchObject({ contactName: 'Gone Contact', companyName: 'Gone Company' });
+    expect((await call('DELETE', `/v1/contacts/${contact.id}`, undefined, member)).statusCode).toBe(204);
+    expect((await call('DELETE', `/v1/companies/${company.id}`, undefined, member)).statusCode).toBe(204);
+    const board = (await call('GET', `/v1/deals/board?pipelineId=${sales.id}`, undefined, member)).json() as { columns: { deals: Deal[] }[] };
+    for (const deal of [(await call('GET', `/v1/deals/${id}`, undefined, member)).json(), board.columns.flatMap((c) => c.deals).find((d) => d.id === id)]) {
+      expect(deal).toMatchObject({ title: 'Left behind', contactName: null, companyName: null });
+    }
+    expect((await call('DELETE', `/v1/deals/${id}`, undefined, member)).statusCode).toBe(204);
+  });
+
   it('creates a deal, moves it through stages, wins it and creates a project and proposal idempotently', async () => {
     const contact = (await call('POST', '/v1/contacts', { name: 'Asha Rao' }, member)).json();
     const dealId = newId();
@@ -55,7 +70,7 @@ describe('deal pipelines', () => {
     const created = await call('POST', '/v1/deals', createBody, member);
     expect(created.statusCode).toBe(201);
     let deal = created.json() as Deal;
-    expect(deal).toMatchObject({ stageId: stageByName['Lead in']!.id, status: 'open', valuePaise: 250_000_00, revision: 0 });
+    expect(deal).toMatchObject({ stageId: stageByName['Lead in']!.id, status: 'open', valuePaise: 250_000_00, revision: 0, contactName: 'Asha Rao', companyName: null });
 
     // Retried create returns 200 with same deal; different content returns 409 id_taken.
     const retry = await call('POST', '/v1/deals', createBody, member);
@@ -244,6 +259,27 @@ describe('deal pipelines', () => {
     expect((await call('GET', `/v1/deals/${dealId}`, undefined, other)).statusCode).toBe(404);
     expect((await call('PATCH', `/v1/deals/${dealId}`, { expectedRevision: created.revision, title: 'Steal' }, other)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/deals/${dealId}`, undefined, other)).statusCode).toBe(404);
+
+    // The actions on a won deal and stage edits follow the same rules.
+    for (const action of ['project', 'proposal']) {
+      expect((await call('POST', `/v1/deals/${dealId}/${action}`, undefined, viewer)).statusCode).toBe(403);
+      expect((await call('POST', `/v1/deals/${dealId}/${action}`, undefined, other)).statusCode).toBe(404);
+    }
+    const leadIn = stageByName['Lead in']!.id;
+    expect((await call('PATCH', `/v1/stages/${leadIn}`, { name: 'Nope' }, member)).statusCode).toBe(403);
+    expect((await call('PATCH', `/v1/stages/${leadIn}`, { name: 'Steal' }, other)).statusCode).toBe(404);
+
+    // An id already used, here or in another workspace, is refused rather than reused.
+    const mine = (await call('POST', '/v1/pipelines', { id: newId(), name: 'Id check' }, owner)).json() as Pipeline;
+    const wonStage = mine.stages.find((x) => x.kind === 'won')!;
+    for (const [url, body, token] of [
+      [`/v1/pipelines/${mine.id}/stages`, { id: wonStage.id, name: wonStage.name, probability: 100 }, owner],
+      ['/v1/pipelines', { id: mine.id, name: 'Theirs' }, other],
+    ] as const) {
+      const used = await call('POST', url, body, token);
+      expect([used.statusCode, used.json().error?.code]).toEqual([409, 'id_taken']);
+    }
+    expect((await call('GET', '/v1/deals?q=%00', undefined, member)).statusCode).toBe(400);
 
     // Validation 400s: unknown field, negative value, title too long.
     expect((await call('POST', '/v1/deals', { id: newId(), pipelineId: sales.id, title: 'Ok', extra: true }, member)).statusCode).toBe(400);
