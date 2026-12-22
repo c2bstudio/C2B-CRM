@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { day, isOverdue, StatusBadge } from '../status';
+import { PaymentCard } from '../../payment-card';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
 
@@ -167,6 +168,16 @@ function InvoiceView({ id }: { id: string }) {
     }
   }
 
+  /** A payment came in: show what is stored now, unless something here is not saved. */
+  async function reload() {
+    if (dirty || notesDirty || saving || moving) return;
+    try {
+      const latest = await api<Invoice>(`/v1/invoices/${id}`);
+      setNotesVersion((n) => n + 1);
+      stored(latest);
+    } catch { /* the payment card says when the server cannot be reached */ }
+  }
+
   async function remove() {
     if (!invoice || !confirm(`Delete the draft “${invoice.title}”? You can't undo this from here.`)) return;
     setDeleting(true);
@@ -258,6 +269,7 @@ function InvoiceView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
+          {invoice.status !== 'draft' && <PaymentCard key={`payments-${invoice.id}`} invoice={invoice} canWrite={canWrite} onChanged={() => void reload()} />}
           <DocumentCard kind="invoices" id={invoice.id} template={invoice.template} draft={invoice.status === 'draft'} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>

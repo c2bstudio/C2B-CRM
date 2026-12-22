@@ -68,6 +68,7 @@ env:
     CLAMAV_HOST: c2b-crm-clamav
   secret:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
+    - CREDENTIALS_KEY       # the API seals what the worker opens
     - PUSH_PRIVATE_KEY      # the API hands out its public half, the worker signs with it
     - S3_ACCESS_KEY_ID      # the API makes links with it, the worker checks uploads
     - S3_SECRET_ACCESS_KEY

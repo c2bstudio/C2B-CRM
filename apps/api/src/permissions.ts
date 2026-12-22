@@ -47,6 +47,10 @@ const RULES = {
   'inbox.read': ['owner', 'admin', 'member', 'viewer'],
   'inbox.write': ['owner', 'admin', 'member'],
   'chat_widget.manage': ['owner', 'admin'],
+  // Migration 0055 enforces the same in row-level security.
+  'payments.read': ['owner', 'admin', 'member', 'viewer'],
+  'payments.write': ['owner', 'admin', 'member'],
+  'payments.manage': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
   // Migration 0044 enforces the same in row-level security.

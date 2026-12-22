@@ -4,18 +4,19 @@ import { unsubscribeInput, type Features, type UnsubscribeInput } from '@c2b/sch
 import { ZodPipe } from '../zod.pipe.js';
 import { limitEmailFeedback, limitEmailLinks } from '../auth/rate-limit.js';
 import { FilesService } from '../files/files.service.js';
+import { PaymentsService } from '../payments/payments.service.js';
 import { EmailService } from './email.service.js';
 
 const linkToken = new ZodPipe(unsubscribeInput.shape.token);
 
 @Controller('v1')
 export class EmailController {
-  constructor(private readonly email: EmailService, private readonly files: FilesService) {}
+  constructor(private readonly email: EmailService, private readonly files: FilesService, private readonly payments: PaymentsService) {}
 
   /** What this server can do, for pages shown before signing in. */
   @Get('features')
   features(): Features {
-    return { email: this.email.on, files: this.files.on };
+    return { email: this.email.on, files: this.files.on, payments: this.payments.on };
   }
 
   @Post('email/unsubscribe')

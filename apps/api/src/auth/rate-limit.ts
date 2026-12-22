@@ -116,6 +116,12 @@ export const limitEmailLinks = (ip: string) => guard(() => perIpEmailLinks.consu
 const perIpEmailFeedback = new RateLimiterMemory({ keyPrefix: 'email_feedback_ip', points: 600, duration: 60 });
 export const limitEmailFeedback = (ip: string) => guard(() => perIpEmailFeedback.consume(ip));
 
+/** Keys are tried at Razorpay when saved, so nobody can use that to guess someone else's. */
+const perUserPaymentKeys = new RateLimiterMemory({ keyPrefix: 'payment_keys', points: 10, duration: 15 * 60 });
+export const limitPaymentKeys = (userId: string) => guard(() => perUserPaymentKeys.consume(userId));
+const perPaymentAccount = new RateLimiterMemory({ keyPrefix: 'payment_calls', points: 600, duration: 60 });
+export const limitPaymentCalls = (accountId: string) => guard(() => perPaymentAccount.consume(accountId));
+
 const perUserUploads = new RateLimiterMemory({ keyPrefix: 'file_upload', points: 200, duration: 15 * 60 });
 export const limitFileUploads = (userId: string) => guard(() => perUserUploads.consume(userId));
 

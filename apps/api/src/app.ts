@@ -23,7 +23,8 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule.register(config, db),
     new FastifyAdapter({ trustProxy: TRUSTED_PROXIES, bodyLimit: 1_048_576, genReqId: requestId }),
-    { logger: new NestJsonLogger(logger) },
+    // The bytes as sent are kept too: Razorpay signs those.
+    { logger: new NestJsonLogger(logger), rawBody: true },
   );
   registerRequestLogging(app.getHttpAdapter().getInstance(), logger);
   await app.register(fastifyCookie);

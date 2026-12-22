@@ -112,7 +112,7 @@ function Editor({ settings, business, canManage, reload, onSaved }: { settings: 
     date: '2026-07-01', until: '2026-07-31', seller,
     buyer: { name: 'Lotus Dental Care', contact: 'Asha Rao', gstin: null, address: { line1: '14 Lake Road', city: 'Chennai', postalCode: '600034', state: 'Tamil Nadu' }, email: 'asha@example.com', phone: null, state: '33' },
     placeOfSupply: '33', terms: (kind === 'invoice' ? v.invoiceTerms : v.proposalTerms).trim() || null, bank: kind === 'invoice' ? v.bankDetails.trim() || null : null,
-    template: v.template, color: v.color, logo: v.logo,
+    paidPaise: 0, payUrl: null, template: v.template, color: v.color, logo: v.logo,
   };
 
   return (

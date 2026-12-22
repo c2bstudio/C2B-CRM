@@ -1,0 +1,150 @@
+import { createHmac } from 'node:crypto';
+import type { PGlite } from '@electric-sql/pglite';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { newId } from '@c2b/db';
+import type { InvoicePayments, PaymentAccount, PaymentPage } from '@c2b/schemas';
+import { PaymentsService } from '../src/payments/payments.service.js';
+import { testApp } from './helpers.js';
+
+let app: NestFastifyApplication;
+let pg: PGlite;
+let ip = 0;
+let [owner, member, viewer, other] = ['', '', '', ''];
+let contactId = '';
+let account: PaymentAccount;
+let razorpaySays = 200;
+const PASSWORD = 'long enough pass';
+const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
+  app.inject({ method, url, payload: body, remoteAddress: `10.55.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
+const code = async (res: ReturnType<typeof call>) => { const r = await res; return `${r.statusCode} ${r.json().error?.code}`; };
+const issue = async (rupees = 100) => {
+  const made = (await call('POST', '/v1/invoices', { id: newId(), title: 'Site', contactId, items: [{ description: 'Work', qty: 1, unitPaise: rupees * 100, taxRateBp: 0 }] })).json();
+  const res = await call('PATCH', `/v1/invoices/${made.id}`, { status: 'sent' });
+  expect(res.statusCode, res.body).toBe(200);
+  return made.id as string;
+};
+const cash = (invoiceId: string, amountPaise: number, over: object = {}) => ({ id: newId(), invoiceId, amountPaise, method: 'cash', paidOn: '2026-12-01', ...over });
+const of = async (invoiceId: string) => (await call('GET', `/v1/invoices/${invoiceId}/payments`)).json() as InvoicePayments;
+const razorpay = (body: object | string, { secret = account.webhookSecret!, id = account.id } = {}) => {
+  const payload = typeof body === 'string' ? body : JSON.stringify(body, null, 1); // spaces and all: the bytes are what is signed
+  return app.inject({ method: 'POST', url: `/v1/webhooks/razorpay/${id}`, payload, headers: { 'content-type': 'application/json', 'x-razorpay-signature': createHmac('sha256', secret).update(payload).digest('hex') } });
+};
+const paidEvent = (link: string, id: string, amount: number) => ({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1', reference_id: link } }, payment: { entity: { id, amount, currency: 'INR', method: 'upi', created_at: 1_796_000_000 } } } });
+const keys = (over: object = {}) => ({ keyId: 'rzp_test_abcdef123', keySecret: 'notarealsecret1', autoLink: true, expectedRevision: null, ...over });
+
+beforeAll(async () => {
+  ({ app, pg } = await testApp());
+  app.get(PaymentsService).fetcher = (async () => new Response('{}', { status: razorpaySays })) as typeof fetch;
+  const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@pay.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token;
+  owner = await signUp('mira');
+  other = await signUp('other');
+  const join = async (role: string) => {
+    const { inviteUrl } = (await call('POST', '/v1/invitations', { email: `${role}@pay.test`, role })).json();
+    return (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: role, password: PASSWORD }, '')).json().token;
+  };
+  member = await join('member');
+  viewer = await join('viewer');
+  contactId = (await call('POST', '/v1/contacts', { id: newId(), name: 'Asha' })).json().id;
+});
+afterAll(() => app?.close());
+
+it('connects Razorpay with keys that work, and never shows the secret', async () => {
+  expect((await call('GET', '/v1/features', undefined, '')).json().payments).toBe(true);
+  expect((await call('GET', '/v1/payment-account', undefined, viewer)).json()).toEqual({ account: null });
+  expect(await code(call('PUT', '/v1/payment-account', keys(), member))).toBe('403 forbidden');
+  for (const bad of [{ keyId: 'rzp_x' }, { keySecret: 'a b' }, { keySecret: undefined }, { extra: 1 }]) expect((await call('PUT', '/v1/payment-account', keys(bad))).statusCode, JSON.stringify(bad)).toBe(400);
+  razorpaySays = 401;
+  expect(await code(call('PUT', '/v1/payment-account', keys()))).toBe('400 keys_refused');
+  razorpaySays = 503;
+  expect(await code(call('PUT', '/v1/payment-account', keys()))).toBe('502 razorpay_unreachable');
+  razorpaySays = 200;
+  const saved = await call('PUT', '/v1/payment-account', keys());
+  expect(saved.body).not.toContain('notarealsecret1');
+  account = saved.json();
+  expect(account).toMatchObject({ mode: 'test', autoLink: true, revision: 1, webhookSecret: expect.any(String) });
+  expect((await call('GET', '/v1/payment-account', undefined, member)).json().account.webhookSecret).toBeNull();
+  expect((await call('GET', '/v1/payment-account', undefined, other)).json()).toEqual({ account: null });
+  expect(await code(call('PUT', '/v1/payment-account', keys()))).toBe('409 stale');
+  expect((await call('PUT', '/v1/payment-account', keys({ keySecret: undefined, autoLink: false, expectedRevision: 1 }))).json()).toMatchObject({ autoLink: false, revision: 2 });
+  const raw = (await pg.query<{ s: Uint8Array }>('select key_secret as s from payment_accounts')).rows[0]!.s;
+  expect(Buffer.from(raw).toString('latin1')).not.toContain('notarealsecret1');
+});
+
+it('records payments by hand and settles the invoice', async () => {
+  const id = await issue();
+  const first = cash(id, 4000, { reference: 'Receipt 7' });
+  expect((await call('POST', '/v1/payments', first, member)).statusCode).toBe(201);
+  expect((await call('POST', '/v1/payments', first, member)).statusCode).toBe(200);
+  expect(await code(call('POST', '/v1/payments', { ...first, amountPaise: 1 }, member))).toBe('409 id_taken');
+  expect(await code(call('POST', '/v1/payments', first, other))).toBe('404 not_found');
+  expect(await code(call('POST', '/v1/payments', cash(id, 100), viewer))).toBe('403 forbidden');
+  for (const bad of [{ amountPaise: 0 }, { amountPaise: 1.5 }, { method: 'razorpay' }, { paidOn: '2026-02-31' }, { providerId: 'x' }]) expect((await call('POST', '/v1/payments', cash(id, 100, bad))).statusCode).toBe(400);
+  expect(await code(call('POST', '/v1/payments', cash(id, 6001)))).toBe('409 more_than_owed');
+  // Two at once for the last of it: only one fits.
+  const both = await Promise.all([cash(id, 6000), cash(id, 6000)].map((p) => call('POST', '/v1/payments', p)));
+  expect(both.map((r) => r.statusCode).sort()).toEqual([201, 409]);
+  let invoice = (await call('GET', `/v1/invoices/${id}`)).json();
+  expect(invoice).toMatchObject({ status: 'paid', paidPaise: 10_000 });
+  expect(await code(call('PATCH', `/v1/invoices/${id}`, { status: 'sent', expectedRevision: invoice.revision }))).toBe('409 invoice_has_payments');
+  const refund = { id: newId(), amountPaise: 1500, refundedOn: '2026-12-02' };
+  for (let i = 0; i < 2; i++) expect((await call('POST', `/v1/payments/${first.id}/refunds`, refund)).json()).toMatchObject({ refundedPaise: 1500 });
+  expect(await code(call('POST', `/v1/payments/${first.id}/refunds`, { ...refund, id: newId(), amountPaise: 2501 }))).toBe('409 more_than_paid');
+  expect(await code(call('POST', `/v1/payments/${first.id}/refunds`, refund, viewer))).toBe('403 forbidden');
+  expect(await code(call('DELETE', `/v1/payments/${first.id}`, undefined, other))).toBe('404 not_found');
+  expect((await call('DELETE', `/v1/payments/${first.id}`)).statusCode).toBe(204);
+  expect((await call('DELETE', `/v1/payments/${first.id}`)).statusCode).toBe(204);
+  invoice = (await call('GET', `/v1/invoices/${id}`)).json();
+  expect(invoice).toMatchObject({ status: 'sent', paidPaise: 6000, refundedPaise: 0 });
+  expect(await code(call('PATCH', `/v1/invoices/${id}`, { status: 'void', expectedRevision: invoice.revision }))).toBe('409 invoice_has_payments');
+  const page = (await call('GET', '/v1/payments?limit=1&method=cash', undefined, viewer)).json() as PaymentPage;
+  expect(page.totals).toEqual([{ currency: 'INR', payments: 1, amountPaise: 6000, refundedPaise: 0 }]);
+  expect(page.items[0]).toMatchObject({ invoiceId: id, invoiceNumber: expect.stringMatching(/^INV\//) });
+  expect((await call('GET', '/v1/payments', undefined, other)).json().items).toEqual([]);
+  const draft = (await call('POST', '/v1/invoices', { id: newId(), title: 'D' })).json().id;
+  expect(await code(call('POST', '/v1/payments', cash(draft, 100)))).toBe('409 invoice_draft');
+});
+
+it('makes and cancels a link on request', async () => {
+  const id = await issue();
+  expect(await of(id)).toEqual({ payments: [], link: null, canLink: true });
+  const ask = { id: newId(), amountPaise: 5000 };
+  expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, ask, viewer))).toBe('403 forbidden');
+  expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, ask, other))).toBe('404 not_found');
+  expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, { ...ask, amountPaise: 10_001 }))).toBe('409 more_than_owed');
+  expect((await call('POST', `/v1/invoices/${id}/payment-link`, ask, member)).statusCode).toBe(201);
+  expect((await call('POST', `/v1/invoices/${id}/payment-link`, ask, member)).statusCode).toBe(200);
+  expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, { ...ask, id: newId() }))).toBe('409 link_exists');
+  expect((await of(id)).link).toMatchObject({ id: ask.id, state: 'making', amountPaise: 5000 });
+  expect((await call('DELETE', `/v1/invoices/${id}/payment-link`)).statusCode).toBe(204);
+  expect((await of(id)).link!.state).toBe('cancelling');
+});
+
+it('believes only what Razorpay signed', async () => {
+  const id = await issue();
+  const link = newId();
+  await call('POST', `/v1/invoices/${id}/payment-link`, { id: link, amountPaise: 10_000 });
+  expect((await razorpay(paidEvent(link, 'pay_1', 10_000), { secret: 'guess' })).statusCode).toBe(403);
+  expect((await razorpay(paidEvent(link, 'pay_1', 10_000), { id: newId() })).statusCode).toBe(403);
+  expect((await call('GET', `/v1/invoices/${id}`)).json().status).toBe('sent');
+  for (let i = 0; i < 2; i++) expect((await razorpay(paidEvent(link, 'pay_1', 10_000))).statusCode).toBe(204);
+  expect((await call('GET', `/v1/invoices/${id}`)).json()).toMatchObject({ status: 'paid', paidPaise: 10_000 });
+  const paid = (await of(id)).payments;
+  expect(paid).toMatchObject([{ method: 'razorpay', channel: 'upi', providerId: 'pay_1' }]);
+  expect(await code(call('DELETE', `/v1/payments/${paid[0]!.id}`))).toBe('409 from_razorpay');
+  const back = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', amount: 2500, created_at: 1_796_000_100 } } } };
+  for (let i = 0; i < 2; i++) expect((await razorpay(back)).statusCode).toBe(204);
+  expect((await call('GET', `/v1/invoices/${id}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 2500 });
+  // Things that are not ours are taken and left alone.
+  for (const odd of [{ event: 'payment.captured' }, paidEvent('INV-7', 'pay_7', 100), paidEvent(newId(), 'pay_8', 100), { ...back, payload: { refund: { entity: { id: 'r', payment_id: 'pay_unknown', amount: 5 } } } }, { event: 'payment_link.paid', payload: null }, []]) {
+    expect((await razorpay(odd)).statusCode, JSON.stringify(odd)).toBe(204);
+  }
+  expect((await call('GET', '/v1/payments?method=razorpay')).json().items).toHaveLength(1);
+});
+
+it('disconnects', async () => {
+  expect(await code(call('DELETE', '/v1/payment-account', undefined, member))).toBe('403 forbidden');
+  expect((await call('DELETE', '/v1/payment-account')).statusCode).toBe(204);
+  expect((await call('GET', '/v1/payment-account')).json().account.closing).toBe(true);
+  expect(await code(call('POST', `/v1/invoices/${await issue()}/payment-link`, { id: newId(), amountPaise: 5000 }))).toBe('409 not_connected');
+});

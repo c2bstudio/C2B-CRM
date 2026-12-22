@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
@@ -57,6 +57,7 @@ const SECTIONS: NavSection[] = [
     items: [
       { href: '/invoices', label: 'Invoices', icon: Receipt, ready: true },
       { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
+      { href: '/payments', label: 'Payments', icon: IndianRupee, ready: true },
       { href: '/expenses', label: 'Expenses', icon: Wallet, ready: true },
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
     ],
@@ -68,6 +69,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
       { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
       { href: '/settings/documents', label: 'Documents', icon: FileText, ready: true },
+      { href: '/settings/payments', label: 'Online payments', icon: CreditCard, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
       { href: '/settings/setup', label: 'Starter sets', icon: Blocks, ready: true },
       { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
