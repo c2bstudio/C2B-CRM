@@ -174,10 +174,14 @@ export class TasksService {
         select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, c.name as chat_name, c.preview, n.booking_id, b.name as booking_name, b.starts_at, n.read_at, n.pushed_at, n.created_at
         ${mine} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
       const [count] = rows<{ unread: number; as_of: string }>(await tx.execute(sql`select count(*)::int as unread, to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as as_of ${mine} and n.read_at is null`));
+      const [chats] = rows<{ n: number }>(await tx.execute(sql`select count(*)::int as n from (select from conversations c
+        left join conversation_reads r on r.workspace_id = c.workspace_id and r.conversation_id = c.id and r.user_id = ${ctx.userId}
+        where c.workspace_id = app_workspace_id() and c.status <> 'closed' and c.last_inbound_at > coalesce(r.read_at, '-infinity') limit 100) x`));
       const taskIds = latest.flatMap((n) => n.task_id ?? []);
       const about = new Map(taskIds.length ? (await this.read(tx, ctx.userId, inIds(taskIds), dueKey, sql`t.id`, taskIds.length)).map((r) => [r.id, toTask(r)]) : []);
       return {
         unread: count!.unread,
+        chats: chats!.n,
         asOf: count!.as_of,
         items: latest.flatMap((n): Notification[] => {
           const base = { id: n.id, createdAt: new Date(n.created_at).toISOString(), readAt: n.read_at && new Date(n.read_at).toISOString(), pushedAt: n.pushed_at && new Date(n.pushed_at).toISOString() };

@@ -61,7 +61,7 @@ it('lists notices of leads and drops one whose lead was deleted', async () => {
   expect((await call('GET', '/v1/notifications', undefined, owner)).json()).toMatchObject({ unread: 0, items: [] });
   expect((await call('GET', '/v1/notifications?all=yes', undefined, owner)).statusCode).toBe(400);
   await call('DELETE', `/v1/leads/${id}`, undefined, owner);
-  expect(await mine()).toEqual({ unread: 0, items: [], asOf: expect.any(String) });
+  expect(await mine()).toEqual({ unread: 0, chats: 0, items: [], asOf: expect.any(String) });
 });
 
 it('keeps a chat new when a message came after the list was shown', async () => {

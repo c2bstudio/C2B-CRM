@@ -2,7 +2,7 @@ import type { AddressInfo } from 'node:net';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
-import type { ChatWidget, Conversation, ConversationPage, MessagePage, PublicChat, VisitorReceipt } from '@c2b/schemas';
+import type { ChatWidget, Conversation, ConversationPage, MessagePage, PublicChat, VisitorReceipt, NotificationList } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
@@ -168,6 +168,12 @@ describe('the inbox', () => {
     await read((await thread(c.id))[0]!.id);
     await read(first!.id); // an older page does not turn it back
     expect([(await get(c.id)).unread, (await get(c.id, member)).unread]).toEqual([false, true]);
+    const chats = async (by: string) => ((await call('GET', '/v1/notifications', undefined, by)).json() as NotificationList).chats;
+    const [mine, theirs] = [await chats(owner), await chats(member)];
+    await say('Third', token);
+    expect([await chats(owner), await chats(member)]).toEqual([mine + 1, theirs]);
+    await read((await thread(c.id))[0]!.id);
+    expect(await chats(owner)).toBe(mine);
     expect((await read(newId())).statusCode).toBe(404);
 
     expect((await reply(c.id, 'x', { mentions: [memberId] })).statusCode).toBe(400);

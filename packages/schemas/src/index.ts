@@ -1256,7 +1256,13 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
   | { kind: 'support_reply' });
-export interface NotificationList { unread: number; items: Notification[]; /** When this was looked up. */ asOf: string }
+export interface NotificationList {
+  unread: number; items: Notification[];
+  /** Open conversations with something I have not read, counted up to 100. */
+  chats: number;
+  /** When this was looked up. */
+  asOf: string;
+}
 /** `all` is said by a page that copes with kinds it does not know. One still open from before that gets the tasks only. */
 export const listNotificationsQuery = z.strictObject({ all: z.optional(z.literal('1')) });
 export type ListNotificationsQuery = z.infer<typeof listNotificationsQuery>;
@@ -1552,7 +1558,7 @@ export interface ExpensePage { items: Expense[]; nextCursor: string | null; tota
 // Workflows ---------------------------------------------------------------------
 /** What starts a workflow, and the kind of record it is then about. */
 export const WORKFLOW_TRIGGERS = {
-  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', contact_tagged: 'contact', contact_booked: 'contact', deal_stage: 'deal', deal_won: 'deal',
   quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
 } as const;
 export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
@@ -1568,12 +1574,12 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
 export const WORKFLOW_ACTIONS = {
-  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner'],
-  contact: ['create_task', 'add_tag', 'assign_owner'],
-  deal: ['create_task', 'assign_owner'],
-  quote: ['create_task'],
-  project: ['create_task'],
-  invoice: ['create_task'],
+  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  contact: ['create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  deal: ['create_task', 'assign_owner', 'tell_webhooks'],
+  quote: ['create_task', 'tell_webhooks'],
+  project: ['create_task', 'tell_webhooks'],
+  invoice: ['create_task', 'tell_webhooks'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
 
@@ -1590,6 +1596,7 @@ const simpleSteps = [
   z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
   z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
   z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
 ] as const;
 type SimpleStep = z.infer<(typeof simpleSteps)[number]>;
 interface Condition<T> { id: string; kind: 'if'; field: string; op: WorkflowOp; value: string; then: T[]; else: T[] }
@@ -1610,7 +1617,7 @@ export const allWorkflowSteps = (steps: readonly WorkflowStepInput[]): WorkflowS
 
 const workflowTrigger = z.strictObject({
   kind: z.enum(Object.keys(WORKFLOW_TRIGGERS) as [WorkflowTriggerKind, ...WorkflowTriggerKind[]]),
-  /** Only this status, tag, stage or form; any when null. */
+  /** Only this status, tag, stage, form or booking page; any when null. */
   match: z.nullable(z.string().check(z.minLength(1), z.maxLength(100))),
 });
 export type WorkflowTrigger = z.infer<typeof workflowTrigger>;
@@ -1622,7 +1629,7 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
-    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'deal_stage'];
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'contact_booked', 'deal_stage'];
     if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {
@@ -2128,8 +2135,9 @@ export const WEBHOOK_EVENTS = {
   'invoice.void': { label: 'Invoice voided', resource: 'invoices' },
   'task.created': { label: 'New task', resource: 'tasks' },
   'task.completed': { label: 'Task done', resource: 'tasks' },
-  // Conversations are not in the API, so a key cannot ask for these.
+  // Conversations and workflows are not in the API, so a key cannot ask for these.
   'message.received': { label: 'New chat message from a visitor', resource: null },
+  'workflow.step': { label: 'A workflow tells your webhooks', resource: null },
 } as const satisfies Record<string, { label: string; resource: ApiResource | null }>;
 export type WebhookEvent = keyof typeof WEBHOOK_EVENTS;
 
