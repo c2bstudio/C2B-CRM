@@ -269,6 +269,7 @@ function InvoiceView({ id }: { id: string }) {
                 {invoice.paidAt && row('Paid', when(invoice.paidAt))}
                 {invoice.voidedAt && row('Voided', when(invoice.voidedAt))}
                 {invoice.quoteId && row('From', <Link href={`/proposals/${invoice.quoteId}`} className="hover:underline">the proposal</Link>)}
+                {invoice.retainerId && row('Made by', <Link href={`/retainers/${invoice.retainerId}`} className="hover:underline">the retainer</Link>)}
                 {invoice.projectId && row('Project', <Link href={`/projects/${invoice.projectId}`} className="hover:underline">{projectName ?? 'Open'}</Link>)}
               </dl>
             </CardContent>

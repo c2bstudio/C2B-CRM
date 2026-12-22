@@ -1,4 +1,4 @@
-import { asJobRunner, sql, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, newId, sql, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -38,6 +38,20 @@ export const scheduledJobs: ScheduledJob[] = [
         if (n < REMINDER_BATCH) break;
       }
       return `sent ${sent} reminders`;
+    },
+  },
+  {
+    // One retainer a transaction; what is left after 500 waits for the next run.
+    name: 'retainers.bill',
+    cron: '*/5 * * * *',
+    async run(db) {
+      let billed = 0;
+      while (billed < 500) {
+        const res = (await asJobRunner(db, (tx) => tx.execute(sql`select bill_next_retainer(${newId()}) as id`))) as unknown as { rows: { id: string | null }[] };
+        if (!res.rows[0]?.id) break;
+        billed++;
+      }
+      return `went through ${billed} retainers`;
     },
   },
 ];

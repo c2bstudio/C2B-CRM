@@ -851,6 +851,7 @@ export const listInvoicesQuery = z.object({
   status: z.optional(invoiceStatus),
   contactId: z.optional(z.uuid({ error: 'Invalid contact' })),
   projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+  retainerId: z.optional(z.uuid({ error: 'Invalid retainer' })),
 });
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>;
 
@@ -859,6 +860,8 @@ export interface Invoice {
   /** INV/26-27/0001 once issued; null while a draft. */
   number: string | null;
   title: string; contactId: string | null; quoteId: string | null; projectId: string | null;
+  /** The retainer that made it. */
+  retainerId: string | null;
   status: InvoiceStatus; currency: string;
   items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
   notes: string | null; dueOn: string | null; placeOfSupply: string | null;
@@ -1392,3 +1395,102 @@ export interface Reports {
   /** Unpaid invoices today, by days past due. */
   receivables: { currency: string; invoices: number; notDuePaise: number; days30Paise: number; days60Paise: number; days90Paise: number; olderPaise: number; totalPaise: number }[];
 }
+
+// Retainers ---------------------------------------------------------------------
+const place = invoiceFields.placeOfSupply;
+const retainerFields = {
+  title: z.string().check(z.trim(), z.minLength(1, 'Give the retainer a title'), z.maxLength(200, 'Keep the title under 200 characters')),
+  contactId: z.uuid({ version: 'v7', error: 'Pick the client' }),
+  items: itemList.check(z.minLength(1, 'Add at least one item')),
+  /** 1 bills every month, 3 every quarter. */
+  everyMonths: z.union([z.literal(1), z.literal(3)], { error: 'Pick monthly or quarterly' }),
+  /** The day the next invoice is made; the ones after it are counted from here. */
+  nextOn: isoDate,
+  dueDays: z.number({ error: 'Enter the days to pay' }).check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(365, 'Use at most 365 days')),
+  /** Issue each invoice when it is made, instead of leaving a draft to check. */
+  autoIssue: z.boolean(),
+};
+const retainerOptions = {
+  projectId: optionalRef,
+  placeOfSupply: place,
+  notes: invoiceFields.notes,
+  /** No invoice is made after this day. */
+  endsOn: nullable(isoDate),
+};
+export const createRetainerInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried create returns the same retainer. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  ...retainerFields, ...retainerOptions,
+  currency: z._default(currency, 'INR'),
+  dueDays: z._default(retainerFields.dueDays, 15),
+  autoIssue: z._default(retainerFields.autoIssue, false),
+}).check(z.refine((v) => !v.endsOn || v.endsOn >= v.nextOn, { message: 'The last day must not be before the next invoice', path: ['endsOn'] }));
+export type CreateRetainerInput = z.infer<typeof createRetainerInput>;
+
+const expectedRevision = z.number().check(z.int(), z.minimum(0));
+/** Applies only to the version the user saw: the retainer may have billed since. */
+export const updateRetainerInput = z.extend(z.partial(z.strictObject({ ...retainerFields, ...retainerOptions, currency, paused: z.boolean() })), { expectedRevision });
+export type UpdateRetainerInput = z.infer<typeof updateRetainerInput>;
+/** Moves past the next invoice without making it. */
+export const skipRetainerInput = z.strictObject({ expectedRevision });
+export type SkipRetainerInput = z.infer<typeof skipRetainerInput>;
+
+const pageQuery = {
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+};
+export const listRetainersQuery = z.strictObject(pageQuery);
+export type ListRetainersQuery = z.infer<typeof listRetainersQuery>;
+export interface Retainer {
+  id: string; title: string; contactId: string; contactName: string; projectId: string | null;
+  currency: string; items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
+  placeOfSupply: string | null; notes: string | null;
+  everyMonths: 1 | 3; nextOn: string; endsOn: string | null; dueDays: number; autoIssue: boolean;
+  /** Ended: its next day would be after endsOn. */
+  status: 'active' | 'paused' | 'ended';
+  /** The last try to make its invoice failed; it is tried again within the hour. */
+  failing: boolean;
+  createdAt: string; revision: number;
+}
+export interface RetainerPage { items: Retainer[]; nextCursor: string | null }
+
+// Expenses ----------------------------------------------------------------------
+export const EXPENSE_CATEGORIES = ['software', 'advertising', 'contractors', 'salaries', 'travel', 'rent', 'equipment', 'fees', 'taxes', 'other'] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
+const expenseCategory = z.enum(EXPENSE_CATEGORIES, { error: 'Pick a category' });
+const paise = z.number({ error: 'Enter an amount like 1499.50' }).check(z.int('Enter an amount like 1499.50'), z.minimum(0, 'Enter an amount like 1499.50'), z.maximum(100_000_000_000, 'That amount is too large'));
+const expenseFields = {
+  spentOn: isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000')),
+  category: expenseCategory,
+  description: z.string().check(z.trim(), z.minLength(1, 'Say what it was for'), z.maxLength(200, 'Keep it under 200 characters')),
+  /** What was paid, GST included. */
+  amountPaise: paise.check(z.minimum(1, 'Enter an amount like 1499.50')),
+};
+const expenseOptions = {
+  vendor: nullable(z.string().check(z.trim(), z.maxLength(200, 'Keep it under 200 characters'))),
+  projectId: optionalRef,
+  notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
+};
+export const createExpenseInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  ...expenseFields, ...expenseOptions,
+  currency: z._default(currency, 'INR'),
+  /** The input GST within the amount. */
+  gstPaise: z._default(paise, 0),
+}).check(z.refine((v) => v.gstPaise <= v.amountPaise, { message: 'GST cannot be more than the amount paid', path: ['gstPaise'] }));
+export type CreateExpenseInput = z.infer<typeof createExpenseInput>;
+export const updateExpenseInput = z.extend(z.partial(z.strictObject({ ...expenseFields, ...expenseOptions, currency, gstPaise: paise })), { expectedRevision });
+export type UpdateExpenseInput = z.infer<typeof updateExpenseInput>;
+export const listExpensesQuery = z.strictObject({
+  ...pageQuery,
+  from: z.optional(isoDate), to: z.optional(isoDate),
+  category: z.optional(expenseCategory),
+  projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+});
+export type ListExpensesQuery = z.infer<typeof listExpensesQuery>;
+export interface Expense {
+  id: string; spentOn: string; category: ExpenseCategory; description: string; vendor: string | null; currency: string;
+  amountPaise: number; gstPaise: number; projectId: string | null; projectName: string | null; notes: string | null; revision: number;
+}
+/** Totals cover everything that matches, not only this page; null on later pages. */
+export interface ExpensePage { items: Expense[]; nextCursor: string | null; totals: { currency: string; expenses: number; amountPaise: number; gstPaise: number }[] | null }
