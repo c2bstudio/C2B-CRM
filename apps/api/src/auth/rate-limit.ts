@@ -72,6 +72,16 @@ export const limitFormRead = (ip: string) => guard(() => perIpFormReads.consume(
 export const limitFormSend = (ip: string) => guard(() => perIpFormSends.consume(ip));
 export const limitForm = (formId: string) => guard(() => perForm.consume(formId));
 
+/** Web chat: per address, per conversation, and new conversations per widget, so a flood cannot fill an inbox. */
+const perIpChatReads = new RateLimiterMemory({ keyPrefix: 'chat_read_ip', points: 600, duration: 15 * 60 });
+const perIpChatSends = new RateLimiterMemory({ keyPrefix: 'chat_send_ip', points: 60, duration: 5 * 60 });
+const perChat = new RateLimiterMemory({ keyPrefix: 'chat', points: 20, duration: 60 });
+const perWidgetStarts = new RateLimiterMemory({ keyPrefix: 'chat_start', points: 60, duration: 60 });
+export const limitChatRead = (ip: string) => guard(() => perIpChatReads.consume(ip));
+export const limitChatSend = (ip: string) => guard(() => perIpChatSends.consume(ip));
+export const limitChat = (tokenHash: string) => guard(() => perChat.consume(tokenHash));
+export const limitChatStart = (widgetId: string) => guard(() => perWidgetStarts.consume(widgetId));
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();
