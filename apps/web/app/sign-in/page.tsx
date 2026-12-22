@@ -6,6 +6,7 @@ import { Suspense, useState } from 'react';
 import { mfaCodeInput, signInInput, type SessionIssued, type SignInResult } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
+import { useFeatures } from '@/lib/features';
 import { pendingInvite } from '@/lib/pending-invite';
 import { AuthForm, AuthShell } from '../auth-form';
 
@@ -14,6 +15,7 @@ const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*$/.test(
 
 function SignIn() {
   const router = useRouter();
+  const email = useFeatures()?.email;
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
   // Coming from an invitation: accept it as part of signing in. This is also
@@ -63,7 +65,7 @@ function SignIn() {
         }}
         footer={{ text: 'New to C2B CRM?', href: '/sign-up', link: 'Create an account' }}
       />
-      <Link href="/forgot-password" className="mt-2 text-sm text-muted-foreground underline underline-offset-4">Forgot your password?</Link>
+      {email && <Link href="/forgot-password" className="mt-2 text-sm text-muted-foreground underline underline-offset-4">Forgot your password?</Link>}
     </AuthShell>
   );
 }

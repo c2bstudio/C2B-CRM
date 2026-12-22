@@ -118,6 +118,9 @@ export const limitEmailLinks = (ip: string) => guard(() => perIpEmailLinks.consu
 const perIpEmailFeedback = new RateLimiterMemory({ keyPrefix: 'email_feedback_ip', points: 600, duration: 60 });
 export const limitEmailFeedback = (ip: string) => guard(() => perIpEmailFeedback.consume(ip));
 
+const perUserUploads = new RateLimiterMemory({ keyPrefix: 'file_upload', points: 200, duration: 15 * 60 });
+export const limitFileUploads = (userId: string) => guard(() => perUserUploads.consume(userId));
+
 /** The public API: per key, whatever address it is used from. */
 export const API_CALLS_PER_MINUTE = 120;
 const perApiKey = new RateLimiterMemory({ keyPrefix: 'api_key', points: API_CALLS_PER_MINUTE, duration: 60 });

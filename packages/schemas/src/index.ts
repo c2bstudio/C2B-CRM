@@ -34,7 +34,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean }
+export interface Features { email: boolean; files: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -2126,7 +2126,8 @@ export interface PortalLinkPreview { email: string; business: string }
 /** Where to go after signing in with a link. */
 export interface PortalEntry { workspaceId: string }
 export interface PortalMilestone { id: string; name: string; dueOn: string | null; doneAt: string | null; version: string; answer: { answer: ClientAnswerKind; comment: string | null; at: string; current: boolean } | null }
-export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[] }
+export interface PortalFile { id: string; name: string; size: number; createdAt: string }
+export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[]; files: PortalFile[] }
 export interface PortalQuote { id: string; number: string; title: string; status: QuoteStatus; currency: string; totalPaise: number; validUntil: string | null; version: string }
 export interface PortalInvoice { id: string; number: string; title: string; status: 'sent' | 'paid' | 'void'; currency: string; totalPaise: number; dueOn: string | null }
 export interface PortalHome { workspaceId: string; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
@@ -2232,3 +2233,46 @@ export interface WebhookDelivery {
   nextAt: string | null; sentAt: string | null; createdAt: string;
 }
 export interface WebhookDeliveryPage { items: WebhookDelivery[]; nextCursor: string | null }
+
+// Files --------------------------------------------------------------------------------
+export const FILE_ENTITIES = ['contact', 'company', 'lead', 'project', 'expense'] as const;
+export type FileEntity = (typeof FILE_ENTITIES)[number];
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+export const MAX_RECORD_FILES = 200;
+const OFFICE = 'application/vnd.openxmlformats-officedocument.';
+/** What may be kept, by the ending of its name. The worker checks that the bytes agree. */
+export const FILE_TYPES: Readonly<Record<string, string>> = {
+  pdf: 'application/pdf', png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp',
+  docx: `${OFFICE}wordprocessingml.document`, xlsx: `${OFFICE}spreadsheetml.sheet`, pptx: `${OFFICE}presentationml.presentation`,
+  zip: 'application/zip', txt: 'text/plain', csv: 'text/csv',
+};
+export const fileType = (name: string): string | null => {
+  const end = /\.([a-z0-9]{1,5})$/i.exec(name.trim())?.[1]?.toLowerCase();
+  return end && Object.hasOwn(FILE_TYPES, end) ? FILE_TYPES[end]! : null;
+};
+export const createFileInput = z.strictObject({
+  id: idParam,
+  entity: z.enum(FILE_ENTITIES),
+  recordId: idParam,
+  name: z.string().check(
+    z.trim(), z.minLength(1, 'The file needs a name'), z.maxLength(200, 'Give the file a shorter name, under 200 characters'),
+    // eslint-disable-next-line no-control-regex
+    z.regex(/^[^\u0000-\u001f\u007f/\\]*$/, 'The name of the file has characters that cannot be used'),
+    z.refine((n) => fileType(n) !== null, 'This kind of file cannot be added. Use PDF, Word, Excel, PowerPoint, an image, CSV, text or ZIP.'),
+  ),
+  size: z.int().check(z.minimum(1, 'The file is empty'), z.maximum(MAX_FILE_BYTES, 'The file is too big. The most is 25 MB.')),
+});
+export type CreateFileInput = z.infer<typeof createFileInput>;
+export const filesQuery = z.strictObject({ entity: z.enum(FILE_ENTITIES), id: idParam });
+export type FilesQuery = z.infer<typeof filesQuery>;
+export const updateFileInput = z.strictObject({ clientVisible: z.boolean() });
+export type UpdateFileInput = z.infer<typeof updateFileInput>;
+export type FileStatus = 'uploading' | 'checking' | 'ready' | 'blocked';
+export interface StoredFile {
+  id: string; name: string; size: number; status: FileStatus; blockedFor: 'virus' | 'type' | 'size' | 'missing' | 'unchecked' | null;
+  clientVisible: boolean; uploadedBy: string | null; createdAt: string;
+}
+/** Where to send the bytes, for 15 minutes; null when they were already received. */
+export interface CreatedFile { file: StoredFile; upload: { url: string; contentType: string } | null }
+/** Opens the file for one minute. */
+export interface FileLink { url: string }

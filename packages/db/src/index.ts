@@ -10,7 +10,11 @@ export {
   type WebhookPost, type WebhookResult,
 } from './webhooks.js';
 export { emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
-export { signAws, type AwsKey } from './aws.js';
+export { presignAws, signAws, type AwsKey } from './aws.js';
+export {
+  checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,
+  type StorageFetch, type StorageSetup, type VirusScan,
+} from './storage.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';

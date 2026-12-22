@@ -77,6 +77,8 @@ import { OpenApiService } from './public-api/openapi.service.js';
 import { ApiKeysController, OpenApiController, WebhooksController } from './public-api/public-api.controller.js';
 import { WebhooksService } from './public-api/webhooks.service.js';
 import { DiscoveryModule } from '@nestjs/core';
+import { FilesController } from './files/files.controller.js';
+import { FilesService } from './files/files.service.js';
 import { CONFIG, DB } from './tokens.js';
 
 @Module({})
@@ -86,7 +88,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [DiscoveryModule],
-      controllers: [HealthController, EmailController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, SegmentsController, LandingController, PublicLandingController],
+      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, SegmentsController, LandingController, PublicLandingController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -107,7 +109,7 @@ export class AppModule {
         ExpensesService,
         QuotesService,
         InvoicesService,
-        DocumentsService, EmailService,
+        DocumentsService, EmailService, FilesService,
         FormsService,
         ReportsService,
         ProjectsService,

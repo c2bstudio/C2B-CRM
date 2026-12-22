@@ -15,6 +15,7 @@ import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { Textarea } from '@c2b/ui/textarea';
+import { FilesPanel } from '../files-panel';
 import { api } from '@/lib/api';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
@@ -260,6 +261,7 @@ function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | 
             </Field>
             <Field label="Notes (optional)" htmlFor="e-notes"><Textarea id="e-notes" maxLength={5000} value={v.notes} onChange={(x) => set({ notes: x.target.value })} /></Field>
           </fieldset>
+          {e && <FilesPanel entity="expense" recordId={e.id} canWrite />}
           {(error ?? note) && <p role="alert" className="text-sm text-destructive">{error ?? note}</p>}
           <div className="flex flex-wrap justify-between gap-2">
             {e ? <Button type="button" variant="ghost" disabled={locked} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button> : <span />}

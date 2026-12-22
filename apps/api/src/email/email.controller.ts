@@ -3,18 +3,19 @@ import type { FastifyRequest } from 'fastify';
 import { unsubscribeInput, type Features, type UnsubscribeInput } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import { limitEmailFeedback, limitEmailLinks } from '../auth/rate-limit.js';
+import { FilesService } from '../files/files.service.js';
 import { EmailService } from './email.service.js';
 
 const linkToken = new ZodPipe(unsubscribeInput.shape.token);
 
 @Controller('v1')
 export class EmailController {
-  constructor(private readonly email: EmailService) {}
+  constructor(private readonly email: EmailService, private readonly files: FilesService) {}
 
   /** What this server can do, for pages shown before signing in. */
   @Get('features')
   features(): Features {
-    return { email: this.email.on };
+    return { email: this.email.on, files: this.files.on };
   }
 
   @Post('email/unsubscribe')

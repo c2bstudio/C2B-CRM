@@ -1687,6 +1687,71 @@ export const passwordResets = pgTable('password_resets', {
   index('idx_password_resets_ws').on(t.workspaceId),
 ]);
 
+/** Files in the bucket and the record each belongs to (migration 0053). The worker's functions move `status` on. */
+export const files = pgTable('files', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  leadId: uuid('lead_id'),
+  projectId: uuid('project_id'),
+  expenseId: uuid('expense_id'),
+  name: text('name'),
+  contentType: text('content_type').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+  status: text('status', { enum: ['uploading', 'checking', 'ready', 'blocked'] }).notNull().default('uploading'),
+  blockedFor: text('blocked_for', { enum: ['virus', 'type', 'size', 'missing', 'unchecked'] }),
+  clientVisible: boolean('client_visible').notNull().default(false),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  uploadedBy: uuid('uploaded_by'),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ name: 'files_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_files_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_expense', columns: [t.workspaceId, t.expenseId], foreignColumns: [expenses.workspaceId, expenses.id] }).onDelete('cascade'),
+  // "on delete set null (uploaded_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_files_uploader', columns: [t.workspaceId, t.uploadedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_files_ws_id').on(t.workspaceId, t.id),
+  check('files_name_check', sql`btrim(name) <> '' and char_length(name) <= 200 and name !~ '[\\u0001-\\u001f\\u007f/\\\\]'`),
+  check('files_content_type_check', sql`char_length(content_type) >= 3 and char_length(content_type) <= 100`),
+  check('files_size_bytes_check', sql`size_bytes >= 1 and size_bytes <= 26214400`),
+  check('files_status_check', sql`status = any (array['uploading', 'checking', 'ready', 'blocked'])`),
+  check('files_blocked_for_check', sql`blocked_for = any (array['virus', 'type', 'size', 'missing', 'unchecked'])`),
+  check('files_attempts_check', sql`attempts >= 0`),
+  check('ck_files_record', sql`num_nonnulls(contact_id, company_id, lead_id, project_id, expense_id) = 1`),
+  check('ck_files_name', sql`(deleted_at is null) = (name is not null)`),
+  check('ck_files_blocked', sql`(status = 'blocked') = (blocked_for is not null)`),
+  check('ck_files_client', sql`not client_visible or project_id is not null`),
+  index('idx_files_contact').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`contact_id is not null`),
+  index('idx_files_company').on(t.workspaceId, t.companyId, t.createdAt.desc(), t.id.desc()).where(sql`company_id is not null`),
+  index('idx_files_lead').on(t.workspaceId, t.leadId, t.createdAt.desc(), t.id.desc()).where(sql`lead_id is not null`),
+  index('idx_files_project').on(t.workspaceId, t.projectId, t.createdAt.desc(), t.id.desc()).where(sql`project_id is not null`),
+  index('idx_files_expense').on(t.workspaceId, t.expenseId, t.createdAt.desc(), t.id.desc()).where(sql`expense_id is not null`),
+  index('idx_files_uploader').on(t.workspaceId, t.uploadedBy).where(sql`uploaded_by is not null`),
+  index('idx_files_live').on(t.workspaceId).where(sql`deleted_at is null`),
+  index('idx_files_due').on(t.nextAt).where(sql`status = 'checking' and deleted_at is null`),
+  index('idx_files_unfinished').on(t.createdAt).where(sql`status = 'uploading'`),
+]);
+
+/** Deleted files still to be taken out of the bucket (migration 0053). */
+export const fileRemovals = pgTable('file_removals', {
+  fileId: uuid('file_id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ name: 'file_removals_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_file_removals_ws_id').on(t.workspaceId, t.fileId),
+  check('file_removals_attempts_check', sql`attempts >= 0`),
+  index('idx_file_removals_due').on(t.nextAt),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1694,5 +1759,5 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
-  emails, emailSuppressions, passwordResets,
+  emails, emailSuppressions, passwordResets, files, fileRemovals,
 };

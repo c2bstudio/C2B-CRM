@@ -64,6 +64,18 @@ Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is se
 
 An address that bounces or complains gets nothing more from that workspace. The text of an email is wiped from the database once it is sent.
 
+### Files
+
+Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.
+
+1. Make a private bucket (block all public access) with encryption at rest, and a key that may only read, write and delete objects in it (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`). `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`.
+2. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
+3. Add a lifecycle rule that deletes everything under `incoming/` after one day.
+4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`. In production the worker opens no file without it.
+5. Deploy the web app again: its security policy names the bucket's address.
+
+The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`. Download links work for one minute. Deleting a record for good, or a file, takes it out of the bucket within minutes.
+
 ### Logs and tracing
 
 The API and worker write one JSON object per line to stdout (`@c2b/log`, pino).
@@ -107,7 +119,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

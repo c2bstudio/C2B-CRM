@@ -3,12 +3,13 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Link2, Mail, Printer, X } from 'lucide-react';
-import type { DocumentLink, Features, IssuedDocumentLink } from '@c2b/schemas';
+import type { DocumentLink, IssuedDocumentLink } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { api, ApiFailure } from '@/lib/api';
+import { useFeatures } from '@/lib/features';
 import { errorMessage } from '@/lib/save';
 
 /** Prints an invoice or proposal, and makes the links a client opens. */
@@ -20,7 +21,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   const [days, setDays] = useState('30');
   const [made, setMade] = useState<IssuedDocumentLink | null>(null);
   const [copied, setCopied] = useState(false);
-  const [canEmail, setCanEmail] = useState(false);
+  const canEmail = useFeatures()?.email;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const url = useRef<HTMLInputElement>(null);
@@ -35,8 +36,6 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     setError(null);
     if (draft) return;
     let live = true;
-    // Without an answer the button just stays away; the link still works.
-    api<Features>('/v1/features').then((f) => { if (live) setCanEmail(f.email); }, () => {});
     api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); }).finally(() => { if (live) setSettled(true); });
     return () => { live = false; };
   }, [base, draft, sentAt]);

@@ -30,6 +30,7 @@ builder:
   args:
     NEXT_PUBLIC_API_URL: <%= ENV.fetch("NEXT_PUBLIC_API_URL") %>
     NEXT_PUBLIC_SENTRY_DSN: <%= ENV.fetch("NEXT_PUBLIC_SENTRY_DSN", "") %>
+    NEXT_PUBLIC_STORAGE_ORIGIN: <%= ENV.fetch("S3_ENDPOINT", "") %>
 
 logging:
   driver: json-file
