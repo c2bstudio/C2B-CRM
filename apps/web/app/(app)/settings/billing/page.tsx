@@ -127,14 +127,14 @@ function UsageCard({ status, mine, onChanged }: { status: PlanStatus; mine: Bill
             </AlertDescription></Alert>
         )}
         <dl className="grid gap-4 sm:grid-cols-2">
-          {(Object.keys(LIMIT_NAME) as (keyof PlanLimits)[]).map((k) => {
+          {(Object.keys(LIMIT_NAME) as (keyof PlanLimits)[]).filter((k) => k !== 'workspaces' || status.limits.workspaces > 1 || status.used.workspaces > 1).map((k) => {
             const [used, max] = [status.used[k], status.limits[k]];
-            const full = max !== null && used >= max;
+            const full = max !== null && max > 1 && used >= max;
             return (
               <div key={k}>
                 <div className="flex justify-between gap-2 text-sm"><dt>{LIMIT_NAME[k]}</dt>
-                  <dd className={`tabular-nums ${status.enforced && full && used > 0 ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>{used.toLocaleString('en-IN')} of {max === null ? 'unlimited' : max.toLocaleString('en-IN')}</dd></div>
-                {max !== null && max > 0 && <div aria-hidden className="mt-1 h-1.5 overflow-hidden rounded-sm bg-muted"><div className={`h-full ${full ? 'bg-destructive' : 'bg-brand-strong'}`} style={{ width: `${Math.min(100, (used / max) * 100)}%` }} /></div>}
+                  <dd className={`tabular-nums ${status.enforced && full ? 'font-medium text-destructive' : 'text-muted-foreground'}`}>{used.toLocaleString('en-IN')} of {max === null ? 'unlimited' : max.toLocaleString('en-IN')}</dd></div>
+                {max !== null && max > 0 && <div aria-hidden className="mt-1 h-1.5 overflow-hidden rounded-sm bg-muted"><div className={`h-full ${status.enforced && full ? 'bg-destructive' : 'bg-brand-strong'}`} style={{ width: `${Math.min(100, (used / max) * 100)}%` }} /></div>}
               </div>
             );
           })}
