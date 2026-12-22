@@ -185,6 +185,8 @@ export const listContactsQuery = z.object({
   /** One custom-field filter: the field's key and the value to match (text matches from the start). */
   field: z.optional(customKey),
   value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
+  /** A saved segment: only the contacts in it now. */
+  segment: z.optional(z.uuid({ error: 'Invalid segment' })),
   /** Comma-separated tag ids (at most 20): records with any of them. */
   tags: z.optional(z.pipe(
     z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){0,19}$/i, 'Up to 20 tag ids, separated by commas')),
@@ -1864,6 +1866,29 @@ export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
 /** How much was new; what was there already is not counted. */
 export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
 export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
+
+// Segments -------------------------------------------------------------------------------
+const days = z.number({ error: 'Enter a number of days' }).check(z.int(), z.minimum(1, 'At least 1 day'), z.maximum(3650, 'At most 3650 days'));
+const segmentCondition = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('tag'), op: z.enum(['is', 'is_not']), tagId: z.uuid({ error: 'Pick a tag' }) }),
+  z.strictObject({ kind: z.literal('owner'), op: z.enum(['is', 'is_not']), ownerId: z.nullable(z.uuid({ error: 'Pick a person' })) }),
+  z.strictObject({ kind: z.literal('filled'), op: z.enum(['is', 'is_not']), field: z.enum(['email', 'phone', 'company', 'source']) }),
+  z.strictObject({ kind: z.literal('source'), op: z.enum(['is', 'is_not']), value: z.string().check(z.trim(), z.minLength(1, 'Enter a source'), z.maxLength(100)) }),
+  z.strictObject({ kind: z.literal('custom'), op: z.enum(['is', 'is_not']), field: customKey, value: z.string().check(z.trim(), z.minLength(1, 'Enter a value'), z.maxLength(200)) }),
+  /** Added, or with anything in their history, in the last so many days. */
+  z.strictObject({ kind: z.enum(['added', 'active']), op: z.enum(['is', 'is_not']), days }),
+]);
+export type SegmentCondition = z.infer<typeof segmentCondition>;
+export const segmentRules = z.strictObject({ match: z.enum(['all', 'any']), conditions: z.array(segmentCondition).check(z.minLength(1, 'Add a condition'), z.maxLength(10, 'At most 10 conditions')) });
+export type SegmentRules = z.infer<typeof segmentRules>;
+const segmentName = z.string().check(z.trim(), z.minLength(1, 'Name the segment'), z.maxLength(100));
+export const createSegmentInput = z.strictObject({ id: v7Id, name: segmentName, rules: segmentRules });
+export type CreateSegmentInput = z.infer<typeof createSegmentInput>;
+export const updateSegmentInput = z.strictObject({ name: segmentName, rules: segmentRules, expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type UpdateSegmentInput = z.infer<typeof updateSegmentInput>;
+export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
+/** Who the rules match now: how many, and the newest few. */
+export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
 
 // Booking pages and meetings -------------------------------------------------------------
 const dayHours = z.array(z.tuple([z.number().check(z.int(), z.minimum(0), z.maximum(1440)), z.number().check(z.int(), z.minimum(0), z.maximum(1440))])).check(

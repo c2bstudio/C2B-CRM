@@ -1012,6 +1012,29 @@ export const notifications = pgTable('notifications', {
   index('idx_notifications_to_push').on(t.createdAt).where(sql`pushed_at is null`),
 ]);
 
+/** A saved group of contacts, kept as rules (migration 0049). */
+export const segments = pgTable('segments', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  rules: jsonb('rules').notNull(),
+  revision: integer('revision').notNull().default(0),
+  createdBy: uuid('created_by'),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_segments_ws_id').on(t.workspaceId, t.id),
+  uniqueIndex('uq_segments_ws_name').on(t.workspaceId, sql`lower(name)`).where(sql`deleted_at is null`),
+  foreignKey({ name: 'segments_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_segments_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('segments_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 100`),
+  check('segments_rules_check', sql`jsonb_typeof(rules) = 'object' and char_length(rules::text) <= 20000`),
+  check('segments_revision_check', sql`revision >= 0`),
+  index('idx_segments_creator').on(t.workspaceId, t.createdBy),
+]);
+
 /** A page that offers one person's free times to visitors (migration 0048). */
 export const bookingPages = pgTable('booking_pages', {
   id: uuid('id').primaryKey(),
@@ -1545,7 +1568,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 ]);
 
 export const tables = {
-  agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
+  agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,

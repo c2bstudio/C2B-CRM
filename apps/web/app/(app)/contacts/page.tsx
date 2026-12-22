@@ -1,14 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Plus, Search, UsersRound, Upload } from 'lucide-react';
-import type { CompanyPage, Contact, ContactPage, Member } from '@c2b/schemas';
+import type { CompanyPage, Contact, ContactPage, Member, Segment } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Input } from '@c2b/ui/input';
+import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, create } from '@/lib/api';
 import { initials } from '@/lib/initials';
@@ -23,23 +25,30 @@ import { BulkTagBar, TagChips, TagFilter, useTags } from '../tags';
 export default function ContactsPage() {
   const { me } = useSession();
   // A new workspace starts the page afresh: nothing from the last one shows.
-  return <Contacts key={me.workspace.id} />;
+  return <Suspense><FromAddress key={me.workspace.id} /></Suspense>;
 }
 
-function Contacts() {
+/** See contacts on a segment opens the list with it picked. */
+function FromAddress() {
+  return <Contacts asked={useSearchParams().get('segment') ?? ''} />;
+}
+
+function Contacts({ asked }: { asked: string }) {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
   const [tagFilter, setTagFilter] = useState<string[]>([]);
+  const [segments, setSegments] = useState<Segment[]>([]);
+  const [segment, setSegment] = useState(asked);
   /** Rows ticked for a bulk tag change; cleared when the search changes. */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<{ ok: boolean; text: string } | null>(null);
   const { byId: tagsById } = useTags();
   const { fields: customFields, status: fieldsStatus } = useCustomFields('contact');
   const [membersLoaded, setMembersLoaded] = useState(false);
-  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }) };
+  const filters = { ...(q && { q }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }), ...(segment && { segment }) };
   const [items, setItems] = useState<Contact[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
@@ -73,7 +82,7 @@ function Contacts() {
     const g = ++gen.current;
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
     // Its rows go too, so a failed new search never shows them under the new filter; a reload keeps them.
-    const search = JSON.stringify([q, custom, tagFilter]);
+    const search = JSON.stringify([q, custom, tagFilter, segment]);
     if (shownSearch.current !== search) { shownSearch.current = search; setItems(null); setSelected(new Set()); }
     setNext(null);
     setMore(false);
@@ -82,13 +91,14 @@ function Contacts() {
       (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
-    // filters is made from q and custom, both listed here.
-  }, [q, custom, tagFilter, reload]);
+    // filters is made from these, all listed here.
+  }, [q, custom, tagFilter, segment, reload]);
 
   /** Company names by id, looked up for the contacts shown. */
   const [companyNames, setCompanyNames] = useState<Map<string, string>>(new Map());
   const askedCompanies = useRef(new Set<string>());
   useEffect(() => {
+    api<Segment[]>('/v1/segments').then(setSegments, () => {}); // the list works without them
     api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
   }, []);
 
@@ -125,7 +135,7 @@ function Contacts() {
     }
   }
 
-  const searching = q !== '' || custom !== null || tagFilter.length > 0;
+  const searching = q !== '' || custom !== null || tagFilter.length > 0 || segment !== '';
   return (
     <div className="grid gap-6">
       <header className="flex flex-wrap items-end justify-between gap-3">
@@ -169,6 +179,15 @@ function Contacts() {
           </div>
           <CustomFilter entity="contact" onChange={setCustom} />
           <TagFilter value={tagFilter} onChange={setTagFilter} />
+          <div className="flex flex-wrap items-center gap-2">
+            {(segments.length > 0 || segment) && (
+              <NativeSelect aria-label="Segment" className="h-8 w-auto max-w-full" value={segment} onChange={(e) => setSegment(e.target.value)}>
+                <option value="">Any segment</option>
+                {segments.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </NativeSelect>
+            )}
+            <Link href="/contacts/segments" className="text-sm text-muted-foreground underline hover:text-foreground">{segments.length ? 'Manage segments' : 'Save groups of contacts as segments'}</Link>
+          </div>
         </div>
 
         {canWrite && selected.size > 0 && (
@@ -278,7 +297,7 @@ function Contacts() {
                 // Show it at once in the full list; a search asks the server again,
                 // which also outdates any list request that started before the save.
                 // The list shown now, not when the dialog opened, must be the unfiltered one.
-                if (shownSearch.current === JSON.stringify(['', null, []])) setItems((list) => list && [created, ...list.filter((c) => c.id !== created.id)]);
+                if (shownSearch.current === JSON.stringify(['', null, [], ''])) setItems((list) => list && [created, ...list.filter((c) => c.id !== created.id)]);
                 setReload((r) => r + 1);
                 // Close only this dialog: the user may have cancelled and opened another meanwhile.
                 setAdding((open) => (open === id ? null : open));

@@ -3,6 +3,7 @@ import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, 
 import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, ListContactsQuery, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
 import { readContactRow, type ReadyContact } from './record-import.js';
 import { readCells } from '../leads/lead-import.js';
+import { inSegment } from '../segments/segment-where.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
@@ -51,6 +52,7 @@ export class ContactsService {
     }
     const found = await this.inTenant(ctx, async (tx) => {
       const custom = await customFilter(tx, 'contact', contacts.custom, query.field, query.value);
+      if (query.segment) where.push(await inSegment(tx, query.segment));
       return tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(contacts)
         .where(and(...where, ...(custom ? [custom] : [])))
