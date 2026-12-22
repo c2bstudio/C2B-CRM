@@ -15,6 +15,7 @@ import { uuidv7 } from '@/lib/uuid';
 const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
 const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', invoice: 'invoice', project: 'project' };
 const VERB: Record<string, string> = { created: 'added', updated: 'edited', deleted: 'deleted', converted: 'converted' };
+const FILE_VERB: Record<string, string> = { file_added: 'added a file to', file_deleted: 'deleted a file from', file_shared: 'showed the client a file on', file_hidden: 'hid a file from the client on' };
 const ago = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
 /** "3 hours ago", "yesterday"; past a week, the date. */
@@ -35,6 +36,7 @@ function describe(item: TimelineItem, entity: CustomEntity, recordId: string): s
   const type = item.subject?.type ?? entity;
   const self = type === entity && item.subject?.id === recordId;
   const what = self ? `this ${NOUN[type] ?? type}` : `a ${NOUN[type] ?? type}`;
+  if (verb.startsWith('file_')) return `${FILE_VERB[verb] ?? 'changed a file on'} ${what}`;
   const done = VERB[verb] ?? verb.replace(/_/g, ' ');
   return `${done} ${what}${item.fields?.length ? `: ${item.fields.join(', ')}` : ''}`;
 }

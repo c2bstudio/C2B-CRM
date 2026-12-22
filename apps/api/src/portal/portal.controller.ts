@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, R
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   portalAnswerInput, portalLinkInput, portalPasswordInput, portalSignInInput,
-  type ClientAnswer, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalLinkInput, type PortalLinkPreview,
+  type ClientAnswer, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { CONFIG } from '../tokens.js';
@@ -104,6 +104,12 @@ export class PortalController {
   @Header('cache-control', 'no-store')
   document(@Portal() client: PortalContext, @Param('kind') kind: string, @Param('id', uuid) id: string): Promise<PrintDocument> {
     return this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id);
+  }
+
+  @Get('files/:id/link')
+  @Header('cache-control', 'no-store')
+  file(@Portal() client: PortalContext, @Param('id', uuid) id: string): Promise<FileLink> {
+    return this.portal.file(client, id);
   }
 
   @Post('answers')

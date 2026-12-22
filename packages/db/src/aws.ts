@@ -32,3 +32,19 @@ export function signAws(key: AwsKey, region: string, service: string, method: st
   const { host: _host, ...sent } = all;
   return { ...sent, authorization: `AWS4-HMAC-SHA256 Credential=${key.id}/${s.scope}, SignedHeaders=${names.join(';')}, Signature=${s.signature}` };
 }
+
+/** An address that carries its own signature, for a browser to use once within `seconds`. Only for S3. */
+export function presignAws(key: AwsKey, region: string, service: string, method: string, url: URL, seconds: number, headers: Record<string, string> = {}, at = new Date()): string {
+  const time = stamp(at);
+  const all: Record<string, string> = { ...headers, host: url.host };
+  const names = Object.keys(all).sort();
+  const signed = new URL(url);
+  signed.searchParams.set('X-Amz-Algorithm', 'AWS4-HMAC-SHA256');
+  signed.searchParams.set('X-Amz-Credential', `${key.id}/${time.slice(0, 8)}/${region}/${service}/aws4_request`);
+  signed.searchParams.set('X-Amz-Date', time);
+  signed.searchParams.set('X-Amz-Expires', String(seconds));
+  signed.searchParams.set('X-Amz-SignedHeaders', names.join(';'));
+  const request = [method, url.pathname, query(signed), ...names.map((n) => `${n}:${all[n]}`), '', names.join(';'), 'UNSIGNED-PAYLOAD'].join('\n');
+  // Written out in AWS's own encoding: URLSearchParams writes a space as +.
+  return `${url.origin}${url.pathname}?${query(signed)}&X-Amz-Signature=${signature(key, region, service, time, request).signature}`;
+}

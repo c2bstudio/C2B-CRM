@@ -16,6 +16,7 @@ import { useSession } from '@/lib/session';
 import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
+import { FilesPanel } from '../../files-panel';
 import { TaskPanel } from '../../task-list';
 import { PortalAccessCard } from '../../portal-access';
 
@@ -179,6 +180,7 @@ function ContactView({ id }: { id: string }) {
       </div>
 
       <TaskPanel key={`tasks/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
+      <FilesPanel key={`files/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
       <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} />
     </div>
   );

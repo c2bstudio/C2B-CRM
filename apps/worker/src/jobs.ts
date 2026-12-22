@@ -1,4 +1,4 @@
-import { asJobRunner, emailSetup, newId, pushKey, runWorkflows, sendEmails, sendPushes, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, emailSetup, newId, pushKey, removeFiles, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -97,6 +97,33 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const res = (await asJobRunner(db, (tx) => tx.execute(sql`select email_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
       return `removed ${res.rows[0]?.removed ?? 0} old emails`;
+    },
+  },
+  {
+    // Uploads wait here until their size, type and a virus scan are fine.
+    name: 'files.check',
+    cron: '* * * * *',
+    async run(db) {
+      const storage = storageSetup();
+      if (!storage) return 'files are not set up';
+      const scanner = scannerSetup();
+      return `checked ${await forMostOfAMinute(() => checkFiles(db, storage, scanner && clamScan(scanner)))} files`;
+    },
+  },
+  {
+    name: 'files.sweep',
+    cron: '*/5 * * * *',
+    async run(db) {
+      const storage = storageSetup();
+      if (!storage) return 'files are not set up';
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select file_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
+      let taken = 0;
+      for (let round = 0; round < 50; round++) {
+        const n = await removeFiles(db, storage);
+        taken += n;
+        if (!n) break;
+      }
+      return `dropped ${res.rows[0]?.removed ?? 0} unfinished uploads, took ${taken} files out of the bucket`;
     },
   },
   {

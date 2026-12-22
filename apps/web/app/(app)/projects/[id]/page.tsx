@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from '../status';
+import { FilesPanel } from '../../files-panel';
 import { TaskPanel } from '../../task-list';
 import { ClientAnswers } from '../../portal-access';
 
@@ -152,6 +153,7 @@ function ProjectView({ id }: { id: string }) {
 
       <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
+      <FilesPanel key={`files/${project.id}`} entity="project" recordId={project.id} canWrite={canWrite} />
     </div>
   );
 }
