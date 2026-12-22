@@ -1,15 +1,17 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import {
   agencies, agencyMembers, auditLogs, enterWorkspace, eq, memberships, newId, sessions, sql, users, workspaces,
   withoutTenant, withTenant, type Db, type EmailContent, type Tx,
 } from '@c2b/db';
-import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/schemas';
+import type { InviteOutcome, Me, Role, SignInInput, SignUpInput, VerifyEmailSent } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
+import { botCheck } from '../bot-check.js';
 import { mfaStampOf, signChallenge } from '../mfa/totp.js';
 import { callsOut, callsOver } from '../public-api/calls-out.js';
+import { isDisposable } from './disposable.js';
 
 /** Idle sessions expire after 14 days; activity slides that window. */
 export const SESSION_TTL = '14 days';
@@ -62,6 +64,8 @@ export class AuthService {
 
   /** Creates the agency, its first workspace, the owner and a session in one transaction. */
   async signUp(input: SignUpInput, meta: RequestMeta): Promise<IssuedSession> {
+    if (isDisposable(input.email)) throw new BadRequestException({ error: { code: 'disposable_email', message: 'Temporary mailboxes do not work here. Use the address you read every day.' } });
+    await botCheck(this.config, input.turnstile, meta.ip, 'refuse');
     const userId = newId();
     const agencyId = newId();
     const workspaceId = newId();
@@ -79,6 +83,9 @@ export class AuthService {
         });
         await tx.insert(memberships).values({ id: newId(), workspaceId, userId, role: 'owner' });
         await this.audit(tx, workspaceId, userId, 'auth.sign_up', meta);
+        // The trial starts once the address is confirmed; without email there is nothing to confirm it with.
+        if (this.config.EMAIL_FROM) await this.queueVerification(tx);
+        else await tx.execute(sql`select trial_begin()`);
         return this.issueSession(tx, userId, workspaceId, meta);
       });
     } catch (err) {
@@ -227,6 +234,27 @@ export class AuthService {
     await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_forgot_password(${email}::citext, ${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Choose a new password', ${JSON.stringify(content)}::jsonb)`));
   }
 
+  sendVerification(ctx: AuthContext): Promise<VerifyEmailSent> {
+    if (!this.config.EMAIL_FROM) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up here, so there is nothing to confirm.' } });
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, (tx) => this.queueVerification(tx));
+  }
+
+  private async queueVerification(tx: Tx): Promise<VerifyEmailSent> {
+    const token = randomBytes(32).toString('base64url');
+    const content: EmailContent = {
+      heading: 'Confirm your email address', lines: ['Welcome to C2B CRM. Confirm this address to start your trial and to write to clients from your workspace.'],
+      button: { label: 'Confirm my email', url: `${this.config.WEB_ORIGIN}/verify-email#${token}` },
+      note: 'The link works for one hour; the app can send you a new one. If you did not sign up, ignore this email.',
+    };
+    const [r] = rows<VerifyEmailSent>(await tx.execute(sql`select verify_email_start(${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm your email address', ${JSON.stringify(content)}::jsonb) as status`));
+    return { status: r!.status };
+  }
+
+  async verifyEmail(token: string, meta: RequestMeta): Promise<void> {
+    const [done] = await withoutTenant(this.db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select verify_email(${sha256(token)}, ${meta.ip ?? null}::inet) as ok`)));
+    if (!done?.ok) throw new GoneException({ error: { code: 'link_closed', message: 'This link has expired or was already used. The app can send you a new one.' } });
+  }
+
   /** Sets the password a link is for and ends every session. Signing in again keeps two-factor in place. */
   async resetPassword(token: string, password: string, meta: RequestMeta): Promise<void> {
     const gone = () => new GoneException({ error: { code: 'link_closed', message: 'This link has expired or was already used. Ask for a new one.' } });
@@ -266,6 +294,7 @@ export class AuthService {
           user: { id: users.id, email: users.email, name: users.name },
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
+          emailVerifiedAt: users.emailVerifiedAt,
           operator: sql<boolean>`is_operator()`,
           agency: sql<boolean>`my_agency() is not null`,
         })
@@ -284,6 +313,7 @@ export class AuthService {
         agency: row.agency,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
+        confirmEmail: !!this.config.EMAIL_FROM && !row.emailVerifiedAt && auth.role === 'owner',
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),
       };
     });

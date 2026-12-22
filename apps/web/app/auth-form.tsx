@@ -6,6 +6,7 @@ import type { Validator } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
+import { BOT_CHECK, BotCheck } from './bot-check';
 import { ApiFailure } from '@/lib/api';
 
 export interface AuthField {
@@ -28,13 +29,17 @@ export function AuthShell({ eyebrow = 'C2B CRM', title, intro, children }: {
 }
 
 /** A form validated with the same Zod schema as the API, then handed to `submit`. */
-export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
+export function AuthForm<T>({ schema, fields, submitLabel, submit, footer, botCheck }: {
   schema: Validator<T>;
   fields: AuthField[];
   submitLabel: string;
   submit: (data: T) => Promise<void>;
   footer?: { text: string; href: string; link: string };
+  /** Ask Cloudflare whether this is a person, where that is set up. */
+  botCheck?: boolean;
 }) {
+  const [turnstile, setTurnstile] = useState('');
+  const [round, setRound] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   // These pages are served as static HTML. Until the script runs, submitting
@@ -47,14 +52,16 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setError(null);
-    const parsed = schema.safeParse(Object.fromEntries(new FormData(e.currentTarget)));
+    const parsed = schema.safeParse({ ...Object.fromEntries(new FormData(e.currentTarget)), ...(turnstile && { turnstile }) });
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the form');
+    if (botCheck && BOT_CHECK && !turnstile) return setError('Wait for the check that you are a person, then try again.');
     setBusy(true);
     try {
       await submit(parsed.data);
     } catch (err) {
       setError(err instanceof ApiFailure ? err.message : 'Could not reach the server');
       setBusy(false);
+      setRound((n) => n + 1); // a check counts once
     }
   }
 
@@ -69,6 +76,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer }: {
               defaultValue={f.defaultValue} readOnly={f.readOnly} autoFocus={i === 0 && !f.readOnly} required />
           </Field>
         ))}
+        {botCheck && <BotCheck key={round} onToken={setTurnstile} />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" size="lg" disabled={!ready || busy} className="w-full">{busy ? 'Please wait…' : submitLabel}</Button>
       </form>

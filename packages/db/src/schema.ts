@@ -24,9 +24,12 @@ export const agencies = pgTable('agencies', {
   updatedAt: updated(),
   trialPlan: text('trial_plan'),
   trialEndsAt: ts('trial_ends_at'),
+  trialDone: boolean('trial_done').notNull().default(false),
 }, (t) => [
   foreignKey({ name: 'agencies_trial_plan_fkey', columns: [t.trialPlan], foreignColumns: [plans.key] }),
   check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`),
+  check('ck_agencies_trial_done', sql`not trial_done or trial_plan is not null`),
+  index('idx_agencies_trial').on(t.trialEndsAt).where(sql`trial_plan is not null and not trial_done`),
 ]);
 
 export const users = pgTable('users', {
@@ -45,6 +48,7 @@ export const users = pgTable('users', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  emailVerifiedAt: ts('email_verified_at'),
 }, () => [
   check('users_job_title_check', sql`char_length(job_title) <= 100`),
   check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
@@ -1632,7 +1636,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 export const emails = pgTable('emails', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
-  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing'] }).notNull(),
+  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing', 'verify_email'] }).notNull(),
   toEmail: citext('to_email').notNull(),
   subject: text('subject').notNull(),
   content: jsonb('content'),
@@ -1654,7 +1658,7 @@ export const emails = pgTable('emails', {
   // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_emails_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_emails_ws_id').on(t.workspaceId, t.id),
-  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing'])`),
+  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing', 'verify_email'])`),
   check('emails_to_email_check', sql`to_email::text ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(to_email::text) <= 254`),
   check('emails_subject_check', sql`btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\\r\\n]'`),
   check('emails_content_check', sql`jsonb_typeof(content) = 'object'`),
@@ -1705,6 +1709,25 @@ export const passwordResets = pgTable('password_resets', {
   check('ck_password_resets_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
   index('idx_password_resets_user').on(t.userId),
   index('idx_password_resets_ws').on(t.workspaceId),
+]);
+
+/** Links that confirm the address of a new account (migration 0057). */
+export const emailVerifications = pgTable('email_verifications', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'email_verifications_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('cascade'),
+  foreignKey({ name: 'email_verifications_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  unique('email_verifications_token_hash_key').on(t.tokenHash),
+  unique('uq_email_verifications_ws_id').on(t.workspaceId, t.id),
+  check('email_verifications_token_hash_check', sql`token_hash ~ '^[0-9a-f]{64}$'`),
+  check('ck_email_verifications_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
+  index('idx_email_verifications_user').on(t.userId),
+  index('idx_email_verifications_ws').on(t.workspaceId),
 ]);
 
 /** Files in the bucket and the record each belongs to (migration 0053). The worker's functions move `status` on. */
@@ -2136,7 +2159,7 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
-  emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
+  emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
 };

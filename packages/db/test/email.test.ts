@@ -58,6 +58,7 @@ beforeAll(async () => {
   };
   viewer = await join('viewer');
   member = await join('member');
+  await pg.query('update users set email_verified_at = now()');
   await pg.query(`update workspaces set email = 'hello@alpha.test' where id = $1`, [a.workspaceId]);
 });
 

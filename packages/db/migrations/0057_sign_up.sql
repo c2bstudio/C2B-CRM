@@ -1,0 +1,153 @@
+-- 0057 · Sign-up (ticket 33): a confirmed email address, and one trial of a paid plan.
+--
+-- Until an owner has confirmed their address, a workspace writes to nobody:
+-- a made-up account must not send email in our name.
+
+alter table users add column email_verified_at timestamptz;
+-- People from before this were let in without it.
+update users set email_verified_at = created_at;
+grant select (email_verified_at) on users to app_user;
+drop policy users_insert_self on users;
+create policy users_insert_self on users for insert to app_user
+  with check (id = app_actor_id() and email_verified_at is null);
+
+alter table agencies add column trial_done boolean not null default false,
+  add constraint ck_agencies_trial_done check (not trial_done or trial_plan is not null);
+create index idx_agencies_trial on agencies (trial_ends_at) where trial_plan is not null and not trial_done;
+
+create table email_verifications (
+  id           uuid primary key,
+  workspace_id uuid not null references workspaces (id) on delete cascade,
+  user_id      uuid not null references users (id) on delete cascade,
+  token_hash   text not null unique check (token_hash ~ '^[0-9a-f]{64}$'),
+  expires_at   timestamptz not null,
+  created_at   timestamptz not null default now(),
+  constraint uq_email_verifications_ws_id unique (workspace_id, id),
+  constraint ck_email_verifications_expiry check (expires_at > created_at and expires_at <= created_at + interval '1 hour')
+);
+create index idx_email_verifications_user on email_verifications (user_id);
+create index idx_email_verifications_ws on email_verifications (workspace_id);
+alter table email_verifications enable row level security;
+alter table email_verifications force row level security;
+grant select, insert, delete on email_verifications to auth_definer;
+create policy auth_definer_email_verifications on email_verifications for all to auth_definer using (true) with check (true);
+grant update (email_verified_at) on users to auth_definer;
+grant update (trial_done) on agencies to auth_definer;
+
+alter table emails drop constraint emails_kind_check;
+alter table emails add constraint emails_kind_check
+  check (kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing', 'verify_email']));
+
+/** Fourteen days of Growth for an account that never had a trial or a plan. */
+create function trial_begin() returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update agencies a set trial_plan = 'growth', trial_ends_at = now() + interval '14 days'
+      from agency_members g
+      where g.agency_id = a.id and g.user_id = app_actor_id() and g.role = 'owner' and a.trial_plan is null and a.plan = 'free'
+  $$;
+
+/** Queues a link for the signed-in person to confirm their address: sent, done (confirmed already) or wait (three links are out). */
+create function verify_email_start(p_token_hash text, p_id uuid, p_email_id uuid, p_subject text, p_content jsonb) returns text
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  u users;
+begin
+  select x.* into u from users x where x.id = app_actor_id() and x.deleted_at is null for no key update;
+  if not found or app_role() is null then return 'done'; end if;
+  if u.email_verified_at is not null then return 'done'; end if;
+  delete from email_verifications v where v.user_id = u.id and v.expires_at <= now();
+  if (select count(*) from email_verifications v where v.user_id = u.id) >= 3 then return 'wait'; end if;
+  insert into email_verifications (id, workspace_id, user_id, token_hash, expires_at) values (p_id, app_workspace_id(), u.id, p_token_hash, now() + interval '1 hour');
+  insert into emails (id, workspace_id, kind, to_email, subject, content) values (p_email_id, app_workspace_id(), 'verify_email', u.email, p_subject, p_content);
+  return 'sent';
+end $$;
+
+/** Confirms the address a link was sent to, spends the person's links and starts their trial. */
+create function verify_email(p_token_hash text, p_ip inet) returns boolean
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  person uuid;
+  workspace uuid;
+begin
+  select v.user_id into person from email_verifications v where v.token_hash = p_token_hash;
+  if not found then return false; end if;
+  perform from users u where u.id = person and u.deleted_at is null for no key update;
+  if not found then return false; end if;
+  select v.workspace_id into workspace from email_verifications v where v.token_hash = p_token_hash and v.expires_at > now();
+  if not found then return false; end if;
+  update users u set email_verified_at = now() where u.id = person and u.email_verified_at is null;
+  delete from email_verifications v where v.user_id = person;
+  perform set_config('app.actor_id', person::text, true);
+  perform trial_begin();
+  insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, ip)
+    values (gen_random_uuid(), workspace, 'user', person, 'email.confirmed', 'user', person, p_ip);
+  return true;
+end $$;
+
+/** No owner has confirmed an address: what a person sends is refused, what the system would send is dropped. */
+create function emails_need_owner() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if new.kind = any (array['password_reset', 'verify_email', 'billing']) or new.status <> 'pending' or exists (
+    select from memberships m join users u on u.id = m.user_id where m.workspace_id = new.workspace_id and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null
+  ) then return new; end if;
+  if new.created_by is not null then
+    raise exception using errcode = 'CP002', message = 'Confirm your own email address first. The link is in the email we sent you when you signed up.';
+  end if;
+  new.status := 'suppressed';
+  new.content := null;
+  return new;
+end $$;
+create trigger trg_emails_need_owner before insert on emails for each row execute function emails_need_owner();
+
+/** Trials that are over: back to the paid or Free plan, once, with word to the owners. */
+create function trials_end() returns integer
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  a record;
+  n integer := 0;
+begin
+  if not (select b.enforced from billing_state b) then return 0; end if;
+  for a in select x.id, x.plan from agencies x where x.trial_plan is not null and not x.trial_done and x.trial_ends_at <= now() order by x.trial_ends_at limit 100 for update skip locked loop
+    update agencies x set trial_done = true where x.id = a.id;
+    if a.plan = 'free' then
+      perform plan_fit(a.id);
+      perform billing_tell(a.id, 'Your trial has ended', 'You are on the Free plan now. All your records are kept; workflows past its limit are switched off. Choose a plan to go on as before.');
+    end if;
+    n := n + 1;
+  end loop;
+  return n;
+end $$;
+
+create or replace function email_sweep() returns integer
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  gone integer;
+begin
+  delete from password_resets r where r.expires_at <= now();
+  delete from email_verifications v where v.expires_at <= now();
+  delete from emails e where e.created_at < now() - interval '1 year' and e.status <> 'pending';
+  get diagnostics gone = row_count;
+  return gone;
+end $$;
+
+revoke all on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), trials_end() from public;
+grant execute on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet) to app_user, auth_definer;
+grant execute on function trials_end() to job_runner;
+alter function trial_begin() owner to auth_definer;
+alter function verify_email_start(text, uuid, uuid, text, jsonb) owner to auth_definer;
+alter function verify_email(text, inet) owner to auth_definer;
+alter function emails_need_owner() owner to auth_definer;
+alter function trials_end() owner to auth_definer;

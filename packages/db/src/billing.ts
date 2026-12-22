@@ -122,6 +122,7 @@ export async function runBilling(db: Db, keys: BillingKeys | null, go: typeof fe
   const run: Run = (fn) => asJobRunner(db, fn);
   await run((tx) => tx.execute(sql`select billing_enforce(${keys !== null})`));
   if (!keys) return 0;
+  await run((tx) => tx.execute(sql`select trials_end()`));
   const claim = async (q: ReturnType<typeof sql>) => ((await run((tx) => tx.execute(q))) as unknown as { rows: { id: string; gateway_id: string }[] }).rows;
   const subs = await claim(sql`select * from subscription_claim(20)`);
   const tops = await claim(sql`select * from top_up_claim(20)`);
