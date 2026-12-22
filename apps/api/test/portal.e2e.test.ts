@@ -1,0 +1,202 @@
+import type { PGlite } from '@electric-sql/pglite';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { newId } from '@c2b/db';
+import type { ClientAnswer, IssuedPortalLink, PortalHome, TaskPage } from '@c2b/schemas';
+import { testApp } from './helpers.js';
+
+let app: NestFastifyApplication;
+let pg: PGlite;
+let ip = 0;
+const nextIp = () => `10.43.${Math.floor(++ip / 250)}.${ip % 250}`;
+const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
+  app.inject({ method, url, payload: body, remoteAddress: nextIp(), headers: token ? { authorization: `Bearer ${token}` } : {} });
+const client = (method: 'GET' | 'POST', url: string, cookie: string, body?: object, from = nextIp()) =>
+  app.inject({ method, url: `/v1/portal${url}`, payload: body, remoteAddress: from, cookies: cookie ? { portal_session: cookie } : {} });
+const PASSWORD = 'long enough pass';
+let owner = '';
+let viewer = '';
+let other = '';
+let ws = '';
+
+const made = async (url: string, body: object, token = owner) => {
+  const res = await call('POST', url, body, token);
+  expect(res.statusCode, res.body).toBeLessThan(300);
+  return res.json();
+};
+const tokenIn = (r: IssuedPortalLink) => r.url.split('#')[1]!;
+const invite = async (contactId: string) => tokenIn(await made(`/v1/contacts/${contactId}/portal`, {}));
+const cookieOf = (res: { cookies: { name: string; value: string }[] }) => res.cookies.find((c) => c.name === 'portal_session')!.value;
+const join = async (contactId: string, password = PASSWORD) => {
+  const res = await client('POST', '/link/use', '', { token: await invite(contactId), password });
+  expect(res.statusCode, res.body).toBe(200);
+  return cookieOf(res);
+};
+const home = async (cookie: string) => (await client('GET', '', cookie)).json() as PortalHome;
+const answer = (cookie: string, over: object) => client('POST', '/answers', cookie, { id: newId(), ...over });
+const contact = (name: string, email = `${newId()}@client.test`) => made('/v1/contacts', { name, email }) as Promise<{ id: string; email: string }>;
+const items = [{ description: 'Work', qty: 1, unitPaise: 100_000, taxRateBp: 1800 }];
+const sentQuote = async (contactId: string, over: object = {}) => {
+  const q = await made('/v1/quotes', { title: 'Website', contactId, items, ...over });
+  await call('PATCH', `/v1/quotes/${q.id}`, { status: 'sent' }, owner);
+  return q as { id: string };
+};
+
+beforeAll(async () => {
+  ({ app, pg } = await testApp());
+  const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@portal.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
+  owner = await signUp('ravi');
+  other = await signUp('other');
+  ws = (await call('GET', '/v1/auth/me', undefined, owner)).json().workspace.id;
+  const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'viewer@portal.test', role: 'viewer' }, owner)).json();
+  viewer = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'viewer', password: PASSWORD })).json().token;
+});
+afterAll(() => app?.close());
+
+describe('client sign-in', () => {
+  it('starts with a link used once, then the email and password work', async () => {
+    const asha = await contact('Asha', 'ravi@portal.test'); // the owner's own email: kept apart
+    const link = await invite(asha.id);
+    expect((await client('POST', '/link/open', '', { token: link })).json()).toEqual({ email: asha.email, business: 'ravi Studio' });
+    expect((await client('POST', '/link/use', '', { token: link, password: 'short' })).statusCode).toBe(400);
+    const both = await Promise.all([1, 2].map(() => client('POST', '/link/use', '', { token: link, password: 'client password 1' })));
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 404]);
+    expect((await client('POST', '/link/open', '', { token: link })).statusCode).toBe(404);
+    const first = cookieOf(both.find((r) => r.statusCode === 200)!);
+    expect((await home(first)).name).toBe('Asha');
+
+    const signIn = (over: object = {}) => client('POST', '/sign-in', '', { workspaceId: ws, email: asha.email, password: 'client password 1', ...over });
+    const good = await signIn();
+    expect(good.json()).toEqual({ workspaceId: ws });
+    expect(good.cookies[0]).toMatchObject({ httpOnly: true, sameSite: 'Lax' });
+    for (const bad of [{ password: PASSWORD }, { email: 'nobody@portal.test' }, { workspaceId: newId() }]) {
+      const res = await signIn(bad);
+      expect([res.statusCode, res.json().error.code]).toEqual([401, 'invalid_credentials']);
+    }
+    // Neither side's session opens the other.
+    expect((await app.inject({ method: 'GET', url: '/v1/contacts', cookies: { crm_session: first } })).statusCode).toBe(401);
+    expect((await client('GET', '', owner)).statusCode).toBe(401);
+
+    // A reset ends the sessions there were.
+    const again = await join(asha.id, 'client password 2');
+    expect((await client('GET', '', first)).statusCode).toBe(401);
+    expect((await signIn()).statusCode).toBe(401);
+    expect((await client('POST', '/sign-out', again)).statusCode).toBe(204);
+    expect((await client('GET', '', again)).statusCode).toBe(401);
+  });
+
+  it('ends at once when access, the contact or the time is gone', async () => {
+    const [a, b, c] = await Promise.all(['A', 'B', 'C'].map((n) => contact(n)));
+    const cookies = [await join(a!.id), await join(b!.id), await join(c!.id)];
+    expect((await call('DELETE', `/v1/contacts/${a!.id}/portal`, undefined, owner)).statusCode).toBe(204);
+    expect((await call('DELETE', `/v1/contacts/${b!.id}`, undefined, owner)).statusCode).toBe(204);
+    await pg.query(`update portal_sessions s set last_seen_at = now() - interval '8 days' from portal_users u where u.id = s.portal_user_id and u.contact_id = $1`, [c!.id]);
+    for (const k of cookies) expect((await client('GET', '', k)).statusCode).toBe(401);
+    expect((await client('POST', '/sign-in', '', { workspaceId: ws, email: a!.email, password: PASSWORD })).statusCode).toBe(401);
+    const old = await invite(c!.id);
+    await invite(c!.id); // a newer link replaces it
+    expect((await client('POST', '/link/open', '', { token: old })).statusCode).toBe(404);
+  });
+
+  it('slows guessing', async () => {
+    const codes = [];
+    for (let n = 0; n < 11; n++) codes.push((await client('POST', '/sign-in', '', { workspaceId: ws, email: 'guess@portal.test', password: 'x' }, '10.99.0.1')).statusCode);
+    expect(codes.at(-2)).toBe(401);
+    expect(codes.at(-1)).toBe(429);
+  });
+
+  it('is given by people who may edit contacts, in their own workspace', async () => {
+    const c = await contact('Rules', 'same@client.test');
+    const bare = await made('/v1/contacts', { name: 'No email' });
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, viewer)).statusCode).toBe(403);
+    expect((await call('DELETE', `/v1/contacts/${c.id}/portal`, undefined, viewer)).statusCode).toBe(403);
+    for (const m of ['GET', 'POST', 'DELETE'] as const) expect((await call(m, `/v1/contacts/${c.id}/portal`, undefined, other)).statusCode).toBe(404);
+    expect((await call('POST', `/v1/contacts/${bare.id}/portal`, undefined, owner)).statusCode).toBe(400);
+    expect((await call('GET', `/v1/contacts/${c.id}/portal`, undefined, viewer)).json()).toEqual({ access: null });
+    await invite(c.id);
+    expect((await call('GET', `/v1/contacts/${c.id}/portal`, undefined, viewer)).json().access).toMatchObject({ email: 'same@client.test', active: true, ready: false });
+  });
+});
+
+describe('what a client sees', () => {
+  it('is only theirs, and never drafts, hidden steps or team notes', async () => {
+    const [mine, theirs] = [await contact('Mine'), await contact('Theirs')];
+    const project = await made('/v1/projects', { name: 'Site', contactId: mine.id, notes: 'secret note' });
+    await made(`/v1/projects/${project.id}/milestones`, { id: newId(), name: 'Design', clientVisible: true });
+    await made(`/v1/projects/${project.id}/milestones`, { id: newId(), name: 'Hidden step', clientVisible: false });
+    const q = await sentQuote(mine.id, { notes: 'secret note' });
+    const draft = await made('/v1/quotes', { title: 'Draft offer', contactId: mine.id, items });
+    const inv = await made('/v1/invoices', { title: 'Advance', contactId: mine.id, items });
+    const [a, b] = [await join(mine.id), await join(theirs.id)];
+
+    const seen = await client('GET', '', a);
+    const page = seen.json() as PortalHome;
+    expect(page.projects.map((p) => [p.name, p.milestones.map((m) => m.name)])).toEqual([['Site', ['Design']]]);
+    expect(page.quotes.map((x) => x.title)).toEqual(['Website']);
+    expect(page.invoices).toEqual([]);
+    expect(seen.body).not.toMatch(/secret note|Hidden step|Draft offer/);
+    expect((await client('GET', `/quotes/${q.id}`, a)).json()).toMatchObject({ kind: 'quote', title: 'Website' });
+    for (const [url, cookie] of [[`/quotes/${draft.id}`, a], [`/invoices/${inv.id}`, a], [`/quotes/${q.id}`, b], [`/invoices/${q.id}`, a]] as const) {
+      expect((await client('GET', url, cookie)).statusCode, url).toBe(404);
+    }
+    const none = await home(b);
+    expect([none.projects, none.quotes, none.invoices]).toEqual([[], [], []]);
+    // Moved to another client: gone for one, there for the other.
+    await call('PATCH', `/v1/projects/${project.id}`, { contactId: theirs.id }, owner);
+    expect((await home(a)).projects).toEqual([]);
+    expect((await home(b)).projects).toHaveLength(1);
+  });
+});
+
+describe('answers', () => {
+  it('accepts a proposal once, as the version read, and tells the team', async () => {
+    const [mine, theirs] = [await contact('Buyer'), await contact('Someone')];
+    const [a, b] = [await join(mine.id), await join(theirs.id)];
+    const q = await sentQuote(mine.id);
+    const old = (await home(a)).quotes[0]!.version;
+    await call('PATCH', `/v1/quotes/${q.id}`, { status: 'draft' }, owner);
+    await call('PATCH', `/v1/quotes/${q.id}`, { title: 'Website and shop' }, owner);
+    await call('PATCH', `/v1/quotes/${q.id}`, { status: 'sent' }, owner);
+    const say = { kind: 'quote', recordId: q.id, answer: 'accepted' };
+    expect((await answer(a, { ...say, version: old })).json().error.code).toBe('stale');
+    const { version } = (await home(a)).quotes[0]!;
+    expect((await answer(b, { ...say, version })).statusCode).toBe(404);
+    const id = newId();
+    expect((await answer(a, { ...say, version, id })).statusCode).toBe(204);
+    expect((await answer(a, { ...say, version, id })).statusCode).toBe(204); // a retry
+    expect((await answer(a, { ...say, version, id, answer: 'declined' })).json().error.code).toBe('id_taken');
+    expect((await answer(a, { ...say, version, answer: 'declined' })).json().error.code).toBe('answered');
+    expect((await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().status).toBe('accepted');
+    const said = (await call('GET', `/v1/quotes/${q.id}/answers`, undefined, viewer)).json() as ClientAnswer[];
+    expect(said).toMatchObject([{ signedAs: 'Buyer', subject: 'Website and shop', answer: 'accepted' }]);
+    const todo = ((await call('GET', '/v1/tasks', undefined, owner)).json() as TaskPage).items;
+    expect(todo.filter((t) => t.title.startsWith('Buyer accepted')).map((t) => t.title)).toEqual(['Buyer accepted: Website and shop']);
+    expect((await call('GET', `/v1/quotes/${q.id}/answers`, undefined, other)).statusCode).toBe(404);
+
+    const late = await sentQuote(mine.id, { validUntil: '2020-01-01' });
+    const lateVersion = (await home(a)).quotes.find((x) => x.id === late.id)!.version;
+    expect((await answer(a, { kind: 'quote', recordId: late.id, version: lateVersion, answer: 'accepted' })).json().error.code).toBe('expired');
+  });
+
+  it('approves a milestone or asks for changes, and an edit asks again', async () => {
+    const c = await contact('Approver');
+    const a = await join(c.id);
+    const p = await made('/v1/projects', { name: 'App', contactId: c.id });
+    const step = newId();
+    await made(`/v1/projects/${p.id}/milestones`, { id: step, name: 'Design', clientVisible: true });
+    const now = async () => (await home(a)).projects[0]!.milestones[0];
+    const say = { kind: 'milestone', recordId: step, version: (await now())!.version };
+    expect((await answer(a, { ...say, answer: 'changes' })).statusCode).toBe(400);
+    expect((await answer(a, { ...say, answer: 'accepted' })).statusCode).toBe(400);
+    expect((await answer(a, { ...say, answer: 'changes', comment: 'Bigger logo' })).statusCode).toBe(204);
+    expect((await answer(a, { ...say, answer: 'approved' })).statusCode).toBe(204);
+    expect((await now())!.answer).toMatchObject({ answer: 'approved', current: true });
+    await call('PATCH', `/v1/projects/${p.id}/milestones/${step}`, { name: 'Design v2' }, owner);
+    expect((await now())!.answer).toMatchObject({ current: false });
+    expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
+    expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment])).toEqual([['approved', null], ['changes', 'Bigger logo']]);
+    await call('PATCH', `/v1/projects/${p.id}/milestones/${step}`, { clientVisible: false }, owner);
+    expect(await now()).toBeUndefined();
+    expect((await answer(a, { ...say, version: '2', answer: 'approved' })).statusCode).toBe(404);
+  });
+});

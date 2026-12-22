@@ -1,0 +1,112 @@
+'use client';
+
+import { useEffect, useRef, useState } from 'react';
+import { Copy, KeyRound } from 'lucide-react';
+import type { ClientAnswer, IssuedPortalLink, PortalAccess } from '@c2b/schemas';
+import { Button } from '@c2b/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import { Input } from '@c2b/ui/input';
+import { api } from '@/lib/api';
+import { errorMessage } from '@/lib/save';
+
+const when = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
+
+/** Gives a contact a login to the client portal, or takes it away. */
+export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId: string; hasEmail: boolean; canWrite: boolean }) {
+  const path = `/v1/contacts/${contactId}/portal`;
+  const [access, setAccess] = useState<PortalAccess | null | undefined>(undefined);
+  const [url, setUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    let live = true;
+    api<{ access: PortalAccess | null }>(path).then((r) => { if (live) setAccess(r.access); }, (err) => { if (live) setError(errorMessage(err)); });
+    return () => { live = false; };
+  }, [path]);
+
+  async function act(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  }
+  const invite = () => act(async () => {
+    const made = await api<IssuedPortalLink>(path, { method: 'POST' });
+    setAccess(made.access);
+    setUrl(made.url);
+    setCopied(false);
+  });
+  const revoke = () => act(async () => {
+    if (!confirm('End this client’s portal access? They are signed out at once.')) return;
+    await api(path, { method: 'DELETE' });
+    setUrl(null);
+    setAccess((a) => a && { ...a, active: false, linkExpiresAt: null });
+  });
+  async function copy() {
+    field.current?.select();
+    await navigator.clipboard?.writeText(url!).then(() => setCopied(true), () => {});
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Client portal</CardTitle>
+        <CardDescription>
+          {access === undefined ? 'Checking…' : !access ? 'They can sign in to follow projects, answer proposals and see invoices.' : !access.active ? 'Their access has ended.'
+            : !access.ready ? 'Invited. Waiting for them to choose a password.' : access.lastSignInAt ? `Last signed in ${when(access.lastSignInAt)}.` : 'They have access.'}
+        </CardDescription>
+      </CardHeader>
+      {canWrite && access !== undefined && (
+        <CardContent className="grid gap-3">
+          {url && (
+            <div className="grid gap-1">
+              <div className="flex gap-2">
+                <Input ref={field} readOnly aria-label="Link for the client" value={url} onFocus={(e) => e.target.select()} />
+                <Button variant="outline" size="icon" aria-label="Copy the link" onClick={() => void copy()}><Copy /></Button>
+              </div>
+              <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : `Send this to the client yourself. It works once, for ${access?.ready ? 'an hour' : '7 days'}, and is not shown again.`}</p>
+            </div>
+          )}
+          {!hasEmail && <p className="text-sm text-muted-foreground">Add and save an email first.</p>}
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" disabled={busy || !hasEmail} onClick={() => void invite()}><KeyRound /> {!access?.active ? 'Invite to the portal' : access.ready ? 'Make a reset link' : 'Make a new link'}</Button>
+            {access?.active && <Button variant="ghost" disabled={busy} onClick={() => void revoke()}>End access</Button>}
+          </div>
+        </CardContent>
+      )}
+      {error && <p role="alert" className="px-6 text-sm text-destructive">{error}</p>}
+    </Card>
+  );
+}
+
+const SAID = { accepted: 'accepted', declined: 'declined', approved: 'approved', changes: 'asked for changes to' } as const;
+
+/** What the client said in the portal; nothing at all until they say something. */
+export function ClientAnswers({ kind, id }: { kind: 'projects' | 'quotes'; id: string }) {
+  const [items, setItems] = useState<ClientAnswer[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) setItems(a); }, (err) => { if (live) setError(errorMessage(err)); });
+    return () => { live = false; };
+  }, [kind, id]);
+  if (!items.length && !error) return null;
+  return (
+    <Card>
+      <CardHeader><CardTitle className="text-base">Client answers</CardTitle></CardHeader>
+      <CardContent>
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : (
+          <ul className="grid gap-3 text-sm">
+            {items.map((a) => (
+              <li key={a.id} className="min-w-0 break-words">
+                <p><span className="font-medium">{a.signedAs}</span> {SAID[a.answer]} {a.subject} <span className="text-muted-foreground">on {when(a.createdAt)}</span></p>
+                {a.comment && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{a.comment}</p>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

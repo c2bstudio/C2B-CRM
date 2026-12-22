@@ -16,8 +16,8 @@ const linkNotFound = () => new NotFoundException({ error: { code: 'not_found', m
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was turned off. Ask the sender for a new one.' } });
 
 /** `assumed`: issued before invoices kept their parties, so these are the client's details as of the upgrade. */
-type Stored = Omit<PrintDocument, 'number'> & { fy: number | null; seq: number | null; assumed?: boolean };
-const toDocument = ({ fy, seq, assumed: _, ...d }: Stored): PrintDocument => ({
+export type StoredDocument = Omit<PrintDocument, 'number'> & { fy: number | null; seq: number | null; assumed?: boolean };
+export const toDocument = ({ fy, seq, assumed: _, ...d }: StoredDocument): PrintDocument => ({
   ...d,
   number: seq === null ? null : d.kind === 'quote' ? `P-${String(seq).padStart(4, '0')}` : invoiceNumber(fy!, seq),
 });
@@ -105,14 +105,14 @@ export class DocumentsService {
   /** For whoever holds the link. Unknown, expired and turned-off links read the same. */
   async open(token: string): Promise<PrintDocument> {
     const [found] = await withoutTenant(this.db, async (tx) =>
-      rows<{ doc: Stored | null }>(await tx.execute(sql`select shared_document(${hashOf(token)}) as doc`)));
+      rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select shared_document(${hashOf(token)}) as doc`)));
     if (!found?.doc) throw linkClosed();
     return toDocument(found.doc);
   }
 
-  private async read(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string): Promise<Stored> {
+  private async read(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string): Promise<StoredDocument> {
     const [invoice, quote] = kind === 'invoice' ? [id, null] : [null, id];
-    const [found] = rows<{ doc: Stored | null }>(await tx.execute(sql`select document_json(${ctx.workspaceId}::uuid, ${invoice}::uuid, ${quote}::uuid) as doc`));
+    const [found] = rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select document_json(${ctx.workspaceId}::uuid, ${invoice}::uuid, ${quote}::uuid) as doc`));
     if (!found?.doc) throw notFound();
     return found.doc;
   }

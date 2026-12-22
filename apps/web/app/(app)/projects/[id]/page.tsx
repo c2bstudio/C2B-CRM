@@ -23,6 +23,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from '../status';
 import { TaskPanel } from '../../task-list';
+import { ClientAnswers } from '../../portal-access';
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -149,6 +150,7 @@ function ProjectView({ id }: { id: string }) {
         </div>
       </div>
 
+      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
     </div>
   );

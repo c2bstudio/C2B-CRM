@@ -1801,3 +1801,40 @@ export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
 /** How much was new; what was there already is not counted. */
 export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
 export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
+
+// Client portal ----------------------------------------------------------------------
+const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
+export const portalSignInInput = z.strictObject({
+  workspaceId: z.uuid({ error: 'This address is incomplete' }), email,
+  password: z.string().check(z.minLength(1, 'Enter your password'), z.maxLength(200)),
+});
+export type PortalSignInInput = z.infer<typeof portalSignInInput>;
+export const portalLinkInput = z.strictObject({ token: portalToken });
+export type PortalLinkInput = z.infer<typeof portalLinkInput>;
+export const portalPasswordInput = z.strictObject({ token: portalToken, password });
+export type PortalPasswordInput = z.infer<typeof portalPasswordInput>;
+/** `version` is the one shown to the client; an answer about an older one is refused. */
+export const portalAnswerInput = z.strictObject({
+  id: v7Id, kind: z.enum(['quote', 'milestone']), recordId: z.uuid({ error: 'Invalid id' }), version: z.string().check(z.minLength(1), z.maxLength(40)),
+  answer: z.enum(['accepted', 'declined', 'approved', 'changes']),
+  comment: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1, 'Write a comment'), z.maxLength(2000, 'Keep it under 2,000 characters')))),
+}).check(
+  z.refine((a) => (a.kind === 'quote') === (a.answer === 'accepted' || a.answer === 'declined'), 'That answer does not fit'),
+  z.refine((a) => a.answer !== 'changes' || !!a.comment, 'Say what should change'),
+);
+export type PortalAnswerInput = z.infer<typeof portalAnswerInput>;
+export type ClientAnswerKind = PortalAnswerInput['answer'];
+
+export interface PortalLinkPreview { email: string; business: string }
+/** Where to go after signing in with a link. */
+export interface PortalEntry { workspaceId: string }
+export interface PortalMilestone { id: string; name: string; dueOn: string | null; doneAt: string | null; version: string; answer: { answer: ClientAnswerKind; comment: string | null; at: string; current: boolean } | null }
+export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[] }
+export interface PortalQuote { id: string; number: string; title: string; status: QuoteStatus; currency: string; totalPaise: number; validUntil: string | null; version: string }
+export interface PortalInvoice { id: string; number: string; title: string; status: 'sent' | 'paid' | 'void'; currency: string; totalPaise: number; dueOn: string | null }
+export interface PortalHome { workspaceId: string; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
+
+/** Seen by the team: a contact's portal access, or null when never invited. */
+export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
+export interface IssuedPortalLink { access: PortalAccess; url: string }
+export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; createdAt: string }
