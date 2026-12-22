@@ -8,6 +8,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { ProjectsService } from './projects.service.js';
 
@@ -18,17 +19,20 @@ const uuid = new IdPipe();
 export class ProjectsController {
   constructor(private readonly projects: ProjectsService) {}
 
+  @InApi('projects:read', 'List projects')
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listProjectsQuery)) query: ListProjectsQuery): Promise<ProjectPage> {
     return this.projects.list(auth, query);
   }
 
+  @InApi('projects:read', 'Get a project')
   @Get(':id')
   get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<ProjectDetail> {
     return this.projects.get(auth, id);
   }
 
   /** 201 when created; 200 when a retry with the same id finds the project already made. */
+  @InApi('projects:write', 'Add a project')
   @Post()
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createProjectInput)) body: CreateProjectInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<ProjectDetail> {
@@ -37,12 +41,14 @@ export class ProjectsController {
     return project;
   }
 
+  @InApi('projects:write', 'Change a project')
   @Patch(':id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateProjectInput)) body: UpdateProjectInput, @Req() req: FastifyRequest): Promise<ProjectDetail> {
     return this.projects.update(auth, id, body, requestMeta(req));
   }
 
+  @InApi('projects:write', 'Delete a project')
   @Delete(':id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

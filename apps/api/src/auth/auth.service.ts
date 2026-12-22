@@ -23,8 +23,9 @@ export const ARGON = { algorithm: Algorithm.Argon2id, memoryCost: 19_456, timeCo
 /** Verified against when the email is unknown, so timing does not reveal accounts. */
 const DUMMY_HASH = hash('not-a-real-password', ARGON);
 
-export interface RequestMeta { ip?: string; userAgent?: string }
-export interface AuthContext { userId: string; workspaceId: string; role: Role; sessionId: string }
+export interface RequestMeta { ip?: string; userAgent?: string; apiKeyId?: string }
+/** `scopes` is there when an API key acts for the user, not the user in person. */
+export interface AuthContext { userId: string; workspaceId: string; role: Role; sessionId: string; scopes?: readonly string[] }
 export interface IssuedSession { token: string; expiresAt: Date; invite?: InviteOutcome }
 /** Password-only sign-in found 2FA turned on under the lock; signIn answers with a challenge. */
 class SecondFactorNowRequired extends Error {}
@@ -281,7 +282,8 @@ export class AuthService {
   async audit(tx: Tx, workspaceId: string, actorId: string, action: string, meta: RequestMeta,
     entity?: { type: string; id: string | null; diff?: unknown }): Promise<void> {
     await tx.insert(auditLogs).values({
-      id: newId(), workspaceId, actorType: 'user', actorId, action,
+      id: newId(), workspaceId, action,
+      ...(meta.apiKeyId ? { actorType: 'api_key' as const, actorId: meta.apiKeyId } : { actorType: 'user' as const, actorId }),
       entityType: entity?.type ?? 'user', entityId: entity ? entity.id : actorId, diff: entity?.diff ?? null, ip: meta.ip ?? null,
     });
   }

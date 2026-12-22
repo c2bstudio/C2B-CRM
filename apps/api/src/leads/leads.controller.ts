@@ -7,6 +7,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { LeadsService } from './leads.service.js';
 
@@ -17,17 +18,20 @@ const uuid = new IdPipe();
 export class LeadsController {
   constructor(private readonly leads: LeadsService) {}
 
+  @InApi('leads:read', 'List leads')
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listLeadsQuery)) query: ListLeadsQuery): Promise<LeadPage> {
     return this.leads.list(auth, query);
   }
 
+  @InApi('leads:read', 'Get a lead')
   @Get(':id')
   get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Lead> {
     return this.leads.get(auth, id);
   }
 
   /** 201 when created; 200 when a retry with the same id finds the lead already made. */
+  @InApi('leads:write', 'Add a lead')
   @Post()
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createLeadInput)) body: CreateLeadInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Lead> {
@@ -47,6 +51,7 @@ export class LeadsController {
     return this.leads.import(auth, body, requestMeta(req));
   }
 
+  @InApi('leads:write', 'Change a lead')
   @Patch(':id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateLeadInput)) body: UpdateLeadInput, @Req() req: FastifyRequest): Promise<Lead> {
@@ -60,6 +65,7 @@ export class LeadsController {
     return this.leads.convert(auth, id, requestMeta(req));
   }
 
+  @InApi('leads:write', 'Delete a lead')
   @Delete(':id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
-  Download,
+  Download, Webhook,
 } from 'lucide-react';
 import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -72,6 +72,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
+      { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
       { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
     ],

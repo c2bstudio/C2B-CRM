@@ -3,7 +3,7 @@ import { idParam, type Validator } from '@c2b/schemas';
 
 /** Validates a request body against a shared Zod schema from @c2b/schemas. */
 export class ZodPipe<T> implements PipeTransform<unknown, T> {
-  constructor(private readonly schema: Validator<T>) {}
+  constructor(readonly schema: Validator<T>) {}
 
   transform(value: unknown): T {
     const result = this.schema.safeParse(value);

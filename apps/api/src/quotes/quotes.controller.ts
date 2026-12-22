@@ -7,6 +7,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { QuotesService } from './quotes.service.js';
 
@@ -17,17 +18,20 @@ const uuid = new IdPipe();
 export class QuotesController {
   constructor(private readonly quotes: QuotesService) {}
 
+  @InApi('proposals:read', 'List proposals')
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listQuotesQuery)) query: ListQuotesQuery): Promise<QuotePage> {
     return this.quotes.list(auth, query);
   }
 
+  @InApi('proposals:read', 'Get a proposal')
   @Get(':id')
   get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Quote> {
     return this.quotes.get(auth, id);
   }
 
   /** 201 when created; 200 when a retry with the same id finds the proposal already made. */
+  @InApi('proposals:write', 'Add a proposal')
   @Post()
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createQuoteInput)) body: CreateQuoteInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Quote> {
@@ -36,12 +40,14 @@ export class QuotesController {
     return quote;
   }
 
+  @InApi('proposals:write', 'Change a proposal')
   @Patch(':id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateQuoteInput)) body: UpdateQuoteInput, @Req() req: FastifyRequest): Promise<Quote> {
     return this.quotes.update(auth, id, body, requestMeta(req));
   }
 
+  @InApi('proposals:write', 'Delete a proposal')
   @Delete(':id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

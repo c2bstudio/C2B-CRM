@@ -130,7 +130,15 @@ export const apiKeys = pgTable('api_keys', {
   lastUsedAt: ts('last_used_at'),
   revokedAt: ts('revoked_at'),
   createdAt: created(),
-});
+}, (t) => [
+  unique('uq_api_keys_ws_id').on(t.workspaceId, t.id),
+  check('api_keys_name_check', sql`btrim(name) <> '' and name = btrim(name) and char_length(name) <= 60`),
+  check('api_keys_prefix_check', sql`char_length(prefix) >= 5 and char_length(prefix) <= 20`),
+  check('api_keys_key_hash_check', sql`key_hash ~ '^[0-9a-f]{64}$'`),
+  check('api_keys_scopes_check', sql`cardinality(scopes) >= 1 and cardinality(scopes) <= 40 and array_position(scopes, null) is null`),
+  index('idx_api_keys_ws').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
+  index('idx_api_keys_created_by').on(t.createdBy).where(sql`created_by is not null`),
+]);
 
 export const auditLogs = pgTable('audit_logs', {
   id: uuid('id').primaryKey(),
@@ -1266,10 +1274,72 @@ export const clientAnswers = pgTable('client_answers', {
   index('idx_client_answers_user').on(t.workspaceId, t.portalUserId),
 ]);
 
+/** Addresses told about events. fk_webhooks_created_by clears only created_by. The signing secret is worked out, never stored. */
+export const webhooks = pgTable('webhooks', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  url: text('url').notNull(),
+  events: text('events').array().notNull(),
+  active: boolean('active').notNull().default(true),
+  gaveUpAt: ts('gave_up_at'),
+  failingSince: ts('failing_since'),
+  secretVersion: integer('secret_version').notNull().default(1),
+  createdBy: uuid('created_by'),
+  createHash: bytea('create_hash').notNull(),
+  revision: integer('revision').notNull().default(0),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'webhooks_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_webhooks_created_by', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('set null'),
+  unique('uq_webhooks_ws_id').on(t.workspaceId, t.id),
+  check('webhooks_url_check', sql`url ~ '^https://[^\\s]+$' and char_length(url) <= 500`),
+  check('webhooks_events_check', sql`cardinality(events) >= 1 and cardinality(events) <= 40 and array_position(events, null) is null`),
+  check('webhooks_secret_version_check', sql`secret_version >= 1`),
+  check('webhooks_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('webhooks_revision_check', sql`revision >= 0`),
+  check('ck_webhooks_gave_up', sql`gave_up_at is null or not active`),
+  index('idx_webhooks_live').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_webhooks_created_by').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+]);
+
+/** One event for one webhook: waiting, sent, or given up on. */
+export const webhookDeliveries = pgTable('webhook_deliveries', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  webhookId: uuid('webhook_id').notNull(),
+  eventId: uuid('event_id').notNull(),
+  event: text('event').notNull(),
+  data: jsonb('data').notNull(),
+  status: text('status', { enum: ['pending', 'sent', 'failed'] }).notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  lastStatus: integer('last_status'),
+  lastError: text('last_error'),
+  sentAt: ts('sent_at'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'webhook_deliveries_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_webhook_deliveries_webhook', columns: [t.workspaceId, t.webhookId], foreignColumns: [webhooks.workspaceId, webhooks.id] }).onDelete('cascade'),
+  unique('uq_webhook_deliveries_ws_id').on(t.workspaceId, t.id),
+  check('webhook_deliveries_event_check', sql`btrim(event) <> '' and char_length(event) <= 60`),
+  check('webhook_deliveries_data_check', sql`jsonb_typeof(data) = 'object'`),
+  check('webhook_deliveries_status_check', sql`status = any (array['pending', 'sent', 'failed'])`),
+  check('webhook_deliveries_attempts_check', sql`attempts >= 0`),
+  check('webhook_deliveries_last_status_check', sql`last_status >= 100 and last_status <= 599`),
+  check('webhook_deliveries_last_error_check', sql`char_length(last_error) <= 60`),
+  check('ck_webhook_deliveries_sent', sql`(status = 'sent') = (sent_at is not null)`),
+  index('idx_webhook_deliveries_log').on(t.workspaceId, t.webhookId, t.createdAt.desc(), t.id.desc()),
+  index('idx_webhook_deliveries_due').on(t.webhookId, t.nextAt).where(sql`status = 'pending'`),
+  index('idx_webhook_deliveries_old').on(t.createdAt),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
+  webhooks, webhookDeliveries,
 };

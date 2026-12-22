@@ -8,6 +8,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { TasksService } from './tasks.service.js';
 
@@ -19,6 +20,7 @@ const uuid = new IdPipe();
 export class TasksController {
   constructor(private readonly tasks: TasksService) {}
 
+  @InApi('tasks:read', 'List tasks')
   @Get('tasks')
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listTasksQuery)) query: ListTasksQuery): Promise<TaskPage> {
     return this.tasks.list(auth, query);
@@ -30,6 +32,7 @@ export class TasksController {
   }
 
   /** 201 when added; 200 when a retry with the same id finds the task already there. */
+  @InApi('tasks:write', 'Add a task')
   @Post('tasks')
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createTaskInput)) body: CreateTaskInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Task> {
@@ -38,12 +41,14 @@ export class TasksController {
     return task;
   }
 
+  @InApi('tasks:write', 'Change a task')
   @Patch('tasks/:id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateTaskInput)) body: UpdateTaskInput, @Req() req: FastifyRequest): Promise<Task> {
     return this.tasks.update(auth, id, body, requestMeta(req));
   }
 
+  @InApi('tasks:write', 'Delete a task')
   @Delete('tasks/:id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

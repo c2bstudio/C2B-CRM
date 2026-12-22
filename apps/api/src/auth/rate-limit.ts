@@ -97,6 +97,20 @@ export const limitPortalSignIn = (ip: string, account: string) => guard(async ()
 export const limitPortalLinks = (ip: string) => guard(() => perIpPortalLinks.consume(ip));
 export const limitPortalAnswers = (portalUserId: string) => guard(() => perPortalAnswers.consume(portalUserId));
 
+/** The public API: per key, whatever address it is used from. */
+export const API_CALLS_PER_MINUTE = 120;
+const perApiKey = new RateLimiterMemory({ keyPrefix: 'api_key', points: API_CALLS_PER_MINUTE, duration: 60 });
+/** Seconds to wait when the key has used up its minute, else 0. */
+export async function spendApiCall(keyId: string): Promise<number> {
+  try {
+    await perApiKey.consume(keyId);
+    return 0;
+  } catch (res) {
+    if (res instanceof RateLimiterRes) return Math.max(1, Math.ceil(res.msBeforeNext / 1000));
+    throw res;
+  }
+}
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();

@@ -53,6 +53,7 @@ env:
     WEB_ORIGIN: <%= ENV.fetch("WEB_ORIGIN") %>
     LOG_LEVEL: info
   secret:
+    - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
     - SENTRY_DSN
     - GIT_SHA
 

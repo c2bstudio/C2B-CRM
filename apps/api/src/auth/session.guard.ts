@@ -1,7 +1,9 @@
 import { ConflictException, createParamDecorator, Injectable, UnauthorizedException, type CanActivate, type ExecutionContext } from '@nestjs/common';
-import type { FastifyRequest } from 'fastify';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import { currentTrace } from '@c2b/log';
 import { AuthService, type AuthContext } from './auth.service.js';
+import { ApiKeysService, isApiKey } from '../public-api/api-keys.service.js';
+import { scopeOf } from '../public-api/api-scope.js';
 
 export const SESSION_COOKIE = 'crm_session';
 /**
@@ -11,7 +13,7 @@ export const SESSION_COOKIE = 'crm_session';
  */
 export const WORKSPACE_HEADER = 'x-workspace-id';
 
-type AuthedRequest = FastifyRequest & { auth?: AuthContext };
+type AuthedRequest = FastifyRequest & { auth?: AuthContext; apiKeyId?: string };
 
 /** Web sends the session cookie; the mobile app sends the same token as a bearer header. */
 export function sessionToken(req: FastifyRequest): string | undefined {
@@ -22,13 +24,19 @@ export function sessionToken(req: FastifyRequest): string | undefined {
 
 @Injectable()
 export class SessionGuard implements CanActivate {
-  constructor(private readonly auth: AuthService) {}
+  constructor(private readonly auth: AuthService, private readonly keys: ApiKeysService) {}
 
   async canActivate(ctx: ExecutionContext): Promise<boolean> {
     const req = ctx.switchToHttp().getRequest<AuthedRequest>();
     const token = sessionToken(req);
     if (!token) throw new UnauthorizedException({ error: { code: 'unauthorized', message: 'Sign in required' } });
-    req.auth = await this.auth.resolve(token);
+    if (isApiKey(token)) {
+      const { keyId, auth } = await this.keys.enter(token, scopeOf(ctx.getHandler()), req, ctx.switchToHttp().getResponse<FastifyReply>());
+      req.auth = auth;
+      req.apiKeyId = keyId;
+    } else {
+      req.auth = await this.auth.resolve(token);
+    }
     const shown = req.headers[WORKSPACE_HEADER];
     if (typeof shown === 'string' && shown !== req.auth.workspaceId) {
       throw new ConflictException({ error: { code: 'workspace_changed', message: 'You switched workspace in another tab. Reloading this one.' } });
