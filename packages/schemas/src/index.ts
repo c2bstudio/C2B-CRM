@@ -954,3 +954,182 @@ export interface TimelineItem {
 }
 export interface TimelinePage { items: TimelineItem[]; nextCursor: string | null }
 export interface Note { id: string; entity: CustomEntity; recordId: string; kind: NoteKind; body: string; authorId: string | null; occurredAt: string; createdAt: string; updatedAt: string }
+
+// Deal pipelines (#43 part 1) -----------------------------------------------
+export const STAGE_KINDS = ['open', 'won', 'lost'] as const;
+export type StageKind = (typeof STAGE_KINDS)[number];
+export const DEAL_STATUSES = ['open', 'won', 'lost'] as const;
+export type DealStatus = (typeof DEAL_STATUSES)[number];
+
+export const DEFAULT_PIPELINE_NAME = 'Sales';
+export const DEFAULT_PIPELINE_STAGES: ReadonlyArray<{ name: string; probability: number; kind: StageKind }> = [
+  { name: 'Lead in', probability: 10, kind: 'open' },
+  { name: 'Qualified', probability: 25, kind: 'open' },
+  { name: 'Proposal', probability: 50, kind: 'open' },
+  { name: 'Negotiation', probability: 75, kind: 'open' },
+  { name: 'Won', probability: 100, kind: 'won' },
+  { name: 'Lost', probability: 0, kind: 'lost' },
+];
+
+const noNullChar = (v: string) => !v.includes('\u0000');
+const pipelineName = z.string().check(
+  z.trim(), z.minLength(1, 'Name the pipeline'), z.maxLength(60, 'Keep it under 60 characters'),
+  z.refine(noNullChar, 'Remove the null character'),
+);
+const stageName = z.string().check(
+  z.trim(), z.minLength(1, 'Name the stage'), z.maxLength(60, 'Keep it under 60 characters'),
+  z.refine(noNullChar, 'Remove the null character'),
+);
+const stageProbability = z.number().check(z.int('Probability must be a whole number'), z.minimum(0, 'Probability is 0 to 100'), z.maximum(100, 'Probability is 0 to 100'));
+const dealTitle = z.string().check(
+  z.trim(), z.minLength(1, 'Give the deal a title'), z.maxLength(200, 'Keep the title under 200 characters'),
+  z.refine(noNullChar, 'Remove the null character'),
+);
+const dealValuePaise = z.number().check(
+  z.int('Value must be whole paise'), z.minimum(0, 'Value cannot be negative'), z.maximum(100_000_000_000, 'Value is too large'),
+);
+const lostReasonText = z.string().check(
+  z.trim(), z.maxLength(500, 'Keep the reason under 500 characters'),
+  z.refine(noNullChar, 'Remove the null character'),
+);
+const pipelineRef = z.uuid({ error: 'Pick a pipeline' });
+const stageRef = z.uuid({ error: 'Pick a stage' });
+/** Any UUID version: backfilled pipeline and stage ids use v4, app-created ids use v7. */
+export const anyUuidParam = z.uuid({ error: 'Invalid id' });
+
+export const listPipelinesQuery = z.strictObject({
+  archived: z._default(z.pipe(z.enum(['true', 'false']), z.transform((v) => v === 'true')), false),
+});
+export type ListPipelinesQuery = z.infer<typeof listPipelinesQuery>;
+
+export const createPipelineInput = z.strictObject({
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: pipelineName,
+});
+export type CreatePipelineInput = z.infer<typeof createPipelineInput>;
+
+export const updatePipelineInput = z.strictObject({
+  name: z.optional(pipelineName),
+  archived: z.optional(z.boolean()),
+});
+export type UpdatePipelineInput = z.infer<typeof updatePipelineInput>;
+
+export const createStageInput = z.strictObject({
+  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  name: stageName,
+  probability: stageProbability,
+});
+export type CreateStageInput = z.infer<typeof createStageInput>;
+
+export const updateStageInput = z.strictObject({
+  name: z.optional(stageName),
+  probability: z.optional(stageProbability),
+  position: z.optional(z.number().check(z.int(), z.minimum(0), z.maximum(10_000))),
+  archived: z.optional(z.boolean()),
+});
+export type UpdateStageInput = z.infer<typeof updateStageInput>;
+
+export const createDealInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  pipelineId: pipelineRef,
+  stageId: z.optional(stageRef),
+  title: dealTitle,
+  contactId: optionalRef,
+  companyId: optionalRef,
+  valuePaise: z.optional(dealValuePaise),
+  ownerId: optionalRef,
+  expectedClose: nullable(isoDate),
+});
+export type CreateDealInput = z.infer<typeof createDealInput>;
+
+export const updateDealInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  stageId: z.optional(stageRef),
+  title: z.optional(dealTitle),
+  contactId: optionalRef,
+  companyId: optionalRef,
+  valuePaise: z.optional(dealValuePaise),
+  ownerId: optionalRef,
+  expectedClose: nullable(isoDate),
+  lostReason: nullable(lostReasonText),
+});
+export type UpdateDealInput = z.infer<typeof updateDealInput>;
+
+export const listDealsQuery = z.strictObject({
+  pipelineId: z.optional(pipelineRef),
+  stageId: z.optional(stageRef),
+  status: z.optional(z.enum(DEAL_STATUSES)),
+  ownerId: z.optional(z.uuid({ version: 'v7', error: 'Invalid owner' })),
+  contactId: z.optional(z.uuid({ version: 'v7', error: 'Invalid contact' })),
+  q: z.optional(z.string().check(z.trim(), z.maxLength(100))),
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+});
+export type ListDealsQuery = z.infer<typeof listDealsQuery>;
+
+export const boardQuery = z.strictObject({
+  pipelineId: pipelineRef,
+});
+export type BoardQuery = z.infer<typeof boardQuery>;
+
+export interface Stage {
+  id: string;
+  pipelineId: string;
+  name: string;
+  position: number;
+  probability: number;
+  kind: StageKind;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Pipeline {
+  id: string;
+  name: string;
+  position: number;
+  archivedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  stages: Stage[];
+}
+
+export interface Deal {
+  id: string;
+  pipelineId: string;
+  stageId: string;
+  title: string;
+  contactId: string | null;
+  companyId: string | null;
+  valuePaise: number;
+  currency: string;
+  ownerId: string | null;
+  expectedClose: string | null;
+  status: DealStatus;
+  lostReason: string | null;
+  wonAt: string | null;
+  lostAt: string | null;
+  projectId: string | null;
+  quoteId: string | null;
+  revision: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface DealPage {
+  items: Deal[];
+  nextCursor: string | null;
+}
+
+export interface BoardColumn {
+  stage: Stage;
+  count: number;
+  totalPaise: number;
+  deals: Deal[];
+  nextCursor: string | null;
+}
+
+export interface Board {
+  pipelineId: string;
+  columns: BoardColumn[];
+}

@@ -11,7 +11,7 @@ Work from a task brief (`docs/briefs/<ticket>.md`). Do only what it asks. If the
 
 ## How you work here
 
-- Only edit files. Do not run shell commands, install packages, touch git, or start servers: the reviewer runs the tests and typecheck.
+- Run the typecheck, lint and the tests of what you changed before calling it done. If you were told to only edit files, say in your report what was not run.
 - Never edit a migration that is already on `main`. Add a new numbered file (`packages/db/migrations/00NN_name.sql`, next free number).
 - No new dependencies. Use what is installed (Drizzle, zod, Nest, Lucide icons, the helpers in `apps/web/lib`).
 - Copy the nearest existing feature. Good models: `tags` (migration 0030, `apps/api/src/tags`), `notes` (0032, `apps/api/src/notes`), `projects` (0017, milestones with `revision`).
@@ -50,7 +50,7 @@ Work from a task brief (`docs/briefs/<ticket>.md`). Do only what it asks. If the
 - Icons from `lucide-react`. Never emoji as icons. Never pill-shaped buttons (`rounded-full`): small radius only.
 - Works at phone width: 16px gutter, no sideways scroll.
 
-## Tests (write them; the reviewer runs them)
+## Tests
 
 - DB: `packages/db/test/<feature>.test.ts` with `testDb()` and `seedWorkspaceWithOwner()`. Cover: RLS isolation between two workspaces, role limits (viewer cannot write), each check constraint, cross-workspace foreign keys refused.
 - API: `apps/api/test/<feature>.e2e.test.ts` with `testApp()`. Cover every route: happy path, validation 400, permission 403, other workspace 404, retry idempotency, concurrent conflict 409.

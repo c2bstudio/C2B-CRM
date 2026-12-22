@@ -633,7 +633,109 @@ export const notes = pgTable('notes', {
   index('idx_notes_author').on(t.workspaceId, t.authorId),
 ]);
 
+export const pipelines = pgTable('pipelines', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: citext('name').notNull(),
+  position: integer('position').notNull(),
+  archivedAt: ts('archived_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_pipelines_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'pipelines_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('pipelines_name_check', sql`btrim(name::text) = name::text and name::text <> '' and char_length(name::text) <= 60`),
+  check('pipelines_position_check', sql`"position" >= 0`),
+  uniqueIndex('uq_pipelines_ws_name').on(t.workspaceId, t.name).where(sql`archived_at is null`),
+  index('idx_pipelines_ws_position').on(t.workspaceId, t.position, t.createdAt.asc()),
+]);
+
+export const stages = pgTable('stages', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  pipelineId: uuid('pipeline_id').notNull(),
+  name: text('name').notNull(),
+  position: integer('position').notNull(),
+  probability: smallint('probability').notNull(),
+  kind: text('kind', { enum: ['open', 'won', 'lost'] }).notNull().default('open'),
+  archivedAt: ts('archived_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_stages_ws_id').on(t.workspaceId, t.id),
+  unique('uq_stages_ws_pipeline_id').on(t.workspaceId, t.pipelineId, t.id),
+  foreignKey({ name: 'stages_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_stages_pipeline', columns: [t.workspaceId, t.pipelineId], foreignColumns: [pipelines.workspaceId, pipelines.id] }).onDelete('restrict'),
+  check('stages_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 60`),
+  check('stages_position_check', sql`"position" >= 0`),
+  check('stages_probability_check', sql`probability >= 0 and probability <= 100`),
+  check('stages_kind_check', sql`kind = any (array['open', 'won', 'lost'])`),
+  check('ck_stages_kind_archived', sql`kind = 'open' or archived_at is null`),
+  uniqueIndex('uq_stages_ws_pipeline_terminal').on(t.workspaceId, t.pipelineId, t.kind).where(sql`kind <> 'open'`),
+  index('idx_stages_ws_pipeline_position').on(t.workspaceId, t.pipelineId, t.position),
+]);
+
+/**
+ * Deals moving through a pipeline's stages (migration 0033). The optional links
+ * clear only their own column (`on delete set null (col)`), which Drizzle cannot
+ * express, so they carry no onDelete here; the SQL is the source of truth.
+ */
+export const deals = pgTable('deals', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  pipelineId: uuid('pipeline_id').notNull(),
+  stageId: uuid('stage_id').notNull(),
+  title: text('title').notNull(),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  valuePaise: bigint('value_paise', { mode: 'number' }).notNull().default(0),
+  currency: char('currency', { length: 3 }).notNull().default('INR'),
+  ownerId: uuid('owner_id'),
+  expectedClose: date('expected_close'),
+  status: text('status', { enum: ['open', 'won', 'lost'] }).notNull().default('open'),
+  lostReason: text('lost_reason'),
+  wonAt: ts('won_at'),
+  lostAt: ts('lost_at'),
+  projectId: uuid('project_id'),
+  quoteId: uuid('quote_id'),
+  createHash: bytea('create_hash'),
+  revision: integer('revision').notNull().default(0),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_deals_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'deals_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_deals_stage', columns: [t.workspaceId, t.pipelineId, t.stageId], foreignColumns: [stages.workspaceId, stages.pipelineId, stages.id] }).onDelete('restrict'),
+  // The next five are "on delete set null (column)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_deals_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
+  foreignKey({ name: 'fk_deals_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }),
+  foreignKey({ name: 'fk_deals_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  foreignKey({ name: 'fk_deals_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }),
+  foreignKey({ name: 'fk_deals_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }),
+  check('deals_title_check', sql`btrim(title) = title and title <> '' and char_length(title) <= 200`),
+  check('deals_value_paise_check', sql`value_paise >= 0`),
+  check('deals_status_check', sql`status = any (array['open', 'won', 'lost'])`),
+  check('deals_lost_reason_check', sql`char_length(lost_reason) <= 500`),
+  check('deals_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('deals_revision_check', sql`revision >= 0`),
+  check('ck_deals_won', sql`(status = 'won') = (won_at is not null)`),
+  check('ck_deals_lost', sql`(status = 'lost') = (lost_at is not null)`),
+  check('ck_deals_lost_reason_only', sql`status = 'lost' or lost_reason is null`),
+  check('ck_deals_lost_reason_required', sql`status <> 'lost' or (lost_reason is not null and btrim(lost_reason) <> '')`),
+  index('idx_deals_board').on(t.workspaceId, t.pipelineId, t.stageId, t.updatedAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_deals_ws_stage').on(t.workspaceId, t.pipelineId, t.stageId),
+  index('idx_deals_ws_project').on(t.workspaceId, t.projectId),
+  index('idx_deals_ws_quote').on(t.workspaceId, t.quoteId),
+  index('idx_deals_ws_updated').on(t.workspaceId, t.updatedAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_deals_ws_owner').on(t.workspaceId, t.ownerId),
+  index('idx_deals_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_deals_ws_company').on(t.workspaceId, t.companyId),
+  index('idx_deals_ws_status_close').on(t.workspaceId, t.status, t.expectedClose).where(sql`deleted_at is null`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
+  pipelines, stages, deals,
 };

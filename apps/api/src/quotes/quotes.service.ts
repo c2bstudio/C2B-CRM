@@ -92,32 +92,42 @@ export class QuotesService {
    */
   async create(ctx: AuthContext, input: CreateQuoteInput, meta: RequestMeta): Promise<{ quote: Quote; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
+    return this.inTenant(ctx, (tx) => this.createInTx(tx, ctx, input, meta));
+  }
+
+  /** Same as create, inside a caller's transaction so deal conversion stays atomic. */
+  async createInTx(tx: Tx, ctx: AuthContext, input: CreateQuoteInput, meta: RequestMeta): Promise<{ quote: Quote; created: boolean }> {
+    assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
-    return this.inTenant(ctx, async (tx) => {
-      if (input.id) {
-        const earlier = await this.replay(tx, id);
-        if (earlier) return { quote: earlier, created: false };
-      }
-      if (input.contactId) await lockContact(tx, input.contactId);
-      // One number at a time per workspace; held until this transaction ends.
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('quote_number:' || ${ctx.workspaceId}, 0))`);
-      if (input.id) {
-        // A concurrent retry may have committed while this one waited for the lock.
-        const earlier = await this.replay(tx, id);
-        if (earlier) return { quote: earlier, created: false };
-      }
-      const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${quotes.number}), 0) + 1` }).from(quotes) as [{ next: number }];
-      const currency = input.currency ?? (await tx.select({ c: workspaces.currency }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId)))[0]?.c ?? 'INR';
-      const items = input.items ?? [];
-      const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
-      const [row] = await this.mapErrors(() => tx.insert(quotes).values({
-        id, workspaceId: ctx.workspaceId, number: Number(next), title: input.title, contactId: input.contactId ?? null,
-        currency, items, subtotalPaise, taxPaise, totalPaise, notes: input.notes ?? null, validUntil: input.validUntil ?? null,
-      }).onConflictDoNothing({ target: quotes.id }).returning(columns));
-      if (!row) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this proposal' } });
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'quote.created', meta, { type: 'quote', id });
-      return { quote: toQuote(row), created: true };
-    });
+    if (input.id) {
+      const earlier = await this.replay(tx, id);
+      if (earlier) return { quote: earlier, created: false };
+    }
+    if (input.contactId) await lockContact(tx, input.contactId);
+    // One number at a time per workspace; held until this transaction ends.
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('quote_number:' || ${ctx.workspaceId}, 0))`);
+    if (input.id) {
+      // A concurrent retry may have committed while this one waited for the lock.
+      const earlier = await this.replay(tx, id);
+      if (earlier) return { quote: earlier, created: false };
+    }
+    const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${quotes.number}), 0) + 1` }).from(quotes) as [{ next: number }];
+    const currency = input.currency ?? (await tx.select({ c: workspaces.currency }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId)))[0]?.c ?? 'INR';
+    const items = input.items ?? [];
+    const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
+    const [row] = await this.mapErrors(() => tx.insert(quotes).values({
+      id, workspaceId: ctx.workspaceId, number: Number(next), title: input.title, contactId: input.contactId ?? null,
+      currency, items, subtotalPaise, taxPaise, totalPaise, notes: input.notes ?? null, validUntil: input.validUntil ?? null,
+    }).onConflictDoNothing({ target: quotes.id }).returning(columns));
+    if (!row) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this proposal' } });
+    await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'quote.created', meta, { type: 'quote', id });
+    return { quote: toQuote(row), created: true };
+  }
+
+  /** Returns a live proposal inside a caller's transaction, or null if absent or deleted. */
+  async findInTx(tx: Tx, id: string): Promise<Quote | null> {
+    const [row] = await tx.select(columns).from(quotes).where(and(eq(quotes.id, id), isNull(quotes.deletedAt)));
+    return row ? toQuote(row) : null;
   }
 
   /**

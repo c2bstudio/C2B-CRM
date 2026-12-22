@@ -22,6 +22,10 @@ const RULES = {
   'contacts.read': ['owner', 'admin', 'member', 'viewer'],
   'contacts.write': ['owner', 'admin', 'member'],
   'contacts.purge': ['owner', 'admin'],
+  // Deal pipelines (migration 0033 enforces the same in row-level security).
+  'deals.read': ['owner', 'admin', 'member', 'viewer'],
+  'deals.write': ['owner', 'admin', 'member'],
+  'pipelines.manage': ['owner', 'admin'],
 } as const satisfies Record<string, readonly Role[]>;
 
 export type Action = keyof typeof RULES;
