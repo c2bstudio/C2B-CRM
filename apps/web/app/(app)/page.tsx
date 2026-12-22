@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useState, type ComponentType } from 'react';
 import { ArrowRight, CheckCircle2, Circle, FilePen, ListTodo, Receipt, SquareKanban, Target, Timer, type LucideProps } from 'lucide-react';
-import type { HomeNumbers, Invitation, Member, Profile, TaskCounts } from '@c2b/schemas';
+import type { HomeNumbers, Invitation, Member, Profile, SetupState, TaskCounts } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -15,7 +15,7 @@ import { useSession } from '@/lib/session';
 import { TaskList, useTasks } from './task-list';
 
 /** Each part: undefined while loading, null if it could not load. */
-interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null; tasks?: TaskCounts | null; numbers?: HomeNumbers | null }
+interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null; tasks?: TaskCounts | null; numbers?: HomeNumbers | null; setup?: SetupState | null }
 
 const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
 
@@ -53,6 +53,7 @@ export default function Home() {
     api<Member[]>('/v1/members').then(put('members'), () => put('members')(null));
     api<TaskCounts>('/v1/tasks/counts').then(put('tasks'), () => put('tasks')(null));
     api<HomeNumbers>('/v1/reports/home').then(put('numbers'), () => put('numbers')(null));
+    if (manager) api<SetupState>('/v1/setup').then(put('setup'), () => put('setup')(null));
     if (manager) api<Invitation[]>('/v1/invitations').then(put('invitations'), () => put('invitations')(null));
     return () => { live = false; };
   }, [ws, manager, attempt]);
@@ -72,6 +73,12 @@ export default function Home() {
     ...(manager ? [{
       title: 'Invite your team', text: 'Bring in the people who work with your clients, each with the right role.',
       href: '/settings/members', done: teamInvited(members, data.invitations),
+    }, {
+      title: 'Fill in your business', text: 'Its legal name and address go on your proposals and invoices.', href: '/settings/business', done: data.setup && data.setup.business,
+    }, {
+      title: 'Add your first leads', text: 'Type one in, import a file, or start from a set made for your kind of work.', href: '/leads', done: data.setup && data.setup.leads,
+    }, {
+      title: 'Turn on a workflow', text: 'For example, a task to call every new lead the same day.', href: '/workflows', done: data.setup && data.setup.workflow,
     }] : []),
   ];
 

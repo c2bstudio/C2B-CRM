@@ -1179,10 +1179,22 @@ export const conversationReads = pgTable('conversation_reads', {
   index('idx_conversation_reads_user').on(t.workspaceId, t.userId),
 ]);
 
+/** Which records are samples (migration 0042), so only they go when the samples are removed. */
+export const sampleRecords = pgTable('sample_records', {
+  workspaceId: uuid('workspace_id').notNull(),
+  entity: text('entity', { enum: ['company', 'contact', 'lead', 'deal', 'project', 'task'] }).notNull(),
+  recordId: uuid('record_id').notNull(),
+  createdAt: created(),
+}, (t) => [
+  primaryKey({ name: 'sample_records_pkey', columns: [t.workspaceId, t.entity, t.recordId] }),
+  foreignKey({ name: 'sample_records_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('sample_records_entity_check', sql`entity = any (array['company', 'contact', 'lead', 'deal', 'project', 'task'])`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
-  chatWidgets, conversations, messages, conversationReads,
+  chatWidgets, conversations, messages, conversationReads, sampleRecords,
 };
