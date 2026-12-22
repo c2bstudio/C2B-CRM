@@ -1682,3 +1682,79 @@ export interface WorkflowRun {
 export interface WorkflowRunPage { items: WorkflowRun[]; nextCursor: string | null }
 export interface WorkflowRunStep { n: number; stepId: string; kind: string; outcome: 'done' | 'failed'; detail: string | null; at: string }
 export interface WorkflowTest { recordName: string; steps: { stepId: string; kind: string; detail: string }[] }
+
+// Inbox and web chat --------------------------------------------------------------
+export const CONVERSATION_STATUSES = ['open', 'pending', 'snoozed', 'closed'] as const;
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
+const messageBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(5000, 'Keep the message under 5000 characters'));
+const v7Id = z.uuid({ version: 'v7', error: 'Invalid id' });
+
+export const saveChatWidgetInput = z.strictObject({
+  enabled: z.boolean(),
+  greeting: z.string().check(z.trim(), z.minLength(1, 'Write a greeting'), z.maxLength(300, 'Keep the greeting under 300 characters')),
+  assign: z.enum(['nobody', 'in_turn']),
+  /** Null the first time, when there is none yet. */
+  expectedRevision: z.nullable(expectedRevision),
+});
+export type SaveChatWidgetInput = z.infer<typeof saveChatWidgetInput>;
+export interface ChatWidget { id: string; enabled: boolean; greeting: string; assign: 'nobody' | 'in_turn'; revision: number }
+
+export const listConversationsQuery = z.strictObject({
+  ...pageQuery,
+  status: z._default(z.enum([...CONVERSATION_STATUSES, 'all']), 'open'),
+  who: z._default(z.enum(['all', 'me', 'nobody', 'mentions']), 'all'),
+});
+export type ListConversationsQuery = z.infer<typeof listConversationsQuery>;
+export const updateConversationInput = z.strictObject({
+  status: z.optional(z.enum(CONVERSATION_STATUSES)),
+  /** When it comes back; only with the status snoozed. */
+  snoozedUntil: z.optional(z.iso.datetime({ error: 'Pick when it should come back' })),
+  assigneeId: z.optional(z.nullable(v7Id)),
+  expectedRevision,
+}).check(z.refine((v) => (v.status === 'snoozed') === (v.snoozedUntil !== undefined), 'Pick when it should come back'),
+  z.refine((v) => v.status !== undefined || v.assigneeId !== undefined, 'Nothing to change'));
+export type UpdateConversationInput = z.infer<typeof updateConversationInput>;
+export const sendMessageInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried send is saved once. */
+  id: v7Id,
+  kind: z.enum(['reply', 'note']),
+  body: messageBody,
+  /** The people a note is for. */
+  mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
+}).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'));
+export type SendMessageInput = z.infer<typeof sendMessageInput>;
+export const readConversationInput = z.strictObject({ messageId: v7Id });
+export type ReadConversationInput = z.infer<typeof readConversationInput>;
+
+export interface Conversation {
+  id: string; channel: 'chat'; name: string | null; email: string | null;
+  status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
+  preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
+}
+export interface ConversationPage { items: Conversation[]; nextCursor: string | null }
+export interface Message { id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string }
+/** Newest first. */
+export interface MessagePage { items: Message[]; nextCursor: string | null }
+
+/** What a visitor sends. The first message starts the conversation. */
+export const visitorMessageInput = z.strictObject({
+  id: v7Id,
+  /** Known to this browser only: it makes the token, so a message's id, which the team sees, opens nothing. */
+  key: v7Id,
+  body: messageBody,
+  name: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(100, 'Keep your name under 100 characters'))),
+  email: z.optional(z.email('Enter an email address like name@example.com').check(z.maxLength(254))),
+  /** Hidden from people; a bot fills it in. */
+  homepage: z.optional(z.string().check(z.maxLength(200))),
+});
+export type VisitorMessageInput = z.infer<typeof visitorMessageInput>;
+export interface VisitorMessage { id: string; mine: boolean; author: string | null; body: string; at: string }
+export interface PublicChat {
+  id: string; businessName: string; greeting: string;
+  /** Someone of the team has the inbox open. */
+  online: boolean;
+  /** The conversation this browser already has. */
+  started: boolean; hasEmail: boolean; messages: VisitorMessage[];
+}
+/** The token opens the conversation where the browser keeps no cookie for a framed page. */
+export interface VisitorReceipt { token: string }

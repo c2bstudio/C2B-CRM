@@ -1088,9 +1088,105 @@ export const workflowRunSteps = pgTable('workflow_run_steps', {
   check('workflow_run_steps_detail_check', sql`char_length(detail) <= 300`),
 ]);
 
+/** The workspace's chat bubble for its websites (migration 0041). */
+export const chatWidgets = pgTable('chat_widgets', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  enabled: boolean('enabled').notNull().default(true),
+  greeting: text('greeting').notNull().default('Hi! How can we help?'),
+  assign: text('assign', { enum: ['nobody', 'in_turn'] }).notNull().default('nobody'),
+  revision: integer('revision').notNull().default(0),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'chat_widgets_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_chat_widgets_ws_id').on(t.workspaceId, t.id),
+  unique('uq_chat_widgets_ws').on(t.workspaceId),
+  check('chat_widgets_greeting_check', sql`btrim(greeting) <> '' and char_length(greeting) <= 300`),
+  check('chat_widgets_assign_check', sql`assign = any (array['nobody', 'in_turn'])`),
+  check('chat_widgets_revision_check', sql`revision >= 0`),
+]);
+
+/** One visitor's talk with the team. fk_conversations_assignee clears only assignee_id. */
+export const conversations = pgTable('conversations', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  channel: text('channel', { enum: ['chat'] }).notNull(),
+  widgetId: uuid('widget_id').notNull(),
+  tokenHash: bytea('token_hash').notNull(),
+  name: text('name'),
+  email: citext('email'),
+  status: text('status', { enum: ['open', 'pending', 'snoozed', 'closed'] }).notNull().default('open'),
+  snoozedUntil: ts('snoozed_until'),
+  assigneeId: uuid('assignee_id'),
+  assignedAt: ts('assigned_at'),
+  preview: text('preview').notNull().default(''),
+  lastMessageAt: ts('last_message_at').notNull().defaultNow(),
+  lastInboundAt: ts('last_inbound_at'),
+  revision: integer('revision').notNull().default(0),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'conversations_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_conversations_widget', columns: [t.workspaceId, t.widgetId], foreignColumns: [chatWidgets.workspaceId, chatWidgets.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_conversations_assignee', columns: [t.workspaceId, t.assigneeId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_conversations_ws_id').on(t.workspaceId, t.id),
+  unique('uq_conversations_token').on(t.tokenHash),
+  check('conversations_channel_check', sql`channel = any (array['chat'])`),
+  check('conversations_token_hash_check', sql`octet_length(token_hash) = 32`),
+  check('conversations_name_check', sql`btrim(name) <> '' and char_length(name) <= 100`),
+  check('conversations_email_check', sql`char_length(email::text) <= 254`),
+  check('conversations_status_check', sql`status = any (array['open', 'pending', 'snoozed', 'closed'])`),
+  check('conversations_preview_check', sql`char_length(preview) <= 200`),
+  check('conversations_revision_check', sql`revision >= 0`),
+  check('ck_conversations_snoozed', sql`(status = 'snoozed') = (snoozed_until is not null)`),
+  index('idx_conversations_ws_last').on(t.workspaceId, t.lastMessageAt.desc(), t.id.desc()),
+  index('idx_conversations_ws_status').on(t.workspaceId, t.status, t.lastMessageAt.desc(), t.id.desc()),
+  index('idx_conversations_ws_assignee').on(t.workspaceId, t.assigneeId, t.lastMessageAt.desc(), t.id.desc()),
+  index('idx_conversations_ws_widget').on(t.workspaceId, t.widgetId),
+]);
+
+/** What was said, and the team's own notes. fk_messages_author clears only author_id. */
+export const messages = pgTable('messages', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  direction: text('direction', { enum: ['in', 'out', 'note'] }).notNull(),
+  authorId: uuid('author_id'),
+  body: text('body').notNull(),
+  mentions: uuid('mentions').array().notNull().default([]),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'messages_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_messages_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_messages_author', columns: [t.workspaceId, t.authorId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_messages_ws_id').on(t.workspaceId, t.id),
+  check('messages_direction_check', sql`direction = any (array['in', 'out', 'note'])`),
+  check('messages_body_check', sql`btrim(body) <> '' and char_length(body) <= 5000`),
+  check('messages_mentions_check', sql`cardinality(mentions) <= 20`),
+  check('ck_messages_author', sql`direction <> 'in' or author_id is null`),
+  check('ck_messages_mentions', sql`direction = 'note' or cardinality(mentions) = 0`),
+  index('idx_messages_conversation').on(t.workspaceId, t.conversationId, t.createdAt.desc(), t.id.desc()),
+  index('idx_messages_author').on(t.workspaceId, t.authorId),
+]);
+
+/** How far each person has read a conversation. */
+export const conversationReads = pgTable('conversation_reads', {
+  workspaceId: uuid('workspace_id').notNull(),
+  conversationId: uuid('conversation_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  readAt: ts('read_at').notNull(),
+}, (t) => [
+  primaryKey({ name: 'conversation_reads_pkey', columns: [t.workspaceId, t.conversationId, t.userId] }),
+  foreignKey({ name: 'fk_conversation_reads_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_conversation_reads_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
+  index('idx_conversation_reads_user').on(t.workspaceId, t.userId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
+  chatWidgets, conversations, messages, conversationReads,
 };
