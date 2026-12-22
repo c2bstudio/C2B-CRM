@@ -424,6 +424,9 @@ export const quotes = pgTable('quotes', {
   validUntil: date('valid_until'),
   sentAt: ts('sent_at'),
   acceptedAt: ts('accepted_at'),
+  /** Kept from when it was sent; a draft follows the settings. */
+  terms: text('terms'),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }),
   declinedAt: ts('declined_at'),
   /** Goes up with every change; set by the database. */
   revision: integer('revision').notNull().default(1),
@@ -440,6 +443,8 @@ export const quotes = pgTable('quotes', {
   foreignKey({ name: 'quotes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_quotes_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
   check('quotes_revision_check', sql`revision >= 1`),
+  check('quotes_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
+  check('quotes_terms_check', sql`char_length(terms) <= 5000`),
   check('quotes_number_check', sql`number > 0`),
   check('quotes_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
   check('quotes_status_check', sql`status = any (array['draft', 'sent', 'accepted', 'declined'])`),
@@ -638,6 +643,7 @@ export const invoices = pgTable('invoices', {
   placeOfSupply: text('place_of_supply'),
   /** Seller, buyer and place of supply as they were when issued; the database fills it (migration 0036). */
   parties: jsonb('parties'),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }),
   retainerId: uuid('retainer_id'),
   retainerDay: date('retainer_day'),
   createHash: bytea('create_hash'),
@@ -648,6 +654,7 @@ export const invoices = pgTable('invoices', {
   uniqueIndex('uq_invoices_ws_retainer_day').on(t.workspaceId, t.retainerId, t.retainerDay).where(sql`retainer_id is not null`),
   check('ck_invoices_place', sql`place_of_supply is null or place_of_supply ~ '^(0[1-9]|[12][0-9]|3[0-8]|96|97)$'`),
   check('ck_invoices_parties', sql`(status = 'draft') = (parties is null)`),
+  check('invoices_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
   check('invoices_revision_check', sql`revision >= 0`),
   unique('uq_invoices_ws_id').on(t.workspaceId, t.id),
   unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
@@ -1752,6 +1759,28 @@ export const fileRemovals = pgTable('file_removals', {
   index('idx_file_removals_due').on(t.nextAt),
 ]);
 
+/** How printed proposals and invoices look, and what they always say (migration 0054). */
+export const documentSettings = pgTable('document_settings', {
+  workspaceId: uuid('workspace_id').primaryKey(),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }).notNull().default('classic'),
+  color: text('color').notNull().default('#1c1917'),
+  logo: text('logo'),
+  invoiceTerms: text('invoice_terms'),
+  proposalTerms: text('proposal_terms'),
+  bankDetails: text('bank_details'),
+  revision: integer('revision').notNull().default(1),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'document_settings_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('document_settings_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
+  check('document_settings_color_check', sql`color ~ '^#[0-9a-f]{6}$'`),
+  check('document_settings_logo_check', sql`logo ~ '^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$' and char_length(logo) <= 100000`),
+  check('document_settings_invoice_terms_check', sql`btrim(invoice_terms) <> '' and char_length(invoice_terms) <= 5000`),
+  check('document_settings_proposal_terms_check', sql`btrim(proposal_terms) <> '' and char_length(proposal_terms) <= 5000`),
+  check('document_settings_bank_details_check', sql`btrim(bank_details) <> '' and char_length(bank_details) <= 1000`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1759,5 +1788,5 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
-  emails, emailSuppressions, passwordResets, files, fileRemovals,
+  emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
 };

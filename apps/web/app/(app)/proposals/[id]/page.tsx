@@ -65,6 +65,7 @@ function ProposalView({ id }: { id: string }) {
    * so the last one shown is the stored one.
    */
   const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const here = useRef(true);
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
@@ -171,7 +172,7 @@ function ProposalView({ id }: { id: string }) {
     return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
   }
 
-  const writing = moving || saving || deleting; // one at a time, so a late answer never covers a newer one
+  const writing = moving || saving || deleting || sharing; // one at a time, so a late answer never covers a newer one
   const editable = canWrite && quote.status === 'draft';
   const when = (label: string, at: string | null) => at && (
     <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd>{new Date(at).toLocaleDateString()}</dd></div>
@@ -218,7 +219,8 @@ function ProposalView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
-          <DocumentCard kind="proposals" id={quote.id} sentAt={quote.sentAt} draft={quote.status === 'draft'} canWrite={canWrite} />
+          <DocumentCard kind="proposals" id={quote.id} sentAt={quote.sentAt} template={quote.template} draft={quote.status === 'draft'} canWrite={canWrite}
+            locked={writing} onBusy={(b) => { if (here.current) setSharing(b); }} onLook={(template) => { if (here.current) setQuote((q) => q && { ...q, template }); }} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

@@ -246,7 +246,7 @@ it('speaks with ClamAV', async () => {
   expect(got.equals(body)).toBe(true);
   answer = 'stream: Eicar-Test-Signature FOUND\0';
   expect(await scan(body)).toBe('Eicar-Test-Signature');
-  for (answer of ['INSTREAM size limit exceeded. ERROR\0', '']) await expect(scan(body)).rejects.toThrow(/no answer/);
+  for (const said of ['INSTREAM size limit exceeded. ERROR\0', '']) { answer = said; await expect(scan(body)).rejects.toThrow(/no answer/); }
   await new Promise((r) => server.close(r));
   await expect(scan(body)).rejects.toThrow();
 });

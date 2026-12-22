@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Put, Req, UseGuards } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import {
-  createDocumentLinkInput, openDocumentInput,
-  type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type OpenDocumentInput, type PrintDocument,
+  createDocumentLinkInput, documentLookInput, documentSettingsInput, openDocumentInput,
+  type CreateDocumentLinkInput, type DocumentLink, type DocumentLookInput, type DocumentSettings, type DocumentSettingsInput, type IssuedDocumentLink, type OpenDocumentInput, type PrintDocument,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -20,6 +20,22 @@ const kindOf = (path: string): DocumentKind => (path === 'invoices' ? 'invoice' 
 @UseGuards(SessionGuard)
 export class DocumentsController {
   constructor(private readonly documents: DocumentsService) {}
+
+  @Get('document-settings')
+  settings(@Auth() auth: AuthContext): Promise<DocumentSettings> {
+    return this.documents.settings(auth);
+  }
+
+  @Put('document-settings')
+  saveSettings(@Auth() auth: AuthContext, @Body(new ZodPipe(documentSettingsInput)) body: DocumentSettingsInput, @Req() req: FastifyRequest): Promise<DocumentSettings> {
+    return this.documents.saveSettings(auth, body, requestMeta(req));
+  }
+
+  @Patch(`${PATH}/look`)
+  @HttpCode(204)
+  look(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string, @Body(new ZodPipe(documentLookInput)) body: DocumentLookInput, @Req() req: FastifyRequest): Promise<void> {
+    return this.documents.look(auth, kindOf(kind), id, body, requestMeta(req));
+  }
 
   @Get(`${PATH}/document`)
   get(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string): Promise<PrintDocument> {

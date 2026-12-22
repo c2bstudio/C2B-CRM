@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Link2, Mail, Printer, X } from 'lucide-react';
-import type { DocumentLink, IssuedDocumentLink } from '@c2b/schemas';
+import { DOCUMENT_TEMPLATES, type DocumentLink, type DocumentTemplate, type IssuedDocumentLink } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
@@ -12,9 +12,12 @@ import { api, ApiFailure } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { errorMessage } from '@/lib/save';
 
+export const TEMPLATE_NAME: Record<DocumentTemplate, string> = { classic: 'Classic', modern: 'Modern', minimal: 'Minimal', bold: 'Bold', compact: 'Compact', detailed: 'Detailed' };
+
 /** Prints an invoice or proposal, and makes the links a client opens. */
-export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; /** Of a proposal: the sending on screen. */ sentAt?: string | null; draft: boolean; canWrite: boolean }) {
-  const base = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}/links`;
+export function DocumentCard({ kind, id, sentAt, draft, template, canWrite, locked, onBusy, onLook }: { kind: 'invoices' | 'proposals'; id: string; /** Of a proposal: the sending on screen. */ sentAt?: string | null; draft: boolean; template: DocumentTemplate | null; canWrite: boolean; /** Another part of the page is saving this record. */ locked: boolean; onBusy: (busy: boolean) => void; onLook: (template: DocumentTemplate | null) => void }) {
+  const record = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}`;
+  const base = `${record}/links`;
   const [links, setLinks] = useState<DocumentLink[] | null>(null);
   /** The list was asked for and answered, even if with an error. */
   const [settled, setSettled] = useState(false);
@@ -40,11 +43,13 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     return () => { live = false; };
   }, [base, draft, sentAt]);
 
+  const wait = busy || locked;
   async function act(work: () => Promise<void>) {
-    if (busy) return;
+    if (wait) return;
     setBusy(true);
+    onBusy(true);
     setError(null);
-    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); onBusy(false); }
   }
   const share = (email: boolean) => act(async () => {
     const now = sending.current;
@@ -71,6 +76,10 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     setLinks((had) => had && had.filter((l) => l.id !== link.id));
     setMade((m) => (m?.link.id === link.id ? null : m));
   });
+  const change = (next: DocumentTemplate | null) => act(async () => {
+    await api(`${record}/look`, { method: 'PATCH', body: { template: next } });
+    onLook(next);
+  });
   async function copy() {
     url.current?.select();
     // Without clipboard access the address stays selected, ready to copy by hand.
@@ -84,14 +93,21 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
         <CardDescription>{draft ? (kind === 'invoices' ? 'Issue it to share it with the client.' : 'Mark it as sent to share it with the client.') : 'A link opens it without signing in, until it ends.'}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
-        <Button asChild variant="outline"><Link href={`/print/${kind}/${id}`} target="_blank"><Printer /> {draft ? 'Preview' : 'Print or PDF'}</Link></Button>
+        {canWrite && (
+          <NativeSelect aria-label="Layout" value={template ?? ''} disabled={wait} onChange={(e) => void change((e.target.value || null) as DocumentTemplate | null)}>
+            <option value="">Your usual layout</option>
+            {DOCUMENT_TEMPLATES.map((t) => <option key={t} value={t}>{TEMPLATE_NAME[t]} layout</option>)}
+          </NativeSelect>
+        )}
+        {/* Opened while something is saving, it would show what was there before. */}
+        <Button asChild={!wait} variant="outline" disabled={wait}>{wait ? <><Printer /> {draft ? 'Preview' : 'Print or PDF'}</> : <Link href={`/print/${kind}/${id}`} target="_blank"><Printer /> {draft ? 'Preview' : 'Print or PDF'}</Link>}</Button>
         {!draft && canWrite && (
           <div className="flex flex-wrap gap-2">
-            <NativeSelect aria-label="Link works for" value={days} disabled={busy} onChange={(e) => setDays(e.target.value)}>
+            <NativeSelect aria-label="Link works for" value={days} disabled={wait} onChange={(e) => setDays(e.target.value)}>
               <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
             </NativeSelect>
-            <Button variant="outline" disabled={busy || !settled} onClick={() => void share(false)}><Link2 /> Make link</Button>
-            {canEmail && <Button disabled={busy || !settled} onClick={() => void share(true)}><Mail /> Email it</Button>}
+            <Button variant="outline" disabled={wait || !settled} onClick={() => void share(false)}><Link2 /> Make link</Button>
+            {canEmail && <Button disabled={wait || !settled} onClick={() => void share(true)}><Mail /> Email it</Button>}
           </div>
         )}
         {made && (
@@ -109,7 +125,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
             {links.map((l) => (
               <li key={l.id} className="flex items-center justify-between gap-2">
                 <span className="text-muted-foreground">Works until {new Date(l.expiresAt).toLocaleDateString()}</span>
-                {canWrite && <Button variant="ghost" size="icon" disabled={busy} aria-label={`Turn off the link that works until ${new Date(l.expiresAt).toLocaleDateString()}`} onClick={() => void turnOff(l)}><X /></Button>}
+                {canWrite && <Button variant="ghost" size="icon" disabled={wait} aria-label={`Turn off the link that works until ${new Date(l.expiresAt).toLocaleDateString()}`} onClick={() => void turnOff(l)}><X /></Button>}
               </li>
             ))}
           </ul>
