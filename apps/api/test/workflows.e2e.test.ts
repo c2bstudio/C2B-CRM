@@ -1,7 +1,7 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId, runWorkflows, type Db } from '@c2b/db';
-import type { Workflow, WorkflowPage, WorkflowRunPage, WorkflowRunStep, WorkflowTest } from '@c2b/schemas';
+import { WORKFLOW_TEMPLATES, type Workflow, type WorkflowPage, type WorkflowRunPage, type WorkflowRunStep, type WorkflowTest } from '@c2b/schemas';
 import { DB } from '../src/tokens.js';
 import { testApp } from './helpers.js';
 
@@ -143,6 +143,23 @@ describe('workflows', () => {
     expect(second.items.some((x) => list.items.some((y) => y.id === x.id))).toBe(false);
     expect((await call('DELETE', `/v1/workflows/${w.id}`, undefined, owner)).statusCode).toBe(204);
     expect((await call('DELETE', `/v1/workflows/${w.id}`, undefined, owner)).statusCode).toBe(404);
+  });
+
+  it('come ready-made: each template installs, publishes and starts', async () => {
+    const ready = WORKFLOW_TEMPLATES.filter((t) => !t.needs);
+    expect([WORKFLOW_TEMPLATES.length, ready.length]).toEqual([8, 5]);
+    const live = new Map<string, Workflow>();
+    for (const { name, trigger, steps, key } of ready) {
+      const res = await setLive(await add({ name, trigger, steps }), true);
+      expect([key, res.statusCode]).toEqual([key, 200]);
+      live.set(key, res.json());
+    }
+    const made = await lead({ name: 'Template lead' });
+    await runWorkflows(db);
+    const run = live.get('speed-to-lead')!;
+    expect(await runs(run)).toMatchObject([{ subjectId: made.id, status: 'waiting', error: null }]);
+    expect((await call('GET', `/v1/tasks?entity=lead&recordId=${made.id}`, undefined, owner)).json().items).toMatchObject([{ title: 'Call Template lead', priority: 'high' }]);
+    for (const w of live.values()) await setLive(w, false);
   });
 
   it('are managed by owners and admins only, and never seen from another workspace', async () => {

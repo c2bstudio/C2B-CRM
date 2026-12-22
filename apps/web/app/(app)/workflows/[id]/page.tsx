@@ -1,12 +1,12 @@
 'use client';
 
 import Link from 'next/link';
-import { useParams, useRouter } from 'next/navigation';
+import { useParams, useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FlaskConical, Power, PowerOff, Trash2 } from 'lucide-react';
 import {
-  createWorkflowInput, leadStatus, updateWorkflowInput, WORKFLOW_TRIGGERS,
-  type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type Workflow, type WorkflowTest, type WorkflowTriggerKind,
+  createWorkflowInput, leadStatus, updateWorkflowInput, WORKFLOW_TEMPLATES, WORKFLOW_TRIGGERS,
+  type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type Workflow, type WorkflowTemplate, type WorkflowTest, type WorkflowTriggerKind,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Badge } from '@c2b/ui/badge';
@@ -20,7 +20,7 @@ import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { STATUS_LABEL } from '../../leads/status';
-import { LiveBadge } from '../page';
+import { LiveBadge } from '../live-badge';
 import { STEP, SUBJECT, TRIGGER } from '../words';
 import { Runs } from './runs';
 import { StepList, toDraft, toInput } from './steps';
@@ -31,12 +31,14 @@ export default function WorkflowEditPage() {
   const { id } = useParams<{ id: string }>();
   const { me } = useSession();
   const canManage = me.role === 'owner' || me.role === 'admin';
+  const key = useSearchParams().get('template');
+  const template = WORKFLOW_TEMPLATES.find((t) => t.key === key && !t.needs);
   if (id !== 'new') return <Existing key={id} id={id} canManage={canManage} />;
   return (
     <div className="grid grid-cols-1 gap-6">
       {back}
       <h1 className="text-2xl font-semibold">New workflow</h1>
-      {canManage ? <Editor /> : <p className="text-sm text-muted-foreground">Owners and admins build workflows.</p>}
+      {canManage ? <Editor key={template?.key} template={template} /> : <p className="text-sm text-muted-foreground">Owners and admins build workflows.</p>}
     </div>
   );
 }
@@ -133,16 +135,17 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
 }
 
 /** Makes a workflow, or changes its draft. */
-function Editor({ workflow: w, canManage = true, locked = false, onDirty, onSaved }: { workflow?: Workflow; canManage?: boolean; locked?: boolean; onDirty?: () => void; onSaved?: (w: Workflow) => void }) {
+function Editor({ workflow: w, template, canManage = true, locked = false, onDirty, onSaved }: { workflow?: Workflow; template?: WorkflowTemplate; canManage?: boolean; locked?: boolean; onDirty?: () => void; onSaved?: (w: Workflow) => void }) {
   const router = useRouter();
   const [newId] = useState(uuidv7); // the same on every try, so a retry never makes a second one
   const create = useSave(createWorkflowInput);
   const update = useSave(updateWorkflowInput);
   const { error, busy, done } = w ? update : create;
-  const [name, setName] = useState(w?.name ?? '');
-  const [kind, setKind] = useState<WorkflowTriggerKind>(w?.trigger.kind ?? 'lead_created');
-  const [match, setMatch] = useState(w?.trigger.match ?? '');
-  const [steps, setSteps] = useState(() => (w?.steps ?? []).map((s) => toDraft(s, WORKFLOW_TRIGGERS[w!.trigger.kind])));
+  const from = w ?? template;
+  const [name, setName] = useState(from?.name ?? '');
+  const [kind, setKind] = useState<WorkflowTriggerKind>(from?.trigger.kind ?? 'lead_created');
+  const [match, setMatch] = useState(from?.trigger.match ?? '');
+  const [steps, setSteps] = useState(() => (from?.steps ?? []).map((s) => toDraft(s, WORKFLOW_TRIGGERS[from!.trigger.kind])));
   const [touched, setTouched] = useState(false);
   useUnloadWarning(touched);
   const lists = useLists();

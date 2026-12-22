@@ -96,6 +96,7 @@ export function StepList({ steps, onChange, depth = 0, label, ...shared }: Share
 
 function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; set: (patch: Partial<Draft>) => void; depth: number }) {
   const { subject, tags, members, disabled } = shared;
+  const hasOwner = (WORKFLOW_ACTIONS[subject] as readonly string[]).includes('assign_owner');
   const id = (name: string) => `${s.id}-${name}`;
   const row = (children: ReactNode) => <fieldset disabled={disabled} className="grid min-w-0 gap-3 sm:grid-cols-3">{children}</fieldset>;
   switch (s.kind) {
@@ -111,7 +112,7 @@ function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; 
         {row(<>
           <Field label="Due in days" htmlFor={id('d')}><Input id={id('d')} inputMode="numeric" placeholder="No due date" value={s.days} onChange={(e) => set({ days: e.target.value })} /></Field>
           <Field label="Priority" htmlFor={id('p')}><NativeSelect id={id('p')} value={s.priority} onChange={(e) => set({ priority: e.target.value as Draft['priority'] })}><option value="low">Low</option><option value="normal">Normal</option><option value="high">High</option></NativeSelect></Field>
-          <Field label="For" htmlFor={id('a')}><NativeSelect id={id('a')} value={subject === 'invoice' ? 'nobody' : s.assign} disabled={subject === 'invoice'} onChange={(e) => set({ assign: e.target.value as Draft['assign'] })}>{subject !== 'invoice' && <option value="owner">{`The ${subject}’s owner`}</option>}<option value="nobody">Nobody yet</option></NativeSelect></Field>
+          <Field label="For" htmlFor={id('a')}><NativeSelect id={id('a')} value={hasOwner ? s.assign : 'nobody'} disabled={!hasOwner} onChange={(e) => set({ assign: e.target.value as Draft['assign'] })}>{hasOwner && <option value="owner">{`The ${subject}’s owner`}</option>}<option value="nobody">Nobody yet</option></NativeSelect></Field>
         </>)}
       </div>
     );

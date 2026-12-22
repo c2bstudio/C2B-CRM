@@ -3,14 +3,14 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Plus, Workflow as WorkflowIcon } from 'lucide-react';
-import type { WorkflowPage } from '@c2b/schemas';
+import { WORKFLOW_TEMPLATES, type WorkflowPage } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
-import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LiveBadge } from './live-badge';
 import { TRIGGER } from './words';
 
 export default function WorkflowsPage() {
@@ -91,8 +91,28 @@ function Workflows({ canManage }: { canManage: boolean }) {
         )}
         {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={() => void load(next)}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
+      {canManage && (
+        <section className="grid gap-3" aria-labelledby="ready-made">
+          <div>
+            <h2 id="ready-made" className="text-lg font-semibold">Ready-made</h2>
+            <p className="text-sm text-muted-foreground">Start from one of these and change what you like. Nothing runs until you turn it on.</p>
+          </div>
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {WORKFLOW_TEMPLATES.map((t) => (
+              <li key={t.key} className="flex flex-col gap-3 rounded-lg border bg-card p-4">
+                <div className="grow">
+                  <h3 className="font-medium">{t.name}</h3>
+                  <p className="text-sm text-muted-foreground">{t.about}</p>
+                </div>
+                {t.needs
+                  ? <p className="flex h-8 items-center text-sm text-muted-foreground">Needs {t.needs}, not available yet</p>
+                  : <Button size="sm" variant="outline" className="w-fit" asChild><Link href={`/workflows/new?template=${t.key}`} aria-label={`Use ${t.name}`}>Use this</Link></Button>}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </div>
   );
 }
 
-export const LiveBadge = ({ live }: { live: boolean }) => <Badge variant={live ? 'success' : 'outline'}>{live ? 'On' : 'Off'}</Badge>;

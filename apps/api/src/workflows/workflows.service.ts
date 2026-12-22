@@ -133,7 +133,8 @@ export class WorkflowsService {
         id: workflowRuns.id, version: workflowRuns.version, subjectType: workflowRuns.subjectType, subjectId: workflowRuns.subjectId, status: workflowRuns.status,
         dueAt: workflowRuns.dueAt, error: workflowRuns.error, createdAt: workflowRuns.createdAt, finishedAt: workflowRuns.finishedAt, at: at(sql`workflow_runs.created_at`),
         subjectName: sql<string | null>`case workflow_runs.subject_type when 'lead' then ${name('leads', 'name')} when 'contact' then ${name('contacts', 'name')}
-          when 'deal' then ${name('deals', 'title')} else ${name('invoices', 'title')} end`,
+          when 'deal' then ${name('deals', 'title')}
+          when 'quote' then ${name('quotes', 'title')} when 'project' then ${name('projects', 'name')} else ${name('invoices', 'title')} end`,
       }).from(workflowRuns)
         .where(and(eq(workflowRuns.workflowId, id), after ? sql`(${workflowRuns.createdAt}, ${workflowRuns.id}) < (${after[0]}::timestamptz, ${after[1]}::uuid)` : undefined))
         .orderBy(desc(workflowRuns.createdAt), desc(workflowRuns.id)).limit(q.limit + 1);

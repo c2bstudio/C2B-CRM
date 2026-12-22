@@ -11,7 +11,7 @@ import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
 // step is taken again when its hold runs out; after the commit it is never
 // taken twice.
 
-export type WorkflowRecordType = 'lead' | 'contact' | 'deal' | 'invoice';
+export type WorkflowRecordType = 'lead' | 'contact' | 'deal' | 'quote' | 'project' | 'invoice';
 /** The steps as stored; the API checks them before a workflow is published (workflowSteps in @c2b/schemas). */
 export type WorkflowStep = { id: string } & (
   | { kind: 'wait'; minutes: number }
@@ -40,6 +40,8 @@ export const WORKFLOW_RECORDS: Record<WorkflowRecordType, { table: string; name:
   lead: { table: 'leads', name: 'name', owner: true, fields: { status: 'status', source: 'source', score: 'score', email: 'email', phone: 'phone' } },
   contact: { table: 'contacts', name: 'name', owner: true, fields: { source: 'source', email: 'email', phone: 'phone' } },
   deal: { table: 'deals', name: 'title', owner: true, fields: { status: 'status', value: 'value_paise' } },
+  quote: { table: 'quotes', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise' } },
+  project: { table: 'projects', name: 'name', owner: false, fields: { status: 'status' } },
   invoice: { table: 'invoices', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise' } },
 };
 

@@ -1506,7 +1506,8 @@ export interface ExpensePage { items: Expense[]; nextCursor: string | null; tota
 // Workflows ---------------------------------------------------------------------
 /** What starts a workflow, and the kind of record it is then about. */
 export const WORKFLOW_TRIGGERS = {
-  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', invoice_overdue: 'invoice',
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
 } as const;
 export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
 export type WorkflowSubject = (typeof WORKFLOW_TRIGGERS)[WorkflowTriggerKind];
@@ -1515,6 +1516,8 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
   lead: { status: 'text', source: 'text', score: 'number', email: 'text', phone: 'text' },
   contact: { source: 'text', email: 'text', phone: 'text' },
   deal: { status: 'text', value: 'number' },
+  quote: { status: 'text', total: 'number' },
+  project: { status: 'text' },
   invoice: { status: 'text', total: 'number' },
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
@@ -1522,6 +1525,8 @@ export const WORKFLOW_ACTIONS = {
   lead: ['create_task', 'set_status', 'add_tag', 'assign_owner'],
   contact: ['create_task', 'add_tag', 'assign_owner'],
   deal: ['create_task', 'assign_owner'],
+  quote: ['create_task'],
+  project: ['create_task'],
   invoice: ['create_task'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
@@ -1571,8 +1576,8 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
-    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success
-      : trigger.kind === 'lead_created' || trigger.kind === 'invoice_overdue' ? true : !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'deal_stage'];
+    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {
     if (s.kind === 'wait' || s.kind === 'wait_until') continue;
@@ -1614,6 +1619,52 @@ export const testWorkflowInput = z.strictObject({ recordId: z.uuid({ error: 'Pic
 export type TestWorkflowInput = z.infer<typeof testWorkflowInput>;
 export const listWorkflowsQuery = z.strictObject(pageQuery);
 export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuery>;
+
+export interface WorkflowTemplate {
+  key: string; name: string; about: string;
+  /** What must be connected first; such a template cannot be used yet. */
+  needs?: string;
+  trigger: WorkflowTrigger; steps: WorkflowStepInput[];
+}
+const taskStep = (id: string, title: string, dueInDays: number, priority: 'normal' | 'high' = 'normal', assign: 'owner' | 'nobody' = 'nobody'): SimpleStep =>
+  ({ id, kind: 'create_task', title, dueInDays, priority, assign });
+const waitDays = (id: string, days: number): SimpleStep => ({ id, kind: 'wait', minutes: days * 1440 });
+/** Ready-made drafts for the gallery. */
+export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
+  {
+    key: 'speed-to-lead', name: 'Call new leads fast', about: 'A task to call each new lead today, and another if nobody has by the next day.',
+    trigger: { kind: 'lead_created', match: null },
+    steps: [taskStep('call', 'Call {name}', 0, 'high', 'owner'), waitDays('wait', 1),
+      { id: 'check', kind: 'if', field: 'status', op: 'is', value: 'new', then: [taskStep('again', '{name} is still waiting for a call', 0, 'high', 'owner')], else: [] }],
+  },
+  {
+    key: 'proposal-follow-up', name: 'Follow up on proposals', about: 'Three days after a proposal is sent, and again a week later, a task to follow up while there is no answer.',
+    trigger: { kind: 'quote_sent', match: null },
+    steps: [waitDays('wait', 3), {
+      id: 'check', kind: 'if', field: 'status', op: 'is', value: 'sent', else: [],
+      then: [taskStep('first', 'Follow up on the proposal {name}', 0), waitDays('wait2', 7),
+        { id: 'check2', kind: 'if', field: 'status', op: 'is', value: 'sent', then: [taskStep('last', 'Last follow-up on the proposal {name}', 0, 'high')], else: [] }],
+    }],
+  },
+  {
+    key: 'invoice-overdue', name: 'Chase overdue invoices', about: 'The day after an invoice was due, a task to remind the client, and another a week later if it is still unpaid.',
+    trigger: { kind: 'invoice_overdue', match: null },
+    steps: [taskStep('remind', 'Remind the client about the invoice {name}', 0), waitDays('wait', 7),
+      { id: 'check', kind: 'if', field: 'status', op: 'is', value: 'sent', then: [taskStep('call', 'Call about the unpaid invoice {name}', 0, 'high')], else: [] }],
+  },
+  {
+    key: 'won-kickoff', name: 'Start the project after a win', about: 'When a deal is won, tasks to set up the project, send the first invoice and hold the kickoff call.',
+    trigger: { kind: 'deal_won', match: null },
+    steps: [taskStep('setup', 'Set up the project for {name}', 1, 'high', 'owner'), taskStep('invoice', 'Send the first invoice for {name}', 2, 'normal', 'owner'), taskStep('kickoff', 'Hold the kickoff call for {name}', 5, 'normal', 'owner')],
+  },
+  {
+    key: 'review-request', name: 'Ask for a review', about: 'Three days after a project is done, a task to ask the client for a review.',
+    trigger: { kind: 'project_done', match: null }, steps: [waitDays('wait', 3), taskStep('ask', 'Ask the client of {name} for a review', 1)],
+  },
+  { key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+];
 
 export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
 export interface Workflow {
