@@ -1863,6 +1863,47 @@ export interface Segment { id: string; name: string; rules: SegmentRules; revisi
 /** Who the rules match now: how many, and the newest few. */
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
 
+// Landing pages ------------------------------------------------------------------------
+const blockText = (max: number, message: string) => z.string().check(z.trim(), z.minLength(1, message), z.maxLength(max));
+const landingBlock = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('heading'), text: blockText(150, 'A heading is empty') }),
+  z.strictObject({ kind: z.literal('text'), text: blockText(3000, 'A text block is empty') }),
+  z.strictObject({ kind: z.literal('points'), items: z.array(blockText(200, 'A point is empty')).check(z.minLength(1, 'A list needs a point'), z.maxLength(12, 'At most 12 points in a list')) }),
+  z.strictObject({ kind: z.literal('quote'), text: blockText(600, 'A quote is empty'), by: z.string().check(z.trim(), z.maxLength(100)) }),
+  /** Goes to another landing page when `pageId` is set, else to `url`. */
+  z.strictObject({
+    kind: z.literal('button'), label: blockText(40, 'A button needs a label'), pageId: z.nullable(z.uuid({ error: 'Pick a page' })),
+    url: z.nullable(z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.maxLength(500))),
+  }).check(z.refine((b) => (b.pageId === null) !== (b.url === null), 'Say where the button goes')),
+  /** After sending, the visitor goes to `nextPageId`, or sees the form's own thank-you. */
+  z.strictObject({ kind: z.literal('form'), formId: z.uuid({ error: 'Pick a form' }), nextPageId: z.nullable(z.uuid({ error: 'Pick a page' })) }),
+  z.strictObject({ kind: z.literal('booking'), bookingPageId: z.uuid({ error: 'Pick a booking page' }) }),
+]);
+export type LandingBlock = z.infer<typeof landingBlock>;
+const landingTitle = blockText(100, 'Name the page');
+export const createLandingPageInput = z.strictObject({ id: v7Id, title: landingTitle });
+export type CreateLandingPageInput = z.infer<typeof createLandingPageInput>;
+export const updateLandingPageInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  title: z.optional(landingTitle),
+  description: z.optional(z.string().check(z.trim(), z.maxLength(200))),
+  blocks: z.optional(z.array(landingBlock).check(z.maxLength(40, 'At most 40 blocks'))),
+  /** true puts the saved page in front of visitors, false takes it away. */
+  published: z.optional(z.boolean()),
+});
+export type UpdateLandingPageInput = z.infer<typeof updateLandingPageInput>;
+export interface LandingPageSummary {
+  id: string; title: string; publishedAt: string | null;
+  /** In the last 30 days: visits, and leads that came from the page. */
+  visits: number; leads: number;
+}
+export interface LandingPage extends LandingPageSummary {
+  description: string; blocks: LandingBlock[]; revision: number;
+  /** Published, but edited since. */
+  changed: boolean;
+}
+export interface PublicLandingPage { id: string; businessName: string; title: string; description: string; blocks: LandingBlock[] }
+
 // Booking pages and meetings -------------------------------------------------------------
 const dayHours = z.array(z.tuple([z.number().check(z.int(), z.minimum(0), z.maximum(1440)), z.number().check(z.int(), z.minimum(0), z.maximum(1440))])).check(
   z.maxLength(5, 'At most 5 spells a day'),

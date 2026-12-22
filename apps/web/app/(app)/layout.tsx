@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
@@ -71,6 +71,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
+      { href: '/settings/pages', label: 'Landing pages', icon: PanelsTopLeft, ready: true },
       { href: '/settings/booking', label: 'Booking pages', icon: CalendarClock, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
