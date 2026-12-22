@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
+import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -18,6 +19,7 @@ import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
 import { turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
+import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
 import { dueText, taskHref } from './task-list';
@@ -101,7 +103,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const nav = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
-  const bell = useNotifications(me.workspace.id);
+  const { chats, ...bell } = useNotifications(me.workspace.id);
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for
@@ -194,6 +196,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
                           active && 'bg-brand/10 font-medium text-brand-strong hover:bg-brand/10 hover:text-brand-strong',
                         )}>
                         <Icon className="size-4" aria-hidden /> {label}
+                        {href === '/inbox' && chats > 0 && <Badge variant="brand" className="ml-auto">{chats > 99 ? '99+' : chats}<span className="sr-only"> unread</span></Badge>}
                       </Link>
                     </li>
                   );
@@ -238,7 +241,8 @@ function useNotifications(workspaceId: string) {
     const refresh = () => { if (document.visibilityState === 'visible') load(); };
     const t = setInterval(refresh, 60_000);
     document.addEventListener('visibilitychange', refresh);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+    window.addEventListener(NOTICES_CHANGED, refresh);
+    return () => { clearInterval(t); window.removeEventListener(NOTICES_CHANGED, refresh); document.removeEventListener('visibilitychange', refresh); };
   }, [load]);
   /** Opening the list reads what it shows; the marks stay until it is next loaded. */
   const markRead = () => {
@@ -246,7 +250,7 @@ function useNotifications(workspaceId: string) {
     if (!ids.length) return;
     api('/v1/notifications/read', { method: 'POST', body: { ids } }).then(load, () => {}); // still unread: opening it again retries
   };
-  return { list, markRead };
+  return { list, markRead, chats: list?.chats ?? 0 };
 }
 
 function notice(n: Notification): { title: string; text: string; href: string } {
@@ -262,7 +266,7 @@ function notice(n: Notification): { title: string; text: string; href: string } 
   }
 }
 
-function NotificationBell({ list, markRead, className }: ReturnType<typeof useNotifications> & { className?: string }) {
+function NotificationBell({ list, markRead, className }: Omit<ReturnType<typeof useNotifications>, 'chats'> & { className?: string }) {
   const unread = list?.unread ?? 0;
   return (
     <DropdownMenu onOpenChange={(open) => { if (!open) markRead(); }}>

@@ -20,7 +20,8 @@ export type WorkflowStep = { id: string } & (
   | { kind: 'create_task'; title: string; dueInDays: number | null; priority: 'low' | 'normal' | 'high'; assign: 'owner' | 'nobody' }
   | { kind: 'set_status'; status: string }
   | { kind: 'add_tag'; tagId: string }
-  | { kind: 'assign_owner'; ownerId: string });
+  | { kind: 'assign_owner'; ownerId: string }
+  | { kind: 'tell_webhooks' });
 /** What conditions and texts may use of a record. */
 export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
 export interface WorkflowPreview { stepId: string; kind: string; detail: string }
@@ -95,6 +96,7 @@ export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): 
       case 'set_status': return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
+      case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });
 }
@@ -162,6 +164,16 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
       await tx.execute(sql`update ${table} set owner_id = ${step.ownerId}${record.type === 'deal' ? sql`, revision = revision + 1` : sql``} where id = ${record.id} and deleted_at is null`);
       await log(`${record.type}.updated`, record.type, record.id, ['ownerId']);
       return { detail: 'Set the owner' };
+    }
+    case 'tell_webhooks': {
+      // Named and counted as in the other webhooks: a proposal, and money in paise.
+      const { value, total, ...rest } = record.fields;
+      const paise = (v: string | number) => Math.round(Number(v) * 100);
+      const about = { type: record.type === 'quote' ? 'proposal' : record.type, id: record.id, name: record.name, ownerId: record.ownerId, ...rest,
+        ...(value != null && { valuePaise: paise(value) }), ...(total != null && { totalPaise: paise(total) }) };
+      await become(tx, 'job_runner');
+      const [told] = rows<{ n: number }>(await tx.execute(sql`select workflow_tell_webhooks(${claim.id}, ${step.id}, ${JSON.stringify(about)}::jsonb) as n`));
+      return { detail: told!.n ? `Told ${told!.n} webhook${told!.n === 1 ? '' : 's'}` : 'No webhook listens for workflows yet' };
     }
   }
 }

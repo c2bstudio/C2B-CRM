@@ -9,7 +9,7 @@ import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { api } from '@/lib/api';
-import { useLive } from '@/lib/live';
+import { NOTICES_CHANGED, useLive } from '@/lib/live';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { nameOf } from './names';
@@ -70,9 +70,12 @@ function Inbox() {
     api<Member[]>('/v1/members').then((m) => { if (live) setMembers(m); }, () => {}); // names only; the inbox works without
     return () => { live = false; };
   }, []);
-  const changed = useCallback(() => { void load(); setTick((t) => t + 1); }, [load]);
+  const changed = useCallback(() => { void load(); setTick((t) => t + 1); window.dispatchEvent(new Event(NOTICES_CHANGED)); }, [load]);
   useLive('/v1/inbox/events', changed);
-  const read = useCallback(() => setItems((had) => had?.map((c) => (c.id === openId ? { ...c, unread: false, mentioned: false } : c)) ?? null), [openId]);
+  const read = useCallback(() => {
+    setItems((had) => had?.map((c) => (c.id === openId ? { ...c, unread: false, mentioned: false } : c)) ?? null);
+    window.dispatchEvent(new Event(NOTICES_CHANGED));
+  }, [openId]);
 
   return (
     <div className="grid grid-cols-1 gap-4">

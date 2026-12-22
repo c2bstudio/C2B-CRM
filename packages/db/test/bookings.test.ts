@@ -1,7 +1,7 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { bookingPages, bookings } from '../src/schema.js';
+import { bookingPages, bookings, workflowRuns, workflows, workflowVersions } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
@@ -122,4 +122,29 @@ it('keeps each workspace to its own, and times to the functions', async () => {
   await expect(page({ ownerId: b.ownerId })).rejects.toThrow();
   await expect(page({ durationMin: 1 })).rejects.toThrow();
   await expect(page({ hours: [] })).rejects.toThrow();
+});
+
+it('starts the workflows of its page, once, about the lead or contact who booked', async () => {
+  await clear();
+  const id = await page();
+  const listen = async (kind: string, match: string | null) => {
+    const w = newId();
+    const steps = [{ id: 's', kind: 'tell_webhooks' }];
+    await as(a, async (tx) => {
+      await tx.insert(workflows).values({ id: w, workspaceId: a.workspaceId, name: kind, trigger: { kind, match }, steps, createHash: Buffer.alloc(32) });
+      await tx.insert(workflowVersions).values({ id: newId(), workspaceId: a.workspaceId, workflowId: w, version: 1, triggerKind: kind, triggerMatch: match, steps, publishedBy: a.ownerId });
+      await tx.update(workflows).set({ liveVersion: 1, lastVersion: 1 }).where(eq(workflows.id, w));
+    });
+    return w;
+  };
+  const [any, here, elsewhere, contact] = [await listen('lead_booked', null), await listen('lead_booked', id), await listen('lead_booked', newId()), await listen('contact_booked', null)];
+  const who = newId();
+  await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Known', 'known@x.test')`, [who, a.workspaceId]);
+  const first = await make(id, `${day(9)}T10:00:00Z`, 'new@x.test');
+  await make(id, `${day(9)}T10:00:00Z`, 'new@x.test', first.id); // a retry
+  await change(first.id, `${day(9)}T12:00:00Z`);
+  await make(id, `${day(9)}T14:00:00Z`, 'known@x.test');
+  const runs = async (w: string) => (await as(a, (tx) => tx.select().from(workflowRuns).where(eq(workflowRuns.workflowId, w)))).map((r) => [r.subjectType, r.subjectId]);
+  const lead = (await pg.query<{ lead_id: string }>('select lead_id from bookings where id = $1', [first.id])).rows[0]!.lead_id;
+  expect([await runs(any), await runs(here), await runs(elsewhere), await runs(contact)]).toEqual([[['lead', lead]], [['lead', lead]], [], [['contact', who]]]);
 });

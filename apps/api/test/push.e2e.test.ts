@@ -54,5 +54,5 @@ it('lists notices of leads and drops one whose lead was deleted', async () => {
   const mine = async () => (await call('GET', '/v1/notifications', undefined, owner)).json() as NotificationList;
   expect(await mine()).toMatchObject({ unread: 1, items: [{ kind: 'lead_new', readAt: null, lead: { id, name: 'Asha' } }] });
   await call('DELETE', `/v1/leads/${id}`, undefined, owner);
-  expect(await mine()).toEqual({ unread: 0, items: [] });
+  expect(await mine()).toEqual({ unread: 0, chats: 0, items: [] });
 });

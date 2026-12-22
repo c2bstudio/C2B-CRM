@@ -1243,7 +1243,7 @@ export const workflowVersions = pgTable('workflow_versions', {
   // "on delete set null (published_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_workflow_versions_publisher', columns: [t.workspaceId, t.publishedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('workflow_versions_version_check', sql`version >= 1`),
-  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
+  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'lead_booked', 'contact_tagged', 'contact_booked', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
   check('workflow_versions_trigger_match_check', sql`char_length(trigger_match) <= 100`),
   check('workflow_versions_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30`),
   index('idx_workflow_versions_trigger').on(t.workspaceId, t.triggerKind),
