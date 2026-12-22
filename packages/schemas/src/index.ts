@@ -1252,6 +1252,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'task_due'; task: Task }
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
+  | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
   | { kind: 'support_reply' });
 export interface NotificationList { unread: number; items: Notification[]; /** When this was looked up. */ asOf: string }
 /** `all` is said by a page that copes with kinds it does not know. One still open from before that gets the tasks only. */
@@ -1863,6 +1864,88 @@ export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
 /** How much was new; what was there already is not counted. */
 export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
 export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
+
+// Booking pages and meetings -------------------------------------------------------------
+const dayHours = z.array(z.tuple([z.number().check(z.int(), z.minimum(0), z.maximum(1440)), z.number().check(z.int(), z.minimum(0), z.maximum(1440))])).check(
+  z.maxLength(5, 'At most 5 spells a day'),
+  z.refine((d) => d.every(([from, to], i) => from < to && (i === 0 || from >= d[i - 1]![1])), 'Each spell must end after it starts, and start after the one before ends'),
+);
+const bookingQuestion = z.strictObject({ label: z.string().check(z.trim(), z.minLength(1, 'Enter the question'), z.maxLength(200)), required: z.boolean() });
+export type BookingQuestion = z.infer<typeof bookingQuestion>;
+const minutes = (min: number, max: number, what: string) => z.number({ error: what }).check(z.int(what), z.minimum(min, what), z.maximum(max, what));
+const bookingPageName = z.string().check(z.trim(), z.minLength(1, 'Name the page'), z.maxLength(100));
+export const createBookingPageInput = z.strictObject({ id: v7Id, name: bookingPageName });
+export type CreateBookingPageInput = z.infer<typeof createBookingPageInput>;
+export const updateBookingPageInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  name: z.optional(bookingPageName),
+  description: nullable(z.string().check(z.maxLength(1000))),
+  ownerId: z.optional(z.uuid({ error: 'Pick a person' })),
+  durationMin: z.optional(minutes(5, 480, 'A meeting lasts 5 minutes to 8 hours')),
+  bufferMin: z.optional(minutes(0, 240, 'The gap is at most 4 hours')),
+  noticeMin: z.optional(minutes(0, 43200, 'Notice is at most 30 days')),
+  daysAhead: z.optional(minutes(1, 180, 'Between 1 and 180 days ahead')),
+  maxPerDay: z.optional(z.nullable(minutes(1, 50, 'Between 1 and 50 meetings a day'))),
+  timeZone: z.optional(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list'))),
+  /** Monday to Sunday, in minutes of the day. */
+  hours: z.optional(z.array(dayHours).check(z.length(7))),
+  questions: z.optional(z.array(bookingQuestion).check(z.maxLength(10, 'At most 10 questions'))),
+  location: nullable(z.string().check(z.maxLength(500))),
+  archived: z.optional(z.boolean()),
+});
+export type UpdateBookingPageInput = z.infer<typeof updateBookingPageInput>;
+export interface BookingPage {
+  id: string; name: string; description: string | null; ownerId: string | null; ownerName: string | null;
+  durationMin: number; bufferMin: number; noticeMin: number; daysAhead: number; maxPerDay: number | null;
+  timeZone: string; hours: [number, number][][]; questions: BookingQuestion[]; location: string | null;
+  revision: number; archived: boolean; upcoming: number;
+}
+export type BookingStatus = 'booked' | 'cancelled' | 'no_show';
+/** A meeting as the team sees it. */
+export interface Booking {
+  id: string; pageName: string; startsAt: string; endsAt: string; status: BookingStatus; cancelledBy: 'visitor' | 'team' | null;
+  name: string; email: string; phone: string | null; answers: { question: string; answer: string }[]; timeZone: string;
+  ownerName: string | null; link: { entity: 'contact' | 'lead'; id: string }; revision: number;
+}
+export interface BookingList { items: Booking[]; nextCursor: string | null }
+export const listBookingsQuery = z.strictObject({ when: z._default(z.enum(['upcoming', 'past']), 'upcoming'), cursor: z.optional(z.string().check(z.maxLength(200))) });
+export type ListBookingsQuery = z.infer<typeof listBookingsQuery>;
+export const setBookingStatusInput = z.strictObject({ status: z.enum(['cancelled', 'no_show']), expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type SetBookingStatusInput = z.infer<typeof setBookingStatusInput>;
+
+/** A booking page as its visitor sees it. */
+export interface PublicBookingPage {
+  id: string; name: string; businessName: string; host: string | null; description: string | null;
+  durationMin: number; daysAhead: number; timeZone: string; questions: BookingQuestion[]; started: string;
+}
+export const bookingTimesQuery = z.strictObject({ from: isoDate, to: isoDate });
+export type BookingTimesQuery = z.infer<typeof bookingTimesQuery>;
+export interface BookingTimes { times: string[] }
+export const makeBookingInput = z.strictObject({
+  /** Made by the page for this booking, so sending twice books once. */
+  id: v7Id,
+  started: z.string().check(z.maxLength(100)),
+  homepage: z.optional(z.string().check(z.maxLength(500))),
+  startsAt: z.iso.datetime({ error: 'Pick a time' }),
+  name: intakeLeadInput.shape.name,
+  email,
+  phone: intakeLeadInput.shape.phone,
+  answers: z.array(z.string().check(z.maxLength(1000, 'Keep each answer under 1000 characters'))).check(z.maxLength(10)),
+  timeZone: z.string().check(z.refine(isTimeZone, 'Unknown time zone')),
+  attribution: intakeLeadInput.shape.attribution,
+});
+export type MakeBookingInput = z.infer<typeof makeBookingInput>;
+/** Whoever has the token may see, move and cancel the meeting. */
+const bookingToken = { id: z.uuid({ error: 'Invalid id' }), token: z.string().check(z.maxLength(100)) };
+export const openBookingInput = z.strictObject(bookingToken);
+export type OpenBookingInput = z.infer<typeof openBookingInput>;
+export const moveBookingInput = z.strictObject({ ...bookingToken, startsAt: z.iso.datetime({ error: 'Pick a time' }) });
+export type MoveBookingInput = z.infer<typeof moveBookingInput>;
+/** A meeting as its visitor sees it. */
+export interface BookingReceipt {
+  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; location: string | null;
+  pageId: string; pageName: string; businessName: string; host: string | null;
+}
 
 // Agency mode --------------------------------------------------------------------------
 /** What a snapshot holds: how a workspace is set up, never its records. */
