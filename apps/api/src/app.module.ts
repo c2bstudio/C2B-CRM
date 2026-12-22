@@ -30,6 +30,8 @@ import { InvoicesController } from './invoices/invoices.controller.js';
 import { InvoicesService } from './invoices/invoices.service.js';
 import { ProjectsController } from './projects/projects.controller.js';
 import { ProjectsService } from './projects/projects.service.js';
+import { TasksController } from './tasks/tasks.controller.js';
+import { TasksService } from './tasks/tasks.service.js';
 import { HealthController } from './health.controller.js';
 import { InvitationsController, MembersController } from './members/members.controller.js';
 import { MembersService } from './members/members.service.js';
@@ -45,7 +47,7 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, QuotesController, InvoicesController, ProjectsController, ProfileController, BusinessController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, QuotesController, InvoicesController, ProjectsController, ProfileController, BusinessController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -61,6 +63,7 @@ export class AppModule {
         TagsService,
         NotesService,
         DealsService,
+        TasksService,
         QuotesService,
         InvoicesService,
         ProjectsService,

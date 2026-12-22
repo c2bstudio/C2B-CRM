@@ -21,7 +21,7 @@ pnpm dev                     # web on :3000, API on :4000, worker
 |---|---|
 | `apps/web` | Next.js web app and installable PWA |
 | `apps/api` | NestJS on Fastify: auth, 2FA, members, invitations, sessions, health |
-| `apps/worker` | pg-boss jobs (expired-session sweep) |
+| `apps/worker` | pg-boss jobs (expired-session sweep, task reminders) |
 | `packages/db` | SQL migrations, row-level security, Drizzle schema, `withTenant()` |
 | `packages/schemas` | Zod schemas shared by web, API and the future mobile app |
 | `packages/log` | JSON logging, request tracing, error-event scrubbing |

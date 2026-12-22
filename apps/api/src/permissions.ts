@@ -25,6 +25,8 @@ const RULES = {
   // Deal pipelines (migration 0033 enforces the same in row-level security).
   'deals.read': ['owner', 'admin', 'member', 'viewer'],
   'deals.write': ['owner', 'admin', 'member'],
+  'tasks.read': ['owner', 'admin', 'member', 'viewer'],
+  'tasks.write': ['owner', 'admin', 'member'],
   'pipelines.manage': ['owner', 'admin'],
 } as const satisfies Record<string, readonly Role[]>;
 

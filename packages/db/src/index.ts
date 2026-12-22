@@ -1,6 +1,6 @@
 export * as schema from './schema.js';
 export * from './schema.js';
-export { enterWorkspace, withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
+export { asJobRunner, enterWorkspace, withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';
 export { newId } from './ids.js';

@@ -1,8 +1,9 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { List, Plus, SquareKanban } from 'lucide-react';
-import type { Member, Pipeline } from '@c2b/schemas';
+import type { Deal, Member, Pipeline } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
@@ -11,12 +12,39 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { useCreateId } from '@/lib/uuid';
 import { Board } from './board';
-import { NewDealDialog } from './deal-dialog';
+import { DealDialog, NewDealDialog } from './deal-dialog';
 import { DealList } from './list';
 
 export default function DealsPage() {
   const { me } = useSession();
-  return <Deals key={me.workspace.id} />;
+  return <><Deals key={me.workspace.id} /><Suspense><LinkedDeal key={`linked/${me.workspace.id}`} /></Suspense></>;
+}
+
+/** The deal a link names (/deals?deal=…), opened over the board. */
+function LinkedDeal() {
+  const { me } = useSession();
+  const id = useSearchParams().get('deal');
+  const router = useRouter();
+  const [found, setFound] = useState<{ deal: Deal; pipelines: Pipeline[]; members: Member[] } | null>(null);
+  const [failed, setFailed] = useState<{ id: string; message: string } | null>(null);
+  useEffect(() => {
+    if (!id) return;
+    let live = true;
+    Promise.all([
+      api<Deal>(`/v1/deals/${encodeURIComponent(id)}`), api<Pipeline[]>('/v1/pipelines'), api<Member[]>('/v1/members').catch(() => []),
+    ]).then(([deal, pipelines, members]) => { if (live) { setFound({ deal, pipelines, members }); setFailed(null); } },
+      (err) => { if (live) setFailed({ id, message: errorMessage(err) }); });
+    return () => { live = false; };
+  }, [id]);
+  if (!id) return null;
+  if (failed?.id === id) return <Alert variant="destructive" className="mt-6"><AlertTitle>{failed.message}</AlertTitle></Alert>;
+  if (found?.deal.id !== id) return null;
+  const close = () => router.replace('/deals');
+  return (
+    <DealDialog key={id} deal={found.deal} members={found.members} canWrite={me.role !== 'viewer'}
+      stage={found.pipelines.flatMap((p) => p.stages).find((s) => s.id === found.deal.stageId)}
+      onSaved={(deal) => setFound({ ...found, deal })} onDeleted={close} onClose={close} />
+  );
 }
 
 function Deals() {

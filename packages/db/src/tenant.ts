@@ -65,6 +65,17 @@ export async function withoutTenant<T>(db: Db, fn: (tx: Tx) => Promise<T>, opts:
 }
 
 /**
+ * For scheduled jobs that work across all workspaces. The role reads no table:
+ * it can only call the functions granted to it. Never use it for a request.
+ */
+export async function asJobRunner<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select set_config('role', 'job_runner', true)${traceTag()}`);
+    return fn(tx);
+  });
+}
+
+/**
  * Inside withoutTenant(), once the workspace is known (an invitation was
  * accepted, a session moved): limits the rest of the transaction to it, so
  * the auth step and its audit record commit or roll back together.

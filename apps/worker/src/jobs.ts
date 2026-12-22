@@ -1,4 +1,4 @@
-import { sql, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, sql, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -6,6 +6,8 @@ export interface ScheduledJob {
   cron: string;
   run(db: Db): Promise<string>;
 }
+
+const REMINDER_BATCH = 500;
 
 export const scheduledJobs: ScheduledJob[] = [
   {
@@ -19,6 +21,23 @@ export const scheduledJobs: ScheduledJob[] = [
         tx.execute(sql`select auth_sweep_sessions() as removed`),
       )) as unknown as { rows: { removed: number }[] };
       return `removed ${res.rows[0]?.removed ?? 0} expired sessions`;
+    },
+  },
+  {
+    // Runs again until fewer than a full batch are due, so a backlog clears within the minute.
+    name: 'tasks.remind',
+    cron: '* * * * *',
+    async run(db) {
+      let sent = 0;
+      for (let round = 0; round < 20; round++) {
+        const res = (await asJobRunner(db, (tx) =>
+          tx.execute(sql`select send_task_reminders(${REMINDER_BATCH}) as sent`),
+        )) as unknown as { rows: { sent: number }[] };
+        const n = res.rows[0]?.sent ?? 0;
+        sent += n;
+        if (n < REMINDER_BATCH) break;
+      }
+      return `sent ${sent} reminders`;
     },
   },
 ];

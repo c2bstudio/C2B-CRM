@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BarChart3, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, LogOut, Menu,
+  BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
-import type { Me } from '@c2b/schemas';
+import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import {
@@ -16,6 +16,7 @@ import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
+import { dueText, taskHref } from './task-list';
 
 interface NavItem { href: string; label: string; icon: ComponentType<LucideProps>; ready: boolean }
 interface NavSection { label?: string; items: NavItem[] }
@@ -26,7 +27,7 @@ interface NavSection { label?: string; items: NavItem[] }
  * meets a page that does nothing yet.
  */
 const SECTIONS: NavSection[] = [
-  { items: [{ href: '/', label: 'Home', icon: LayoutDashboard, ready: true }] },
+  { items: [{ href: '/', label: 'Home', icon: LayoutDashboard, ready: true }, { href: '/tasks', label: 'Tasks', icon: ListTodo, ready: true }] },
   {
     label: 'Sales',
     items: [
@@ -75,8 +76,9 @@ const VISIBLE = SECTIONS
 
 const isActive = (path: string, href: string) => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
 
+/** Keyed by workspace: a switch noticed without a reload must not leave the last one's data on screen. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  return <SessionProvider>{(me) => <Shell me={me}>{children}</Shell>}</SessionProvider>;
+  return <SessionProvider>{(me) => <Shell key={me.workspace.id} me={me}>{children}</Shell>}</SessionProvider>;
 }
 
 function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
@@ -88,6 +90,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const nav = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
+  const bell = useNotifications(me.workspace.id);
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for
@@ -139,6 +142,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
       <header inert={open} className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">
         <Button ref={openButton} variant="ghost" size="icon" aria-label="Open menu" aria-expanded={open} aria-controls="main-nav" onClick={() => setOpen(true)}><Menu /></Button>
         <span className="truncate font-semibold">{me.workspace.name}</span>
+        <NotificationBell {...bell} className="ml-auto" />
       </header>
       {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => close()} />}
 
@@ -161,6 +165,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
       >
         <div className="flex items-center gap-1 p-3">
           <WorkspaceSwitcher />
+          <NotificationBell {...bell} className="ml-auto hidden md:inline-flex" />
           <Button ref={closeButton} variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Close menu" onClick={() => close()}><X /></Button>
         </div>
         <nav className="flex-1 overflow-y-auto px-3 pb-3">
@@ -205,6 +210,60 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         </div>
       </main>
     </div>
+  );
+}
+
+/** My reminders, asked for again every minute and on return to the tab. */
+function useNotifications(workspaceId: string) {
+  const [state, setState] = useState<{ ws: string; list: NotificationList } | null>(null);
+  const gen = useRef(0);
+  const list = state?.ws === workspaceId ? state.list : null;
+  const load = useCallback(() => {
+    const g = ++gen.current;
+    api<NotificationList>('/v1/notifications').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: next }); }, () => {}); // tried again in a minute
+  }, [workspaceId]);
+  useEffect(() => {
+    load();
+    const refresh = () => { if (document.visibilityState === 'visible') load(); };
+    const t = setInterval(refresh, 60_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+  }, [load]);
+  /** Opening the list reads what it shows; the marks stay until it is next loaded. */
+  const markRead = () => {
+    const ids = list?.items.filter((n) => !n.readAt).map((n) => n.id) ?? [];
+    if (!ids.length) return;
+    api('/v1/notifications/read', { method: 'POST', body: { ids } }).then(load, () => {}); // still unread: opening it again retries
+  };
+  return { list, markRead };
+}
+
+function NotificationBell({ list, markRead, className }: ReturnType<typeof useNotifications> & { className?: string }) {
+  const unread = list?.unread ?? 0;
+  return (
+    <DropdownMenu onOpenChange={(open) => { if (!open) markRead(); }}>
+      <DropdownMenuTrigger asChild>
+        <Button variant="ghost" size="icon" className={cn('relative shrink-0', className)} aria-label={unread ? `Reminders, ${unread} new` : 'Reminders'}>
+          <Bell />
+          {unread > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-4 min-w-4 place-items-center rounded-sm bg-destructive px-1 text-[10px] font-semibold text-white">{unread > 9 ? '9+' : unread}</span>}
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
+        <DropdownMenuLabel>Reminders</DropdownMenuLabel>
+        {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
+        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due.</p>}
+        {list?.items.map((n) => (
+          <DropdownMenuItem key={n.id} asChild>
+            <Link href={taskHref(n.task)} className="grid gap-0.5">
+              <span className={cn('min-w-0 break-words', !n.readAt && 'font-semibold')}>{!n.readAt && <span className="sr-only">New: </span>}{n.task.title}</span>
+              <span className="text-xs text-muted-foreground">{[dueText(n.task), n.task.link?.name].filter(Boolean).join(' · ')}</span>
+            </Link>
+          </DropdownMenuItem>
+        ))}
+        <DropdownMenuSeparator />
+        <DropdownMenuItem asChild><Link href="/tasks"><ListTodo /> All my tasks</Link></DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }
 

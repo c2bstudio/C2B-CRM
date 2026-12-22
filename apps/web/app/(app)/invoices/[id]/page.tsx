@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { day, isOverdue, StatusBadge } from '../status';
+import { TaskPanel } from '../../task-list';
 
 export default function InvoicePage() {
   const { id } = useParams<{ id: string }>();
@@ -285,6 +286,8 @@ function InvoiceView({ id }: { id: string }) {
             : <p className="text-sm text-muted-foreground">Issued invoices are kept for your records, as GST requires. To cancel one, void it.</p>)}
         </div>
       </div>
+
+      <TaskPanel key={invoice.id} entity="invoice" recordId={invoice.id} canWrite={canWrite} />
     </div>
   );
 }

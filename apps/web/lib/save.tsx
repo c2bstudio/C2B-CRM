@@ -55,6 +55,21 @@ export function useDraft(saved: string) {
   return [value, setValue] as const;
 }
 
+/** Asks before a half-filled dialog, or the page under it, is closed. */
+export function useDirtyGuard(onClose: () => void) {
+  const dirty = useRef(false);
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => { if (dirty.current) e.preventDefault(); };
+    window.addEventListener('beforeunload', warn);
+    return () => window.removeEventListener('beforeunload', warn);
+  }, []);
+  return {
+    touch: () => { dirty.current = true; },
+    clean: () => { dirty.current = false; },
+    close: () => { if (!dirty.current || confirm('Close without saving your changes?')) onClose(); },
+  };
+}
+
 export function SavedNote({ show, text = 'Saved' }: { show: boolean; text?: string }) {
   return (
     <span role="status" className="flex items-center gap-1 text-sm text-muted-foreground">

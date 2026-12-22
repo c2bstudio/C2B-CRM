@@ -23,6 +23,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { StatusBadge } from '../status';
+import { TaskPanel } from '../../task-list';
 
 export default function ProposalPage() {
   const { id } = useParams<{ id: string }>();
@@ -236,6 +237,8 @@ function ProposalView({ id }: { id: string }) {
           )}
         </div>
       </div>
+
+      <TaskPanel key={quote.id} entity="quote" recordId={quote.id} canWrite={canWrite} />
     </div>
   );
 }

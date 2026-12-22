@@ -2,8 +2,8 @@
 
 import Link from 'next/link';
 import { useEffect, useState, type ComponentType } from 'react';
-import { ArrowRight, CheckCircle2, Circle, MailPlus, ShieldCheck, UserRound, Users, type LucideProps } from 'lucide-react';
-import type { Invitation, Member, Profile } from '@c2b/schemas';
+import { ArrowRight, CheckCircle2, Circle, ListTodo, MailPlus, ShieldCheck, Users, type LucideProps } from 'lucide-react';
+import type { Invitation, Member, Profile, TaskCounts } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -11,9 +11,10 @@ import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { useSession } from '@/lib/session';
+import { TaskList, useTasks } from './task-list';
 
 /** Each part: undefined while loading, null if it could not load. */
-interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null }
+interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null; tasks?: TaskCounts | null }
 
 const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
 
@@ -49,6 +50,7 @@ export default function Home() {
     };
     api<Profile>('/v1/profile').then(put('profile'), () => put('profile')(null));
     api<Member[]>('/v1/members').then(put('members'), () => put('members')(null));
+    api<TaskCounts>('/v1/tasks/counts').then(put('tasks'), () => put('tasks')(null));
     if (manager) api<Invitation[]>('/v1/invitations').then(put('invitations'), () => put('invitations')(null));
     return () => { live = false; };
   }, [ws, manager, attempt]);
@@ -80,20 +82,37 @@ export default function Home() {
       </header>
 
       <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+        <Tile icon={ListTodo} label="Tasks due" value={data.tasks ? data.tasks.overdue + data.tasks.today : undefined} href="/tasks"
+          note={data.tasks ? (data.tasks.overdue ? `${data.tasks.overdue} overdue` : 'Nothing overdue') : undefined} />
         <Tile icon={Users} label="Team members" value={members?.length} href="/settings/members" />
         <Tile icon={ShieldCheck} label="Using two-factor" value={members ? `${secured} of ${members.length}` : undefined}
           note={members && secured !== undefined
             ? (secured === members.length ? 'Everyone is protected' : `${members.length - secured} without it yet`)
             : undefined} />
         {manager && <Tile icon={MailPlus} label="Pending invitations" value={data.invitations?.length} href="/settings/members" />}
-        <Tile icon={UserRound} label="Your role" value={<span className="capitalize">{me.role}</span>} />
       </section>
+
+      <DueNow key={`${ws}/${attempt}`} canWrite={me.role !== 'viewer'} />
 
       <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
         <GettingStarted steps={steps} onRetry={retry} />
         <TeamCard members={members} />
       </div>
     </div>
+  );
+}
+
+/** My overdue tasks and today's. */
+function DueNow({ canWrite }: { canWrite: boolean }) {
+  const tasks = useTasks('due=now&assignee=me&limit=5');
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Due now</CardTitle>
+        <CardDescription>Your overdue tasks and today&apos;s. <Link href="/tasks" className="font-medium text-foreground underline underline-offset-4">All tasks</Link></CardDescription>
+      </CardHeader>
+      <CardContent><TaskList tasks={tasks} canWrite={canWrite} empty="Nothing due today." /></CardContent>
+    </Card>
   );
 }
 
