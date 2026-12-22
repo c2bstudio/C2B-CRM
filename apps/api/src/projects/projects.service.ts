@@ -63,35 +63,51 @@ export class ProjectsService {
   /** A client-made id makes a retry return the first project, as with contacts. */
   async create(ctx: AuthContext, input: CreateProjectInput, meta: RequestMeta): Promise<{ project: ProjectDetail; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
+    return this.inTenant(ctx, (tx) => this.createInTx(tx, ctx, input, meta));
+  }
+
+  /** Same as create, inside a caller's transaction so deal conversion stays atomic. */
+  async createInTx(tx: Tx, ctx: AuthContext, input: CreateProjectInput, meta: RequestMeta): Promise<{ project: ProjectDetail; created: boolean }> {
+    assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
-    return this.inTenant(ctx, async (tx) => {
-      if (input.id) {
-        const earlier = await this.replay(tx, id);
-        if (earlier) return { project: earlier, created: false };
-      }
-      if (input.contactId) {
-        try {
-          await lockContact(tx, input.contactId);
-        } catch (err) {
-          if (input.id && err instanceof BadRequestException) {
-            const earlier = await this.replay(tx, id);
-            if (earlier) return { project: earlier, created: false };
-          }
-          throw err;
+    if (input.id) {
+      const earlier = await this.replay(tx, id);
+      if (earlier) return { project: earlier, created: false };
+    }
+    if (input.contactId) {
+      try {
+        await lockContact(tx, input.contactId);
+      } catch (err) {
+        if (input.id && err instanceof BadRequestException) {
+          const earlier = await this.replay(tx, id);
+          if (earlier) return { project: earlier, created: false };
         }
+        throw err;
       }
-      const [row] = await this.mapErrors(() => tx.insert(projects).values({
-        id, workspaceId: ctx.workspaceId, name: input.name, contactId: input.contactId ?? null, status: input.status ?? 'planning',
-        startOn: input.startOn ?? null, dueOn: input.dueOn ?? null, notes: input.notes ?? null,
-      }).onConflictDoNothing({ target: projects.id }).returning({ id: projects.id }));
-      if (!row) {
-        const earlier = await this.replay(tx, id);
-        if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this project' } });
-        return { project: earlier, created: false };
-      }
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'project.created', meta, { type: 'project', id });
-      return { project: await this.detail(tx, id), created: true };
-    });
+    }
+    const [row] = await this.mapErrors(() => tx.insert(projects).values({
+      id, workspaceId: ctx.workspaceId, name: input.name, contactId: input.contactId ?? null, status: input.status ?? 'planning',
+      startOn: input.startOn ?? null, dueOn: input.dueOn ?? null, notes: input.notes ?? null,
+    }).onConflictDoNothing({ target: projects.id }).returning({ id: projects.id }));
+    if (!row) {
+      const earlier = await this.replay(tx, id);
+      if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this project' } });
+      return { project: earlier, created: false };
+    }
+    await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'project.created', meta, { type: 'project', id });
+    return { project: await this.detail(tx, id), created: true };
+  }
+
+  /** Returns a live project inside a caller's transaction, or null if absent or deleted. */
+  async findInTx(tx: Tx, id: string): Promise<ProjectDetail | null> {
+    const rows = await tx.select({ p: columns, m: mColumns }).from(projects)
+      .leftJoin(milestones, eq(milestones.projectId, projects.id))
+      .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
+      .orderBy(asc(milestones.position));
+    const first = rows[0];
+    if (!first) return null;
+    const ms = rows.flatMap((r) => (r.m ? [toMilestone(r.m)] : []));
+    return { ...toProject(first.p), milestones: ms };
   }
 
   async update(ctx: AuthContext, id: string, input: UpdateProjectInput, meta: RequestMeta): Promise<ProjectDetail> {
@@ -225,14 +241,9 @@ export class ProjectsService {
    * another request ticks one off.
    */
   private async detail(tx: Tx, id: string): Promise<ProjectDetail> {
-    const rows = await tx.select({ p: columns, m: mColumns }).from(projects)
-      .leftJoin(milestones, eq(milestones.projectId, projects.id))
-      .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
-      .orderBy(asc(milestones.position));
-    const first = rows[0];
-    if (!first) throw notFound();
-    const ms = rows.flatMap((r) => (r.m ? [toMilestone(r.m)] : []));
-    return { ...toProject(first.p), milestones: ms };
+    const found = await this.findInTx(tx, id);
+    if (!found) throw notFound();
+    return found;
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
