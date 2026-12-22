@@ -36,11 +36,11 @@ function useDirtyGuard(onClose: () => void) {
   };
 }
 
-interface Values { title: string; value: string; contactId: string; companyId: string; ownerId: string; expectedClose: string }
+interface Values { title: string; value: string; contactId: string; companyId: string; ownerId: string; expectedClose: string; lostReason: string }
 
 const valuesOf = (d: Deal | null): Values => ({
   title: d?.title ?? '', value: d ? String(d.valuePaise / 100) : '',
-  contactId: d?.contactId ?? '', companyId: d?.companyId ?? '', ownerId: d?.ownerId ?? '', expectedClose: d?.expectedClose ?? '',
+  contactId: d?.contactId ?? '', companyId: d?.companyId ?? '', ownerId: d?.ownerId ?? '', expectedClose: d?.expectedClose ?? '', lostReason: d?.lostReason ?? '',
 });
 
 function DealFields({ v, set, members, owner, disabled }: {
@@ -147,7 +147,6 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
   const [start, setStart] = useState(() => valuesOf(deal));
   const [v, setV] = useState(start);
   const [current, setCurrent] = useState(deal);
-  const [reason, setReason] = useState(deal.lostReason ?? '');
   const [note, setNote] = useState<string | null>(null);
   const [acting, setActing] = useState(false);
   const locked = !canWrite || busy || acting;
@@ -170,7 +169,7 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
       ...(v.companyId !== start.companyId && { companyId: v.companyId || null }),
       ...(v.ownerId !== start.ownerId && { ownerId: v.ownerId || null }),
       ...(v.expectedClose !== start.expectedClose && { expectedClose: v.expectedClose || null }),
-      ...(current.status === 'lost' && reason !== (current.lostReason ?? '') && { lostReason: reason }),
+      ...(current.status === 'lost' && v.lostReason !== start.lostReason && { lostReason: v.lostReason }),
     };
     void run(body, async (data: UpdateDealInput) => {
       try {
@@ -179,11 +178,16 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
         const fresh = valuesOf(saved);
         setStart(fresh);
         setV(fresh);
-        setReason(saved.lostReason ?? '');
         take(saved);
       } catch (err) {
         if (err instanceof ApiFailure && err.code === 'stale' && err.details.deal) {
-          take(err.details.deal as Deal);
+          const latest = err.details.deal as Deal;
+          const theirs = valuesOf(latest);
+          // Fields not edited here follow the latest; edited ones stay, to be saved on top of it.
+          setV((mine) => Object.fromEntries(Object.entries(mine).map(([k, x]) =>
+            [k, x === start[k as keyof Values] ? theirs[k as keyof Values] : x])) as unknown as Values);
+          setStart(theirs);
+          take(latest);
           throw new ApiFailure(409, 'stale', 'Someone else changed this deal meanwhile. Save again to add your changes to theirs.');
         }
         throw err;
@@ -232,7 +236,7 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
             <DealFields v={v} members={members} owner={current.ownerId} disabled={locked} set={(patch) => { guard.touch(); setV((x) => ({ ...x, ...patch })); }} />
             {current.status === 'lost' && (
               <Field label="Why it was lost" htmlFor="deal-reason">
-                <Textarea id="deal-reason" rows={2} maxLength={500} value={reason} onChange={(e) => { guard.touch(); setReason(e.target.value); }} />
+                <Textarea id="deal-reason" rows={2} maxLength={500} value={v.lostReason} onChange={(e) => { guard.touch(); setV((x) => ({ ...x, lostReason: e.target.value })); }} />
               </Field>
             )}
           </fieldset>

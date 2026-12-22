@@ -112,7 +112,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   }
 
   async function more(stageId: string, cursor: string) {
-    const g = gen.current;
+    const g = ++gen.current; // a refresh still on its way would fold the column again
     setLoadingMore(stageId);
     try {
       const page = await api<DealPage>(`/v1/deals?${new URLSearchParams({ stageId, cursor, limit: '50' })}`);

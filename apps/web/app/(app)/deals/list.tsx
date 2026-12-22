@@ -31,6 +31,9 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [openDeal, setOpenDeal] = useState<Deal | null>(null);
+  /** Bumped when a changed deal's dialog closes: it may no longer match the filters. */
+  const [version, setVersion] = useState(0);
+  const changed = useRef(false);
   /** Bumped by every new search and filter; older answers are dropped. */
   const gen = useRef(0);
 
@@ -55,7 +58,7 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
       (err) => { if (g === gen.current) setError(errorMessage(err)); },
     );
     // params() reads only what is listed here.
-  }, [q, status, stageId, ownerId, pipeline.id, reload]);
+  }, [q, status, stageId, ownerId, pipeline.id, reload, version]);
 
   async function loadMore() {
     if (!next) return;
@@ -136,9 +139,9 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
       </Card>
       {openDeal && (
         <DealDialog key={openDeal.id} deal={openDeal} stage={stages.get(openDeal.stageId)} members={members} canWrite={canWrite}
-          onSaved={(d) => { setItems((list) => list && list.map((x) => (x.id === d.id ? d : x))); setOpenDeal(d); }}
+          onSaved={(d) => { changed.current = true; setItems((list) => list && list.map((x) => (x.id === d.id ? d : x))); setOpenDeal(d); }}
           onDeleted={(id) => { setItems((list) => list && list.filter((x) => x.id !== id)); setOpenDeal(null); }}
-          onClose={() => setOpenDeal(null)} />
+          onClose={() => { setOpenDeal(null); if (changed.current) { changed.current = false; setVersion((n) => n + 1); } }} />
       )}
     </>
   );
