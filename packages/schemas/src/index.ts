@@ -1295,3 +1295,72 @@ export interface DocumentLink { id: string; createdAt: string; expiresAt: string
 export interface IssuedDocumentLink { link: DocumentLink; url: string }
 export const openDocumentInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type OpenDocumentInput = z.infer<typeof openDocumentInput>;
+
+// Forms ------------------------------------------------------------------------------
+/** What a form can ask for, besides the workspace's own lead fields (`custom:<key>`). */
+export const FORM_TARGETS = {
+  name: { label: 'Name', type: 'text', max: 200 }, email: { label: 'Email', type: 'email', max: 254 }, phone: { label: 'Phone', type: 'phone', max: 40 },
+  company: { label: 'Company', type: 'text', max: 200 }, service: { label: 'Service', type: 'text', max: 100 }, budget: { label: 'Budget', type: 'text', max: 60 },
+  timeline: { label: 'Timeline', type: 'text', max: 60 }, message: { label: 'Message', type: 'long', max: 3000 }, websiteUrl: { label: 'Website', type: 'text', max: 300 },
+} as const;
+export type FormTarget = keyof typeof FORM_TARGETS;
+export const isFormTarget = (t: string): t is FormTarget => Object.hasOwn(FORM_TARGETS, t);
+/** These may offer choices instead of a blank box. */
+export const FORM_CHOICE_TARGETS: readonly string[] = ['service', 'budget', 'timeline'];
+
+const formField = z.strictObject({
+  target: z.string().check(z.refine((t) => isFormTarget(t) || /^custom:[a-z][a-z0-9_]{0,39}$/.test(t), 'Pick a field from the list')),
+  label: z.string().check(z.trim(), z.minLength(1, 'Give every field a label'), z.maxLength(120)),
+  required: z.boolean(),
+  options: z.optional(z.array(z.string().check(z.trim(), z.minLength(1), z.maxLength(60))).check(z.minLength(1), z.maxLength(30, 'At most 30 choices'))),
+}).check(z.refine((f) => !f.options || FORM_CHOICE_TARGETS.includes(f.target), 'Only service, budget and timeline take choices here'));
+export type FormField = z.infer<typeof formField>;
+const formFields = z.array(formField).check(
+  z.maxLength(30, 'At most 30 fields'),
+  z.refine((f) => new Set(f.map((x) => x.target)).size === f.length, 'Each field can be on a form once'),
+  z.refine((f) => f.some((x) => x.target === 'name' && x.required), 'A form always asks for a name'),
+);
+const formShape = {
+  name: z.string().check(z.trim(), z.minLength(1, 'Name the form'), z.maxLength(100)),
+  fields: formFields,
+  buttonLabel: z.string().check(z.trim(), z.minLength(1, 'Enter the button text'), z.maxLength(40)),
+  thankYou: z.string().check(z.trim(), z.minLength(1, 'Enter a thank-you message'), z.maxLength(500)),
+  /** Where a visitor goes after sending, instead of the message. */
+  redirectUrl: nullable(z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.maxLength(500))),
+};
+export const createFormInput = z.strictObject({ id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })), name: formShape.name });
+export type CreateFormInput = z.infer<typeof createFormInput>;
+export const updateFormInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  name: z.optional(formShape.name), fields: z.optional(formShape.fields), buttonLabel: z.optional(formShape.buttonLabel),
+  thankYou: z.optional(formShape.thankYou), redirectUrl: formShape.redirectUrl, archived: z.optional(z.boolean()),
+});
+export type UpdateFormInput = z.infer<typeof updateFormInput>;
+export interface Form {
+  id: string; name: string; fields: FormField[]; buttonLabel: string; thankYou: string; redirectUrl: string | null;
+  revision: number; archived: boolean; createdAt: string;
+  submissions: number; lastSubmissionAt: string | null;
+}
+
+/** A form as its visitor sees it. */
+export interface PublicFormField {
+  target: string; label: string; required: boolean; max: number; options: string[];
+  type: 'text' | 'long' | 'email' | 'phone' | 'number' | 'date' | 'select' | 'checkbox';
+}
+export interface PublicForm {
+  id: string; name: string; businessName: string; buttonLabel: string; fields: PublicFormField[];
+  /** Signed time the form was opened, sent back with the answers. */
+  started: string;
+}
+export const submitFormInput = z.strictObject({
+  /** Made by the page for this enquiry, so sending twice makes one lead. */
+  id: z.uuid({ error: 'Invalid id' }),
+  started: z.string().check(z.maxLength(100)),
+  /** A box people never see. Whatever fills it in is a bot. */
+  homepage: z.optional(z.string().check(z.maxLength(500))),
+  /** Answers by field; a tick box sends "true". */
+  values: z.record(z.string().check(z.maxLength(60)), z.string().check(z.maxLength(5000))).check(z.refine((v) => Object.keys(v).length <= 40, 'Too many answers')),
+  attribution: intakeLeadInput.shape.attribution,
+});
+export type SubmitFormInput = z.infer<typeof submitFormInput>;
+export interface FormReceipt { thankYou: string; redirectUrl: string | null }

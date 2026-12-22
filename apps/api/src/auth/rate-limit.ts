@@ -61,6 +61,17 @@ export const checkBadIntake = (ip: string) => guard(async () => {
 const perIpDocuments = new RateLimiterMemory({ keyPrefix: 'document_ip', points: 60, duration: 15 * 60 });
 export const limitDocuments = (ip: string) => guard(() => perIpDocuments.consume(ip));
 
+/**
+ * Public forms. People behind one office address share its budget, so it is
+ * roomy; the per-form one stops a spread-out flood filling a workspace.
+ */
+const perIpFormReads = new RateLimiterMemory({ keyPrefix: 'form_read_ip', points: 300, duration: 15 * 60 });
+const perIpFormSends = new RateLimiterMemory({ keyPrefix: 'form_send_ip', points: 20, duration: 10 * 60 });
+const perForm = new RateLimiterMemory({ keyPrefix: 'form', points: 60, duration: 60 });
+export const limitFormRead = (ip: string) => guard(() => perIpFormReads.consume(ip));
+export const limitFormSend = (ip: string) => guard(() => perIpFormSends.consume(ip));
+export const limitForm = (formId: string) => guard(() => perForm.consume(formId));
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();

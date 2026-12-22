@@ -47,7 +47,13 @@ const nextConfig: NextConfig = {
     },
   },
   async headers() {
-    return [{ source: '/:path*', headers: securityHeaders }];
+    const [policy, ...rest] = securityHeaders;
+    return [
+      { source: '/:path*', headers: [policy!, ...rest.filter((h) => h.key !== 'X-Frame-Options')] },
+      { source: '/((?!f/).*)', headers: rest.filter((h) => h.key === 'X-Frame-Options') },
+      // A visitor's form is the one page other websites may show in a frame. The later policy wins.
+      { source: '/f/:path*', headers: [{ key: policy!.key, value: csp.replace("frame-ancestors 'none'", 'frame-ancestors *') }] },
+    ];
   },
 };
 

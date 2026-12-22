@@ -246,6 +246,9 @@ export const leads = pgTable('leads', {
   sheetRef: uuid('sheet_ref'),
   /** The status the sheet last had from or gave to the CRM; a different status is written back. */
   sheetStatus: text('sheet_status'),
+  /** The form it was sent through, and the visitor's own id for that send (migration 0037). */
+  formId: uuid('form_id'),
+  formRef: uuid('form_ref'),
   notes: text('notes'),
   ownerId: uuid('owner_id'),
   contactId: uuid('contact_id'),
@@ -273,6 +276,9 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
   unique('uq_leads_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'fk_leads_form', columns: [t.workspaceId, t.formId], foreignColumns: [forms.workspaceId, forms.id] }).onDelete('restrict'),
+  check('ck_leads_form_ref', sql`(form_id is null) = (form_ref is null)`),
+  uniqueIndex('uq_leads_ws_form_ref').on(t.workspaceId, t.formId, t.formRef).where(sql`form_id is not null`),
   uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeKeyId, t.intakeRef).where(sql`intake_ref is not null`),
   uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
   uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
@@ -286,6 +292,34 @@ export const leads = pgTable('leads', {
  * Only the SHA-256 hash is stored. fk_intake_keys_creator clears only created_by on
  * delete (`on delete set null (created_by)`), which Drizzle cannot express.
  */
+/** Forms for any website; what visitors send becomes leads (migration 0037). fk_forms_creator clears only created_by. */
+export const forms = pgTable('forms', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  fields: jsonb('fields').notNull(),
+  buttonLabel: text('button_label').notNull().default('Send'),
+  thankYou: text('thank_you').notNull().default('Thank you. We will be in touch soon.'),
+  redirectUrl: text('redirect_url'),
+  revision: integer('revision').notNull().default(0),
+  createdBy: uuid('created_by'),
+  archivedAt: ts('archived_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'forms_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_forms_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_forms_ws_id').on(t.workspaceId, t.id),
+  check('forms_name_check', sql`btrim(name) <> '' and char_length(name) <= 100`),
+  check('forms_fields_check', sql`jsonb_typeof(fields) = 'array' and jsonb_array_length(fields) >= 1 and jsonb_array_length(fields) <= 30`),
+  check('forms_button_label_check', sql`btrim(button_label) <> '' and char_length(button_label) <= 40`),
+  check('forms_thank_you_check', sql`btrim(thank_you) <> '' and char_length(thank_you) <= 500`),
+  check('forms_redirect_url_check', sql`redirect_url ~ '^https://' and char_length(redirect_url) <= 500`),
+  check('forms_revision_check', sql`revision >= 0`),
+  index('idx_forms_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_forms_ws_creator').on(t.workspaceId, t.createdBy),
+]);
+
 export const intakeKeys = pgTable('intake_keys', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
@@ -844,5 +878,5 @@ export const documentLinks = pgTable('document_links', {
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
-  pipelines, stages, deals, tasks, notifications, documentLinks,
+  pipelines, stages, deals, tasks, notifications, documentLinks, forms,
 };

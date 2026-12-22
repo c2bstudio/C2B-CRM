@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
 import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -64,6 +64,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
+      { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
       { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
