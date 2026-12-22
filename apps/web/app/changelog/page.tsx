@@ -7,6 +7,7 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Segments', 'Save a group of contacts by tag, owner, field or activity, and find or export it any time.'],
       ['Booking pages', 'Let people pick a free time with you. They can move or cancel it themselves.'],
       ['Client workspaces', 'Agencies run a workspace for each client and copy their setup into it.'],
       ['Help inside the app', 'Ask a question or send an idea from the account menu, and get the answer in the same place.'],

@@ -14,6 +14,8 @@ const RULES = {
   'workspace.update': ['owner', 'admin'],
   'intake.manage': ['owner', 'admin'],
   'reports.read': ['owner', 'admin', 'member', 'viewer'],
+  'segments.read': ['owner', 'admin', 'member', 'viewer'],
+  'segments.write': ['owner', 'admin', 'member'],
   'bookings.read': ['owner', 'admin', 'member', 'viewer'],
   'bookings.write': ['owner', 'admin', 'member'],
   'booking_pages.manage': ['owner', 'admin'],
