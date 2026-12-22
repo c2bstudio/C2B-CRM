@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, credentialsKey, emailSetup, newId, pushKey, removeFiles, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -90,6 +90,14 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = credentialsKey();
       return key ? `went through ${await forMostOfAMinute(() => runPaymentLinks(db, key))} payment links` : 'payments are not set up';
+    },
+  },
+  {
+    // Reads subscriptions and top-ups back when news of them may have been lost, and turns plan limits on.
+    name: 'billing.check',
+    cron: '*/5 * * * *',
+    async run(db) {
+      return `looked at ${await runBilling(db, billingKeys())} subscriptions and top-ups`;
     },
   },
   {

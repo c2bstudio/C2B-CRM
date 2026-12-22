@@ -1,0 +1,231 @@
+import { createHmac } from 'node:crypto';
+import type { PGlite } from '@electric-sql/pglite';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { newId, runBilling, type Db } from '@c2b/db';
+import type { BillingChargePage, BillingOverview, LedgerPage, Plan, PlanStatus, PrintDocument } from '@c2b/schemas';
+import { testApp } from './helpers.js';
+
+const KEYS = { keyId: 'rzp_test_ourown123', secret: 'oursecret', webhookSecret: 'hooksecret' };
+Object.assign(process.env, { BILLING_RAZORPAY_KEY_ID: KEYS.keyId, BILLING_RAZORPAY_KEY_SECRET: KEYS.secret, BILLING_RAZORPAY_WEBHOOK_SECRET: KEYS.webhookSecret, BILLING_SELLER_NAME: 'C2B Studio', BILLING_SELLER_GSTIN: '33ABCDE1234F1Z5' });
+
+let app: NestFastifyApplication;
+let pg: PGlite;
+let db: Db;
+let ip = 0;
+let [owner, member, other] = ['', '', ''];
+const PASSWORD = 'long enough pass';
+const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH', url: string, body?: object, token = owner) =>
+  app.inject({ method, url, payload: body, remoteAddress: `10.56.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
+const code = async (res: ReturnType<typeof call>) => { const r = await res; return `${r.statusCode} ${r.json().error?.code}`; };
+
+// Razorpay, as its documentation has it.
+interface Sub { id: string; plan_id: string; status: string; notes: Record<string, string>; short_url: string; current_end: number | null; upi?: boolean; atEnd?: string }
+interface Asked { period: string; item: { amount: number }; reference_id: string; amount: number; currency: string; plan_id: string; notes: Record<string, string>; schedule_change_at: string; cancel_at_cycle_end: boolean }
+const plansThere: { id: string; period: string; item: { amount: number } }[] = [];
+const subs: Sub[] = [];
+const bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; status: string }[] = [];
+const links: { id: string; reference_id: string; amount: number; currency: string; short_url: string; payments: object[] | null }[] = [];
+const refundsThere = new Map<string, number>();
+let down = false;
+const razorpay = (async (input: string, init: RequestInit) => {
+  if (down) throw new TypeError('fetch failed');
+  const url = new URL(input);
+  const [, , what, id, verb] = url.pathname.split('/');
+  const body = init.body ? JSON.parse(String(init.body)) as Asked : {} as Asked;
+  const say = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
+  const no = (description: string) => say(400, { error: { description } });
+  if (what === 'plans') { const p = { id: `plan_${plansThere.length + 1}`, ...body }; plansThere.push(p); return say(200, p); }
+  if (what === 'invoices') return say(200, { items: bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')) });
+  if (what === 'payments') return say(200, { id, amount_refunded: refundsThere.get(id!) ?? 0 });
+  if (what === 'payment_links') {
+    if (init.method === 'POST') {
+      if (links.some((l) => l.reference_id === body.reference_id)) return no('payment link creation with reference ID already attempted');
+      const l = { id: `plink_${links.length + 1}`, short_url: `https://rzp.io/l/${links.length + 1}`, payments: null, ...body };
+      links.push(l);
+      return say(200, l);
+    }
+    return id ? say(200, links.find((l) => l.id === id)) : say(200, { payment_links: links.filter((l) => l.reference_id === url.searchParams.get('reference_id')) });
+  }
+  if (init.method === 'POST' && !id) {
+    const s: Sub = { id: `sub_${subs.length + 1}`, status: 'created', short_url: `https://rzp.io/i/${subs.length + 1}`, current_end: null, ...body };
+    subs.push(s);
+    return say(200, s);
+  }
+  const s = subs.find((x) => x.id === id);
+  if (!s) return no('The id provided does not exist');
+  if (init.method === 'PATCH') {
+    if (s.status !== 'active') return no("Can't update Subscription when Subscription is not in Authenticated or Active state");
+    if (s.upi) return no('subscriptions cannot be updated when payment mode is UPI');
+    if (body.schedule_change_at === 'now') s.plan_id = body.plan_id; else s.atEnd = body.plan_id;
+  }
+  if (verb === 'cancel') {
+    if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
+    if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
+  }
+  return say(200, s);
+}) as unknown as typeof fetch;
+
+const tell = (body: object, secret = KEYS.webhookSecret) => {
+  const payload = JSON.stringify(body);
+  return app.inject({ method: 'POST', url: '/v1/webhooks/billing/razorpay', payload, headers: { 'content-type': 'application/json', 'x-razorpay-signature': createHmac('sha256', secret).update(payload).digest('hex') } });
+};
+const about = (s: Sub, event = 'subscription.updated') => ({ event, payload: { subscription: { entity: { id: s.id, notes: s.notes } } } });
+/** The customer pays on Razorpay's page. */
+const paysFor = async (s: Sub) => {
+  s.status = 'active';
+  s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
+  bills.push({ subscription_id: s.id, payment_id: `pay_s${bills.length + 1}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), status: 'paid' });
+  expect((await tell(about(s, 'subscription.charged'))).statusCode).toBe(204);
+};
+const pick = (plan: string, period = 'monthly', id = newId()) => call('POST', '/v1/billing/subscription', { id, plan, period });
+const planNow = async (token = owner) => ((await call('GET', '/v1/billing/plan', undefined, token)).json() as PlanStatus).plan;
+const overview = async () => (await call('GET', '/v1/billing')).json() as BillingOverview;
+
+beforeAll(async () => {
+  ({ app, pg, db } = await testApp());
+  const { BillingService } = await import('../src/billing/billing.service.js');
+  app.get(BillingService).fetcher = razorpay;
+  const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@bill.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token;
+  owner = await signUp('mira');
+  other = await signUp('other');
+  const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
+  member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
+});
+beforeEach(() => { down = false; });
+afterAll(() => app?.close());
+
+it('shows the plans to anyone, and money only to owners of the account', async () => {
+  const found = (await call('GET', '/v1/plans', undefined, '')).json() as Plan[];
+  expect(found.map((p) => [p.key, p.monthlyPaise])).toEqual([['free', 0], ['starter', 49_900], ['growth', 124_900], ['pro', 249_900], ['agency', 499_900]]);
+  expect((await call('GET', '/v1/features', undefined, '')).json().billing).toBe(true);
+  expect(await planNow(member)).toBe('free');
+  for (const [m, u, b] of [['GET', ''], ['GET', '/ledger'], ['GET', '/charges'], ['POST', '/refresh'], ['DELETE', '/subscription'], ['POST', '/top-ups', { id: newId(), amountPaise: 10_000 }], ['PUT', '/wallet', { capPaise: null, lowPaise: 0 }], ['POST', '/subscription', { id: newId(), plan: 'pro', period: 'monthly' }]] as ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][]) {
+    expect(await code(call(m, `/v1/billing${u}`, b, member)), `${m} ${u}`).toBe('403 forbidden');
+    expect(await code(call(m, `/v1/billing${u}`, b, '')), `${m} ${u}`).toBe('401 unauthorized');
+  }
+  for (const bad of [{ plan: 'free' }, { period: 'daily' }, { id: 'x' }, { price: 1 }]) expect((await call('POST', '/v1/billing/subscription', { id: newId(), plan: 'pro', period: 'monthly', ...bad })).statusCode).toBe(400);
+});
+
+it('says what a plan has room for, once the worker has turned limits on', async () => {
+  await runBilling(db, KEYS, razorpay);
+  expect(((await call('GET', '/v1/billing/plan')).json() as PlanStatus).enforced).toBe(true);
+  await pg.query(`update plans set contacts = 1 where key = 'free'`);
+  expect((await call('POST', '/v1/contacts', { id: newId(), name: 'One' })).statusCode).toBe(201);
+  const res = await call('POST', '/v1/contacts', { id: newId(), name: 'Two' });
+  expect([res.statusCode, res.json().error]).toEqual([403, { code: 'plan_limit', message: 'The Free plan has room for 1 contact. Upgrade to add more.' }]);
+  await pg.query(`update plans set contacts = 500 where key = 'free'`);
+});
+
+it('subscribes, changes plan and cancels', async () => {
+  down = true;
+  expect(await code(pick('growth'))).toBe('502 razorpay_unreachable');
+  down = false;
+  const id = newId();
+  const first = await pick('growth', 'monthly', id);
+  expect(first.json()).toEqual({ payUrl: 'https://rzp.io/i/1' });
+  expect((await pick('growth', 'monthly', id)).json()).toEqual(first.json());
+  expect(subs).toHaveLength(1);
+  expect(await code(pick('pro', 'monthly', id))).toBe('409 id_taken');
+  expect(await planNow()).toBe('free');
+  expect((await overview()).waiting).toMatchObject({ id, plan: 'growth' });
+  await paysFor(subs[0]!);
+  expect(await overview()).toMatchObject({ subscription: { id, plan: 'growth', status: 'active', ends: false }, waiting: null, testMode: true });
+  expect(await planNow(member)).toBe('growth');
+  expect(await code(pick('growth'))).toBe('409 same_plan');
+
+  // Up right away, down at the end of the period.
+  expect((await pick('pro')).json()).toEqual({ payUrl: null });
+  expect(await planNow()).toBe('pro');
+  expect((await pick('starter')).json()).toEqual({ payUrl: null });
+  expect(await planNow()).toBe('pro');
+  expect((await overview()).subscription).toMatchObject({ plan: 'pro', nextPlan: 'starter', nextPeriod: 'monthly' });
+  subs[0]!.plan_id = subs[0]!.atEnd!;
+  await tell(about(subs[0]!));
+  expect((await overview()).subscription).toMatchObject({ plan: 'starter', nextPlan: null });
+
+  // UPI cannot be changed: a new one takes over once it is paid, and the old one is cancelled.
+  subs[0]!.upi = true;
+  const swap = (await pick('growth', 'yearly')).json();
+  expect(swap.payUrl).toMatch(/^https:/);
+  expect(await planNow()).toBe('starter');
+  await paysFor(subs.at(-1)!);
+  expect(subs.map((s) => s.status)).toEqual(['cancelled', 'active']);
+  expect(await planNow()).toBe('growth');
+  subs[1]!.upi = true;
+  expect(await code(pick('starter'))).toBe('409 cannot_change');
+
+  // A payment fails, then goes through.
+  subs[1]!.status = 'pending';
+  await tell(about(subs[1]!, 'subscription.pending'));
+  expect(await planNow()).toBe('growth');
+  expect(await code(pick('pro'))).toBe('409 past_due');
+  subs[1]!.status = 'active';
+  await tell(about(subs[1]!, 'subscription.charged'));
+
+  for (let i = 0; i < 2; i++) expect((await call('DELETE', '/v1/billing/subscription')).statusCode).toBe(204);
+  expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: true });
+  subs[1]!.status = 'cancelled';
+  // Nobody told us: looking is enough.
+  await call('POST', '/v1/billing/refresh');
+  expect(await planNow()).toBe('free');
+  expect(await code(call('DELETE', '/v1/billing/subscription'))).toBe('404 not_found');
+  expect(await planNow(other)).toBe('free');
+});
+
+it('ends a subscription whose payments were given up on', async () => {
+  await pick('starter');
+  const s = subs.at(-1)!;
+  await paysFor(s);
+  s.status = 'halted';
+  await tell(about(s, 'subscription.halted'));
+  expect(s.status).toBe('cancelled');
+  expect(await planNow()).toBe('free');
+});
+
+it('believes only signed news, and only about its own subscriptions', async () => {
+  await pick('pro');
+  const s = subs.at(-1)!;
+  s.status = 'active';
+  expect((await tell(about(s), 'guess')).statusCode).toBe(403);
+  expect(await planNow()).toBe('free');
+  // Signed, but Razorpay's own answer names another subscription of ours.
+  expect((await tell({ event: 'subscription.activated', payload: { subscription: { entity: { id: s.id, notes: { subscription_id: newId() } } } } })).statusCode).toBe(204);
+  expect(await planNow()).toBe('free');
+  for (const odd of [{}, [], { event: 'subscription.charged', payload: null }, { event: 5 }, { event: 'payment_link.paid', payload: { payment_link: { entity: { reference_id: 'INV-1' } } } }]) expect((await tell(odd)).statusCode).toBe(204);
+  // When Razorpay cannot be asked, it is told to tell us again.
+  down = true;
+  expect((await tell(about(s))).statusCode).toBe(502);
+  s.status = 'cancelled';
+});
+
+it('fills the wallet, shows what it was spent on, and bills with GST taken out of the price', async () => {
+  const id = newId();
+  expect((await call('POST', '/v1/billing/top-ups', { id, amountPaise: 9_999 })).statusCode).toBe(400);
+  const made = (await call('POST', '/v1/billing/top-ups', { id, amountPaise: 50_000 })).json();
+  // The answer to the first try was lost before we wrote it down.
+  await pg.query('update wallet_top_ups set gateway_id = null, pay_url = null');
+  expect((await call('POST', '/v1/billing/top-ups', { id, amountPaise: 50_000 })).json()).toEqual(made);
+  expect(await code(call('POST', '/v1/billing/top-ups', { id, amountPaise: 60_000 }))).toBe('409 id_taken');
+  expect(await code(call('POST', '/v1/billing/top-ups', { id, amountPaise: 50_000 }, other))).toBe('409 id_taken');
+  const link = links[0]!;
+  link.payments = [{ payment_id: 'pay_top', amount: '50000', status: 'captured', created_at: 1_796_000_000 }];
+  for (let i = 0; i < 2; i++) expect((await tell({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: link.id, reference_id: id } } } })).statusCode).toBe(204);
+  const workspace = (await pg.query<{ id: string }>(`select id from workspaces where name = 'mira Studio'`)).rows[0]!.id;
+  await pg.query(`select wallet_spend($1, 'sms', 3, 90, 'sms:1')`, [workspace]);
+  expect((await call('PUT', '/v1/billing/wallet', { capPaise: 100_000, lowPaise: 5000 })).json().wallet).toEqual({ balancePaise: 49_910, capPaise: 100_000, lowPaise: 5000, spentPaise: 90 });
+  const ledger = (await call('GET', '/v1/billing/ledger')).json() as LedgerPage;
+  expect(ledger.items).toMatchObject([{ reason: 'sms', quantity: 3, deltaPaise: -90, workspace: 'mira Studio' }, { reason: 'top_up', deltaPaise: 50_000, workspace: null }]);
+
+  const { items } = (await call('GET', '/v1/billing/charges')).json() as BillingChargePage;
+  const top = items.find((c) => c.about === 'Wallet top-up')!;
+  expect(top).toMatchObject({ number: expect.stringMatching(/^C2B\//), amountPaise: 50_000, refundedPaise: 0 });
+  const doc = (await call('GET', `/v1/billing/charges/${top.id}/document`)).json() as PrintDocument;
+  expect(doc).toMatchObject({ seller: { name: 'C2B Studio' }, buyer: { name: 'mira Studio' }, subtotalPaise: 42_373, taxPaise: 7627, totalPaise: 50_000, placeOfSupply: '33' });
+  expect(await code(call('GET', `/v1/billing/charges/${top.id}/document`, undefined, other))).toBe('404 not_found');
+  expect((await call('GET', '/v1/billing/charges', undefined, other)).json().items).toEqual([]);
+
+  refundsThere.set('pay_top', 20_000);
+  for (let i = 0; i < 2; i++) await tell({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_top' } } } });
+  expect((await overview()).wallet.balancePaise).toBe(29_910);
+});

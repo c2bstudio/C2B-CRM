@@ -1,5 +1,7 @@
 import { PaymentsController, RazorpayWebhookController } from './payments/payments.controller.js';
 import { PaymentsService } from './payments/payments.service.js';
+import { BillingController, BillingWebhookController, PlansController } from './billing/billing.controller.js';
+import { BillingService } from './billing/billing.service.js';
 import { Module, type DynamicModule } from '@nestjs/common';
 import { createDb, type Db } from '@c2b/db';
 import { AuthController } from './auth/auth.controller.js';
@@ -90,7 +92,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [DiscoveryModule],
-      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, SegmentsController, LandingController, PublicLandingController],
+      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, SegmentsController, LandingController, PublicLandingController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -111,7 +113,7 @@ export class AppModule {
         ExpensesService,
         QuotesService,
         InvoicesService,
-        PaymentsService,
+        PaymentsService, BillingService,
         DocumentsService, EmailService, FilesService,
         FormsService,
         ReportsService,
