@@ -1022,7 +1022,7 @@ export const workflowVersions = pgTable('workflow_versions', {
   // "on delete set null (published_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_workflow_versions_publisher', columns: [t.workspaceId, t.publishedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('workflow_versions_version_check', sql`version >= 1`),
-  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'invoice_overdue'])`),
+  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
   check('workflow_versions_trigger_match_check', sql`char_length(trigger_match) <= 100`),
   check('workflow_versions_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30`),
   index('idx_workflow_versions_trigger').on(t.workspaceId, t.triggerKind),
@@ -1053,7 +1053,7 @@ export const workflowRuns = pgTable('workflow_runs', {
   unique('uq_workflow_runs_event').on(t.workspaceId, t.workflowId, t.eventKey),
   foreignKey({ name: 'workflow_runs_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_workflow_runs_version', columns: [t.workspaceId, t.workflowId, t.version], foreignColumns: [workflowVersions.workspaceId, workflowVersions.workflowId, workflowVersions.version] }).onDelete('cascade'),
-  check('workflow_runs_subject_type_check', sql`subject_type = any (array['lead', 'contact', 'deal', 'invoice'])`),
+  check('workflow_runs_subject_type_check', sql`subject_type = any (array['lead', 'contact', 'deal', 'quote', 'project', 'invoice'])`),
   check('workflow_runs_event_key_check', sql`event_key <> '' and char_length(event_key) <= 200`),
   check('workflow_runs_status_check', sql`status = any (array['waiting', 'done', 'failed', 'stopped'])`),
   check('workflow_runs_todo_check', sql`jsonb_typeof(todo) = 'array'`),

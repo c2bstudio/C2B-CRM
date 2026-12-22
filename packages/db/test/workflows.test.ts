@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contacts, contactTags, deals, invoices, leads, leadTags, pipelines, stages, tags, tasks, workflowRuns, workflowRunSteps, workflows, workflowVersions } from '../src/schema.js';
+import { contacts, contactTags, deals, invoices, leads, leadTags, pipelines, projects, quotes, stages, tags, tasks, workflowRuns, workflowRunSteps, workflows, workflowVersions } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, type Db } from '../src/tenant.js';
 import { loadWorkflowRecord, previewWorkflow, runWorkflows, type WorkflowStep } from '../src/workflow-engine.js';
@@ -236,6 +236,31 @@ describe('triggers', () => {
     expect((await as(a, (tx) => tx.select().from(deals).where(eq(deals.id, deal))))[0]).toMatchObject({ ownerId: a.ownerId, revision: 1 });
     expect((await as(a, (tx) => tx.select().from(tasks).where(eq(tasks.invoiceId, late)))).map((t) => t.title)).toEqual(['Chase Site']);
     for (const id of [tagged, leadTagged, moved, overdue]) await off(id);
+  });
+
+  it('start when a deal is won, a proposal is sent and a project is done, and not on other changes', async () => {
+    const [won, sent, done] = [await publish('deal_won', null, [task('Kick off {name}')]), await publish('quote_sent', null, [task('Follow up {name}')]), await publish('project_done', null, [task('Review {name}')])];
+    const [deal, quote, project] = [newId(), newId(), newId()];
+    await as(a, async (tx) => {
+      const [open] = await tx.select().from(stages).where(eq(stages.kind, 'open')).limit(1);
+      const [win] = await tx.select().from(stages).where(sql`${stages.pipelineId} = ${open!.pipelineId} and ${stages.kind} = 'won'`);
+      await tx.insert(deals).values({ id: deal, workspaceId: a.workspaceId, pipelineId: open!.pipelineId, stageId: open!.id, title: 'Shop' });
+      await tx.insert(quotes).values({ id: quote, workspaceId: a.workspaceId, number: 900, title: 'Offer' });
+      await tx.insert(projects).values({ id: project, workspaceId: a.workspaceId, name: 'Site' });
+      await tx.update(projects).set({ status: 'active' }).where(eq(projects.id, project));
+      await tx.update(quotes).set({ title: 'Our offer' }).where(eq(quotes.id, quote));
+      await tx.update(deals).set({ status: 'won', wonAt: new Date(), stageId: win!.id }).where(eq(deals.id, deal));
+      await tx.update(quotes).set({ status: 'sent', sentAt: new Date() }).where(eq(quotes.id, quote));
+      await tx.update(projects).set({ status: 'done' }).where(eq(projects.id, project));
+      await tx.update(quotes).set({ status: 'accepted', acceptedAt: new Date() }).where(eq(quotes.id, quote));
+    });
+    await runWorkflows(db);
+    for (const [id, subject] of [[won, deal], [sent, quote], [done, project]] as const) {
+      expect((await runsOf(id)).map((r) => [r.subjectId, r.status, r.error])).toEqual([[subject, 'done', null]]);
+    }
+    const titles = await as(a, (tx) => tx.select({ title: tasks.title }).from(tasks).where(sql`${tasks.dealId} = ${deal} or ${tasks.quoteId} = ${quote} or ${tasks.projectId} = ${project}`));
+    expect(titles.map((t) => t.title).sort()).toEqual(['Follow up Our offer', 'Kick off Shop', 'Review Site']);
+    for (const id of [won, sent, done]) await off(id);
   });
 });
 

@@ -37,7 +37,7 @@ create table workflow_versions (
   workspace_id  uuid not null references workspaces (id) on delete restrict,
   workflow_id   uuid not null,
   version       integer not null check (version >= 1),
-  trigger_kind  text not null check (trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'invoice_overdue'])),
+  trigger_kind  text not null check (trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'contact_tagged', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])),
   -- Only this status, stage, tag or form; any when null.
   trigger_match text check (char_length(trigger_match) <= 100),
   steps         jsonb not null check (jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30),
@@ -57,7 +57,7 @@ create table workflow_runs (
   workspace_id uuid not null references workspaces (id) on delete restrict,
   workflow_id  uuid not null,
   version      integer not null,
-  subject_type text not null check (subject_type = any (array['lead', 'contact', 'deal', 'invoice'])),
+  subject_type text not null check (subject_type = any (array['lead', 'contact', 'deal', 'quote', 'project', 'invoice'])),
   subject_id   uuid not null,
   -- What started it; the same event never starts a workflow twice.
   event_key    text not null check (event_key <> '' and char_length(event_key) <= 200),
@@ -173,7 +173,15 @@ begin
         perform start_workflow_runs(new.workspace_id, 'lead_status', new.status, 'lead', new.id, gen_random_uuid()::text);
       end if;
     when 'deals' then
-      perform start_workflow_runs(new.workspace_id, 'deal_stage', new.stage_id::text, 'deal', new.id, gen_random_uuid()::text);
+      if tg_argv[0] = 'won' then
+        perform start_workflow_runs(new.workspace_id, 'deal_won', null, 'deal', new.id, gen_random_uuid()::text);
+      else
+        perform start_workflow_runs(new.workspace_id, 'deal_stage', new.stage_id::text, 'deal', new.id, gen_random_uuid()::text);
+      end if;
+    when 'quotes' then
+      perform start_workflow_runs(new.workspace_id, 'quote_sent', null, 'quote', new.id, gen_random_uuid()::text);
+    when 'projects' then
+      perform start_workflow_runs(new.workspace_id, 'project_done', null, 'project', new.id, gen_random_uuid()::text);
     when 'lead_tags' then
       perform start_workflow_runs(new.workspace_id, 'lead_tagged', new.tag_id::text, 'lead', new.lead_id, gen_random_uuid()::text);
     when 'contact_tags' then
@@ -186,6 +194,12 @@ create trigger trg_leads_status_workflows after update of status on leads for ea
   when (old.status is distinct from new.status and new.deleted_at is null) execute function workflows_on_change();
 create trigger trg_deals_workflows after update of stage_id on deals for each row
   when (old.stage_id is distinct from new.stage_id and new.deleted_at is null) execute function workflows_on_change();
+create trigger trg_deals_won_workflows after update of status on deals for each row
+  when (old.status <> 'won' and new.status = 'won' and new.deleted_at is null) execute function workflows_on_change('won');
+create trigger trg_quotes_workflows after update of status on quotes for each row
+  when (old.status = 'draft' and new.status = 'sent' and new.deleted_at is null) execute function workflows_on_change();
+create trigger trg_projects_workflows after update of status on projects for each row
+  when (old.status <> 'done' and new.status = 'done' and new.deleted_at is null) execute function workflows_on_change();
 create trigger trg_lead_tags_workflows after insert on lead_tags for each row execute function workflows_on_change();
 create trigger trg_contact_tags_workflows after insert on contact_tags for each row execute function workflows_on_change();
 

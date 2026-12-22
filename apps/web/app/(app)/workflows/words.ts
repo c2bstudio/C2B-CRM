@@ -2,7 +2,8 @@ import type { WorkflowOp, WorkflowRunStatus, WorkflowStepInput, WorkflowSubject,
 
 export const TRIGGER: Record<WorkflowTriggerKind, string> = {
   lead_created: 'A lead comes in', form_submitted: 'A form is sent in', lead_status: 'A lead’s status changes', lead_tagged: 'A lead gets a tag',
-  contact_tagged: 'A contact gets a tag', deal_stage: 'A deal moves to a stage', invoice_overdue: 'An invoice goes past its due date',
+  contact_tagged: 'A contact gets a tag', deal_stage: 'A deal moves to a stage', deal_won: 'A deal is won', quote_sent: 'A proposal is sent', project_done: 'A project is done',
+  invoice_overdue: 'An invoice goes past its due date',
 };
 export const STEP: Record<WorkflowStepInput['kind'], string> = {
   wait: 'Wait', wait_until: 'Wait until a date', if: 'If / else', create_task: 'Add a task', set_status: 'Set the lead’s status', add_tag: 'Add a tag', assign_owner: 'Set the owner',
@@ -11,6 +12,8 @@ export const SUBJECT: Record<WorkflowSubject, { one: string; path: (id: string) 
   lead: { one: 'lead', path: (id) => `/leads/${id}`, list: '/v1/leads' },
   contact: { one: 'contact', path: (id) => `/contacts/${id}`, list: '/v1/contacts' },
   deal: { one: 'deal', path: (id) => `/deals?deal=${id}`, list: '/v1/deals' },
+  quote: { one: 'proposal', path: (id) => `/proposals/${id}`, list: '/v1/quotes' },
+  project: { one: 'project', path: (id) => `/projects/${id}`, list: '/v1/projects' },
   invoice: { one: 'invoice', path: (id) => `/invoices/${id}`, list: '/v1/invoices' },
 };
 export const FIELD: Record<string, string> = { status: 'Status', source: 'Source', score: 'Score', email: 'Email', phone: 'Phone', value: 'Value', total: 'Total' };
