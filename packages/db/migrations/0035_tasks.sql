@@ -109,15 +109,19 @@ exception when invalid_parameter_value then
 end $$;
 
 -- Work done for every workspace at once runs as this role, so a request made
--- for one workspace can never start it.
+-- for one workspace can never start it. Only the worker's own login may take the
+-- role: the API's login (crm_app) cannot, even if someone got hold of it.
 do $$
 begin
+  if not exists (select from pg_roles where rolname = 'crm_worker') then
+    create role crm_worker nologin noinherit;
+  end if;
   if not exists (select from pg_roles where rolname = 'job_runner') then
     create role job_runner nologin;
   end if;
 end
 $$;
-grant job_runner to crm_app;
+grant app_user, job_runner to crm_worker;
 grant usage on schema public to job_runner;
 
 -- Sends the reminders that are due: at the exact time, or for a whole-day task

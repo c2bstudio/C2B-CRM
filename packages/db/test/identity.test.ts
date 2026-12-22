@@ -126,9 +126,9 @@ describe('auth functions (audit findings 2, 12)', () => {
 });
 
 describe('connection safety check (audit finding 6)', () => {
-  it('flags a superuser login and passes the crm_app role', async () => {
+  it.each(['crm_app', 'crm_worker'])('flags a superuser login and passes the %s role', async (login) => {
     expect(connectionProblems(await inspectConnection(db))).toContain('is a superuser');
-    await pg.exec('set role crm_app');
+    await pg.exec(`set role ${login}`);
     try {
       expect(connectionProblems(await inspectConnection(db))).toEqual([]);
       await expectDbError(db.execute(sql`select * from contacts`), /permission denied/);
@@ -136,6 +136,11 @@ describe('connection safety check (audit finding 6)', () => {
       await pg.exec('reset role');
     }
   });
+});
+
+it('lets only the worker do work across workspaces', async () => {
+  const { rows: [r] } = await pg.query(`select pg_has_role('crm_app', 'job_runner', 'member') as app, pg_has_role('crm_worker', 'job_runner', 'member') as worker`);
+  expect(r).toEqual({ app: false, worker: true });
 });
 
 describe('session sweep', () => {

@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { ConflictException, HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, inArray, isNull, notifications, sql, tasks, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateTaskInput, ListTasksQuery, NotificationList, Task, TaskBucket, TaskCounts, TaskEntity, TaskPage, UpdateTaskInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -94,8 +94,14 @@ export class TasksService {
     return this.inTenant(ctx, async (tx) => {
       const earlier = await this.earlier(tx, input.id, hash);
       if (earlier) return { task: await this.one(tx, ctx.userId, input.id), created: false };
-      if (assigneeId) await lockOwner(tx, assigneeId);
-      if (input.entity && input.recordId) await this.lockRecord(tx, input.entity, input.recordId);
+      try {
+        if (assigneeId) await lockOwner(tx, assigneeId);
+        if (input.entity && input.recordId) await this.lockRecord(tx, input.entity, input.recordId);
+      } catch (err) {
+        // The person or record may have gone right after a first send of this task was saved.
+        if (err instanceof HttpException && await this.earlier(tx, input.id, hash)) return { task: await this.one(tx, ctx.userId, input.id), created: false };
+        throw err;
+      }
       const made = await tx.insert(tasks).values({
         id: input.id, workspaceId: ctx.workspaceId, title: input.title, priority: input.priority, assigneeId, createHash: hash,
         ...(await this.due(tx, ctx.userId, input.dueOn ?? null, input.dueTime ?? null)),

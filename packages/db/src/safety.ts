@@ -11,7 +11,7 @@ export interface ConnectionReport {
 
 /**
  * Checks the login the app connected with. In production it must be the
- * restricted crm_app role: not a superuser, no BYPASSRLS, owning no tables and
+ * restricted crm_app role (crm_worker for the worker): not a superuser, no BYPASSRLS, owning no tables and
  * not inheriting app_user's privileges, so a query that skips withTenant()
  * fails with "permission denied" instead of reading across workspaces.
  */
@@ -41,7 +41,7 @@ export async function assertSafeConnection(db: Db, { strict }: { strict: boolean
   const report = await inspectConnection(db);
   const problems = connectionProblems(report);
   if (!problems.length) return;
-  const message = `Database login "${report.user}" ${problems.join(', ')}. Use the crm_app role (see README).`;
+  const message = `Database login "${report.user}" ${problems.join(', ')}. Use the crm_app or crm_worker role (see README).`;
   if (strict) throw new Error(message);
   console.warn(`[security] ${message} Allowed outside production only.`);
 }

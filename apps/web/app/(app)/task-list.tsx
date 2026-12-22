@@ -247,11 +247,14 @@ function TaskDialog({ task, onChanged, onClose }: { task: Task; onChanged: () =>
   function adopt(latest: Task) {
     const theirs = editable(latest);
     const keys = Object.keys(theirs) as (keyof typeof theirs)[];
-    const both = keys.filter((k) => v[k] !== start[k] && theirs[k] !== start[k] && theirs[k] !== v[k]);
+    // A day and its time are one answer: changing either makes both ours.
+    const dueMine = v.dueOn !== start.dueOn || v.dueTime !== start.dueTime;
+    const mine = (k: keyof typeof theirs) => (k === 'dueOn' || k === 'dueTime' ? dueMine : v[k] !== start[k]);
+    const both = keys.filter((k) => mine(k) && theirs[k] !== start[k] && theirs[k] !== v[k]);
     const due = `it is due ${dueText(latest) ?? 'on no date'}`;
     const named = { title: `the task is “${theirs.title}”`, dueOn: due, dueTime: due, priority: `the priority is ${PRIORITY_NAMES[theirs.priority]}`, assigneeId: `it is for ${latest.assigneeName ?? 'nobody'}` };
     setBase(latest);
-    setV((x) => ({ ...x, ...Object.fromEntries(keys.filter((k) => v[k] === start[k]).map((k) => [k, theirs[k]])) }));
+    setV((x) => ({ ...x, ...Object.fromEntries(keys.filter((k) => !mine(k)).map((k) => [k, theirs[k]])) }));
     setNote(both.length ? `They changed the same thing: ${[...new Set(both.map((k) => named[k]))].join(', and ')}. Save again to replace that with yours, or cancel to keep theirs.`
       : 'Your changes are still here. Check them and save again.');
   }

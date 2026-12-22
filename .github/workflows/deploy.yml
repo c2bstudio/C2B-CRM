@@ -28,6 +28,7 @@ jobs:
       KAMAL_REGISTRY_USERNAME: ${{ github.actor }}
       KAMAL_REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
       DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      WORKER_DATABASE_URL: ${{ secrets.WORKER_DATABASE_URL }}
       SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       MFA_ENCRYPTION_KEY: ${{ secrets.MFA_ENCRYPTION_KEY }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
