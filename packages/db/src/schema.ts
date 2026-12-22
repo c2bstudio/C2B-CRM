@@ -1191,10 +1191,85 @@ export const sampleRecords = pgTable('sample_records', {
   check('sample_records_entity_check', sql`entity = any (array['company', 'contact', 'lead', 'deal', 'project', 'task'])`),
 ]);
 
+/** Clients who sign in to the portal (migration 0043). The app never reads the two hashes. */
+export const portalUsers = pgTable('portal_users', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  contactId: uuid('contact_id').notNull(),
+  email: citext('email').notNull(),
+  passwordHash: text('password_hash'),
+  passwordSetAt: ts('password_set_at'),
+  linkHash: bytea('link_hash'),
+  linkExpiresAt: ts('link_expires_at'),
+  disabledAt: ts('disabled_at'),
+  lastSignInAt: ts('last_sign_in_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'portal_users_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_portal_users_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  unique('uq_portal_users_link').on(t.linkHash),
+  unique('uq_portal_users_ws_id').on(t.workspaceId, t.id),
+  unique('uq_portal_users_contact').on(t.workspaceId, t.contactId),
+  unique('uq_portal_users_email').on(t.workspaceId, t.email),
+  check('portal_users_email_check', sql`char_length(email) >= 3 and char_length(email) <= 254`),
+  check('portal_users_link_hash_check', sql`octet_length(link_hash) = 32`),
+  check('ck_portal_users_password', sql`(password_hash is null) = (password_set_at is null)`),
+  check('ck_portal_users_link', sql`(link_hash is null) = (link_expires_at is null)`),
+]);
+
+/** Portal sign-ins, reached only through database functions. */
+export const portalSessions = pgTable('portal_sessions', {
+  tokenHash: bytea('token_hash').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  portalUserId: uuid('portal_user_id').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'portal_sessions_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_portal_sessions_user', columns: [t.workspaceId, t.portalUserId], foreignColumns: [portalUsers.workspaceId, portalUsers.id] }).onDelete('cascade'),
+  check('portal_sessions_token_hash_check', sql`octet_length(token_hash) = 32`),
+  index('idx_portal_sessions_user').on(t.workspaceId, t.portalUserId),
+]);
+
+/** What a client accepted, declined, approved or asked to change, and which version. */
+export const clientAnswers = pgTable('client_answers', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  portalUserId: uuid('portal_user_id').notNull(),
+  signedAs: text('signed_as').notNull(),
+  quoteId: uuid('quote_id'),
+  milestoneId: uuid('milestone_id'),
+  projectId: uuid('project_id'),
+  subject: text('subject').notNull(),
+  version: text('version').notNull(),
+  answer: text('answer', { enum: ['accepted', 'declined', 'approved', 'changes'] }).notNull(),
+  comment: text('comment'),
+  ip: inet('ip'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'client_answers_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_client_answers_user', columns: [t.workspaceId, t.portalUserId], foreignColumns: [portalUsers.workspaceId, portalUsers.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_client_answers_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_client_answers_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete('cascade'),
+  unique('uq_client_answers_ws_id').on(t.workspaceId, t.id),
+  check('client_answers_signed_as_check', sql`char_length(signed_as) >= 1 and char_length(signed_as) <= 500`),
+  check('client_answers_subject_check', sql`char_length(subject) >= 1 and char_length(subject) <= 200`),
+  check('client_answers_version_check', sql`char_length(version) >= 1 and char_length(version) <= 40`),
+  check('client_answers_answer_check', sql`answer = any (array['accepted', 'declined', 'approved', 'changes'])`),
+  check('client_answers_comment_check', sql`btrim(comment) <> '' and char_length(comment) <= 2000`),
+  check('ck_client_answers_about', sql`case when quote_id is not null then project_id is null and milestone_id is null and answer = any (array['accepted', 'declined']) else project_id is not null and answer = any (array['approved', 'changes']) end`),
+  check('ck_client_answers_changes', sql`answer <> 'changes' or comment is not null`),
+  index('idx_client_answers_quote').on(t.workspaceId, t.quoteId, t.createdAt.desc()).where(sql`quote_id is not null`),
+  index('idx_client_answers_project').on(t.workspaceId, t.projectId, t.createdAt.desc()).where(sql`project_id is not null`),
+  index('idx_client_answers_user').on(t.workspaceId, t.portalUserId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
-  chatWidgets, conversations, messages, conversationReads, sampleRecords,
+  chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
 };

@@ -25,6 +25,7 @@ import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../li
 import { StatusBadge } from '../status';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
+import { ClientAnswers } from '../../portal-access';
 
 export default function ProposalPage() {
   const { id } = useParams<{ id: string }>();
@@ -240,6 +241,7 @@ function ProposalView({ id }: { id: string }) {
         </div>
       </div>
 
+      <ClientAnswers key={`answers/${quote.id}`} kind="quotes" id={quote.id} />
       <TaskPanel key={quote.id} entity="quote" recordId={quote.id} canWrite={canWrite} />
     </div>
   );

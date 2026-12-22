@@ -1,0 +1,57 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { newId } from '../src/ids.js';
+import { withTenant, type Db } from '../src/tenant.js';
+import { sql } from 'drizzle-orm';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
+let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let b: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+const made: Record<string, { contact: string; user: string }> = {};
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  a = await seedWorkspaceWithOwner(db, 'Alpha');
+  b = await seedWorkspaceWithOwner(db, 'Beta');
+  for (const [name, w] of [['mine', a], ['theirs', a], ['far', b]] as const) {
+    const [contact, user, project] = [newId(), newId(), newId()];
+    await pg.query(`insert into contacts (id, workspace_id, name) values ($1, $2, $3)`, [contact, w.workspaceId, name]);
+    await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, $4)`, [user, w.workspaceId, contact, `${name}@x.test`]);
+    await pg.query(`insert into projects (id, workspace_id, name, contact_id, notes) values ($1, $2, $3, $4, 'secret')`, [project, w.workspaceId, name, contact]);
+    for (const seen of [true, false]) await pg.query(`insert into milestones (id, workspace_id, project_id, name, position, client_visible) values ($1, $2, $3, $4, 0, $5)`, [newId(), w.workspaceId, project, `${name} ${seen}`, seen]);
+    made[name] = { contact, user };
+  }
+});
+const portal = (query: string, user = made.mine!.user, workspaceId = a.workspaceId) =>
+  withTenant(db, { workspaceId, actorId: user, role: 'portal' }, async (tx) => ((await tx.execute(sql.raw(query))) as unknown as { rows: Record<string, unknown>[] }).rows);
+
+describe('the portal role', () => {
+  it('reads one client, in one workspace', async () => {
+    expect(await portal('select name from projects')).toEqual([{ name: 'mine' }]);
+    expect(await portal('select name from milestones')).toEqual([{ name: 'mine true' }]);
+    expect(await portal('select name from projects', made.far!.user)).toEqual([]);      // another workspace's client
+    expect(await portal('select name from projects', a.ownerId)).toEqual([]);           // staff are not clients
+    expect(await portal('select name from projects', made.mine!.user, b.workspaceId)).toEqual([]);
+  });
+
+  it('reads no team columns or tables, and writes nothing itself', async () => {
+    for (const q of [
+      'select notes from projects', 'select weight from milestones', 'select notes from quotes', 'select * from contacts', 'select * from users', 'select * from leads', 'select * from tasks',
+      'select * from portal_users', 'select * from portal_sessions', 'select * from audit_logs', 'select ip from client_answers',
+      `update projects set name = 'x'`, `update quotes set status = 'accepted'`, 'delete from projects', `insert into client_answers (id) values (gen_random_uuid())`,
+    ]) await expect(portal(q), q).rejects.toThrow();
+  });
+
+  it('stops when access is taken away', async () => {
+    await pg.query(`update portal_users set disabled_at = now() where id = $1`, [made.theirs!.user]);
+    expect(await portal('select name from projects', made.theirs!.user)).toEqual([]);
+  });
+
+  it('keeps password and link hashes, and sessions, from the app', async () => {
+    const app = (q: string) => withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)));
+    for (const q of ['select password_hash from portal_users', 'select link_hash from portal_users', 'select * from portal_sessions', `update portal_users set password_hash = 'x'`, 'delete from client_answers']) {
+      await expect(app(q), q).rejects.toThrow();
+    }
+  });
+});
