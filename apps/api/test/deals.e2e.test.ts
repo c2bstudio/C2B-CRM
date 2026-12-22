@@ -245,6 +245,27 @@ describe('deal pipelines', () => {
     expect((await call('PATCH', `/v1/deals/${dealId}`, { expectedRevision: created.revision, title: 'Steal' }, other)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/deals/${dealId}`, undefined, other)).statusCode).toBe(404);
 
+    // The actions on a won deal and stage edits follow the same rules.
+    for (const action of ['project', 'proposal']) {
+      expect((await call('POST', `/v1/deals/${dealId}/${action}`, undefined, viewer)).statusCode).toBe(403);
+      expect((await call('POST', `/v1/deals/${dealId}/${action}`, undefined, other)).statusCode).toBe(404);
+    }
+    const leadIn = stageByName['Lead in']!.id;
+    expect((await call('PATCH', `/v1/stages/${leadIn}`, { name: 'Nope' }, member)).statusCode).toBe(403);
+    expect((await call('PATCH', `/v1/stages/${leadIn}`, { name: 'Steal' }, other)).statusCode).toBe(404);
+
+    // An id already used, here or in another workspace, is refused rather than reused.
+    const mine = (await call('POST', '/v1/pipelines', { id: newId(), name: 'Id check' }, owner)).json() as Pipeline;
+    const wonStage = mine.stages.find((x) => x.kind === 'won')!;
+    for (const [url, body, token] of [
+      [`/v1/pipelines/${mine.id}/stages`, { id: wonStage.id, name: wonStage.name, probability: 100 }, owner],
+      ['/v1/pipelines', { id: mine.id, name: 'Theirs' }, other],
+    ] as const) {
+      const used = await call('POST', url, body, token);
+      expect([used.statusCode, used.json().error?.code]).toEqual([409, 'id_taken']);
+    }
+    expect((await call('GET', '/v1/deals?q=%00', undefined, member)).statusCode).toBe(400);
+
     // Validation 400s: unknown field, negative value, title too long.
     expect((await call('POST', '/v1/deals', { id: newId(), pipelineId: sales.id, title: 'Ok', extra: true }, member)).statusCode).toBe(400);
     expect((await call('POST', '/v1/deals', { id: newId(), pipelineId: sales.id, title: 'Neg', valuePaise: -100 }, member)).statusCode).toBe(400);

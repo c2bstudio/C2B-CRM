@@ -140,7 +140,7 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
       {openDeal && (
         <DealDialog key={openDeal.id} deal={openDeal} stage={stages.get(openDeal.stageId)} members={members} canWrite={canWrite}
           onSaved={(d) => { changed.current = true; setItems((list) => list && list.map((x) => (x.id === d.id ? d : x))); setOpenDeal(d); }}
-          onDeleted={(id) => { setItems((list) => list && list.filter((x) => x.id !== id)); setOpenDeal(null); }}
+          onDeleted={(id) => { changed.current = false; setItems((list) => list && list.filter((x) => x.id !== id)); setOpenDeal(null); }}
           onClose={() => { setOpenDeal(null); if (changed.current) { changed.current = false; setVersion((n) => n + 1); } }} />
       )}
     </>

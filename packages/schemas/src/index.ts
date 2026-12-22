@@ -1061,7 +1061,7 @@ export const listDealsQuery = z.strictObject({
   status: z.optional(z.enum(DEAL_STATUSES)),
   ownerId: z.optional(z.uuid({ version: 'v7', error: 'Invalid owner' })),
   contactId: z.optional(z.uuid({ version: 'v7', error: 'Invalid contact' })),
-  q: z.optional(z.string().check(z.trim(), z.maxLength(100))),
+  q: z.optional(z.string().check(z.trim(), z.maxLength(100), z.refine(noNullChar, 'Remove the null character'))),
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
 });
