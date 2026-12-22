@@ -1100,7 +1100,9 @@ export interface Deal {
   stageId: string;
   title: string;
   contactId: string | null;
+  contactName: string | null;
   companyId: string | null;
+  companyName: string | null;
   valuePaise: number;
   currency: string;
   ownerId: string | null;

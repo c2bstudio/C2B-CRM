@@ -55,7 +55,7 @@ describe('deal pipelines', () => {
     const created = await call('POST', '/v1/deals', createBody, member);
     expect(created.statusCode).toBe(201);
     let deal = created.json() as Deal;
-    expect(deal).toMatchObject({ stageId: stageByName['Lead in']!.id, status: 'open', valuePaise: 250_000_00, revision: 0 });
+    expect(deal).toMatchObject({ stageId: stageByName['Lead in']!.id, status: 'open', valuePaise: 250_000_00, revision: 0, contactName: 'Asha Rao', companyName: null });
 
     // Retried create returns 200 with same deal; different content returns 409 id_taken.
     const retry = await call('POST', '/v1/deals', createBody, member);
