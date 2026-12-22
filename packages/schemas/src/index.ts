@@ -1758,3 +1758,46 @@ export interface PublicChat {
 }
 /** The token opens the conversation where the browser keeps no cookie for a framed page. */
 export interface VisitorReceipt { token: string }
+
+// Setting up a new workspace ---------------------------------------------------------
+type StarterField = Pick<CreateCustomFieldInput, 'entity' | 'key' | 'label' | 'type' | 'options'>;
+export interface Starter {
+  name: string; about: string;
+  pipeline: { name: string; stages: [name: string, probability: number][] };
+  fields: StarterField[]; tags: [name: string, colour: TagColour][];
+  /** Keys of WORKFLOW_TEMPLATES, added switched off. */
+  workflows: string[];
+}
+/** Ready-made sets for an industry. Adding one never changes what is already there. */
+export const STARTERS = {
+  agency: {
+    name: 'Agency', about: 'Websites, marketing and design work sold as projects and retainers.',
+    pipeline: { name: 'New business', stages: [['Enquiry', 10], ['Discovery call', 30], ['Proposal sent', 60], ['Negotiation', 80]] },
+    fields: [{ entity: 'lead', key: 'service', label: 'Service', type: 'select', options: ['Website', 'SEO', 'Ads', 'Branding', 'Other'] }, { entity: 'lead', key: 'budget_range', label: 'Budget', type: 'select', options: ['Under ₹50,000', '₹50,000 to ₹2 lakh', 'Over ₹2 lakh'] }, { entity: 'company', key: 'current_website', label: 'Current website', type: 'text' }],
+    tags: [['Retainer client', 'green'], ['Referral', 'violet'], ['Hot', 'red']], workflows: ['speed-to-lead', 'proposal-follow-up', 'invoice-overdue', 'won-kickoff', 'review-request'],
+  },
+  clinic: {
+    name: 'Clinic', about: 'Patients, enquiries for treatments and follow-up visits.',
+    pipeline: { name: 'Treatments', stages: [['Enquiry', 10], ['Consultation booked', 40], ['Consulted', 60], ['Treatment planned', 80]] },
+    fields: [{ entity: 'lead', key: 'treatment', label: 'Treatment asked about', type: 'text' }, { entity: 'contact', key: 'next_visit', label: 'Next visit', type: 'date' }, { entity: 'contact', key: 'preferred_time', label: 'Preferred time', type: 'select', options: ['Morning', 'Afternoon', 'Evening'] }],
+    tags: [['New patient', 'blue'], ['Follow-up due', 'amber'], ['Referral', 'violet']], workflows: ['speed-to-lead', 'invoice-overdue'],
+  },
+  real_estate: {
+    name: 'Real estate', about: 'Buyers and tenants, site visits and bookings.',
+    pipeline: { name: 'Property sales', stages: [['Enquiry', 5], ['Site visit planned', 25], ['Site visit done', 45], ['Negotiation', 70], ['Booking', 90]] },
+    fields: [{ entity: 'lead', key: 'property_type', label: 'Looking for', type: 'select', options: ['Flat', 'Villa', 'Plot', 'Office', 'Shop'] }, { entity: 'lead', key: 'preferred_area', label: 'Area', type: 'text' }, { entity: 'lead', key: 'move_in', label: 'Wants to move by', type: 'date' }, { entity: 'lead', key: 'home_loan', label: 'Needs a home loan', type: 'checkbox' }],
+    tags: [['Buyer', 'green'], ['Tenant', 'blue'], ['Investor', 'violet'], ['Site visit done', 'teal']], workflows: ['speed-to-lead', 'proposal-follow-up', 'invoice-overdue'],
+  },
+  coaching: {
+    name: 'Coaching', about: 'Courses and coaching: enquiries, demo classes and enrolments.',
+    pipeline: { name: 'Enrolments', stages: [['Enquiry', 10], ['Demo booked', 35], ['Demo done', 55], ['Fee discussed', 75]] },
+    fields: [{ entity: 'lead', key: 'course', label: 'Course', type: 'text' }, { entity: 'lead', key: 'learning_mode', label: 'Mode', type: 'select', options: ['Online', 'In person'] }, { entity: 'contact', key: 'batch', label: 'Batch', type: 'text' }],
+    tags: [['Student', 'green'], ['Parent', 'blue'], ['Alumni', 'gray']], workflows: ['speed-to-lead', 'invoice-overdue', 'review-request'],
+  },
+} as const satisfies Record<string, Starter>;
+export type Industry = keyof typeof STARTERS;
+export const applyStarterInput = z.strictObject({ industry: z.enum(Object.keys(STARTERS) as [Industry, ...Industry[]]) });
+export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
+/** How much was new; what was there already is not counted. */
+export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
+export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }

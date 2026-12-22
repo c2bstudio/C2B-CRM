@@ -35,6 +35,8 @@ import { WorkflowsService } from './workflows/workflows.service.js';
 import { InboxController, PublicChatsController } from './inbox/inbox.controller.js';
 import { InboxService } from './inbox/inbox.service.js';
 import { LiveHub } from './inbox/live.js';
+import { SetupController } from './setup/setup.controller.js';
+import { SetupService } from './setup/setup.service.js';
 import { RetainersController } from './retainers/retainers.controller.js';
 import { RetainersService } from './retainers/retainers.service.js';
 import { ExpensesController } from './expenses/expenses.controller.js';
@@ -62,7 +64,7 @@ export class AppModule {
   static register(config: Config, db?: Db): DynamicModule {
     return {
       module: AppModule,
-      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, ExpensesController, QuotesController, InvoicesController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController],
+      controllers: [HealthController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, PublicChatsController, SetupController, ExpensesController, QuotesController, InvoicesController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -79,7 +81,7 @@ export class AppModule {
         NotesService,
         DealsService,
         TasksService,
-        RetainersService, WorkflowsService, InboxService, LiveHub,
+        RetainersService, WorkflowsService, InboxService, LiveHub, SetupService,
         ExpensesService,
         QuotesService,
         InvoicesService,
