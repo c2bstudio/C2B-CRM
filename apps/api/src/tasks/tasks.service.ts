@@ -39,13 +39,14 @@ const bucket = sql`case when t.done_at is not null then 'done' when ${localDay} 
 
 interface Row { id: string; title: string; priority: Task['priority']; assignee_id: string | null; assignee_name: string | null;
   due_day: string | null; due_time: string | null; bucket: TaskBucket; link_entity: TaskEntity | null; link_id: string | null; link_name: string | null;
-  done_at: string | Date | null; created_at: string | Date; key_text: string }
+  done_at: string | Date | null; created_at: string | Date; revision: number; key_text: string }
 
 const toTask = (r: Row): Task => ({
   id: r.id, title: r.title, priority: r.priority, assigneeId: r.assignee_id, assigneeName: r.assignee_name,
   dueOn: r.due_day, dueTime: r.due_time, bucket: r.bucket,
   link: r.link_entity ? { entity: r.link_entity, id: r.link_id!, name: r.link_name! } : null,
   doneAt: r.done_at && new Date(r.done_at).toISOString(), createdAt: new Date(r.created_at).toISOString(),
+  revision: r.revision,
 });
 
 /** Tasks, their reminders' notifications, and every due time on the reader's own clock. */
@@ -112,9 +113,14 @@ export class TasksService {
     return this.inTenant(ctx, async (tx) => {
       // Before the task's own lock: removing a member takes theirs first, then clears their tasks.
       if (input.assigneeId) await lockOwner(tx, input.assigneeId);
-      const [now] = await tx.select({ doneAt: tasks.doneAt, assigneeId: tasks.assigneeId, dueOn: tasks.dueOn, dueAt: tasks.dueAt }).from(tasks)
+      const [now] = await tx.select({ doneAt: tasks.doneAt, assigneeId: tasks.assigneeId, dueOn: tasks.dueOn, dueAt: tasks.dueAt, revision: tasks.revision }).from(tasks)
         .where(and(eq(tasks.id, id), isNull(tasks.deletedAt))).for('update');
       if (!now) throw notFound();
+      const { expectedRevision, ...changes } = input;
+      if (expectedRevision !== undefined && expectedRevision !== now.revision) {
+        throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this task since you opened it', task: await this.one(tx, ctx.userId, id) } });
+      }
+      const edited = Object.keys(changes).some((k) => k !== 'done');
       const due = input.dueOn === undefined ? null : await this.due(tx, ctx.userId, input.dueOn, input.dueTime ?? null);
       const rescheduled = due !== null && (due.dueOn !== now.dueOn || due.dueAt?.getTime() !== now.dueAt?.getTime());
       const reassigned = input.assigneeId !== undefined && input.assigneeId !== now.assigneeId;
@@ -127,10 +133,11 @@ export class TasksService {
         ...(input.done !== undefined && { doneAt: input.done ? (now.doneAt ?? new Date()) : null }),
         // A new time or person has a reminder of its own to come.
         ...((rescheduled || reassigned) && { remindedAt: null }),
+        ...(edited && { revision: now.revision + 1 }),
         updatedAt: new Date(),
       }).where(eq(tasks.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId,
-        input.done === undefined ? 'task.updated' : input.done ? 'task.completed' : 'task.reopened', meta, { type: 'task', id, diff: { fields: Object.keys(input) } });
+        input.done === undefined ? 'task.updated' : input.done ? 'task.completed' : 'task.reopened', meta, { type: 'task', id, diff: { fields: Object.keys(changes) } });
       return this.one(tx, ctx.userId, id);
     });
   }
@@ -176,7 +183,7 @@ export class TasksService {
     return rows<Row>(await tx.execute(sql`with me as (${zoneOf(userId)})
       select t.id, t.title, t.priority, t.assignee_id, u.name as assignee_name, ${localDay}::text as due_day,
         to_char(t.due_at at time zone me.zone, 'HH24:MI') as due_time, ${bucket} as bucket,
-        link.entity as link_entity, link.id as link_id, link.name as link_name, t.done_at, t.created_at,
+        link.entity as link_entity, link.id as link_id, link.name as link_name, t.done_at, t.created_at, t.revision,
         to_char(${key} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as key_text
       from tasks t cross join me left join users u on u.id = t.assignee_id left join lateral (${linkedRecord}) link on true
       where t.deleted_at is null and ${where} order by ${order} limit ${limit}`));

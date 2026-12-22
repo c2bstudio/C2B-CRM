@@ -1171,6 +1171,8 @@ export type CreateTaskInput = z.infer<typeof createTaskInput>;
 
 /** `dueOn` replaces the whole due time: without `dueTime` the task is due that day. */
 export const updateTaskInput = z.strictObject({
+  /** The revision being edited; only ticking a task off or back on needs none. */
+  expectedRevision: z.optional(z.number().check(z.int(), z.minimum(0))),
   title: z.optional(taskTitle),
   priority: z.optional(z.enum(TASK_PRIORITIES)),
   assigneeId: optionalRef,
@@ -1178,7 +1180,8 @@ export const updateTaskInput = z.strictObject({
   done: z.optional(z.boolean()),
 }).check(
   z.refine(timeNeedsDay, TIME_NEEDS_DAY),
-  z.refine((v) => Object.keys(v).length > 0, 'Nothing to change'),
+  z.refine((v) => Object.keys(v).some((k) => k !== 'expectedRevision'), 'Nothing to change'),
+  z.refine((v) => v.expectedRevision !== undefined || Object.keys(v).every((k) => k === 'done'), { message: 'Say which revision this changes', path: ['expectedRevision'] }),
 );
 export type UpdateTaskInput = z.infer<typeof updateTaskInput>;
 
@@ -1204,6 +1207,8 @@ export interface Task {
   /** What it is about; null when nothing, or when that record was deleted. */
   link: { entity: TaskEntity; id: string; name: string } | null;
   doneAt: string | null; createdAt: string;
+  /** Goes up by one on every edit. */
+  revision: number;
 }
 export interface TaskPage { items: Task[]; nextCursor: string | null }
 export interface TaskCounts { overdue: number; today: number }

@@ -28,10 +28,11 @@ export const taskHref = (t: Task) => (t.link ? `${PATHS[t.link.entity]}${t.link.
 /** "Today, 10:30", "Fri, 25 Dec"… The API already gives the day and time on the reader's clock. */
 export function dueText(t: Task): string | null {
   if (!t.dueOn) return null;
-  const at = new Date(`${t.dueOn}T${t.dueTime ?? '00:00'}:00`);
+  // Written and read as UTC, so this browser's own clock changes never move it.
+  const at = new Date(`${t.dueOn}T${t.dueTime ?? '00:00'}:00Z`);
   const day = t.bucket === 'today' ? 'Today'
-    : at.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', ...(at.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
-  return t.dueTime ? `${day}, ${at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : day;
+    : at.toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC', ...(at.getUTCFullYear() !== new Date().getFullYear() && { year: 'numeric' }) });
+  return t.dueTime ? `${day}, ${at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC' })}` : day;
 }
 
 /** `group` is where the task was when loaded, so ticking one off does not move it from under the pointer. */
@@ -71,9 +72,10 @@ export function useTasks(query: string) {
   }, [load]);
 
   async function more() {
-    if (!next) return;
+    if (!next || reading.current) return;
     const g = gen.current;
     reading.current = true;
+    setError(null);
     setLoadingMore(true);
     try {
       const page = await api<TaskPage>(`/v1/tasks?${query}&cursor=${encodeURIComponent(next)}`);
@@ -168,7 +170,7 @@ export function TaskList({ tasks, canWrite, empty, grouped = false, about }: {
         : <ul className="divide-y">{items.map(row)}</ul>)}
       {next && <Button variant="outline" className="w-fit" disabled={loadingMore} onClick={() => void tasks.more()}>{loadingMore ? 'Loading…' : 'Show more'}</Button>}
       {editing && (
-        <TaskDialog key={editing.id} task={editing} onClose={() => setEditing(null)}
+        <TaskDialog key={editing.id} task={editing} onClose={() => { setEditing(null); void tasks.load(); }}
           onChanged={() => { setEditing(null); void tasks.load(); }} />
       )}
     </div>
@@ -219,14 +221,17 @@ export function QuickAdd({ entity, recordId, onAdded }: { entity?: TaskEntity; r
   );
 }
 
+const editable = (t: Task) => ({ title: t.title, dueOn: t.dueOn ?? '', dueTime: t.dueTime ?? '', priority: t.priority, assigneeId: t.assigneeId ?? '' });
 const PRIORITY_NAMES: Record<TaskPriority, string> = { low: 'Low', normal: 'Normal', high: 'High' };
 
 function TaskDialog({ task, onChanged, onClose }: { task: Task; onChanged: () => void; onClose: () => void }) {
   const guard = useDirtyGuard(onClose);
   const { error, busy, run } = useSave(updateTaskInput);
   const [members, setMembers] = useState<Member[]>([]);
-  const [start] = useState({ title: task.title, dueOn: task.dueOn ?? '', dueTime: task.dueTime ?? '', priority: task.priority, assigneeId: task.assigneeId ?? '' });
-  const [v, setV] = useState(start);
+  /** The version these edits are to: a teammate's newer one replaces it. */
+  const [base, setBase] = useState(task);
+  const start = editable(base);
+  const [v, setV] = useState(() => editable(task));
   const [deleting, setDeleting] = useState(false);
   const [note, setNote] = useState<string | null>(null);
   const locked = busy || deleting;
@@ -238,6 +243,19 @@ function TaskDialog({ task, onChanged, onClose }: { task: Task; onChanged: () =>
     return () => { live = false; };
   }, []);
 
+  /** Shows a teammate's newer version: fields not touched here take it, and one changed by both says what it is now. */
+  function adopt(latest: Task) {
+    const theirs = editable(latest);
+    const keys = Object.keys(theirs) as (keyof typeof theirs)[];
+    const both = keys.filter((k) => v[k] !== start[k] && theirs[k] !== start[k] && theirs[k] !== v[k]);
+    const due = `it is due ${dueText(latest) ?? 'on no date'}`;
+    const named = { title: `the task is “${theirs.title}”`, dueOn: due, dueTime: due, priority: `the priority is ${PRIORITY_NAMES[theirs.priority]}`, assigneeId: `it is for ${latest.assigneeName ?? 'nobody'}` };
+    setBase(latest);
+    setV((x) => ({ ...x, ...Object.fromEntries(keys.filter((k) => v[k] === start[k]).map((k) => [k, theirs[k]])) }));
+    setNote(both.length ? `They changed the same thing: ${[...new Set(both.map((k) => named[k]))].join(', and ')}. Save again to replace that with yours, or cancel to keep theirs.`
+      : 'Your changes are still here. Check them and save again.');
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
     // Only what changed is sent, so a teammate's change to something else stays.
@@ -248,8 +266,14 @@ function TaskDialog({ task, onChanged, onClose }: { task: Task; onChanged: () =>
       ...(v.assigneeId !== start.assigneeId && { assigneeId: v.assigneeId || null }),
     };
     if (!Object.keys(body).length) return onClose();
-    void run(body, async (data: UpdateTaskInput) => {
-      await api(`/v1/tasks/${task.id}`, { method: 'PATCH', body: data });
+    setNote(null);
+    void run({ ...body, expectedRevision: base.revision }, async (data: UpdateTaskInput) => {
+      try {
+        await api(`/v1/tasks/${task.id}`, { method: 'PATCH', body: data });
+      } catch (err) {
+        if (err instanceof ApiFailure && err.code === 'stale') adopt(err.details.task as Task);
+        throw err;
+      }
       guard.clean();
       onChanged();
     });
@@ -298,7 +322,7 @@ function TaskDialog({ task, onChanged, onClose }: { task: Task; onChanged: () =>
               </Field>
             </div>
           </fieldset>
-          {(error ?? note) && <p role="alert" className="text-sm text-destructive">{error ?? note}</p>}
+          {(error ?? note) && <p role="alert" className="text-sm text-destructive">{[error, note].filter(Boolean).join('. ')}</p>}
           <div className="flex flex-wrap justify-between gap-2">
             <Button type="button" variant="ghost" disabled={locked} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
             <div className="flex gap-2">

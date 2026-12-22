@@ -94,9 +94,11 @@ describe('tasks', () => {
 
   it('completes, reopens, reassigns, reschedules and deletes', async () => {
     const task = await add({ dueOn: day(1), dueTime: '08:00' });
+    let revision = 0;
     const patch = async (body: object) => {
-      const res = await call('PATCH', `/v1/tasks/${task.id}`, body, member);
+      const res = await call('PATCH', `/v1/tasks/${task.id}`, { ...body, expectedRevision: revision }, member);
       expect(res.statusCode, res.body).toBe(200);
+      revision = (res.json() as Task).revision;
       return res.json() as Task;
     };
     const done = await patch({ done: true });
@@ -109,6 +111,18 @@ describe('tasks', () => {
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, member)).statusCode).toBe(204);
     expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true }, member)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, member)).statusCode).toBe(404);
+  });
+
+  it('two edits of the same version: one is saved, the other is refused with the newer task', async () => {
+    const task = await add({});
+    const edit = (body: object) => call('PATCH', `/v1/tasks/${task.id}`, body, member);
+    const both = await Promise.all(['Mine', 'Theirs'].map((title) => edit({ title, expectedRevision: task.revision })));
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const saved = both.find((r) => r.statusCode === 200)!.json() as Task;
+    expect(both.find((r) => r.statusCode === 409)!.json().error).toMatchObject({ code: 'stale', task: { title: saved.title, revision: 1 } });
+    // Ticking it off is no edit: it needs no version and leaves open editors alone.
+    expect((await edit({ done: true })).json()).toMatchObject({ title: saved.title, revision: 1 });
+    expect((await edit({ title: 'No version' })).statusCode).toBe(400);
   });
 
   it('a retried create returns the same task; a reused id is refused', async () => {
@@ -173,14 +187,14 @@ describe('notifications', () => {
     expect((await mine(member)).unread).toBe(base);
 
     // Saving the same time again is not a new reminder; a different one is.
-    await call('PATCH', `/v1/tasks/${task.id}`, { dueOn: day(-1), dueTime: '10:00' }, member);
+    await call('PATCH', `/v1/tasks/${task.id}`, { dueOn: day(-1), dueTime: '10:00', expectedRevision: 0 }, member);
     await remind();
     expect((await mine(member)).unread).toBe(base);
-    await call('PATCH', `/v1/tasks/${task.id}`, { dueOn: day(-1), dueTime: '11:00' }, member);
+    await call('PATCH', `/v1/tasks/${task.id}`, { dueOn: day(-1), dueTime: '11:00', expectedRevision: 1 }, member);
     await remind();
     expect((await mine(member)).unread).toBe(base + 1);
 
-    await call('PATCH', `/v1/tasks/${task.id}`, { assigneeId: ownerId }, member);
+    await call('PATCH', `/v1/tasks/${task.id}`, { assigneeId: ownerId, expectedRevision: 2 }, member);
     await remind();
     expect((await mine(owner)).items[0]!.task.id).toBe(task.id);
 

@@ -25,6 +25,8 @@ create table tasks (
   done_at      timestamptz,
   -- When its reminder went out; cleared when the due time or person changes.
   reminded_at  timestamptz,
+  -- Goes up with each edit (not with ticking it off), so an older copy cannot be saved over a newer one.
+  revision     integer not null default 0 check (revision >= 0),
   create_hash  bytea not null check (octet_length(create_hash) = 32),
   deleted_at   timestamptz,
   created_at   timestamptz not null default now(),
@@ -57,7 +59,7 @@ create index idx_tasks_invoice on tasks (workspace_id, invoice_id) where invoice
 create index idx_tasks_remind_at on tasks (due_at) where due_at is not null and reminded_at is null and done_at is null and deleted_at is null and assignee_id is not null;
 create index idx_tasks_remind_on on tasks (due_on) where due_on is not null and reminded_at is null and done_at is null and deleted_at is null and assignee_id is not null;
 
-grant select, insert, update (title, priority, assignee_id, due_on, due_at, done_at, reminded_at, deleted_at, updated_at) on tasks to app_user;
+grant select, insert, update (title, priority, assignee_id, due_on, due_at, done_at, reminded_at, deleted_at, revision, updated_at) on tasks to app_user;
 alter table tasks enable row level security;
 alter table tasks force row level security;
 create policy tasks_read on tasks for select to app_user
