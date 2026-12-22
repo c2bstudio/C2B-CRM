@@ -106,6 +106,7 @@ function Inbox() {
                       {c.unread && <Badge variant="brand">New</Badge>}
                     </span>
                   </span>
+                  {c.customerWorkspace && <span className="truncate text-xs text-muted-foreground">{c.customerWorkspace}</span>}
                   <span className="truncate text-sm text-muted-foreground">{c.preview}</span>
                   <span className="text-xs text-muted-foreground">
                     {new Date(c.lastMessageAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}

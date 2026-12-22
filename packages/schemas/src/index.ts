@@ -40,6 +40,8 @@ export const me = z.object({
   mfaEnabled: z.boolean(),
   /** Owners and admins must turn on two-factor sign-in. */
   mfaSetupRequired: z.boolean(),
+  /** This workspace runs the product: its owners and admins see how it is used. */
+  operator: z.boolean(),
   workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role })),
 });
 export type Me = z.infer<typeof me>;
@@ -1233,7 +1235,8 @@ export interface TaskCounts { overdue: number; today: number }
 export type Notification = { id: string; createdAt: string; readAt: string | null } & (
   | { kind: 'task_due'; task: Task }
   | { kind: 'lead_new'; lead: { id: string; name: string } }
-  | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } });
+  | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
+  | { kind: 'support_reply' });
 export interface NotificationList { unread: number; items: Notification[] }
 export const readNotificationsInput = z.strictObject({
   ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
@@ -1739,6 +1742,8 @@ export interface Conversation {
   id: string; channel: 'chat'; name: string | null; email: string | null;
   status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
   preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
+  /** Set when someone asked from inside the app: the workspace they are in, and what they thought of the help. */
+  customerWorkspace: string | null; rating: 'good' | 'bad' | null;
 }
 export interface ConversationPage { items: Conversation[]; nextCursor: string | null }
 export interface Message { id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string }
@@ -1767,6 +1772,25 @@ export interface PublicChat {
 }
 /** The token opens the conversation where the browser keeps no cookie for a framed page. */
 export interface VisitorReceipt { token: string }
+
+// Help inside the app, and how the product is used ------------------------------------
+export const supportMessageInput = z.strictObject({ id: v7Id, body: z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(5000)) });
+export type SupportMessageInput = z.infer<typeof supportMessageInput>;
+export const rateSupportInput = z.strictObject({ rating: z.enum(['good', 'bad']) });
+export type RateSupportInput = z.infer<typeof rateSupportInput>;
+export interface SupportChat {
+  businessName: string; replyWithinHours: number; online: boolean; started: boolean; rating: 'good' | 'bad' | null; messages: VisitorMessage[];
+}
+/** Counts for the workspace that runs the product. Weeks start on Monday, India time. */
+export interface ProductMetrics {
+  workspaces: number; automated: number;
+  /** Newest first; active: someone did something on three or more days of that week. */
+  weeks: { starts: string; active: number; workspaces: number }[];
+  /** By month of sign-up, newest first. */
+  months: { starts: string; signedUp: number; activated: number; stillActive: number }[];
+  actions: { action: string; times: number; workspaces: number }[];
+  latest: { id: string; name: string; createdAt: string; people: number; activated: boolean; automated: boolean; lastActiveAt: string | null; activeDays: number }[];
+}
 
 // Setting up a new workspace ---------------------------------------------------------
 type StarterField = Pick<CreateCustomFieldInput, 'entity' | 'key' | 'label' | 'type' | 'options'>;

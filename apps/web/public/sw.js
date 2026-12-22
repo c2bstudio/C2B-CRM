@@ -21,6 +21,7 @@ const API = new URL(location.href).searchParams.get('api');
 function describe(n) {
   if (n.kind === 'lead_new') return { title: 'New lead', body: n.lead.name, url: `/leads/${n.lead.id}` };
   if (n.kind === 'message_new') return { title: `Message from ${n.conversation.name || 'a website visitor'}`, body: n.conversation.preview, url: `/inbox?c=${n.conversation.id}` };
+  if (n.kind === 'support_reply') return { title: 'Your question was answered', body: 'Open the app to read it.', url: '/help' };
   return { title: 'Task due', body: n.task.title, url: '/tasks' };
 }
 

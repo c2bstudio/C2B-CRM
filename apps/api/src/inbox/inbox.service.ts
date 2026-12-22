@@ -27,7 +27,7 @@ const mentioned = (since: SQL) => sql<boolean>`exists (select from messages m wh
   and m.direction = 'note' and app_actor_id() = any (m.mentions) and m.created_at > ${since})`;
 const columns = {
   id: conversations.id, channel: conversations.channel, name: conversations.name, email: conversations.email, status, snoozedUntil: conversations.snoozedUntil,
-  assigneeId: conversations.assigneeId, preview: conversations.preview, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
+  assigneeId: conversations.assigneeId, preview: conversations.preview, customerWorkspace: conversations.customerWorkspace, rating: conversations.rating, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
   unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: at(sql`conversations.last_message_at`),
 };
 const messageColumns = {
@@ -36,12 +36,12 @@ const messageColumns = {
 const widgetColumns = { id: chatWidgets.id, enabled: chatWidgets.enabled, greeting: chatWidgets.greeting, assign: chatWidgets.assign, revision: chatWidgets.revision };
 const toMessage = (m: Omit<Message, 'createdAt'> & { createdAt: Date }): Message => ({ ...m, createdAt: m.createdAt.toISOString() });
 /** Text without control characters, which Postgres or a screen could choke on. */
-const clean = (v: string) => v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim();
+export const clean = (v: string) => v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim();
 const sha = (token: string) => createHash('sha256').update(token).digest();
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
-const team = (workspaceId: string) => `team:${workspaceId}`;
-const visitor = (conversationId: string) => `visitor:${conversationId}`;
+export const team = (workspaceId: string) => `team:${workspaceId}`;
+export const visitor = (conversationId: string) => `visitor:${conversationId}`;
 
 interface History { id: string; email: string | null; messages: VisitorMessage[] }
 
