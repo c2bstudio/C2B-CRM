@@ -41,6 +41,8 @@ import { WorkflowsService } from './workflows/workflows.service.js';
 import { InboxController, PublicChatsController } from './inbox/inbox.controller.js';
 import { InboxService } from './inbox/inbox.service.js';
 import { LiveHub } from './inbox/live.js';
+import { WhatsappController, WhatsappWebhookController } from './whatsapp/whatsapp.controller.js';
+import { WhatsappService } from './whatsapp/whatsapp.service.js';
 import { MailController } from './inbox/mail.controller.js';
 import { MailService } from './inbox/mail.service.js';
 import { PortalAccessController, PortalController, PortalSignInController } from './portal/portal.controller.js';
@@ -96,7 +98,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [DiscoveryModule],
-      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, LandingController, PublicLandingController],
+      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, WhatsappController, WhatsappWebhookController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, LandingController, PublicLandingController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -113,7 +115,7 @@ export class AppModule {
         NotesService,
         DealsService,
         TasksService,
-        RetainersService, WorkflowsService, InboxService, MailService, LiveHub, SetupService, PortalService,
+        RetainersService, WorkflowsService, InboxService, MailService, WhatsappService, LiveHub, SetupService, PortalService,
         ExpensesService,
         QuotesService,
         InvoicesService,

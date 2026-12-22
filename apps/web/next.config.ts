@@ -30,6 +30,12 @@ const csp = [
   "object-src 'none'",
 ].join('; ');
 
+/** Only the page that opens Meta's sign-up window for WhatsApp may load Meta's script. */
+const metaCsp = csp
+  .replace("script-src 'self'", "script-src 'self' https://connect.facebook.net")
+  .replace("frame-src 'self'", "frame-src 'self' https://www.facebook.com https://web.facebook.com")
+  .replace("connect-src 'self'", "connect-src 'self' https://www.facebook.com https://graph.facebook.com https://connect.facebook.net");
+
 const securityHeaders = [
   { key: 'Content-Security-Policy', value: csp },
   { key: 'X-Content-Type-Options', value: 'nosniff' },
@@ -58,6 +64,7 @@ const nextConfig: NextConfig = {
       { source: '/((?!f/).*)', headers: rest.filter((h) => h.key === 'X-Frame-Options') },
       // A visitor's form is the one page other websites may show in a frame. The later policy wins.
       { source: '/f/:path*', headers: [{ key: policy!.key, value: csp.replace("frame-ancestors 'none'", 'frame-ancestors *') }] },
+      { source: '/settings/whatsapp/connect', headers: [{ key: policy!.key, value: metaCsp }] },
     ];
   },
 };

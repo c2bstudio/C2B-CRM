@@ -181,7 +181,7 @@ function ContactView({ id }: { id: string }) {
       </div>
 
       <TaskPanel key={`tasks/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
-      <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} email={contact.email} canWrite={canWrite} />
+      <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} email={contact.email} phone={contact.phone} canWrite={canWrite} />
       <FilesPanel key={`files/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
       <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} />
     </div>

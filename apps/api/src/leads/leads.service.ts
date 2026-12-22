@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, contacts, conversations, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateLeadInput, CustomValue, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
 import { readCells, readRow, type ReadyLead } from './lead-import.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
@@ -114,6 +114,8 @@ export class LeadsService {
         if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this lead' } });
         return { lead: earlier, created: false };
       }
+      // The inbox makes a lead with the id of its conversation.
+      if (input.id) await tx.update(conversations).set({ leadId: id }).where(and(eq(conversations.id, id), isNull(conversations.leadId), isNull(conversations.contactId)));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.created', meta, { type: 'lead', id });
       return { lead: toLead(row), created: true };
     });

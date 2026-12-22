@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -143,12 +143,31 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Reads what Meta told us. Sending is a job of its own, so neither waits for the other.
+    name: 'whatsapp.read',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      if (!key) return 'credentials are not set up';
+      const setup = { key, storage: storageSetup() };
+      return `read ${await forMostOfAMinute(async () => (await readWhatsapp(db, setup)) + (await syncWhatsapp(db, setup)))} events and numbers`;
+    },
+  },
+  {
+    name: 'whatsapp.send',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
+    },
+  },
+  {
     // Every hour: it also ends the keys kept for cleaning up a calendar, when Google is no longer set up here.
     name: 'mail.sweep',
     cron: '11 * * * *',
     async run(db) {
       const res = (await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
-      return `gave up on ${res.rows[0]?.removed ?? 0} emails that could not be read`;
+      return `gave up on ${res.rows[0]?.removed ?? 0} emails and events that could not be read`;
     },
   },
   {

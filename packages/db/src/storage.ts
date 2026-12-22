@@ -45,6 +45,7 @@ const text = (b: Buffer) => {
   // Not UTF-8 is fine (old spreadsheets write Windows letters); a page of markup is not text.
   return !/^\s*<(!doctype|html|script|svg|\?xml)/i.test(b.subarray(0, 1024).toString('latin1').replace(/^\u00ef\u00bb\u00bf/, ''));
 };
+const mp4 = (b: Buffer) => b.subarray(4, 8).toString('latin1') === 'ftyp';
 const OFFICE = 'application/vnd.openxmlformats-officedocument.';
 export const FILE_KINDS: Record<string, (b: Buffer) => boolean> = {
   'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
@@ -56,6 +57,14 @@ export const FILE_KINDS: Record<string, (b: Buffer) => boolean> = {
   [`${OFFICE}spreadsheetml.sheet`]: office('xl'),
   [`${OFFICE}presentationml.presentation`]: office('ppt'),
   'application/zip': zip,
+  // What people send over WhatsApp.
+  'audio/ogg': (b) => b.subarray(0, 4).toString('latin1') === 'OggS',
+  'audio/mpeg': (b) => b.subarray(0, 3).toString('latin1') === 'ID3' || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0),
+  'audio/aac': (b) => b[0] === 0xff && (b[1]! & 0xf0) === 0xf0,
+  'audio/amr': (b) => b.subarray(0, 5).toString('latin1') === '#!AMR',
+  'audio/mp4': mp4,
+  'video/mp4': mp4,
+  'video/3gpp': mp4,
   'text/plain': text,
   'text/csv': text,
 };

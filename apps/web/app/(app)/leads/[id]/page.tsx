@@ -240,7 +240,7 @@ function LeadView({ id }: { id: string }) {
       </div>
 
       <TaskPanel key={`tasks/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
-      <RecordMail key={`mail/${lead.id}`} entity="lead" recordId={lead.id} email={lead.email} canWrite={canWrite} />
+      <RecordMail key={`mail/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} email={lead.email} phone={lead.phone} canWrite={canWrite} />
       <FilesPanel key={`files/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
       <Timeline key={lead.id} entity="lead" recordId={lead.id} members={members} canWrite={canWrite} />
     </div>

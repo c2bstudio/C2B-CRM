@@ -171,7 +171,7 @@ export class TasksService {
         where n.user_id = ${ctx.userId} and t.deleted_at is null and l.deleted_at is null
           and (t.id is null or (t.assignee_id = n.user_id and t.reminded_at is not null)) and (${all} or n.kind = 'task_due')`;
       const latest = rows<NoticeRow>(await tx.execute(sql`
-        select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, c.name as chat_name, c.preview, n.booking_id, b.name as booking_name, b.starts_at, n.read_at, n.pushed_at, n.created_at
+        select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, coalesce(c.name, c.phone) as chat_name, c.preview, n.booking_id, b.name as booking_name, b.starts_at, n.read_at, n.pushed_at, n.created_at
         ${mine} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
       const [count] = rows<{ unread: number; as_of: string }>(await tx.execute(sql`select count(*)::int as unread, to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as as_of ${mine} and n.read_at is null`));
       const [chats] = rows<{ n: number }>(await tx.execute(sql`select count(*)::int as n from (select from conversations c
@@ -188,7 +188,7 @@ export class TasksService {
           if (n.lead_id) return [{ ...base, kind: 'lead_new' as const, lead: { id: n.lead_id, name: n.lead_name! } }];
           if (n.conversation_id) return [{ ...base, kind: 'message_new' as const, conversation: { id: n.conversation_id, name: n.chat_name, preview: n.preview ?? '' } }];
           if (n.booking_id) return [{ ...base, kind: n.kind as 'booking_new', booking: { id: n.booking_id, name: n.booking_name!, startsAt: new Date(n.starts_at!).toISOString() } }];
-          if (n.kind === 'support_reply' || n.kind === 'google_broken') return [{ ...base, kind: n.kind }];
+          if (n.kind === 'support_reply' || n.kind === 'google_broken' || n.kind === 'whatsapp_alert') return [{ ...base, kind: n.kind }];
           const task = about.get(n.task_id!);
           return task ? [{ ...base, kind: 'task_due' as const, task }] : [];
         }),

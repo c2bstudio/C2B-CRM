@@ -119,7 +119,7 @@ function Inbox() {
             <div className="grid justify-items-center gap-2 p-8 text-center text-sm text-muted-foreground">
               <MessagesSquare className="size-7 text-brand-strong" aria-hidden />
               <p>{status === 'open' && who === 'all' ? 'Nothing waiting for an answer.' : 'No conversations here.'}</p>
-              {status === 'open' && who === 'all' && <><Link href="/settings/chat" className="underline">Put the chat on your website</Link><Link href="/settings/mail" className="underline">Bring in your email</Link></>}
+              {status === 'open' && who === 'all' && <><Link href="/settings/chat" className="underline">Put the chat on your website</Link><Link href="/settings/mail" className="underline">Bring in your email</Link><Link href="/settings/whatsapp" className="underline">Connect WhatsApp</Link></>}
             </div>
           )}
           <ul className="max-h-[70vh] divide-y overflow-y-auto">

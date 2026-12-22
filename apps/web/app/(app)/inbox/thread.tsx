@@ -15,14 +15,17 @@ import { uuidv7 } from '@/lib/uuid';
 import { ACCEPT, BLOCKED, fileSize, openFile, uploadError, uploadFile } from '../files-panel';
 import type { Draft } from './compose';
 import { nameOf } from './names';
+import { TemplateDialog } from './template-dialog';
 
 const SNOOZES: [string, number][] = [['For an hour', 1], ['For 4 hours', 4], ['Until tomorrow', 24], ['For 3 days', 72], ['For a week', 168]];
 
 const DELIVERY: Record<Delivery, string> = { queued: 'Sending…', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Not sent' };
 const CANNOT: Record<Exclude<Conversation['reply'], 'yes'>, string> = {
   not_yours: 'This came to a colleague’s own mailbox, so only they can answer it. You can leave a note.', broken: 'Google no longer lets us in, so this cannot be answered. Connect it again in Settings.',
-  gone: 'The mailbox this came to is no longer connected, so it cannot be answered here.', off: 'Sending email is not set up on this server yet.',
+  gone: 'The mailbox this came to is no longer connected, so it cannot be answered here.', off: 'Sending email is not set up on this server yet.', late: 'More than 24 hours passed since they last wrote. WhatsApp only takes a template now; once they answer, you can write freely again.',
 };
+const CANNOT_WHATSAPP: Partial<typeof CANNOT> = { broken: 'Meta no longer lets us in, so this cannot be answered. Connect the number again in Settings.', gone: 'No WhatsApp number is connected any more, so it cannot be answered here.' };
+const SOURCE: Record<Conversation['channel'], string> = { chat: 'Website chat', email: 'Email', whatsapp: 'WhatsApp' };
 
 /** One conversation: what was said, an answer or a note, and who looks after it. */
 export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward }: { id: string; tick: number; members: Member[]; onChanged: () => void; onRead: () => void; onBack: () => void; onForward: (draft: Draft) => void }) {
@@ -43,6 +46,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   /** Files added to the answer being written. */
   const [attached, setAttached] = useState<StoredFile[]>([]);
   const [sending, setSending] = useState<string | null>(null);
+  const [picking, setPicking] = useState(false);
   const picker = useRef<HTMLInputElement>(null);
   /** The same words sent again keep their id, so a lost answer never sends them twice. */
   const tried = useRef({ key: '', id: '' });
@@ -127,7 +131,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
 
   async function attach(chosen: File[]) {
     setError(null);
-    for (const file of chosen.slice(0, 10 - attached.length)) {
+    for (const file of chosen.slice(0, (conversation?.channel === 'whatsapp' ? 1 : 10) - attached.length)) {
       setSending(file.name);
       try {
         const fileId = await uploadFile('conversation', id, file);
@@ -213,7 +217,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     setError(null);
     try {
       setLead(await create<Lead>('/v1/leads', {
-        id: conversation.id, name: nameOf(conversation).slice(0, 200), source: conversation.channel === 'email' ? 'Email' : 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
+        id: conversation.id, name: nameOf(conversation).slice(0, 200), source: SOURCE[conversation.channel], ...(conversation.email && { email: conversation.email }), ...(conversation.phone && { phone: conversation.phone }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
       }));
     } catch (err) {
       setError({ text: errorMessage(err) });
@@ -234,16 +238,17 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     );
   }
   const c = conversation;
+  const most = c.channel === 'whatsapp' ? 1 : 10;
   const authorOf = (m: Message) => (m.direction === 'in' ? m.sender ?? nameOf(c) : m.authorId === me.user.id ? 'You' : members.find((x) => x.userId === m.authorId)?.name ?? 'Someone who left');
   const snoozed = c.snoozedUntil && new Date(c.snoozedUntil).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   return (
-    <section aria-label={`Conversation with ${nameOf(c)}`} className="grid min-w-0 rounded-lg border bg-card">
-      <header className="grid gap-3 border-b p-4">
+    <section aria-label={`Conversation with ${nameOf(c)}`} className="grid min-w-0 grid-cols-1 rounded-lg border bg-card">
+      <header className="grid min-w-0 grid-cols-1 gap-3 border-b p-4">
         {back}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
             <h2 className="font-semibold break-words">{c.channel === 'email' ? c.subject || '(no subject)' : nameOf(c)}</h2>
-            <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.channel === 'email' && c.name, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
+            <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.channel === 'email' && c.name, c.email ?? c.phone ?? 'No email yet', c.reply === 'yes' && c.answerUntil && `write freely until ${new Date(c.answerUntil).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`, c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
             {c.mailbox && <p className="truncate text-xs text-muted-foreground">To {c.mailbox}</p>}
           </div>
           {c.contact ? <Button asChild size="sm" variant="outline"><Link href={`/contacts/${c.contact.id}`}>{c.contact.name}</Link></Button>
@@ -293,20 +298,20 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
                 ))}
               </ul>
             )}
-            {c.channel === 'email' && m.direction !== 'note' && (
+            {c.channel !== 'chat' && m.direction !== 'note' && (c.channel === 'email' || m.delivery) && (
               <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {m.delivery && <span className={m.delivery === 'failed' ? 'text-destructive' : ''}>{DELIVERY[m.delivery]}{m.error && `: ${m.error}`}</span>}
-                {canWrite && m.delivery === 'failed' && c.reply === 'yes' && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
-                {canWrite && <Button type="button" size="sm" variant="ghost" onClick={() => onForward(forward(c, m, authorOf(m)))}><Forward /> Forward</Button>}
+                {canWrite && m.delivery === 'failed' && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
+                {canWrite && c.channel === 'email' && <Button type="button" size="sm" variant="ghost" onClick={() => onForward(forward(c, m, authorOf(m)))}><Forward /> Forward</Button>}
               </span>
             )}
           </li>
         ))}
       </ol>
       {error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{error.text}</p>}
-      {canWrite && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{CANNOT[c.reply]}</p>}
+      {canWrite && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{(c.channel === 'whatsapp' && CANNOT_WHATSAPP[c.reply]) || CANNOT[c.reply]}</p>}
       {canWrite && (
-        <form onSubmit={(e) => void send(e)} className="grid gap-2 border-t p-4">
+        <form onSubmit={(e) => void send(e)} className="grid min-w-0 grid-cols-1 gap-2 border-t p-4">
           <div className="grid gap-2 sm:grid-cols-2">
             <NativeSelect aria-label="What to write" value={kind} disabled={busy} onChange={(e) => setKind(e.target.value as typeof kind)}>
               <option value="reply">Answer</option>
@@ -336,7 +341,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
               </NativeSelect>
             )}
           </div>
-          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={c.channel === 'email' ? 6 : 3} maxLength={20_000} value={body} readOnly={busy} disabled={kind === 'reply' && c.reply !== 'yes'} onChange={(e) => setBody(e.target.value)}
+          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={c.channel === 'email' ? 6 : 3} maxLength={kind === 'reply' && c.channel === 'whatsapp' ? (attached.length ? 1024 : 4096) : 20_000} value={body} readOnly={busy} disabled={kind === 'reply' && c.reply !== 'yes'} onChange={(e) => setBody(e.target.value)}
             placeholder={kind === 'reply' ? 'Write an answer…' : 'Only the team sees this…'}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
           {kind === 'reply' && attached.length > 0 && (
@@ -351,18 +356,20 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             </ul>
           )}
           {sending && <p role="status" className="text-sm break-words text-muted-foreground">Sending {sending}…</p>}
-          <div className="flex items-center justify-between gap-2">
-            {kind === 'reply' && c.channel === 'email' && features?.files && (
+          <div className="flex flex-wrap items-center gap-2">
+            {kind === 'reply' && c.channel !== 'chat' && features?.files && (
               <>
-                <input ref={picker} type="file" multiple accept={ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { const chosen = [...(e.target.files ?? [])]; e.target.value = ''; void attach(chosen); }} />
-                <Button type="button" variant="outline" disabled={busy || sending !== null || c.reply !== 'yes' || attached.length >= 10} onClick={() => picker.current?.click()}><Paperclip /> Add files</Button>
+                <input ref={picker} type="file" multiple={most > 1} accept={ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { const chosen = [...(e.target.files ?? [])]; e.target.value = ''; void attach(chosen); }} />
+                <Button type="button" variant="outline" disabled={busy || sending !== null || c.reply !== 'yes' || attached.length >= most} onClick={() => picker.current?.click()}><Paperclip /> {most > 1 ? 'Add files' : 'Add a file'}</Button>
               </>
             )}
+            {kind === 'reply' && c.channel === 'whatsapp' && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" variant="outline" disabled={busy} onClick={() => setPicking(true)}>Send a template</Button>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
             <Button type="submit" className="ml-auto" disabled={busy || sending !== null || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>
         </form>
       )}
+      {picking && <TemplateDialog to={{ conversationId: c.id }} name={nameOf(c)} askConsent={false} onClose={() => setPicking(false)} onSent={() => { setPicking(false); atEnd.current = true; void load(); onChanged(); }} />}
     </section>
   );
 }

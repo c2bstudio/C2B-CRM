@@ -1,0 +1,260 @@
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import {
+  and, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
+  whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type Tx,
+} from '@c2b/db';
+import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
+import { DB } from '../tokens.js';
+import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { clean, InboxService, team } from '../inbox/inbox.service.js';
+import { LiveHub } from '../inbox/live.js';
+import { assertCan } from '../permissions.js';
+
+const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
+const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
+const same = (x: string, y: string) => timingSafeEqual(createHash('sha256').update(x).digest(), createHash('sha256').update(y).digest());
+const templateColumns = {
+  id: whatsappTemplates.id, name: whatsappTemplates.name, language: whatsappTemplates.language, category: whatsappTemplates.category, status: whatsappTemplates.status, reason: whatsappTemplates.reason,
+  body: whatsappTemplates.body, footer: whatsappTemplates.footer, params: whatsappTemplates.params, usable: whatsappTemplates.usable,
+};
+
+/** WhatsApp: the workspace's number, its templates, who agreed to messages, and what Meta tells us. */
+@Injectable()
+export class WhatsappService {
+  private readonly setup = metaSetup();
+  private readonly key = credentialsKey();
+  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly inbox: InboxService, private readonly live: LiveHub) {}
+
+  get on(): boolean {
+    return this.setup !== null && this.key !== null;
+  }
+  private ready() {
+    if (!this.setup || !this.key) throw refuse('whatsapp_off', 'WhatsApp is not set up on this server yet.');
+    return { setup: this.setup, key: this.key };
+  }
+
+  // The number ------------------------------------------------------------------------
+  async settings(ctx: AuthContext): Promise<WhatsappSettings> {
+    assertCan(ctx.role, 'inbox.read');
+    return this.inTenant(ctx, async (tx) => {
+      const [a] = await tx.select({ phone: whatsappAccounts.phone, name: whatsappAccounts.name, quality: whatsappAccounts.quality, broken: whatsappAccounts.broken, syncedAt: whatsappAccounts.syncedAt }).from(whatsappAccounts);
+      return { signUp: this.on ? { appId: this.setup!.appId, configId: this.setup!.configId } : null, account: a ? { ...a, syncedAt: a.syncedAt?.toISOString() ?? null } : null };
+    });
+  }
+
+  async connect(ctx: AuthContext, input: ConnectWhatsappInput, meta: RequestMeta): Promise<WhatsappSettings> {
+    assertCan(ctx.role, 'whatsapp.manage');
+    const { setup, key } = this.ready();
+    // Before Meta's code is spent: it works once.
+    const id = (await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id }).from(whatsappAccounts)))[0]?.id ?? newId();
+    const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId), (err) => (err.code === 133005 || err.code === 136025
+      ? 'This number has two-step verification on. Turn it off in WhatsApp Manager, then connect again.' : `Meta did not connect the number: ${err.message}`));
+    if (!grant) throw new BadRequestException({ error: { code: 'whatsapp_code', message: 'Meta did not confirm this. Start again.' } });
+    const secret = sealCredential(key, whatsappOwner(id), JSON.stringify({ token: grant.token, pin: grant.pin }));
+    try {
+      await this.inTenant(ctx, async (tx) => {
+        const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select whatsapp_connect(${id}::uuid, ${input.wabaId}, ${input.numberId}, ${grant.phone}, ${grant.name}, ${secret}) as ok`));
+        if (!r?.ok) throw refuse('stale', 'Someone else connected a number at the same time. Reload to see it.');
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.connected', meta, { type: 'whatsapp_account', id });
+      });
+    } catch (err) {
+      if (pgCode(err) === '23505') throw refuse('number_taken', 'This number is connected to another workspace. Disconnect it there first.');
+      throw err;
+    }
+    return this.settings(ctx);
+  }
+
+  async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'whatsapp.manage');
+    const access = await this.access(ctx).catch(() => null);
+    await this.inTenant(ctx, async (tx) => {
+      const [gone] = await tx.delete(whatsappAccounts).returning({ id: whatsappAccounts.id });
+      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
+    });
+    if (access) await whatsappForget(access.token, access.wabaId);
+  }
+
+  // Templates -------------------------------------------------------------------------
+  async templates(ctx: AuthContext, again: boolean): Promise<WhatsappTemplate[]> {
+    assertCan(ctx.role, 'inbox.read');
+    return this.inTenant(ctx, async (tx) => {
+      if (again) await tx.execute(sql`select whatsapp_sync_soon()`);
+      return tx.select(templateColumns).from(whatsappTemplates).orderBy(whatsappTemplates.name, whatsappTemplates.language).limit(2000);
+    });
+  }
+
+  async createTemplate(ctx: AuthContext, input: CreateWhatsappTemplateInput, meta: RequestMeta): Promise<WhatsappTemplate> {
+    assertCan(ctx.role, 'whatsapp.manage');
+    const access = await this.access(ctx);
+    const taken = () => refuse('name_taken', 'There is a template with this name and language. Pick another name.');
+    const [had] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappTemplates.id }).from(whatsappTemplates).where(and(eq(whatsappTemplates.name, input.name), eq(whatsappTemplates.language, input.language))));
+    if (had) throw taken();
+    const footer = input.footer ?? null;
+    const made = await this.asking(() => whatsappCreateTemplate(access.token, access.wabaId, { ...input, footer }), (err) => {
+      // An answer that got lost: Meta has it, and the next look there brings it here.
+      if (err.sub === 2388024) throw taken();
+      return `Meta did not take this template: ${err.message}`;
+    });
+    return this.inTenant(ctx, async (tx) => {
+      const [t] = await tx.insert(whatsappTemplates).values({
+        id: newId(), workspaceId: ctx.workspaceId, accountId: access.id, metaId: made.metaId, name: input.name, language: input.language, category: made.category as WhatsappTemplate['category'], status: made.status as WhatsappTemplate['status'],
+        body: input.body, footer, params: templateParams(input.body), usable: true,
+      }).onConflictDoNothing().returning(templateColumns);
+      if (!t) throw taken();
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.created', meta, { type: 'whatsapp_template', id: t.id });
+      return t;
+    });
+  }
+
+  async removeTemplate(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'whatsapp.manage');
+    const [t] = await this.inTenant(ctx, (tx) => tx.select({ metaId: whatsappTemplates.metaId, name: whatsappTemplates.name }).from(whatsappTemplates).where(eq(whatsappTemplates.id, id)));
+    if (!t) throw notFound('Template');
+    const access = await this.access(ctx);
+    // 100: Meta does not have it any more, which is what was asked for.
+    await this.asking(() => whatsappDeleteTemplate(access.token, access.wabaId, t.metaId, t.name).catch((err: unknown) => { if (!(err instanceof MetaSaid && err.code === 100)) throw err; }), (err) => `Meta did not delete it: ${err.message}`);
+    await this.inTenant(ctx, async (tx) => {
+      await tx.delete(whatsappTemplates).where(eq(whatsappTemplates.id, id));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.deleted', meta, { type: 'whatsapp_template', id });
+    });
+  }
+
+  // Sending ---------------------------------------------------------------------------
+  /** Sends a template to a contact, a lead, or into a conversation. Free text goes through the inbox. */
+  async send(ctx: AuthContext, input: SendWhatsappInput, meta: RequestMeta): Promise<{ conversation: Conversation; created: boolean }> {
+    assertCan(ctx.role, 'inbox.write');
+    const done = await this.inTenant(ctx, async (tx) => {
+      const who = await this.person(tx, input.to);
+      // The same message asked for twice, also at the same moment, is one message. The worker's lock for incoming ones.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('whatsapp:' || ${ctx.workspaceId} || ${who.phone}, 0))`);
+      const [had] = await tx.select({ conversationId: messages.conversationId, template: messages.template, authorId: messages.authorId, phone: conversations.phone }).from(messages)
+        .innerJoin(conversations, eq(conversations.id, messages.conversationId)).where(eq(messages.id, input.messageId));
+      const [account] = await tx.select({ broken: whatsappAccounts.broken }).from(whatsappAccounts);
+      if (!account) throw refuse('whatsapp_off', 'Connect a WhatsApp number first, in Settings.');
+      if (account.broken) throw refuse('cannot_reply', 'Meta no longer lets us in. Connect the number again in Settings.');
+      const [t] = await tx.select(templateColumns).from(whatsappTemplates).where(eq(whatsappTemplates.id, input.templateId));
+      if (!t) throw notFound('Template');
+      if (t.status !== 'approved' || !t.usable) throw refuse('template_not_ready', 'This template cannot be sent. Pick one that Meta approved.');
+      if (t.params.length !== input.params.length) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Fill in every blank of the template' } });
+      const params = t.params.map((name, i) => ({ name, text: clean(input.params[i]!) }));
+      if (params.some((p) => !p.text)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Fill in every blank of the template' } });
+      const template = { name: t.name, language: t.language, params };
+      if (had) {
+        const of = had.template;
+        if (had.phone !== who.phone || had.authorId !== ctx.userId || of?.name !== t.name || of.language !== t.language || JSON.stringify(of.params.map((p) => p.text)) !== JSON.stringify(params.map((p) => p.text))) throw refuse('id_taken', 'This id is already used');
+        return { id: had.conversationId, created: false };
+      }
+      const [found] = await tx.select({ id: conversations.id, lastInboundAt: conversations.lastInboundAt }).from(conversations).where(eq(conversations.phone, who.phone)).for('update');
+      const [consent] = await tx.select({ state: channelConsents.state }).from(channelConsents).where(and(eq(channelConsents.channel, 'whatsapp'), eq(channelConsents.phone, who.phone)));
+      if (consent?.state === 'out') throw refuse('opted_out', 'They asked not to get WhatsApp messages from you.');
+      if (!consent && !found?.lastInboundAt) {
+        if (!input.agreed) throw refuse('consent_needed', 'WhatsApp allows this only to people who agreed to get messages from you.');
+        await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: 'whatsapp', phone: who.phone, state: 'in', source: 'team', notedBy: ctx.userId });
+      }
+      const body = fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '');
+      const preview = Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('');
+      const id = found?.id ?? input.id;
+      try {
+        await tx.transaction(async (sp) => {
+          // Named columns only: the role may not write the rest, not even as defaults.
+          if (!found) await sp.execute(sql`insert into conversations (id, workspace_id, channel, phone, name, contact_id, lead_id, assignee_id, assigned_at, status, preview)
+            values (${id}, ${ctx.workspaceId}, 'whatsapp', ${who.phone}, ${who.name ? who.name.slice(0, 100) : null}, ${who.contactId}, ${who.leadId}, ${ctx.userId}, now(), 'pending', ${preview})`);
+          await sp.insert(messages).values({ id: input.messageId, workspaceId: ctx.workspaceId, conversationId: id, direction: 'out', authorId: ctx.userId, body, delivery: 'queued', template, createdAt: sql`clock_timestamp()` });
+          if (found) await sp.update(conversations).set({ lastMessageAt: sql`clock_timestamp()`, preview }).where(eq(conversations.id, id));
+        });
+      } catch (err) {
+        if (pgCode(err) === '23505') throw refuse('id_taken', 'This id is already used');
+        throw err;
+      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, found ? 'conversation.replied' : 'conversation.started', meta, { type: 'conversation', id });
+      return { id, created: true };
+    });
+    if (done.created) this.live.tell(team(ctx.workspaceId), { id: done.id });
+    return { conversation: await this.inbox.get(ctx, done.id), created: done.created };
+  }
+
+  // Who agreed ------------------------------------------------------------------------
+  async consents(ctx: AuthContext, entity: ConsentEntity, id: string): Promise<Consents> {
+    assertCan(ctx.role, 'inbox.read');
+    return this.inTenant(ctx, async (tx) => this.consentsOf(tx, (await this.record(tx, entity, id)).phone));
+  }
+
+  async setConsent(ctx: AuthContext, entity: ConsentEntity, id: string, input: SetConsentInput, meta: RequestMeta): Promise<Consents> {
+    assertCan(ctx.role, 'inbox.write');
+    return this.inTenant(ctx, async (tx) => {
+      const { phone } = await this.record(tx, entity, id);
+      if (!phone) throw refuse('no_phone', 'There is no phone number on this record.');
+      const noted = { state: input.state, source: 'team' as const, notedBy: ctx.userId };
+      await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: input.channel, phone, ...noted })
+        .onConflictDoUpdate({ target: [channelConsents.workspaceId, channelConsents.channel, channelConsents.phone], set: noted });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `consent.${input.state === 'in' ? 'given' : 'withdrawn'}`, meta, { type: entity, id, diff: { fields: [input.channel] } });
+      return this.consentsOf(tx, phone);
+    });
+  }
+
+  // Meta ------------------------------------------------------------------------------
+  /** Meta asks once whether this address is ours. */
+  verify(query: Record<string, unknown>): string {
+    const { 'hub.mode': mode, 'hub.verify_token': token, 'hub.challenge': challenge } = query;
+    if (!this.setup || mode !== 'subscribe' || typeof token !== 'string' || typeof challenge !== 'string' || !/^[\w-]{1,200}$/.test(challenge) || !same(token, this.setup.verifyToken)) {
+      throw new ForbiddenException({ error: { code: 'forbidden', message: 'Not accepted' } });
+    }
+    return challenge;
+  }
+
+  /** Meta told us something. It is only written down here; the worker reads it. */
+  async receive(raw: Buffer | undefined, signature: unknown, body: unknown): Promise<void> {
+    const wanted = this.setup && raw && `sha256=${createHmac('sha256', this.setup.appSecret).update(raw).digest('hex')}`;
+    if (!wanted || typeof signature !== 'string' || !same(signature, wanted)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    const { events, wabas } = splitWebhook(body);
+    if (events.length || wabas.length) await withoutTenant(this.db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
+  }
+
+  /** Runs a call to Meta, and puts what went wrong in words. */
+  private async asking<T>(work: () => Promise<T>, said: (err: MetaSaid) => string): Promise<T> {
+    try { return await work(); } catch (err) {
+      if (err instanceof MetaSaid) throw new BadRequestException({ error: { code: 'whatsapp_refused', message: said(err).slice(0, 400) } });
+      if (err instanceof MetaRefused) throw refuse('cannot_reply', 'Meta no longer lets us in. Connect the number again in Settings.');
+      throw new BadGatewayException({ error: { code: 'whatsapp_unreachable', message: 'Meta did not answer. Try again in a minute.' } });
+    }
+  }
+  private async access(ctx: AuthContext): Promise<{ id: string; wabaId: string; token: string }> {
+    const { key } = this.ready();
+    const [a] = await this.inTenant(ctx, async (tx) => {
+      const [found] = await tx.select({ id: whatsappAccounts.id, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts);
+      const [s] = rows<{ secret: Uint8Array | null }>(await tx.execute(sql`select whatsapp_secret() as secret`));
+      return found && s?.secret ? [{ ...found, secret: s.secret }] : [];
+    });
+    if (!a) throw refuse('whatsapp_off', 'Connect a WhatsApp number first.');
+    return { id: a.id, wabaId: a.wabaId, token: (JSON.parse(openCredential(key, whatsappOwner(a.id), a.secret)) as { token: string }).token };
+  }
+  private async consentsOf(tx: Tx, phone: string | null): Promise<Consents> {
+    const found = phone ? await tx.select({ channel: channelConsents.channel, state: channelConsents.state, source: channelConsents.source, updatedAt: channelConsents.updatedAt }).from(channelConsents).where(eq(channelConsents.phone, phone)) : [];
+    const of = (channel: 'whatsapp' | 'sms') => {
+      const c = found.find((x) => x.channel === channel);
+      return c ? { state: c.state, source: c.source, at: c.updatedAt.toISOString() } : null;
+    };
+    return { phone, whatsapp: of('whatsapp'), sms: of('sms') };
+  }
+  private async record(tx: Tx, entity: ConsentEntity, id: string): Promise<{ phone: string | null; name: string }> {
+    const t = entity === 'contact' ? contacts : leads;
+    const [r] = await tx.select({ phone: t.phone, name: t.name }).from(t).where(and(eq(t.id, id), isNull(t.deletedAt)));
+    if (!r) throw notFound(entity === 'contact' ? 'Contact' : 'Lead');
+    return r;
+  }
+  private async person(tx: Tx, to: SendWhatsappInput['to']): Promise<{ phone: string; name: string | null; contactId: string | null; leadId: string | null }> {
+    if ('conversationId' in to) {
+      const [c] = await tx.select({ phone: conversations.phone, name: conversations.name }).from(conversations).where(eq(conversations.id, to.conversationId));
+      if (!c?.phone) throw notFound('Conversation');
+      return { phone: c.phone, name: c.name, contactId: null, leadId: null };
+    }
+    const contact = 'contactId' in to;
+    const r = await this.record(tx, contact ? 'contact' : 'lead', contact ? to.contactId : to.leadId);
+    if (!r.phone) throw refuse('no_phone', 'There is no phone number on this record.');
+    return { phone: r.phone, name: r.name, contactId: contact ? to.contactId : null, leadId: contact ? null : to.leadId };
+  }
+  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+  }
+}

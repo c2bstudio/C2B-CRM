@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -1284,7 +1284,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
-  | { kind: 'support_reply' | 'google_broken' });
+  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' });
 export interface NotificationList {
   unread: number; items: Notification[];
   /** Open conversations with something I have not read, counted up to 100. */
@@ -1943,16 +1943,20 @@ export const sendMessageInput = z.strictObject({
   mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
 }).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'), z.refine((v) => v.kind === 'reply' || v.fileIds.length === 0, 'A note has no files'));
 export type SendMessageInput = z.infer<typeof sendMessageInput>;
-export const readConversationInput = z.strictObject({ messageId: v7Id });
+export const readConversationInput = z.strictObject({ messageId: anyUuidParam });
 export type ReadConversationInput = z.infer<typeof readConversationInput>;
 
 export interface Conversation {
-  id: string; channel: 'chat' | 'email'; name: string | null; email: string | null;
+  id: string; channel: 'chat' | 'email' | 'whatsapp'; name: string | null; email: string | null;
   /** Only an email has a subject and an address of ours. */
   subject: string | null; mailbox: string | null;
+  /** WhatsApp only. */
+  phone: string | null;
+  /** WhatsApp takes free text until then, 24 hours after they last wrote. */
+  answerUntil: string | null;
   contact: { id: string; name: string } | null; lead: { id: string; name: string } | null;
-  /** Whether you can answer: an email in a colleague's own mailbox only they can. */
-  reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off';
+  /** Whether you can answer: an email in a colleague's own mailbox only they can; `late`: only with a WhatsApp template. */
+  reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off' | 'late';
   status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
   preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
   /** Set when someone asked from inside the app: the workspace they are in, and what they thought of the help. */
@@ -2011,6 +2015,64 @@ export type RemoveSavedReplyQuery = z.infer<typeof removeSavedReplyQuery>;
 export type CreateSavedReplyInput = z.infer<typeof createSavedReplyInput>;
 export interface SavedReply { id: string; name: string; body: string; revision: number }
 export const MAX_SAVED_REPLIES = 200;
+
+// WhatsApp ----------------------------------------------------------------------------
+const metaId = z.string().check(z.regex(/^\d{5,30}$/, 'Invalid id'));
+/** What Meta's sign-up window gives back. */
+export const connectWhatsappInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), wabaId: metaId, numberId: metaId });
+export type ConnectWhatsappInput = z.infer<typeof connectWhatsappInput>;
+export interface WhatsappSettings {
+  /** What the sign-up window needs; null while this server has no app at Meta. */
+  signUp: { appId: string; configId: string } | null;
+  account: { phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
+}
+export const WHATSAPP_LANGUAGES: Readonly<Record<string, string>> = {
+  en: 'English', en_US: 'English (US)', en_GB: 'English (UK)', hi: 'Hindi', bn: 'Bengali', gu: 'Gujarati', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', ur: 'Urdu',
+};
+/** The numbered blanks of a text, {{1}} and so on, in order. */
+export const templateBlanks = (body: string): number[] => [...new Set([...body.matchAll(/\{\{\s*(\d{1,3})\s*\}\}/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+/** What fills a blank: one line, as Meta wants it. */
+const blankText = z.string().check(z.overwrite((v) => v.replace(/\s+/g, ' ')), z.trim(), z.minLength(1, 'Fill in every blank'), z.maxLength(500, 'Keep what goes in a blank under 500 characters'));
+export const createWhatsappTemplateInput = z.strictObject({
+  name: z.string().check(z.trim(), z.regex(/^[a-z0-9_]{1,100}$/, 'Use small letters, numbers and _ in the name, like order_ready')),
+  language: z.string().check(z.refine((v) => Object.hasOwn(WHATSAPP_LANGUAGES, v), 'Pick a language')),
+  category: z.enum(['marketing', 'utility']),
+  body: z.string().check(z.trim(), z.minLength(1, 'Write the message'), z.maxLength(1024, 'Keep the message under 1,024 characters')),
+  footer: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(60, 'Keep the last line under 60 characters'), z.refine((v) => !v.includes('{{'), 'The last line cannot have blanks')))),
+  /** One for each blank, so that Meta sees what goes there. */
+  examples: z._default(z.array(blankText).check(z.maxLength(20)), []),
+}).check(
+  z.refine((v) => templateBlanks(v.body).every((n, i) => n === i + 1) && !v.body.replace(/\{\{\s*\d{1,3}\s*\}\}/g, '').includes('{{'), 'Number the blanks {{1}}, {{2}} and so on'),
+  z.refine((v) => templateBlanks(v.body).length === v.examples.length, 'Give an example for every blank'),
+  z.refine((v) => !/^\{\{[^}]*\}\}|\{\{[^}]*\}\}[.!?]?$/.test(v.body), 'WhatsApp wants words before the first blank and after the last'),
+);
+export type CreateWhatsappTemplateInput = z.infer<typeof createWhatsappTemplateInput>;
+export interface WhatsappTemplate {
+  id: string; name: string; language: string; category: 'marketing' | 'utility' | 'authentication'; status: 'pending' | 'approved' | 'rejected' | 'paused' | 'disabled'; reason: string | null;
+  body: string; footer: string | null; params: string[];
+  /** False for one with parts we cannot fill, such as a picture on top. */
+  usable: boolean;
+}
+export const whatsappTemplatesQuery = z.strictObject({ again: z.optional(z.enum(['true', 'false'])) });
+export type WhatsappTemplatesQuery = z.infer<typeof whatsappTemplatesQuery>;
+export const sendWhatsappInput = z.strictObject({
+  /** For a new conversation; one there already with this person is used instead. */
+  id: v7Id,
+  messageId: v7Id,
+  to: z.union([z.strictObject({ contactId: anyUuidParam }), z.strictObject({ leadId: anyUuidParam }), z.strictObject({ conversationId: anyUuidParam })]),
+  templateId: anyUuidParam,
+  params: z._default(z.array(blankText).check(z.maxLength(20)), []),
+  /** The sender says that this person agreed to get messages. Needed the first time. */
+  agreed: z._default(z.boolean(), false),
+});
+export type SendWhatsappInput = z.infer<typeof sendWhatsappInput>;
+export const consentEntity = z.enum(['contact', 'lead']);
+export type ConsentEntity = z.infer<typeof consentEntity>;
+export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']) });
+export type SetConsentInput = z.infer<typeof setConsentInput>;
+export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string }
+/** What someone said about messages to their phone; null: they never said. */
+export interface Consents { phone: string | null; whatsapp: Consent | null; sms: Consent | null }
 
 /** What a visitor sends. The first message starts the conversation. */
 export const visitorMessageInput = z.strictObject({
