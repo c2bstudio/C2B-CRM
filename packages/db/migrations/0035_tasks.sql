@@ -25,7 +25,7 @@ create table tasks (
   done_at      timestamptz,
   -- When its reminder went out; cleared when the due time or person changes.
   reminded_at  timestamptz,
-  -- Goes up with each edit (not with ticking it off), so an older copy cannot be saved over a newer one.
+  -- Goes up with each change, so nobody saves over, ticks off or reopens a newer version than the one they saw.
   revision     integer not null default 0 check (revision >= 0),
   create_hash  bytea not null check (octet_length(create_hash) = 32),
   deleted_at   timestamptz,
@@ -124,25 +124,16 @@ $$;
 grant app_user, job_runner to crm_worker;
 grant usage on schema public to job_runner;
 
--- The job queue (pg-boss) belongs to the worker's login too, which upgrades its
--- tables. An older worker made them as crm_app, the only things that login owns.
--- That worker still runs until the new one replaces it, and must go on if the
--- deploy stops here: it keeps the use of the queue until the new worker has
--- started, which then takes it away (takeOverQueue).
+-- The job queue (pg-boss) starts empty, in a schema only the worker's login can
+-- reach. An older worker kept its queue in `pgboss`, as crm_app: that one is
+-- left alone and never read, so nothing the API's login can write reaches this
+-- worker, and the older worker goes on until the new one replaces it.
 do $$
 begin
-  execute format('grant crm_app, crm_worker to %I', current_user);
-  if exists (select from pg_namespace where nspname = 'pgboss') then
-    reassign owned by crm_app to crm_worker;
-    grant usage, create on schema pgboss to crm_app;
-    grant all on all tables in schema pgboss to crm_app;
-    grant all on all sequences in schema pgboss to crm_app;
-    grant execute on all functions in schema pgboss to crm_app;
-  else
-    create schema pgboss authorization crm_worker;
-  end if;
+  execute format('grant crm_worker to %I', current_user);
 end
 $$;
+create schema jobs authorization crm_worker;
 
 -- Sends the reminders that are due: at the exact time, or for a whole-day task
 -- at 9 in the morning where its person is. Marking the task and making the

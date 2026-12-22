@@ -11,7 +11,7 @@ import { agencyMembers, memberships, sessions, users, workspaces } from '../src/
 import { newId } from '../src/ids.js';
 import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { migrate, MIGRATIONS_DIR, type SqlRunner } from '../src/migrate.js';
-import { connectionProblems, inspectConnection, takeOverQueue } from '../src/safety.js';
+import { connectionProblems, inspectConnection } from '../src/safety.js';
 import { testDb } from './helpers.js';
 
 type Rows<T> = { rows: T[] };
@@ -151,7 +151,7 @@ it('lets only the worker do work across workspaces', async () => {
   expect(r).toEqual({ app: false, worker: true });
 });
 
-it('leaves the old worker its queue until the new one has started', async () => {
+it('gives the worker an empty queue of its own and leaves the old worker its own', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'c2b-queue-'));
   const old = new PGlite({ extensions: { citext, pg_trgm } });
   const as = async (role: string, work: () => Promise<unknown>) => {
@@ -168,11 +168,9 @@ it('leaves the old worker its queue until the new one has started', async () => 
     await migrate(run);
     const work = () => as('crm_app', () => old.exec(`select pgboss.add(); update pgboss.job set name = 'done'; delete from pgboss.job`));
     await work();
-    // The worker's login owns the queue now, so it needs nobody's help to take it over, however often it starts.
-    const worker = drizzle(old) as unknown as Db;
-    await as('crm_worker', async () => { await takeOverQueue(worker); await takeOverQueue(worker); });
-    await expectDbError(work(), /permission denied/);
-    await as('crm_worker', () => old.exec(`select pgboss.add(); alter table pgboss.job add column more text`));
+    await as('crm_worker', () => old.exec('create table jobs.job (id int)'));
+    await expectDbError(as('crm_app', () => old.exec('insert into jobs.job values (1)')), /permission denied/);
+    await expectDbError(as('crm_worker', () => old.exec('select * from pgboss.job')), /permission denied/);
   } finally {
     await old.close();
     await rm(dir, { recursive: true, force: true });

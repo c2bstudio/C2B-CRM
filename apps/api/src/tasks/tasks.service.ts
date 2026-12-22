@@ -123,10 +123,11 @@ export class TasksService {
         .where(and(eq(tasks.id, id), isNull(tasks.deletedAt))).for('update');
       if (!now) throw notFound();
       const { expectedRevision, ...changes } = input;
-      if (expectedRevision !== undefined && expectedRevision !== now.revision) {
+      // Ticking off what is ticked off already: a retry, or someone was first. Nothing to change.
+      if (Object.keys(changes).length === 1 && input.done === (now.doneAt !== null)) return this.one(tx, ctx.userId, id);
+      if (expectedRevision !== now.revision) {
         throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this task since you opened it', task: await this.one(tx, ctx.userId, id) } });
       }
-      const edited = Object.keys(changes).some((k) => k !== 'done');
       const due = input.dueOn === undefined ? null : await this.due(tx, ctx.userId, input.dueOn, input.dueTime ?? null);
       const rescheduled = due !== null && (due.dueOn !== now.dueOn || due.dueAt?.getTime() !== now.dueAt?.getTime());
       const reassigned = input.assigneeId !== undefined && input.assigneeId !== now.assigneeId;
@@ -139,7 +140,7 @@ export class TasksService {
         ...(input.done !== undefined && { doneAt: input.done ? (now.doneAt ?? new Date()) : null }),
         // A new time or person has a reminder of its own to come.
         ...((rescheduled || reassigned) && { remindedAt: null }),
-        ...(edited && { revision: now.revision + 1 }),
+        revision: now.revision + 1,
         updatedAt: new Date(),
       }).where(eq(tasks.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId,
@@ -157,15 +158,17 @@ export class TasksService {
     });
   }
 
-  /** My 20 latest notifications and how many are unread; those of deleted tasks are gone. */
+  /** My 20 latest notifications, unread ones first so that reading those brings up the rest, and how many are unread. */
   async notifications(ctx: AuthContext): Promise<NotificationList> {
     assertCan(ctx.role, 'tasks.read');
+    // A task since deleted, given to someone else or moved to another time is no longer news.
+    const current = sql`t.deleted_at is null and t.assignee_id = n.user_id and t.reminded_at is not null`;
     return this.inTenant(ctx, async (tx) => {
       const latest = rows<{ id: string; kind: 'task_due'; task_id: string; read_at: string | Date | null; created_at: string | Date }>(await tx.execute(sql`
         select n.id, n.kind, n.task_id, n.read_at, n.created_at from notifications n join tasks t on t.id = n.task_id
-        where n.user_id = ${ctx.userId} and t.deleted_at is null order by n.created_at desc, n.id desc limit 20`));
+        where n.user_id = ${ctx.userId} and ${current} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
       const [count] = rows<{ unread: number }>(await tx.execute(sql`select count(*)::int as unread from notifications n join tasks t on t.id = n.task_id
-        where n.user_id = ${ctx.userId} and n.read_at is null and t.deleted_at is null`));
+        where n.user_id = ${ctx.userId} and n.read_at is null and ${current}`));
       const about = new Map(latest.length
         ? (await this.read(tx, ctx.userId, inIds(latest.map((n) => n.task_id)), dueKey, sql`t.id`, latest.length)).map((r) => [r.id, toTask(r)]) : []);
       return {

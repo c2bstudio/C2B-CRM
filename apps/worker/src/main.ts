@@ -1,6 +1,6 @@
 import * as Sentry from '@sentry/node';
 import { PgBoss } from 'pg-boss';
-import { assertSafeConnection, createDb, takeOverQueue } from '@c2b/db';
+import { assertSafeConnection, createDb } from '@c2b/db';
 import { acceptTraceId, createLogger, newTraceId, runWithTrace } from '@c2b/log';
 import { scheduledJobs } from './jobs.js';
 
@@ -10,8 +10,8 @@ if (!url) throw new Error('DATABASE_URL is not set');
 
 const { db, pool } = createDb({ url, max: 4, applicationName: 'c2b-worker' });
 await assertSafeConnection(db, 'worker', { strict: process.env.NODE_ENV === 'production' });
-// pg-boss keeps its queue tables in the "pgboss" schema of the same database, which migration 0035 makes and gives to this login.
-const boss = new PgBoss({ connectionString: url, schema: 'pgboss', createSchema: false, max: 4, application_name: 'c2b-worker-queue' });
+// pg-boss keeps its queue tables in the "jobs" schema of the same database, which migration 0035 makes for this login alone.
+const boss = new PgBoss({ connectionString: url, schema: 'jobs', createSchema: false, max: 4, application_name: 'c2b-worker-queue' });
 // First line only: driver errors can carry query text.
 boss.on('error', (err) => log.error({ error: `${err.name}: ${String(err.message).split('\n')[0]?.slice(0, 200)}` }, 'pg-boss error'));
 
@@ -40,8 +40,6 @@ for (const job of scheduledJobs) {
     }
   });
 }
-// Only now: until here a worker from before migration 0035 could still be needed.
-await takeOverQueue(db);
 log.info({ jobs: scheduledJobs.map((j) => j.name) }, 'worker running');
 
 const stop = async () => {

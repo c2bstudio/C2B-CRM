@@ -109,7 +109,7 @@ describe('tasks', () => {
     expect(await patch({ dueOn: day(2) })).toMatchObject({ dueOn: day(2), dueTime: null });
     expect(await patch({ dueOn: null })).toMatchObject({ dueOn: null, bucket: 'none' });
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, member)).statusCode).toBe(204);
-    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true }, member)).statusCode).toBe(404);
+    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true, expectedRevision: revision }, member)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, member)).statusCode).toBe(404);
   });
 
@@ -120,9 +120,14 @@ describe('tasks', () => {
     expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
     const saved = both.find((r) => r.statusCode === 200)!.json() as Task;
     expect(both.find((r) => r.statusCode === 409)!.json().error).toMatchObject({ code: 'stale', task: { title: saved.title, revision: 1 } });
-    // Ticking it off is no edit: it needs no version and leaves open editors alone.
-    expect((await edit({ done: true })).json()).toMatchObject({ title: saved.title, revision: 1 });
     expect((await edit({ title: 'No version' })).statusCode).toBe(400);
+    expect((await edit({ done: true })).statusCode).toBe(400);
+    // Ticking off counts as a change. Sent twice it is done once; sent again after someone reopened it, it is refused.
+    const tick = () => edit({ done: true, expectedRevision: 1 });
+    expect([(await tick()).json().revision, (await tick()).json().revision]).toEqual([2, 2]);
+    expect((await edit({ done: false, expectedRevision: 2 })).json()).toMatchObject({ doneAt: null, revision: 3 });
+    expect((await tick()).statusCode).toBe(409);
+    expect((await edit({ title: 'Older', expectedRevision: 1 })).statusCode).toBe(409);
   });
 
   it('a retried create returns the same task; a reused id is refused', async () => {
@@ -152,9 +157,9 @@ describe('tasks', () => {
     expect((await call('GET', '/v1/tasks', undefined, viewer)).statusCode).toBe(200);
     expect((await call('GET', '/v1/tasks')).statusCode).toBe(401);
     expect((await call('POST', '/v1/tasks', { id: newId(), title: 'x' }, viewer)).statusCode).toBe(403);
-    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true }, viewer)).statusCode).toBe(403);
+    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true, expectedRevision: 0 }, viewer)).statusCode).toBe(403);
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, viewer)).statusCode).toBe(403);
-    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true }, other)).statusCode).toBe(404);
+    expect((await call('PATCH', `/v1/tasks/${task.id}`, { done: true, expectedRevision: 0 }, other)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/tasks/${task.id}`, undefined, other)).statusCode).toBe(404);
     expect((await list('limit=100', other)).items).toEqual([]);
     expect((await call('POST', '/v1/tasks', { id: newId(), title: 'x', entity: 'contact', recordId: contact.id }, other)).statusCode).toBe(404);
@@ -197,10 +202,25 @@ describe('notifications', () => {
     await call('PATCH', `/v1/tasks/${task.id}`, { assigneeId: ownerId, expectedRevision: 2 }, member);
     await remind();
     expect((await mine(owner)).items[0]!.task.id).toBe(task.id);
+    // It is no longer the member's: what they were told of it is gone.
+    expect((await mine(member)).unread).toBe(base);
 
     await call('DELETE', `/v1/tasks/${task.id}`, undefined, owner);
     got = await mine(member);
     expect([got.unread, got.items.some((n) => n.task.id === task.id)]).toEqual([base, false]);
+  });
+
+  it('show older unread ones once the newer are read', async () => {
+    for (let i = 0; i < 25; i++) await add({ title: `Pile ${i}`, assigneeId: memberId, dueOn: day(-1) });
+    await remind();
+    const before = await mine(member);
+    expect([before.unread >= 25, before.items.length]).toEqual([true, 20]);
+    await call('POST', '/v1/notifications/read', { ids: before.items.map((n) => n.id) }, member);
+    const after = await mine(member);
+    expect(after.unread).toBe(before.unread - 20);
+    const unread = after.items.filter((n) => !n.readAt);
+    expect(after.items.slice(0, unread.length)).toEqual(unread);
+    expect(unread).toHaveLength(after.unread);
   });
 
   it('refuse bad input and strangers', async () => {

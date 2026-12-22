@@ -116,8 +116,9 @@ export function TaskList({ tasks, canWrite, empty, grouped = false, about }: {
     setSaving(t.id);
     setFailed(null);
     try {
-      tasks.replace(await api<Task>(`/v1/tasks/${t.id}`, { method: 'PATCH', body: { done: !t.doneAt } }));
+      tasks.replace(await api<Task>(`/v1/tasks/${t.id}`, { method: 'PATCH', body: { done: !t.doneAt, expectedRevision: t.revision } }));
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') tasks.replace(err.details.task as Task);
       setFailed(errorMessage(err));
     } finally {
       setSaving(null);
