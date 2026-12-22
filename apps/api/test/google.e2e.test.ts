@@ -32,7 +32,7 @@ const google = async (input: string | URL | Request, init?: RequestInit) => {
   busyAsked++;
   return json(200, { calendars: { primary: { busy: [{ start: `${day(3)}T00:00:00Z`, end: `${day(4)}T00:00:00Z` }] } } });
 };
-const start = async (token = owner) => new URL((await call('POST', '/v1/google/start', {}, token)).json().url).searchParams;
+const start = async (token = owner) => new URL((await call('POST', '/v1/google/start', { calendar: true, mail: false }, token)).json().url).searchParams;
 
 beforeAll(async () => {
   vi.stubEnv('GOOGLE_CLIENT_ID', 'client');
@@ -47,8 +47,8 @@ beforeAll(async () => {
 afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await app?.close(); });
 
 it('connects only in the session that started it', async () => {
-  expect((await call('POST', '/v1/google/start', {}, '')).statusCode).toBe(401);
-  expect((await call('POST', '/v1/google/start', {}, viewer)).statusCode).toBe(403);
+  expect((await call('POST', '/v1/google/start', { calendar: true, mail: false }, '')).statusCode).toBe(401);
+  expect((await call('POST', '/v1/google/start', { calendar: true, mail: false }, viewer)).statusCode).toBe(403);
   const asked = await start();
   expect(asked.get('redirect_uri')).toBe('http://localhost:3000/settings/google');
   const state = asked.get('state')!;
@@ -62,7 +62,7 @@ it('connects only in the session that started it', async () => {
   expect(forms.at(-1)).toEqual({ revoke: 'rt' });
   scope = all;
   const res = await finish({ code: 'c', state });
-  expect([res.statusCode, res.json().account]).toEqual([200, { email: 'host@g.test', broken: false, connectedAt: expect.any(String) }]);
+  expect([res.statusCode, res.json().account]).toEqual([200, { email: 'host@g.test', broken: false, connectedAt: expect.any(String), calendar: true, mail: false, mailAll: false, mailAt: null, reading: false }]);
   expect(forms.at(-1)).toMatchObject({ grant_type: 'authorization_code', code: 'c', code_verifier: expect.stringMatching(/^[\w-]{43}$/) });
   expect(res.body).not.toContain('rt"');
   expect((await call('GET', '/v1/google', undefined, other)).json()).toEqual({ account: null });

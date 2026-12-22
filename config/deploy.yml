@@ -70,6 +70,9 @@ env:
     SES_CONFIGURATION_SET: "<%= ENV.fetch("SES_CONFIGURATION_SET", "") %>"
     ACCOUNT_SES_CONFIGURATION_SET: "<%= ENV.fetch("ACCOUNT_SES_CONFIGURATION_SET", "") %>"
     SES_TOPIC_ARN: "<%= ENV.fetch("SES_TOPIC_ARN", "") %>"
+    INBOUND_EMAIL_DOMAIN: "<%= ENV.fetch("INBOUND_EMAIL_DOMAIN", "") %>"
+    INBOUND_EMAIL_BUCKET: "<%= ENV.fetch("INBOUND_EMAIL_BUCKET", "") %>"
+    SES_INBOUND_TOPIC_ARN: "<%= ENV.fetch("SES_INBOUND_TOPIC_ARN", "") %>"
     # Files are off while S3_BUCKET is empty.
     S3_ENDPOINT: "<%= ENV.fetch("S3_ENDPOINT", "") %>"
     S3_REGION: "<%= ENV.fetch("S3_REGION", "auto") %>"

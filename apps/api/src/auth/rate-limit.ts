@@ -138,6 +138,9 @@ export const limitBilling = (userId: string) => guard(() => perUserBilling.consu
 const perUserGoogle = new RateLimiterMemory({ keyPrefix: 'google', points: 20, duration: 15 * 60 });
 export const limitGoogle = (userId: string) => guard(() => perUserGoogle.consume(userId));
 
+const perUserMails = new RateLimiterMemory({ keyPrefix: 'mail_send', points: 100, duration: 60 * 60 });
+export const limitMail = (userId: string) => guard(() => perUserMails.consume(userId));
+
 const perUserUploads = new RateLimiterMemory({ keyPrefix: 'file_upload', points: 200, duration: 15 * 60 });
 export const limitFileUploads = (userId: string) => guard(() => perUserUploads.consume(userId));
 

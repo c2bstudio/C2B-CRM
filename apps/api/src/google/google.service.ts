@@ -1,9 +1,9 @@
 import { randomBytes } from 'node:crypto';
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import {
   and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleRevoke, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db,
 } from '@c2b/db';
-import type { FinishGoogleInput, GoogleConnection } from '@c2b/schemas';
+import type { FinishGoogleInput, GoogleConnection, StartGoogleInput, UpdateGoogleInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -35,48 +35,75 @@ export class GoogleService {
   async mine(ctx: AuthContext): Promise<{ account: GoogleConnection | null }> {
     assertCan(ctx.role, 'google.connect');
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
-      const [a] = await tx.select({ email: googleAccounts.email, broken: googleAccounts.broken, createdAt: googleAccounts.createdAt }).from(googleAccounts);
-      return { account: a ? { email: a.email, broken: a.broken, connectedAt: a.createdAt.toISOString() } : null };
+      const [a] = await tx.select({
+        email: googleAccounts.email, broken: googleAccounts.broken, createdAt: googleAccounts.createdAt, calendar: googleAccounts.calendar, mail: googleAccounts.mail, mailAll: googleAccounts.mailAll,
+        mailAt: googleAccounts.mailAt, mailPage: googleAccounts.mailPage,
+      }).from(googleAccounts);
+      if (!a) return { account: null };
+      const { createdAt, mailAt, mailPage, ...rest } = a;
+      return { account: { ...rest, connectedAt: createdAt.toISOString(), mailAt: a.mail ? mailAt?.toISOString() ?? null : null, reading: a.mail && !a.broken && (!mailAt || mailPage !== null) } };
     });
   }
 
   /** Where to send the person. The state names this session, so nobody can finish it in another one. */
-  start(ctx: AuthContext): { url: string } {
+  start(ctx: AuthContext, uses: StartGoogleInput): { url: string } {
     assertCan(ctx.role, 'google.connect');
     const { setup } = this.ready();
-    const part = `${Date.now()}.${randomBytes(16).toString('base64url')}`;
+    const part = `${Date.now()}.${uses.calendar ? 'c' : ''}${uses.mail ? 'm' : ''}.${randomBytes(16).toString('base64url')}`;
     const state = `${part}.${this.sign(ctx, part)}`;
-    return { url: googleConsentUrl(setup, this.redirect, state, this.verifier(state)) };
+    return { url: googleConsentUrl(setup, this.redirect, state, this.verifier(state), (['calendar', 'mail'] as const).filter((u) => uses[u])) };
   }
 
   async finish(ctx: AuthContext, { code, state }: FinishGoogleInput, meta: RequestMeta): Promise<{ account: GoogleConnection | null }> {
     assertCan(ctx.role, 'google.connect');
     const { setup, key } = this.ready();
-    const [at, nonce, signed] = state.split('.');
-    if (!at || !nonce || !signed || !sameMac(mac(this.config.SESSION_SECRET, this.stateText(ctx, `${at}.${nonce}`)), signed) || Date.now() - Number(at) > STATE_MS)
+    const [at, uses, nonce, signed] = state.split('.');
+    if (!at || !uses || !nonce || !signed || !sameMac(mac(this.config.SESSION_SECRET, this.stateText(ctx, `${at}.${uses}.${nonce}`)), signed) || Date.now() - Number(at) > STATE_MS)
       throw new BadRequestException({ error: { code: 'google_stale', message: 'That took too long, or was started somewhere else. Connect again.' } });
     const grant = await googleExchange(setup, code, this.verifier(state), this.redirect).catch(() => {
       throw new ServiceUnavailableException({ error: { code: 'google_down', message: 'Google is not answering. Try again in a minute.' } });
     });
     if (!grant) throw new BadRequestException({ error: { code: 'google_refused', message: 'Google did not accept this. Connect again.' } });
-    if (!grant.allowed) {
+    const calendar = uses.includes('c');
+    const mail = uses.includes('m');
+    if ((calendar && !grant.allowed.includes('calendar')) || (mail && !grant.allowed.includes('mail'))) {
       await googleRevoke(grant.refreshToken);
-      throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick both calendar boxes on Google’s page, so that your busy times and meetings can be kept in step.' } });
+      throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick every box on Google’s page: each is needed for what you picked.' } });
     }
     await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('google:' || app_workspace_id()::text || ${ctx.userId}, 0))`);
-      const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email }).from(googleAccounts).for('update');
+      const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email, mail: googleAccounts.mail }).from(googleAccounts).for('update');
       // The same account keeps its place, and with it what is linked to it.
       if (had && had.email.toLowerCase() === grant.email.toLowerCase()) {
-        await tx.update(googleAccounts).set({ refreshToken: sealCredential(key, googleOwner(had.id), grant.refreshToken), broken: false }).where(eq(googleAccounts.id, had.id));
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id: had.id, diff: { fields: ['refreshToken'] } });
+        await tx.update(googleAccounts).set({
+          refreshToken: sealCredential(key, googleOwner(had.id), grant.refreshToken), broken: false, calendar, mail, mailNextAt: new Date(),
+          // Off for a while: what came in meanwhile is fetched too.
+          ...(mail && !had.mail && { mailHistory: null, mailPage: null }),
+        }).where(eq(googleAccounts.id, had.id));
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id: had.id, diff: { fields: ['refreshToken', 'calendar', 'mail'] } });
         return;
       }
       if (had) await tx.delete(googleAccounts).where(eq(googleAccounts.id, had.id));
       const id = newId();
       // In plain SQL: only these columns may be set.
-      await tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token) values (${id}, ${ctx.workspaceId}, ${ctx.userId}, ${grant.email}, ${sealCredential(key, googleOwner(id), grant.refreshToken)})`);
+      await tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${ctx.workspaceId}, ${ctx.userId}, ${grant.email}, ${sealCredential(key, googleOwner(id), grant.refreshToken)}, ${calendar}, ${mail})`);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id });
+    });
+    return this.mine(ctx);
+  }
+
+  async update(ctx: AuthContext, input: UpdateGoogleInput, meta: RequestMeta): Promise<{ account: GoogleConnection | null }> {
+    assertCan(ctx.role, 'google.connect');
+    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      const [had] = await tx.select({ id: googleAccounts.id, calendar: googleAccounts.calendar, mail: googleAccounts.mail, mailAll: googleAccounts.mailAll }).from(googleAccounts).for('update');
+      if (!had) throw new NotFoundException({ error: { code: 'not_found', message: 'Google is not connected' } });
+      if (!(input.calendar ?? had.calendar) && !(input.mail ?? had.mail)) throw new BadRequestException({ error: { code: 'nothing_left', message: 'Disconnect Google instead' } });
+      await tx.update(googleAccounts).set({
+        ...input,
+        // Mail with people it left out before is looked for again.
+        ...(input.mailAll && !had.mailAll && { mailHistory: null, mailPage: null, mailNextAt: new Date() }),
+      }).where(eq(googleAccounts.id, had.id));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.updated', meta, { type: 'google_account', id: had.id, diff: { fields: Object.keys(input) } });
     });
     return this.mine(ctx);
   }

@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, newId, pushKey, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -23,6 +23,8 @@ async function forMostOfAMinute(work: () => Promise<number>): Promise<number> {
   if (trouble) throw trouble;
   return done;
 }
+
+const mailSetup = (): MailSetup => ({ google: googleSetup(), key: credentialsKey(), storage: storageSetup(), inbound: inboundSetup() });
 
 export const scheduledJobs: ScheduledJob[] = [
   {
@@ -103,6 +105,33 @@ export const scheduledJobs: ScheduledJob[] = [
       const key = credentialsKey();
       const google = googleSetup();
       return key && google ? `went through ${await forMostOfAMinute(() => runCalendar(db, google, key))} calendar changes` : 'Google is not set up';
+    },
+  },
+  {
+    // Brings in new mail from connected mailboxes and from the workspaces' own addresses.
+    name: 'mail.read',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = mailSetup();
+      if (!setup.google && !setup.inbound) return 'mail is not set up';
+      return `read ${await forMostOfAMinute(async () => (await readMailboxes(db, setup)) + (await readInbound(db, setup)))} mailboxes and emails`;
+    },
+  },
+  {
+    name: 'mail.send',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = mailSetup();
+      const email = emailSetup(webhookKey());
+      return setup.google || email ? `tried ${await forMostOfAMinute(() => sendAnswers(db, setup, email))} answers` : 'mail is not set up';
+    },
+  },
+  {
+    name: 'mail.sweep',
+    cron: '11 4 * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
+      return `gave up on ${res.rows[0]?.removed ?? 0} emails that could not be read`;
     },
   },
   {

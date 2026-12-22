@@ -19,6 +19,7 @@ const RECORD = {
   lead: { key: 'leadId', table: 'leads', read: 'contacts.read', write: 'contacts.write' },
   project: { key: 'projectId', table: 'projects', read: 'contacts.read', write: 'contacts.write' },
   expense: { key: 'expenseId', table: 'expenses', read: 'expenses.read', write: 'expenses.write' },
+  conversation: { key: 'conversationId', table: 'conversations', read: 'inbox.read', write: 'inbox.write' },
 } as const satisfies Record<FileEntity, { key: string; table: string; read: Action; write: Action }>;
 
 type Row = typeof files.$inferSelect;
@@ -167,7 +168,7 @@ export class FilesService {
   }
 
   private async liveRecord(tx: Tx, entity: FileEntity, id: string): Promise<void> {
-    const [live] = rows<{ id: string }>(await tx.execute(sql`select r.id from ${sql.identifier(RECORD[entity].table)} r where r.id = ${id} and r.deleted_at is null`));
+    const [live] = rows<{ id: string }>(await tx.execute(sql`select r.id from ${sql.identifier(RECORD[entity].table)} r where r.id = ${id}${entity === 'conversation' ? sql`` : sql` and r.deleted_at is null`}`));
     if (!live) throw notFound('Record');
   }
 

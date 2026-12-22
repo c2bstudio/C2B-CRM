@@ -10,6 +10,7 @@ export {
   type WebhookPost, type WebhookResult,
 } from './webhooks.js';
 export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
+export { inboundSetup, readInbound, readMailboxes, sendAnswers, type InboundSetup, type MailSetup } from './mail.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,

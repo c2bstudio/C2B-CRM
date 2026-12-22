@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -1915,6 +1915,8 @@ export const listConversationsQuery = z.strictObject({
   ...pageQuery,
   status: z._default(z.enum([...CONVERSATION_STATUSES, 'all']), 'open'),
   who: z._default(z.enum(['all', 'me', 'nobody', 'mentions']), 'all'),
+  contactId: z.optional(v7Id),
+  leadId: z.optional(v7Id),
 });
 export type ListConversationsQuery = z.infer<typeof listConversationsQuery>;
 export const updateConversationInput = z.strictObject({
@@ -1926,29 +1928,77 @@ export const updateConversationInput = z.strictObject({
 }).check(z.refine((v) => (v.status === 'snoozed') === (v.snoozedUntil !== undefined), 'Pick when it should come back'),
   z.refine((v) => v.status !== undefined || v.assigneeId !== undefined, 'Nothing to change'));
 export type UpdateConversationInput = z.infer<typeof updateConversationInput>;
+const mailBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(20_000, 'Keep a message under 20,000 characters'));
+const mailFiles = z.array(z.uuid({ error: 'Invalid file' })).check(z.maxLength(10, 'Add at most 10 files'));
 export const sendMessageInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried send is saved once. */
   id: v7Id,
   kind: z.enum(['reply', 'note']),
-  body: messageBody,
+  body: mailBody,
+  /** Files already added to this conversation; only for an email. */
+  fileIds: z._default(mailFiles, []),
   /** The people a note is for. */
   mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
-}).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'));
+}).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'), z.refine((v) => v.kind === 'reply' || v.fileIds.length === 0, 'A note has no files'));
 export type SendMessageInput = z.infer<typeof sendMessageInput>;
 export const readConversationInput = z.strictObject({ messageId: v7Id });
 export type ReadConversationInput = z.infer<typeof readConversationInput>;
 
 export interface Conversation {
-  id: string; channel: 'chat'; name: string | null; email: string | null;
+  id: string; channel: 'chat' | 'email'; name: string | null; email: string | null;
+  /** Only an email has a subject and an address of ours. */
+  subject: string | null; mailbox: string | null;
+  contact: { id: string; name: string } | null; lead: { id: string; name: string } | null;
+  /** Whether you can answer: an email in a colleague's own mailbox only they can. */
+  reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off';
   status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
   preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
   /** Set when someone asked from inside the app: the workspace they are in, and what they thought of the help. */
   customerWorkspace: string | null; rating: 'good' | 'bad' | null;
 }
 export interface ConversationPage { items: Conversation[]; nextCursor: string | null }
-export interface Message { id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string }
+export type Delivery = 'queued' | 'sent' | 'delivered' | 'read' | 'failed';
+export interface MessageFile { id: string; name: string; size: number; status: FileStatus }
+export interface Message {
+  id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string;
+  /** Who wrote it, by the email itself. */
+  sender: string | null;
+  /** How far an answer got; null in the website chat. */
+  delivery: Delivery | null; error: string | null;
+  files: MessageFile[];
+}
 /** Newest first. */
 export interface MessagePage { items: Message[]; nextCursor: string | null }
+
+/** A new email. `mine`: from your own Gmail; `team`: from the workspace's address. */
+export const composeEmailInput = z.strictObject({
+  /** The conversation it starts, and its first message; both made by the client. */
+  id: v7Id,
+  messageId: v7Id,
+  from: z.enum(['mine', 'team']),
+  to: z.email('Enter an email address like name@example.com').check(z.maxLength(254)),
+  subject: z.string().check(z.trim(), z.minLength(1, 'Enter a subject'), z.maxLength(200, 'Keep the subject under 200 characters')),
+  body: mailBody,
+  /** Files from other conversations, to pass on. */
+  fileIds: z._default(mailFiles, []),
+});
+export type ComposeEmailInput = z.infer<typeof composeEmailInput>;
+/** The ways this workspace and you can use email here. */
+export interface MailSettings {
+  /** The address to forward mail to; null until an owner or admin makes one. */
+  address: string | null;
+  /** What you can send from now. */
+  from: { mine: string | null; team: string | null };
+}
+export const savedReplyInput = z.strictObject({
+  name: z.string().check(z.trim(), z.minLength(1, 'Give it a name'), z.maxLength(100, 'Keep the name under 100 characters')),
+  body: z.string().check(z.trim(), z.minLength(1, 'Write the answer'), z.maxLength(5000, 'Keep it under 5,000 characters')),
+});
+export const createSavedReplyInput = z.extend(savedReplyInput, { id: v7Id });
+export type SavedReplyInput = z.infer<typeof savedReplyInput>;
+export type CreateSavedReplyInput = z.infer<typeof createSavedReplyInput>;
+export interface SavedReply { id: string; name: string; body: string }
+export const MAX_SAVED_REPLIES = 200;
 
 /** What a visitor sends. The first message starts the conversation. */
 export const visitorMessageInput = z.strictObject({
@@ -2191,9 +2241,24 @@ export interface BookingReceipt {
 
 // Google -------------------------------------------------------------------------------
 /** My own Google account in this workspace. */
-export interface GoogleConnection { email: string; broken: boolean; connectedAt: string }
+export interface GoogleConnection {
+  email: string; broken: boolean; connectedAt: string; calendar: boolean; mail: boolean;
+  /** Mail with anyone, instead of only contacts and leads. */
+  mailAll: boolean;
+  /** When the mailbox was last read; null before the first time. */
+  mailAt: string | null;
+  /** Older mail is still coming in. */
+  reading: boolean;
+}
+/** What to connect Google for: all of it each time, as Google gives one permission for everything. */
+export const startGoogleInput = z.strictObject({ calendar: z.boolean(), mail: z.boolean() }).check(z.refine((v) => v.calendar || v.mail, 'Pick what to connect'));
+export type StartGoogleInput = z.infer<typeof startGoogleInput>;
+/** Turning something on needs Google's page; turning it off does not. */
+export const updateGoogleInput = z.strictObject({ calendar: z.optional(z.literal(false)), mail: z.optional(z.literal(false)), mailAll: z.optional(z.boolean()) })
+  .check(z.refine((v) => Object.keys(v).length > 0, 'Nothing to change'));
+export type UpdateGoogleInput = z.infer<typeof updateGoogleInput>;
 /** What Google sends back in the address. */
-export const finishGoogleInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), state: z.string().check(z.regex(/^\d{13}\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Connect again.')) });
+export const finishGoogleInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), state: z.string().check(z.regex(/^\d{13}\.(?:c|m|cm)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Connect again.')) });
 export type FinishGoogleInput = z.infer<typeof finishGoogleInput>;
 
 // Agency mode --------------------------------------------------------------------------
@@ -2365,7 +2430,7 @@ export interface WebhookDelivery {
 export interface WebhookDeliveryPage { items: WebhookDelivery[]; nextCursor: string | null }
 
 // Files --------------------------------------------------------------------------------
-export const FILE_ENTITIES = ['contact', 'company', 'lead', 'project', 'expense'] as const;
+export const FILE_ENTITIES = ['contact', 'company', 'lead', 'project', 'expense', 'conversation'] as const;
 export type FileEntity = (typeof FILE_ENTITIES)[number];
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
 export const MAX_RECORD_FILES = 200;

@@ -83,13 +83,13 @@ beforeAll(async () => {
 it('asks Google for no more than it needs, and takes only its own answers', async () => {
   expect(googleSetup({})).toBeNull();
   expect(() => googleSetup({ GOOGLE_CLIENT_ID: 'x' })).toThrow();
-  const url = new URL(googleConsentUrl(setup, 'https://crm.test/settings/google', 'st', 'verifier'));
+  const url = new URL(googleConsentUrl(setup, 'https://crm.test/settings/google', 'st', 'verifier', ['calendar']));
   expect(Object.fromEntries(url.searchParams)).toMatchObject({ access_type: 'offline', prompt: 'consent', state: 'st', code_challenge_method: 'S256', code_challenge: createHash('sha256').update('verifier').digest('base64url'),
     scope: 'openid email https://www.googleapis.com/auth/calendar.freebusy https://www.googleapis.com/auth/calendar.events.owned' });
   const token = (aud: string) => `h.${Buffer.from(JSON.stringify({ aud, email: 'me@g.test' })).toString('base64url')}.s`;
   const answer = (over: object) => (async () => json(200, { access_token: 'at', refresh_token: 'rt', id_token: token('client'), scope: url.searchParams.get('scope'), ...over })) as unknown as typeof fetch;
-  expect(await googleExchange(setup, 'c', 'v', 'r', answer({}))).toEqual({ email: 'me@g.test', refreshToken: 'rt', accessToken: 'at', allowed: true });
-  expect((await googleExchange(setup, 'c', 'v', 'r', answer({ scope: 'openid email' })))!.allowed).toBe(false);
+  expect(await googleExchange(setup, 'c', 'v', 'r', answer({}))).toEqual({ email: 'me@g.test', refreshToken: 'rt', accessToken: 'at', allowed: ['calendar'] });
+  expect((await googleExchange(setup, 'c', 'v', 'r', answer({ scope: 'openid email' })))!.allowed).toEqual([]);
   expect(await googleExchange(setup, 'c', 'v', 'r', answer({ id_token: token('someone else') }))).toBeNull();
   expect(await googleExchange(setup, 'c', 'v', 'r', (async () => json(400, { error: 'invalid_grant' })) as unknown as typeof fetch)).toBeNull();
 });

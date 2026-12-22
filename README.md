@@ -58,7 +58,7 @@ Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. 
 Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is set, and everything else works without it: links are then copied by hand.
 
 1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access. Do the same in a second region, Singapore (`ap-southeast-1`) unless `ACCOUNT_EMAIL_REGION` names another: password resets go through it, because SES counts each region's sending limit apart, so nothing workspaces send can use up theirs.
-2. Give an IAM user only `ses:SendEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
+2. Give an IAM user only `ses:SendEmail` and `ses:SendRawEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
 4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it. Do the same in the second region: its configuration set goes into `ACCOUNT_SES_CONFIGURATION_SET`, and its topic into `SES_TOPIC_ARN` after the first one and a comma.
 
@@ -67,6 +67,22 @@ An address that bounces or complains gets nothing more from that workspace, exce
 Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
 
  The text of an email is wiped from the database once it is sent. Its subject and address stay for a year.
+
+**Mail coming in.** Each workspace can make one address to forward mail to, and answer from it. Off until `INBOUND_EMAIL_DOMAIN` is set.
+
+1. Pick a subdomain used for nothing else, such as `in.example.com`, verify it in SES and point its MX record at `inbound-smtp.<region>.amazonaws.com`. The region must be one where SES receives mail, and the same as `AWS_REGION`.
+2. Make a private bucket (`INBOUND_EMAIL_BUCKET`, worker) that SES may write to, with a rule that deletes objects after a week. The IAM user above may only read it (`s3:GetObject`).
+3. Make another SNS topic with signature version 2 (`SES_INBOUND_TOPIC_ARN`, API) and an active SES receipt rule for the whole domain: spam and virus scanning on, action "Deliver to S3" with that bucket and topic. Subscribe `https://<api>/v1/email/inbound` to the topic with raw message delivery off.
+
+### Google
+
+People connect their own Google account for their calendar (booking pages) and their Gmail (inbox). Off until `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `CREDENTIALS_KEY` are set.
+
+1. In Google Cloud, turn on the Calendar and Gmail APIs and make an OAuth client of type "Web application" with the redirect address `<WEB_ORIGIN>/settings/google`.
+2. On the consent screen, add the scopes `calendar.freebusy`, `calendar.events.owned`, `gmail.readonly` and `gmail.send`.
+3. `gmail.readonly` is a restricted scope: before people outside your test list can connect, Google must verify the app, with a yearly security assessment.
+
+The worker looks for new mail about every 25 seconds. Only mail with people who are contacts or leads comes in, unless the owner of the mailbox chooses all of it.
 
 ### Files
 

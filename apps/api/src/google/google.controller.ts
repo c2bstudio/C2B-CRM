@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Post, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Patch, Post, Req, UseGuards } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
-import { finishGoogleInput, type FinishGoogleInput, type GoogleConnection } from '@c2b/schemas';
+import { finishGoogleInput, startGoogleInput, updateGoogleInput, type FinishGoogleInput, type GoogleConnection, type StartGoogleInput, type UpdateGoogleInput } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { limitGoogle } from '../auth/rate-limit.js';
@@ -20,9 +20,9 @@ export class GoogleController {
 
   @Post('start')
   @HttpCode(200)
-  async start(@Auth() ctx: AuthContext): Promise<{ url: string }> {
+  async start(@Auth() ctx: AuthContext, @Body(new ZodPipe(startGoogleInput)) body: StartGoogleInput): Promise<{ url: string }> {
     await limitGoogle(ctx.userId);
-    return this.google.start(ctx);
+    return this.google.start(ctx, body);
   }
 
   @Post('finish')
@@ -30,6 +30,11 @@ export class GoogleController {
   async finish(@Auth() ctx: AuthContext, @Body(new ZodPipe(finishGoogleInput)) body: FinishGoogleInput, @Req() req: FastifyRequest): Promise<{ account: GoogleConnection | null }> {
     await limitGoogle(ctx.userId);
     return this.google.finish(ctx, body, requestMeta(req));
+  }
+
+  @Patch()
+  update(@Auth() ctx: AuthContext, @Body(new ZodPipe(updateGoogleInput)) body: UpdateGoogleInput, @Req() req: FastifyRequest): Promise<{ account: GoogleConnection | null }> {
+    return this.google.update(ctx, body, requestMeta(req));
   }
 
   @Delete()

@@ -20,19 +20,27 @@ export function googleSetup(env: NodeJS.ProcessEnv = process.env): GoogleSetup |
 /** Google no longer takes the token: the person must connect again. */
 export class GoogleRefused extends Error {}
 /** Not reachable, or too busy: worth another try. */
-export class GoogleTrouble extends Error {}
+export class GoogleTrouble extends Error {
+  /** `unsure`: the request may have been carried out all the same. */
+  constructor(message: string, readonly unsure = false) { super(message); }
+}
 
-const CALENDAR_SCOPES = ['https://www.googleapis.com/auth/calendar.freebusy', 'https://www.googleapis.com/auth/calendar.events.owned'];
+/** What a person connects Google for. */
+export type GoogleUse = 'calendar' | 'mail';
+const SCOPES: Record<GoogleUse, string[]> = {
+  calendar: ['https://www.googleapis.com/auth/calendar.freebusy', 'https://www.googleapis.com/auth/calendar.events.owned'],
+  mail: ['https://www.googleapis.com/auth/gmail.readonly', 'https://www.googleapis.com/auth/gmail.send'],
+};
 export const googleOwner = (accountId: string): string => `google.${accountId}`;
 
 /** Where someone goes to allow us in. `verifier` stays with us until the code comes back (PKCE). */
-export function googleConsentUrl(setup: GoogleSetup, redirectUri: string, state: string, verifier: string, loginHint?: string): string {
+export function googleConsentUrl(setup: GoogleSetup, redirectUri: string, state: string, verifier: string, uses: GoogleUse[]): string {
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   url.search = new URLSearchParams({
-    client_id: setup.clientId, redirect_uri: redirectUri, response_type: 'code', scope: ['openid', 'email', ...CALENDAR_SCOPES].join(' '), state,
+    client_id: setup.clientId, redirect_uri: redirectUri, response_type: 'code', scope: ['openid', 'email', ...uses.flatMap((u) => SCOPES[u])].join(' '), state,
     // Asked each time: only then does Google hand out a token that lasts.
     access_type: 'offline', prompt: 'consent',
-    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256', ...(loginHint && { login_hint: loginHint }),
+    code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
   }).toString();
   return url.href;
 }
@@ -49,8 +57,8 @@ async function tokenCall(setup: GoogleSetup, form: Record<string, string>, go: t
   }
 }
 
-export interface GoogleGrant { email: string; refreshToken: string; accessToken: string; allowed: boolean }
-/** Trades the code Google sent back. Null when it is not one we may use; `allowed` is false when a box was left unticked. */
+export interface GoogleGrant { email: string; refreshToken: string; accessToken: string; allowed: GoogleUse[] }
+/** Trades the code Google sent back. Null when it is not one we may use; `allowed` leaves out what had a box unticked. */
 export async function googleExchange(setup: GoogleSetup, code: string, verifier: string, redirectUri: string, go: typeof fetch = fetch): Promise<GoogleGrant | null> {
   const { status, body } = await tokenCall(setup, { grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: redirectUri }, go);
   if (status === 429 || status >= 500) throw new GoogleTrouble(`Google answered ${status}`);
@@ -59,7 +67,7 @@ export async function googleExchange(setup: GoogleSetup, code: string, verifier:
   const said = JSON.parse(Buffer.from(body.id_token.split('.')[1] ?? '', 'base64url').toString('utf8')) as { aud?: unknown; email?: unknown };
   if (said.aud !== setup.clientId || typeof said.email !== 'string') return null;
   const scopes = new Set(String(body.scope ?? '').split(' '));
-  return { email: said.email, refreshToken: body.refresh_token, accessToken: body.access_token, allowed: CALENDAR_SCOPES.every((s) => scopes.has(s)) };
+  return { email: said.email, refreshToken: body.refresh_token, accessToken: body.access_token, allowed: (['calendar', 'mail'] as const).filter((u) => SCOPES[u].every((s) => scopes.has(s))) };
 }
 
 /** Tells Google to forget us. Best effort: the token is gone from here either way. */
@@ -85,25 +93,28 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
 }
 
 interface Answer { status: number; body: Record<string, unknown> }
-async function call(setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, path: string, body: object | undefined, go: typeof fetch): Promise<Answer> {
+const call = (setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, path: string, body: object | undefined, go: typeof fetch): Promise<Answer> =>
+  googleCall(setup, key, account, method, `https://www.googleapis.com/calendar/v3/${path}`, body, go);
+/** One call as this person. */
+export async function googleCall(setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, url: string, body: object | undefined, go: typeof fetch, ms = 15_000): Promise<Answer> {
   for (let again = false; ; again = true) {
     const token = await accessToken(setup, key, account, go);
     let res: Response;
     let text: string;
     try {
-      res = await go(`https://www.googleapis.com/calendar/v3/${path}`, {
-        method, redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }),
+      res = await go(url, {
+        method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }),
       });
       text = await readText(res);
     } catch {
-      throw new GoogleTrouble('Google could not be reached');
+      throw new GoogleTrouble('Google could not be reached', true);
     }
     if (res.status === 401) {
       tokens.delete(account.id);
       if (again) throw new GoogleTrouble('Google answered 401');
       continue;
     }
-    if (res.status === 429 || res.status >= 500) throw new GoogleTrouble(`Google answered ${res.status}`);
+    if (res.status === 429 || res.status >= 500) throw new GoogleTrouble(`Google answered ${res.status}`, res.status >= 500);
     try { return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} }; } catch { throw new GoogleTrouble('Google answered something else'); }
   }
 }

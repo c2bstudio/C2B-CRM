@@ -7,18 +7,19 @@ import { FilesService } from '../files/files.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { GoogleService } from '../google/google.service.js';
 import { BillingService } from '../billing/billing.service.js';
+import { MailService } from '../inbox/mail.service.js';
 import { EmailService } from './email.service.js';
 
 const linkToken = new ZodPipe(unsubscribeInput.shape.token);
 
 @Controller('v1')
 export class EmailController {
-  constructor(private readonly email: EmailService, private readonly files: FilesService, private readonly payments: PaymentsService, private readonly billing: BillingService, private readonly google: GoogleService) {}
+  constructor(private readonly email: EmailService, private readonly files: FilesService, private readonly payments: PaymentsService, private readonly billing: BillingService, private readonly google: GoogleService, private readonly mail: MailService) {}
 
   /** What this server can do, for pages shown before signing in. */
   @Get('features')
   features(): Features {
-    return { email: this.email.on, files: this.files.on, payments: this.payments.on, billing: this.billing.on, google: this.google.on };
+    return { email: this.email.on, files: this.files.on, payments: this.payments.on, billing: this.billing.on, google: this.google.on, mailIn: this.mail.on };
   }
 
   @Post('email/unsubscribe')
@@ -43,5 +44,13 @@ export class EmailController {
   async feedback(@Body() body: unknown, @Req() req: FastifyRequest): Promise<void> {
     await limitEmailFeedback(req.ip);
     await this.email.feedback(body);
+  }
+
+  /** Amazon SES took an email for one of our workspaces. */
+  @Post('email/inbound')
+  @HttpCode(204)
+  async inbound(@Body() body: unknown, @Req() req: FastifyRequest): Promise<void> {
+    await limitEmailFeedback(req.ip);
+    await this.mail.received(body);
   }
 }

@@ -11,6 +11,7 @@ import { isLocal, type Config } from '../config.js';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard, sessionToken } from '../auth/session.guard.js';
+import { limitMail } from '../auth/rate-limit.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { InboxService } from './inbox.service.js';
 
@@ -60,9 +61,16 @@ export class InboxController {
   @Post(':id/messages')
   async send(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(sendMessageInput)) body: SendMessageInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Message> {
+    if (body.kind === 'reply') await limitMail(auth.userId);
     const { message, created } = await this.inbox.send(auth, id, body, requestMeta(req));
     res.status(created ? 201 : 200);
     return message;
+  }
+
+  @Post(':id/messages/:messageId/retry')
+  @HttpCode(200)
+  retry(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('messageId', uuid) messageId: string, @Req() req: FastifyRequest): Promise<Message> {
+    return this.inbox.retry(auth, id, messageId, requestMeta(req));
   }
 
   @Post(':id/read')

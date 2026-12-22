@@ -106,6 +106,19 @@ async function call(s: StorageSetup, go: StorageFetch, method: 'GET' | 'PUT' | '
   return go(url, { method, headers, ...(body && { body: new Uint8Array(body) }), signal: AbortSignal.timeout(60_000), redirect: 'error' });
 }
 
+/** Puts bytes we took in ourselves where the browser puts an upload, to be checked like one. */
+export async function putIncoming(s: StorageSetup, workspaceId: string, fileId: string, body: Buffer, contentType: string, go: StorageFetch = fetch): Promise<void> {
+  const res = await call(s, go, 'PUT', objectUrl(s, 'incoming', workspaceId, fileId), body, contentType);
+  await res.body?.cancel();
+  if (!res.ok) throw new Error(`storage answered ${res.status}`);
+}
+/** The bytes of a checked file. */
+export async function readStored(s: StorageSetup, workspaceId: string, fileId: string, go: StorageFetch = fetch): Promise<Buffer> {
+  const res = await call(s, go, 'GET', objectUrl(s, 'files', workspaceId, fileId));
+  if (!res.ok) throw new Error(`storage answered ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
 type Checked = 'ready' | 'virus' | 'type' | 'size' | 'missing' | 'retry';
 interface Due { id: string; workspace_id: string; content_type: string; size_bytes: string | number; attempt: number }
 

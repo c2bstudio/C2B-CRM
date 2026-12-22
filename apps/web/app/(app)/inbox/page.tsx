@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AtSign, MessagesSquare } from 'lucide-react';
+import { AtSign, Mail, MessagesSquare, PenLine } from 'lucide-react';
 import type { Conversation, ConversationPage, ConversationStatus, Member } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
@@ -12,6 +12,7 @@ import { api } from '@/lib/api';
 import { NOTICES_CHANGED, useLive } from '@/lib/live';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { ComposeDialog, useMailSettings, type Draft } from './compose';
 import { nameOf } from './names';
 import { Thread } from './thread';
 
@@ -35,6 +36,8 @@ function Inbox() {
   const [members, setMembers] = useState<Member[]>([]);
   /** Bumped on every change, so the open conversation reloads too. */
   const [tick, setTick] = useState(0);
+  const mail = useMailSettings();
+  const [draft, setDraft] = useState<Draft | null>(null);
   const gen = useRef(0);
   /** Goes up when another list is shown: a page being added outlives a refresh, but not that. */
   const view = useRef(0);
@@ -84,7 +87,7 @@ function Inbox() {
   }, []);
   const changed = useCallback(() => { void load(); setTick((t) => t + 1); window.dispatchEvent(new Event(NOTICES_CHANGED)); }, [load]);
   useLive('/v1/inbox/events', changed);
-  // A snooze that runs out tells nobody: look now and then.
+  // Nobody tells this page of a snooze that ran out, or of email, which another process brings in: look now and then.
   useEffect(() => {
     const timer = setInterval(() => { if (document.visibilityState === 'visible') changed(); }, 30_000);
     return () => clearInterval(timer);
@@ -97,9 +100,12 @@ function Inbox() {
 
   return (
     <div className="grid grid-cols-1 gap-4">
-      <header className={openId ? 'max-lg:hidden' : ''}>
-        <h1 className="text-2xl font-semibold">Inbox</h1>
-        <p className="text-sm text-muted-foreground">Everyone who writes to you, shared by the team.</p>
+      <header className={`flex flex-wrap items-start justify-between gap-3 ${openId ? 'max-lg:hidden' : ''}`}>
+        <div>
+          <h1 className="text-2xl font-semibold">Inbox</h1>
+          <p className="text-sm text-muted-foreground">Everyone who writes to you, shared by the team.</p>
+        </div>
+        {me.role !== 'viewer' && (mail?.from.mine || mail?.from.team) && <Button onClick={() => setDraft({})}><PenLine /> New email</Button>}
       </header>
       <div className="grid min-w-0 grid-cols-1 items-start gap-4 lg:grid-cols-[20rem_minmax(0,1fr)]">
         <section aria-label="Conversations" className={`min-w-0 rounded-lg border bg-card ${openId ? 'max-lg:hidden' : ''}`}>
@@ -113,7 +119,7 @@ function Inbox() {
             <div className="grid justify-items-center gap-2 p-8 text-center text-sm text-muted-foreground">
               <MessagesSquare className="size-7 text-brand-strong" aria-hidden />
               <p>{status === 'open' && who === 'all' ? 'Nothing waiting for an answer.' : 'No conversations here.'}</p>
-              {status === 'open' && who === 'all' && <Link href="/settings/chat" className="underline">Put the chat on your website</Link>}
+              {status === 'open' && who === 'all' && <><Link href="/settings/chat" className="underline">Put the chat on your website</Link><Link href="/settings/mail" className="underline">Bring in your email</Link></>}
             </div>
           )}
           <ul className="max-h-[70vh] divide-y overflow-y-auto">
@@ -128,6 +134,7 @@ function Inbox() {
                     </span>
                   </span>
                   {c.customerWorkspace && <span className="truncate text-xs text-muted-foreground">{c.customerWorkspace}</span>}
+                  {c.subject !== null && <span className={`flex min-w-0 items-center gap-1.5 text-sm ${c.unread ? 'font-medium' : ''}`}><Mail className="size-3.5 shrink-0" aria-label="Email" /><span className="truncate">{c.subject || '(no subject)'}</span></span>}
                   <span className="truncate text-sm text-muted-foreground">{c.preview}</span>
                   <span className="text-xs text-muted-foreground">
                     {new Date(c.lastMessageAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
@@ -140,9 +147,10 @@ function Inbox() {
           {next && <div className="border-t p-3 text-center"><Button size="sm" variant="outline" onClick={() => void load(next)}>Show more</Button></div>}
         </section>
         {openId
-          ? <Thread key={openId} id={openId} tick={tick} members={members} onChanged={changed} onRead={read} onBack={() => router.push('/inbox')} />
+          ? <Thread key={openId} id={openId} tick={tick} members={members} onChanged={changed} onRead={read} onBack={() => router.push('/inbox')} onForward={setDraft} />
           : <div className="hidden rounded-lg border border-dashed p-12 text-center text-sm text-muted-foreground lg:block">Pick a conversation to read it.</div>}
       </div>
+      {draft && <ComposeDialog start={draft} onClose={() => setDraft(null)} onSent={(c) => { setDraft(null); changed(); router.push(`/inbox?c=${c.id}`); }} />}
     </div>
   );
 }

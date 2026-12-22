@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import { and, chatWidgets, conversationReads, conversations, desc, eq, memberships, messages, newId, sql, withoutTenant, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, memberships, messages, newId, sql, withoutTenant, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   ChatWidget, Conversation, ConversationPage, ListConversationsQuery, Message, MessagePage, PublicChat, SaveChatWidgetInput, SendMessageInput, UpdateConversationInput,
   VisitorMessage, VisitorMessageInput, VisitorReceipt,
@@ -25,23 +25,54 @@ const status = sql<Conversation['status']>`case when conversations.status = 'sno
 const lastRead = sql`coalesce((select r.read_at from conversation_reads r where r.workspace_id = conversations.workspace_id and r.conversation_id = conversations.id and r.user_id = app_actor_id()), '-infinity')`;
 const mentioned = (since: SQL) => sql<boolean>`exists (select from messages m where m.workspace_id = conversations.workspace_id and m.conversation_id = conversations.id
   and m.direction = 'note' and app_actor_id() = any (m.mentions) and m.created_at > ${since})`;
-const columns = {
+const about = (table: 'contacts' | 'leads', column: string) => sql<{ id: string; name: string } | null>`(select jsonb_build_object('id', r.id, 'name', r.name) from ${sql.identifier(table)} r
+  where r.workspace_id = conversations.workspace_id and r.id = conversations.${sql.identifier(column)} and r.deleted_at is null)`;
+/** Row-level security shows a person only their own Google account, so a colleague's reads as not theirs. */
+const reply = (domain: string | undefined, on: boolean) => sql<Conversation['reply']>`case when conversations.channel = 'chat' then 'yes'
+  when conversations.account_id is not null then coalesce((select case when g.broken then 'broken' when g.mail then 'yes' else 'gone' end from google_accounts g where g.workspace_id = conversations.workspace_id and g.id = conversations.account_id), 'not_yours')
+  when conversations.mailbox::text = (select a.local || '@' || ${domain ?? null}::text from mail_addresses a where a.workspace_id = conversations.workspace_id) then ${on ? 'yes' : 'off'} else 'gone' end`;
+const baseColumns = {
+  subject: conversations.subject, mailbox: conversations.mailbox, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
   id: conversations.id, channel: conversations.channel, name: conversations.name, email: conversations.email, status, snoozedUntil: conversations.snoozedUntil,
   assigneeId: conversations.assigneeId, preview: conversations.preview, customerWorkspace: conversations.customerWorkspace, rating: conversations.rating, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
   unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: at(sql`conversations.last_message_at`),
 };
 const messageColumns = {
   id: messages.id, direction: messages.direction, authorId: messages.authorId, body: messages.body, mentions: messages.mentions, createdAt: messages.createdAt,
+  sender: messages.sender, delivery: messages.delivery, error: messages.error, fileIds: messages.fileIds,
 };
 const widgetColumns = { id: chatWidgets.id, enabled: chatWidgets.enabled, greeting: chatWidgets.greeting, assign: chatWidgets.assign, revision: chatWidgets.revision };
-const toMessage = (m: Omit<Message, 'createdAt'> & { createdAt: Date }): Message => ({ ...m, createdAt: m.createdAt.toISOString() });
+type MessageRow = Omit<Message, 'createdAt' | 'files'> & { createdAt: Date; fileIds: string[] };
+/** With the files each came or goes with; one deleted since is left out. */
+async function toMessages(tx: Tx, found: MessageRow[]): Promise<Message[]> {
+  const ids = found.flatMap((m) => m.fileIds);
+  const kept = new Map(ids.length ? (await tx.select({ id: files.id, name: files.name, size: files.sizeBytes, status: files.status }).from(files).where(and(inArray(files.id, ids), isNull(files.deletedAt)))).map((f) => [f.id, { ...f, name: f.name ?? '' }]) : []);
+  return found.map(({ fileIds, ...m }) => ({ ...m, createdAt: m.createdAt.toISOString(), files: fileIds.flatMap((id) => kept.get(id) ?? []) }));
+}
 /** Text without control characters, which Postgres or a screen could choke on. */
 export const clean = (v: string) => v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim();
 const sha = (token: string) => createHash('sha256').update(token).digest();
+/** Gmail takes 25 MB, and files grow by a third on their way. */
+const MAX_MAIL_BYTES = 18 * 1024 * 1024;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 export const team = (workspaceId: string) => `team:${workspaceId}`;
 export const visitor = (conversationId: string) => `visitor:${conversationId}`;
+
+const CANNOT: Record<Exclude<Conversation['reply'], 'yes'>, string> = {
+  not_yours: 'This is in a colleague’s own mailbox, so only they can answer it.', broken: 'Google no longer lets us in. Connect it again in Settings.',
+  gone: 'The mailbox this came to is no longer connected.', off: 'Sending email is not set up on this server yet.',
+};
+export function assertReply(reply: Conversation['reply']): void {
+  if (reply !== 'yes') throw new ConflictException({ error: { code: 'cannot_reply', message: CANNOT[reply] } });
+}
+/** Only checked files of this workspace go out, and no receipts: not everyone may see those. */
+export async function checkFiles(tx: Tx, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const found = await tx.select({ size: files.sizeBytes }).from(files).where(and(inArray(files.id, ids), isNull(files.deletedAt), isNull(files.expenseId), eq(files.status, 'ready')));
+  if (found.length !== new Set(ids).size) throw new BadRequestException({ error: { code: 'file_not_ready', message: 'A file is missing or still being checked. Wait a moment, or take it out.' } });
+  if (found.reduce((sum, f) => sum + f.size, 0) > MAX_MAIL_BYTES) throw new BadRequestException({ error: { code: 'files_too_big', message: 'The files are too big for one email. The most is 18 MB together.' } });
+}
 
 interface History { id: string; email: string | null; messages: VisitorMessage[] }
 
@@ -55,10 +86,16 @@ export class InboxService {
     private readonly live: LiveHub,
   ) {}
 
+  private get columns() {
+    return { ...baseColumns, reply: reply(this.config.INBOUND_EMAIL_DOMAIN, this.config.EMAIL_FROM !== undefined) };
+  }
+
   async list(ctx: AuthContext, q: ListConversationsQuery): Promise<ConversationPage> {
     assertCan(ctx.role, 'inbox.read');
     const after = q.cursor ? decodeCursor(q.cursor) : null;
-    const found = await this.inTenant(ctx, (tx) => tx.select(columns).from(conversations).where(and(
+    const found = await this.inTenant(ctx, (tx) => tx.select(this.columns).from(conversations).where(and(
+      q.contactId ? eq(conversations.contactId, q.contactId) : undefined,
+      q.leadId ? eq(conversations.leadId, q.leadId) : undefined,
       q.status === 'all' ? undefined
         : q.status === 'open' ? sql`(${conversations.status} = 'open' or (${conversations.status} = 'snoozed' and ${conversations.snoozedUntil} <= now()))`
           : q.status === 'snoozed' ? sql`${conversations.status} = 'snoozed' and ${conversations.snoozedUntil} > now()`
@@ -86,7 +123,7 @@ export class InboxService {
         .orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit + 1);
       const page = found.slice(0, limit);
       const last = page.at(-1);
-      return { items: page.map(({ at: _at, ...m }) => toMessage(m)), nextCursor: found.length > limit && last ? encodeCursor(last.at, last.id) : null };
+      return { items: await toMessages(tx, page.map(({ at: _at, ...m }) => m)), nextCursor: found.length > limit && last ? encodeCursor(last.at, last.id) : null };
     });
   }
 
@@ -97,24 +134,50 @@ export class InboxService {
     if (!body) throw new BadRequestException({ error: { code: 'invalid_input', message: 'body: Write a message' } });
     const mentions = [...new Set(input.mentions.map((m) => m.toLowerCase()))];
     const saved = await this.inTenant(ctx, async (tx) => {
-      const [conversation] = await tx.select({ id: conversations.id }).from(conversations).where(eq(conversations.id, id)).for('update');
+      const [conversation] = await tx.select({ channel: conversations.channel, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
       if (!conversation) throw notFound();
+      const mail = direction === 'out' && conversation.channel === 'email';
+      if (input.fileIds.length && !mail) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email' } });
       if (mentions.length) await this.checkMembers(tx, mentions);
-      const [made] = await tx.insert(messages).values({
-        id: input.id, workspaceId: ctx.workspaceId, conversationId: id, direction, authorId: ctx.userId, body, mentions, createdAt: sql`clock_timestamp()`,
-      }).onConflictDoNothing().returning(messageColumns);
-      if (!made) {
-        const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
-        if (!had || had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
-        return { message: toMessage(had), created: false };
+      const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
+      if (had) {
+        if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
+        return { message: (await toMessages(tx, [had]))[0]!, created: false };
       }
+      if (mail) {
+        assertReply(conversation.reply);
+        await checkFiles(tx, input.fileIds);
+      }
+      const [made] = await tx.insert(messages).values({
+        id: input.id, workspaceId: ctx.workspaceId, conversationId: id, direction, authorId: ctx.userId, body, mentions, createdAt: sql`clock_timestamp()`, ...(mail && { delivery: 'queued' as const, fileIds: input.fileIds }),
+      }).onConflictDoNothing().returning(messageColumns);
+      if (!made) throw idTaken(); // an id of another workspace
       await tx.update(conversations).set({ lastMessageAt: made.createdAt, ...(direction === 'out' && { preview: Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('') }) }).where(eq(conversations.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, direction === 'out' ? 'conversation.replied' : 'conversation.noted', meta, { type: 'conversation', id });
-      return { message: toMessage(made), created: true };
+      return { message: (await toMessages(tx, [made]))[0]!, created: true };
     });
     this.live.tell(team(ctx.workspaceId), { id });
     if (direction === 'out') this.live.tell(visitor(id));
     return saved;
+  }
+
+  /** Tries a failed answer again. One that is on its way already stays so. */
+  async retry(ctx: AuthContext, id: string, messageId: string, meta: RequestMeta): Promise<Message> {
+    assertCan(ctx.role, 'inbox.write');
+    const message = await this.inTenant(ctx, async (tx) => {
+      const c = await this.one(tx, id);
+      const of = and(eq(messages.id, messageId), eq(messages.conversationId, id));
+      const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
+      if (failed) {
+        assertReply(c.reply);
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
+      }
+      const [found] = failed ? [failed] : await tx.select(messageColumns).from(messages).where(of);
+      if (!found) throw notFound();
+      return (await toMessages(tx, [found]))[0]!;
+    });
+    this.live.tell(team(ctx.workspaceId), { id });
+    return message;
   }
 
   async update(ctx: AuthContext, id: string, input: UpdateConversationInput, meta: RequestMeta): Promise<Conversation> {
@@ -244,7 +307,7 @@ export class InboxService {
   });
 
   private async one(tx: Tx, id: string): Promise<Conversation> {
-    const [row] = await tx.select(columns).from(conversations).where(eq(conversations.id, id));
+    const [row] = await tx.select(this.columns).from(conversations).where(eq(conversations.id, id));
     if (!row) throw notFound();
     return this.toConversation(row);
   }

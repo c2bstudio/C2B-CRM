@@ -10,8 +10,8 @@ import { useFeatures } from '@/lib/features';
 import { errorMessage } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
-const ACCEPT = Object.keys(FILE_TYPES).map((e) => `.${e}`).join(',');
-const BLOCKED = {
+export const ACCEPT = Object.keys(FILE_TYPES).map((e) => `.${e}`).join(',');
+export const BLOCKED = {
   virus: 'Blocked: a virus was found in it', type: 'Blocked: its contents do not match its name', size: 'Blocked: it did not arrive whole',
   missing: 'It did not arrive. Delete it and add it again.', unchecked: 'It could not be checked. Delete it and add it again.',
 } as const;
@@ -21,6 +21,29 @@ export const fileSize = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1,
 export async function openFile(path: string): Promise<void> {
   window.location.assign((await api<FileLink>(path)).url);
 }
+
+/** Sends one file to a record. Answers its id; it can be opened once it was checked. */
+export async function uploadFile(entity: FileEntity, recordId: string, file: File): Promise<string> {
+  const parsed = createFileInput.safeParse({ id: uuidv7(), entity, recordId, name: file.name, size: file.size });
+  if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
+  const again = async <T,>(work: () => Promise<T>): Promise<T> => {
+    // The ids make a second try safe; an answer that says no is not tried again.
+    try { return await work(); } catch (err) { if (err instanceof ApiFailure && err.status < 500) throw err; return work(); }
+  };
+  const made = await again(() => api<CreatedFile>('/v1/files', { method: 'POST', body: parsed.data }));
+  if (made.upload) {
+    const { url, contentType } = made.upload;
+    await again(async () => {
+      const res = await fetch(url, { method: 'PUT', headers: { 'content-type': contentType }, body: file });
+      if (!res.ok) throw new Error('The upload did not go through. Try again.');
+    });
+  }
+  await again(() => api(`/v1/files/${made.file.id}/uploaded`, { method: 'POST' }));
+  return made.file.id;
+}
+
+/** What went wrong with an upload, in words. */
+export const uploadError = (err: unknown): string => (err instanceof TypeError ? 'The upload did not go through. Check your connection.' : err instanceof ApiFailure ? errorMessage(err) : (err as Error).message);
 
 /** The files on a record. Shows nothing while the server has no place to keep files. */
 export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** The client of a project, who sees what is shared; looks again when it changes. */ clientId?: string | null; /** The record is being saved: its files wait. */ waiting?: boolean; /** Told while files are being sent, shared or deleted. */ onSending?: (sending: boolean) => void }) {
@@ -70,24 +93,6 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
     return () => window.removeEventListener('beforeunload', warn);
   }, [sending]);
 
-  async function send(file: File) {
-    const parsed = createFileInput.safeParse({ id: uuidv7(), entity, recordId, name: file.name, size: file.size });
-    if (!parsed.success) throw new Error(parsed.error.issues[0]!.message);
-    const again = async <T,>(work: () => Promise<T>): Promise<T> => {
-      // The ids make a second try safe; an answer that says no is not tried again.
-      try { return await work(); } catch (err) { if (err instanceof ApiFailure && err.status < 500) throw err; return work(); }
-    };
-    const made = await again(() => api<CreatedFile>('/v1/files', { method: 'POST', body: parsed.data }));
-    if (made.upload) {
-      const { url, contentType } = made.upload;
-      await again(async () => {
-        const res = await fetch(url, { method: 'PUT', headers: { 'content-type': contentType }, body: file });
-        if (!res.ok) throw new Error('The upload did not go through. Try again.');
-      });
-    }
-    await again(() => api(`/v1/files/${made.file.id}/uploaded`, { method: 'POST' }));
-  }
-
   async function add(e: ChangeEvent<HTMLInputElement>) {
     const chosen = [...(e.target.files ?? [])];
     e.target.value = ''; // so the same file can be chosen again
@@ -97,9 +102,9 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
     for (const [n, file] of chosen.entries()) {
       setSending(chosen.length > 1 ? `${file.name} (${n + 1} of ${chosen.length})` : file.name);
       try {
-        await send(file);
+        await uploadFile(entity, recordId, file);
       } catch (err) {
-        failed.push(`${file.name}: ${err instanceof TypeError ? 'The upload did not go through. Check your connection.' : err instanceof ApiFailure ? errorMessage(err) : (err as Error).message}`);
+        failed.push(`${file.name}: ${uploadError(err)}`);
       }
       await load();
     }
