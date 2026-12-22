@@ -46,8 +46,8 @@ const dealColumns = {
   projectId: deals.projectId, quoteId: deals.quoteId, revision: deals.revision,
   createdAt: deals.createdAt, updatedAt: deals.updatedAt,
   // Names spelled out: Drizzle leaves columns unqualified inside a subquery.
-  contactName: sql<string | null>`(select c.name from contacts c where c.workspace_id = deals.workspace_id and c.id = deals.contact_id)`,
-  companyName: sql<string | null>`(select c.name from companies c where c.workspace_id = deals.workspace_id and c.id = deals.company_id)`,
+  contactName: sql<string | null>`(select c.name from contacts c where c.workspace_id = deals.workspace_id and c.id = deals.contact_id and c.deleted_at is null)`,
+  companyName: sql<string | null>`(select c.name from companies c where c.workspace_id = deals.workspace_id and c.id = deals.company_id and c.deleted_at is null)`,
 };
 
 type PipelineRow = Pick<typeof pipelines.$inferSelect, keyof typeof pipelineColumns>;
@@ -461,8 +461,8 @@ export class DealsService {
           from deals
           where deals.pipeline_id = ${pipelineId} and deals.deleted_at is null
         ) d
-        left join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id
-        left join companies co on co.workspace_id = d.workspace_id and co.id = d.company_id
+        left join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id and c.deleted_at is null
+        left join companies co on co.workspace_id = d.workspace_id and co.id = d.company_id and co.deleted_at is null
         where d.rn <= ${BOARD_PAGE_SIZE + 1}
         order by d.stage_id, d.rn
       `));

@@ -72,6 +72,7 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
         return [...(list ?? []), ...p.items.filter((d) => !shown.has(d.id))];
       });
       setNext(p.nextCursor);
+      setError(null);
     } catch (err) {
       if (g === gen.current) setError(errorMessage(err));
     } finally {

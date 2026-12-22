@@ -60,7 +60,7 @@ function Deals() {
             <Button variant={view === 'board' ? 'default' : 'outline'} aria-pressed={view === 'board'} onClick={() => setView('board')}><SquareKanban /> Board</Button>
             <Button variant={view === 'list' ? 'default' : 'outline'} aria-pressed={view === 'list'} onClick={() => setView('list')}><List /> List</Button>
           </div>
-          {canWrite && firstStage && <Button onClick={() => setAdding(ids.next())}><Plus /> New deal</Button>}
+          {canWrite && firstStage && <Button onClick={() => { load(); setAdding(ids.next()); /* the stages may have changed */ }}><Plus /> New deal</Button>}
         </div>
       </header>
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={load}>Try again</Button></Alert>}

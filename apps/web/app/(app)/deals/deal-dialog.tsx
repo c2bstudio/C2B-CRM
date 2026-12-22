@@ -36,6 +36,8 @@ function useDirtyGuard(onClose: () => void) {
   };
 }
 
+const CHANGED = 'Someone else changed this deal meanwhile. Save again to add your changes to theirs.';
+
 interface Values { title: string; value: string; contactId: string; companyId: string; ownerId: string; expectedClose: string; lostReason: string }
 
 const valuesOf = (d: Deal | null): Values => ({
@@ -87,6 +89,9 @@ export function NewDealDialog({ id, pipeline, stageId, members, onSending, onTak
   const [v, setV] = useState(valuesOf(null));
   const [stage, setStage] = useState(stageId);
   const [valueError, setValueError] = useState<string | null>(null);
+  const open = pipeline.stages.filter((s) => s.kind === 'open' && !s.archivedAt);
+  // The picked stage, unless it was archived meanwhile.
+  const picked = open.some((s) => s.id === stage) ? stage : stageId;
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -94,7 +99,7 @@ export function NewDealDialog({ id, pipeline, stageId, members, onSending, onTak
     setValueError(valuePaise === null ? 'Enter an amount like 25000 or 25000.50' : null);
     if (valuePaise === null) return;
     void run({
-      id, pipelineId: pipeline.id, stageId: stage, title: v.title, valuePaise,
+      id, pipelineId: pipeline.id, stageId: picked, title: v.title, valuePaise,
       contactId: v.contactId || null, companyId: v.companyId || null, ownerId: v.ownerId || null, expectedClose: v.expectedClose || null,
     }, async (data: CreateDealInput) => {
       onSending(id);
@@ -102,7 +107,7 @@ export function NewDealDialog({ id, pipeline, stageId, members, onSending, onTak
         if (!(err instanceof ApiFailure) || err.code !== 'id_taken') throw err;
         // An earlier try was saved but its answer was lost, and the form changed since.
         onTaken(id);
-        throw new ApiFailure(409, 'id_taken', 'Your earlier try was saved. Close this and open the deal to change it.');
+        throw new ApiFailure(409, 'id_taken', 'Your earlier try was saved. Close this and open the deal to change it. If it is not there, it was deleted since: add it again.');
       });
       guard.clean();
       onMade(deal);
@@ -120,8 +125,8 @@ export function NewDealDialog({ id, pipeline, stageId, members, onSending, onTak
           <fieldset disabled={busy} className="grid min-w-0 gap-4">
             <DealFields v={v} members={members} owner={null} disabled={busy} set={(patch) => { guard.touch(); setV((x) => ({ ...x, ...patch })); }} />
             <Field label="Stage" htmlFor="deal-stage">
-              <NativeSelect id="deal-stage" value={stage} onChange={(e) => setStage(e.target.value)}>
-                {pipeline.stages.filter((s) => s.kind === 'open' && !s.archivedAt).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              <NativeSelect id="deal-stage" value={picked} onChange={(e) => { guard.touch(); setStage(e.target.value); }}>
+                {open.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </NativeSelect>
             </Field>
           </fieldset>
@@ -156,6 +161,17 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
     onSaved(next);
   }
 
+  /** Brings the form up to a newer copy of the deal: fields not edited here follow it, edited ones stay. True when it had changed. */
+  function adopt(latest: Deal): boolean {
+    const theirs = valuesOf(latest);
+    const keys = Object.keys(theirs) as (keyof Values)[];
+    const changed = keys.some((k) => theirs[k] !== start[k]);
+    setV((mine) => Object.fromEntries(keys.map((k) => [k, mine[k] === start[k] ? theirs[k] : mine[k]])) as unknown as Values);
+    setStart(theirs);
+    take(latest);
+    return changed;
+  }
+
   function submit(e: FormEvent) {
     e.preventDefault();
     setNote(null);
@@ -181,14 +197,8 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
         take(saved);
       } catch (err) {
         if (err instanceof ApiFailure && err.code === 'stale' && err.details.deal) {
-          const latest = err.details.deal as Deal;
-          const theirs = valuesOf(latest);
-          // Fields not edited here follow the latest; edited ones stay, to be saved on top of it.
-          setV((mine) => Object.fromEntries(Object.entries(mine).map(([k, x]) =>
-            [k, x === start[k as keyof Values] ? theirs[k as keyof Values] : x])) as unknown as Values);
-          setStart(theirs);
-          take(latest);
-          throw new ApiFailure(409, 'stale', 'Someone else changed this deal meanwhile. Save again to add your changes to theirs.');
+          adopt(err.details.deal as Deal);
+          throw new ApiFailure(409, 'stale', CHANGED);
         }
         throw err;
       }
@@ -203,7 +213,8 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
   }
   const make = (what: 'project' | 'proposal') => act(async () => {
     await api<ProjectDetail | Quote>(`/v1/deals/${deal.id}/${what}`, { method: 'POST' });
-    take(await api<Deal>(`/v1/deals/${deal.id}`));
+    // The deal read back carries a teammate's edits too, so the form must not save over them unseen.
+    if (adopt(await api<Deal>(`/v1/deals/${deal.id}`))) setNote(CHANGED);
   });
   const remove = () => {
     if (!confirm(`Delete the deal ${current.title}? You can't undo this from here.`)) return;
@@ -260,8 +271,9 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
 /** A lost deal needs a reason before it moves. */
 export function LostDialog({ deal, onConfirm, onClose }: { deal: Deal; onConfirm: (reason: string) => void; onClose: () => void }) {
   const [reason, setReason] = useState('');
+  const guard = useDirtyGuard(onClose);
   return (
-    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+    <Dialog open onOpenChange={(open) => { if (!open) guard.close(); }}>
       <DialogContent>
         <DialogHeader>
           <DialogTitle>Mark as lost</DialogTitle>
@@ -269,10 +281,10 @@ export function LostDialog({ deal, onConfirm, onClose }: { deal: Deal; onConfirm
         </DialogHeader>
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); if (reason.trim()) onConfirm(reason.trim()); }}>
           <Field label="Reason" htmlFor="lost-reason">
-            <Textarea id="lost-reason" autoFocus rows={3} maxLength={500} placeholder="Budget, timing, chose someone else…" value={reason} onChange={(e) => setReason(e.target.value)} />
+            <Textarea id="lost-reason" autoFocus rows={3} maxLength={500} placeholder="Budget, timing, chose someone else…" value={reason} onChange={(e) => { guard.touch(); setReason(e.target.value); }} />
           </Field>
           <div className="flex flex-wrap justify-end gap-2">
-            <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="ghost" onClick={guard.close}>Cancel</Button>
             <Button type="submit" disabled={!reason.trim()}>Mark as lost</Button>
           </div>
         </form>

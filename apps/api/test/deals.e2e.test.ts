@@ -47,6 +47,21 @@ describe('deal pipelines', () => {
     stageByName = Object.fromEntries(sales.stages.map((s) => [s.name, s]));
   });
 
+  it('leaves the name of a deleted contact or company off its deals', async () => {
+    const contact = (await call('POST', '/v1/contacts', { name: 'Gone Contact' }, member)).json();
+    const company = (await call('POST', '/v1/companies', { name: 'Gone Company' }, member)).json();
+    const id = newId();
+    const made = await call('POST', '/v1/deals', { id, pipelineId: sales.id, title: 'Left behind', contactId: contact.id, companyId: company.id }, member);
+    expect(made.json()).toMatchObject({ contactName: 'Gone Contact', companyName: 'Gone Company' });
+    expect((await call('DELETE', `/v1/contacts/${contact.id}`, undefined, member)).statusCode).toBe(204);
+    expect((await call('DELETE', `/v1/companies/${company.id}`, undefined, member)).statusCode).toBe(204);
+    const board = (await call('GET', `/v1/deals/board?pipelineId=${sales.id}`, undefined, member)).json() as { columns: { deals: Deal[] }[] };
+    for (const deal of [(await call('GET', `/v1/deals/${id}`, undefined, member)).json(), board.columns.flatMap((c) => c.deals).find((d) => d.id === id)]) {
+      expect(deal).toMatchObject({ title: 'Left behind', contactName: null, companyName: null });
+    }
+    expect((await call('DELETE', `/v1/deals/${id}`, undefined, member)).statusCode).toBe(204);
+  });
+
   it('creates a deal, moves it through stages, wins it and creates a project and proposal idempotently', async () => {
     const contact = (await call('POST', '/v1/contacts', { name: 'Asha Rao' }, member)).json();
     const dealId = newId();

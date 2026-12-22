@@ -9,7 +9,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
 import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useDraft, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 
@@ -40,6 +40,7 @@ function Pipelines({ canManage }: { canManage: boolean }) {
   const [name, setName] = useState('');
   const idFor = useRetryId();
   const gen = useRef(0);
+  useUnloadWarning(name.trim() !== '');
 
   const load = useCallback(async () => {
     const g = ++gen.current;
@@ -117,9 +118,10 @@ function Pipelines({ canManage }: { canManage: boolean }) {
 }
 
 function PipelineCard({ pipeline, canManage, canArchive, busy, run }: { pipeline: Pipeline; canManage: boolean; canArchive: boolean; busy: boolean; run: Run }) {
-  const [name, setName] = useState(pipeline.name);
+  const [name, setName] = useDraft(pipeline.name);
   const [stageName, setStageName] = useState('');
   const [chance, setChance] = useState('50');
+  useUnloadWarning(name.trim() !== pipeline.name || stageName.trim() !== '');
   const idFor = useRetryId();
   /** Every open stage, archived ones too: the API counts positions among all of them. */
   const open = pipeline.stages.filter((s) => s.kind === 'open');
@@ -157,10 +159,10 @@ function PipelineCard({ pipeline, canManage, canArchive, busy, run }: { pipeline
       <CardContent className="grid gap-4">
         <ul className="divide-y border-y">
           {live.map((s, i) => (
-            <StageRow key={`${s.id}:${s.name}:${s.probability}`} stage={s} canManage={canManage} busy={busy} patch={patch}
+            <StageRow key={s.id} stage={s} canManage={canManage} busy={busy} patch={patch}
               up={i > 0 ? () => swap(s, live[i - 1]) : undefined} down={i < live.length - 1 ? () => swap(s, live[i + 1]) : undefined} canArchive={live.length > 1} />
           ))}
-          {ends.map((s) => <StageRow key={`${s.id}:${s.name}:${s.probability}`} stage={s} canManage={canManage} busy={busy} patch={patch} canArchive={false} />)}
+          {ends.map((s) => <StageRow key={s.id} stage={s} canManage={canManage} busy={busy} patch={patch} canArchive={false} />)}
         </ul>
         {canManage && (
           <form onSubmit={addStage} className="flex flex-wrap items-center gap-2">
@@ -201,10 +203,11 @@ function StageRow({ stage, canManage, busy, patch, up, down, canArchive }: {
   stage: Stage; canManage: boolean; busy: boolean; patch: (s: Stage, body: object, done: string) => Promise<boolean>;
   up?: () => void; down?: () => void; canArchive: boolean;
 }) {
-  const [name, setName] = useState(stage.name);
-  const [chance, setChance] = useState(String(stage.probability));
+  const [name, setName] = useDraft(stage.name);
+  const [chance, setChance] = useDraft(String(stage.probability));
   const clean = name.trim();
   const body = { ...(clean !== stage.name && { name: clean }), ...(Number(chance) !== stage.probability && { probability: Number(chance) }) };
+  useUnloadWarning(canManage && Object.keys(body).length > 0);
   const badge = stage.kind !== 'open' && <Badge variant={stage.kind === 'won' ? 'success' : 'secondary'}>{stage.kind === 'won' ? 'Won' : 'Lost'}</Badge>;
   if (!canManage) {
     return <li className="flex items-center justify-between gap-2 py-2 text-sm"><span className="flex min-w-0 items-center gap-2"><span className="truncate">{stage.name}</span>{badge}</span><span className="text-muted-foreground">{stage.probability}%</span></li>;

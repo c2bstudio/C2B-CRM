@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowRightLeft, CalendarDays } from 'lucide-react';
+import { ArrowRightLeft, CalendarDays, RefreshCw } from 'lucide-react';
 import type { Board as BoardData, Deal, DealPage, Member, Pipeline, Stage } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -49,14 +49,15 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   const [loadingMore, setLoadingMore] = useState<string | null>(null);
   /** Bumped by every load and every write, so an answer from before either is dropped. */
   const gen = useRef(0);
-  const expanded = useRef(false);
+  /** Someone paged through a column: a refresh would fold it, so it waits for them to ask. */
+  const [expanded, setExpanded] = useState(false);
 
   const load = useCallback(async () => {
     const g = ++gen.current;
     try {
       const b = await api<BoardData>(`/v1/deals/board?pipelineId=${pipeline.id}`);
       if (g !== gen.current) return;
-      expanded.current = false;
+      setExpanded(false);
       setBoard(b);
       setError(null);
     } catch (err) {
@@ -67,11 +68,10 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   useEffect(() => { void load(); }, [load, reload]);
 
   // Teammates' moves show up on return to the tab and every half minute.
-  const still = !saving && !dragging && !losing && !openDeal && !loadingMore;
+  const still = !expanded && !saving && !dragging && !losing && !openDeal && !loadingMore;
   useEffect(() => {
     if (!still) return;
-    // A refresh would fold a column someone paged through, so those boards wait for the next load.
-    const refresh = () => { if (document.visibilityState === 'visible' && !expanded.current) void load(); };
+    const refresh = () => { if (document.visibilityState === 'visible') void load(); };
     const t = setInterval(refresh, REFRESH_MS);
     document.addEventListener('visibilitychange', refresh);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
@@ -117,7 +117,8 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
     try {
       const page = await api<DealPage>(`/v1/deals?${new URLSearchParams({ stageId, cursor, limit: '50' })}`);
       if (g !== gen.current) return;
-      expanded.current = true;
+      setExpanded(true);
+      setError(null);
       setBoard((b) => b && {
         ...b,
         columns: b.columns.map((c) => {
@@ -127,7 +128,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
         }),
       });
     } catch (err) {
-      setError(errorMessage(err));
+      if (g === gen.current) setError(errorMessage(err));
     } finally {
       setLoadingMore(null);
     }
@@ -142,7 +143,10 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   return (
     <div className="grid min-w-0 gap-3">
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-      <p role="status" className="min-h-5 text-sm text-muted-foreground">{saving ? 'Saving…' : note}</p>
+      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+        <p role="status" className="text-sm text-muted-foreground">{saving ? 'Saving…' : note}</p>
+        {expanded && <Button size="sm" variant="outline" disabled={saving || loadingMore !== null} onClick={() => void load()}><RefreshCw /> Refresh board</Button>}
+      </div>
       <div className="relative flex gap-3 overflow-x-auto pb-3">
         {board.columns.map((c) => (
           <section key={c.stage.id} aria-label={c.stage.name}
@@ -164,7 +168,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
                   onDragEnd={() => { setDragging(null); setOver(null); }}
                   className={`relative grid gap-1.5 rounded-md border bg-card p-3 text-sm shadow-xs ${canWrite ? 'cursor-grab' : ''} ${dragging?.id === d.id ? 'opacity-50' : ''}`}>
                   <div className="flex items-start justify-between gap-2">
-                    <button type="button" onClick={() => setOpenDeal(d)}
+                    <button type="button" disabled={saving} onClick={() => { gen.current++; setOpenDeal(d); }}
                       className="min-w-0 rounded-sm text-left font-medium break-words hover:underline focus-visible:outline-2 focus-visible:outline-ring">{d.title}</button>
                     {canWrite && (
                       <DropdownMenu>
