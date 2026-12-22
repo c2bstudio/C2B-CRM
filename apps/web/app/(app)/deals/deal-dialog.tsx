@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { FileSignature, FolderKanban, Trash2 } from 'lucide-react';
 import {
   createDealInput, updateDealInput,
@@ -15,26 +15,11 @@ import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { parseMoney } from '@/lib/money';
-import { errorMessage, useSave } from '@/lib/save';
+import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
+import { TaskPanel } from '../task-list';
 import { CompanyPicker, ContactPicker } from '../contacts/contact-picker';
 
 const TALL = 'max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-lg';
-const DISCARD = 'Close without saving your changes?';
-
-/** Asks before a half-filled dialog, or the page under it, is closed. */
-function useDirtyGuard(onClose: () => void) {
-  const dirty = useRef(false);
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => { if (dirty.current) e.preventDefault(); };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, []);
-  return {
-    touch: () => { dirty.current = true; },
-    clean: () => { dirty.current = false; },
-    close: () => { if (!dirty.current || confirm(DISCARD)) onClose(); },
-  };
-}
 
 const CHANGED = 'Someone else changed this deal meanwhile. Save again to add your changes to theirs.';
 
@@ -263,6 +248,7 @@ export function DealDialog({ deal, stage, members, canWrite, onSaved, onDeleted,
             </div>
           </div>
         </form>
+        <TaskPanel entity="deal" recordId={deal.id} canWrite={canWrite} />
       </DialogContent>
     </Dialog>
   );

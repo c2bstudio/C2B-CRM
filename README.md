@@ -21,7 +21,7 @@ pnpm dev                     # web on :3000, API on :4000, worker
 |---|---|
 | `apps/web` | Next.js web app and installable PWA |
 | `apps/api` | NestJS on Fastify: auth, 2FA, members, invitations, sessions, health |
-| `apps/worker` | pg-boss jobs (expired-session sweep) |
+| `apps/worker` | pg-boss jobs (expired-session sweep, task reminders) |
 | `packages/db` | SQL migrations, row-level security, Drizzle schema, `withTenant()` |
 | `packages/schemas` | Zod schemas shared by web, API and the future mobile app |
 | `packages/log` | JSON logging, request tracing, error-event scrubbing |
@@ -42,15 +42,16 @@ Invitations are links that work once, for 7 days, for one email. The token sits 
 
 Nobody can leave their only workspace. Someone an admin removes from their only workspace can no longer sign in on its own (`no_workspace`); a new invitation brings them back, because signing in from an invitation link accepts it in the same step (after the second factor, if they use one).
 
-### Production database login
+### Production database logins
 
-Migrations create `crm_app`, the only role the API and worker may log in as in production. It is not a superuser, has no BYPASSRLS, owns no tables and inherits nothing, so code that skips `withTenant()` gets "permission denied" instead of another customer's data. The API and worker refuse to start in production with any other kind of login. Give it a password once per environment (run as the database owner, never commit the password):
+Migrations create `crm_app` for the API and `crm_worker` for the worker, the only roles they may log in as in production. Only `crm_worker` may do work across workspaces, such as sending reminders. Neither is a superuser, has BYPASSRLS, owns tables or inherits anything, so code that skips `withTenant()` gets "permission denied" instead of another customer's data. The API and worker refuse to start in production with any other kind of login, or with each other's. The queue's own tables (the `jobs` schema) belong to `crm_worker` and nobody else can reach them. A worker from before migration 0035 kept its queue in `pgboss` as `crm_app`; the new one never reads that, so it can be dropped (`drop schema pgboss cascade`) once the new worker runs. Give each its own password once per environment (run as the database owner, never commit the password):
 
 ```
 ALTER ROLE crm_app LOGIN PASSWORD '<generated, from your password manager>';
+ALTER ROLE crm_worker LOGIN PASSWORD '<another one>';
 ```
 
-Then use `crm_app` in `DATABASE_URL`. Migrations still run as the owner role, from CI only.
+Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. Migrations still run as the owner role, from CI only.
 
 ### Logs and tracing
 
@@ -78,7 +79,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `SENTRY_DSN` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

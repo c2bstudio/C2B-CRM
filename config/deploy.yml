@@ -14,12 +14,16 @@ servers:
     # Only the API signs 2FA challenges and opens TOTP secrets; the worker never gets these.
     env:
       secret:
+        - DATABASE_URL        # the crm_app login through the Supavisor pooler, never the owner
         - SESSION_SECRET
         - MFA_ENCRYPTION_KEY
   job:
     hosts:
       - <%= ENV.fetch("KAMAL_HOST") %>
     cmd: node --import ./worker/dist/instrument.js worker/dist/main.js
+    env:
+      secret:
+        - DATABASE_URL:WORKER_DATABASE_URL   # its own login, crm_worker
 
 proxy:
   host: <%= ENV.fetch("API_HOST") %>
@@ -49,7 +53,6 @@ env:
     WEB_ORIGIN: <%= ENV.fetch("WEB_ORIGIN") %>
     LOG_LEVEL: info
   secret:
-    - DATABASE_URL          # the crm_app login through the Supavisor pooler, never the owner
     - SENTRY_DSN
     - GIT_SHA
 

@@ -83,6 +83,8 @@ export async function lockOwner(tx: Tx, ownerId: string): Promise<void> {
   const [member] = await tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.userId, ownerId));
   if (!member) throw ownerNotMember();
   await tx.execute(sql`select member_lock(${ownerId})`);
+  // Removed while this waited for the lock.
+  if (!(await tx.select({ id: memberships.id }).from(memberships).where(eq(memberships.userId, ownerId))).length) throw ownerNotMember();
 }
 
 /** SHA-256 of a body with object keys sorted at every depth, so equal values hash equal whatever their key order. */

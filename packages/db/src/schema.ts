@@ -460,6 +460,7 @@ export const invoices = pgTable('invoices', {
   deletedAt: ts('deleted_at'),
 }, (t) => [
   check('invoices_revision_check', sql`revision >= 0`),
+  unique('uq_invoices_ws_id').on(t.workspaceId, t.id),
   unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
   foreignKey({ name: 'invoices_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_invoices_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('restrict'),
@@ -734,8 +735,82 @@ export const deals = pgTable('deals', {
   index('idx_deals_ws_status_close').on(t.workspaceId, t.status, t.expectedClose).where(sql`deleted_at is null`),
 ]);
 
+/** To-dos, each about at most one record (migration 0035). Due on a whole day or at an exact time, never both. */
+export const tasks = pgTable('tasks', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  title: text('title').notNull(),
+  priority: text('priority', { enum: ['low', 'normal', 'high'] }).notNull().default('normal'),
+  assigneeId: uuid('assignee_id'),
+  dueOn: date('due_on'),
+  dueAt: ts('due_at'),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  leadId: uuid('lead_id'),
+  dealId: uuid('deal_id'),
+  projectId: uuid('project_id'),
+  quoteId: uuid('quote_id'),
+  invoiceId: uuid('invoice_id'),
+  doneAt: ts('done_at'),
+  remindedAt: ts('reminded_at'),
+  revision: integer('revision').notNull().default(0),
+  createHash: bytea('create_hash').notNull(),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_tasks_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'tasks_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (assignee_id)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_tasks_assignee', columns: [t.workspaceId, t.assigneeId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  foreignKey({ name: 'fk_tasks_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_deal', columns: [t.workspaceId, t.dealId], foreignColumns: [deals.workspaceId, deals.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_tasks_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('cascade'),
+  check('tasks_revision_check', sql`revision >= 0`),
+  check('tasks_title_check', sql`btrim(title) = title and title <> '' and char_length(title) <= 200`),
+  check('tasks_priority_check', sql`priority = any (array['low', 'normal', 'high'])`),
+  check('tasks_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('ck_tasks_due', sql`num_nonnulls(due_on, due_at) <= 1`),
+  check('ck_tasks_link', sql`num_nonnulls(contact_id, company_id, lead_id, deal_id, project_id, quote_id, invoice_id) <= 1`),
+  index('idx_tasks_ws_open').on(t.workspaceId, t.assigneeId).where(sql`done_at is null and deleted_at is null`),
+  index('idx_tasks_ws_done').on(t.workspaceId, t.doneAt.desc(), t.id.desc()).where(sql`done_at is not null and deleted_at is null`),
+  index('idx_tasks_assignee').on(t.workspaceId, t.assigneeId),
+  index('idx_tasks_contact').on(t.workspaceId, t.contactId).where(sql`contact_id is not null`),
+  index('idx_tasks_company').on(t.workspaceId, t.companyId).where(sql`company_id is not null`),
+  index('idx_tasks_lead').on(t.workspaceId, t.leadId).where(sql`lead_id is not null`),
+  index('idx_tasks_deal').on(t.workspaceId, t.dealId).where(sql`deal_id is not null`),
+  index('idx_tasks_project').on(t.workspaceId, t.projectId).where(sql`project_id is not null`),
+  index('idx_tasks_quote').on(t.workspaceId, t.quoteId).where(sql`quote_id is not null`),
+  index('idx_tasks_invoice').on(t.workspaceId, t.invoiceId).where(sql`invoice_id is not null`),
+  index('idx_tasks_remind_at').on(t.dueAt).where(sql`due_at is not null and reminded_at is null and done_at is null and deleted_at is null and assignee_id is not null`),
+  index('idx_tasks_remind_on').on(t.dueOn).where(sql`due_on is not null and reminded_at is null and done_at is null and deleted_at is null and assignee_id is not null`),
+]);
+
+/** In-app notices for one person (migration 0035); the reminder job makes them. */
+export const notifications = pgTable('notifications', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  kind: text('kind', { enum: ['task_due'] }).notNull(),
+  taskId: uuid('task_id').notNull(),
+  readAt: ts('read_at'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'notifications_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_notifications_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_notifications_task', columns: [t.workspaceId, t.taskId], foreignColumns: [tasks.workspaceId, tasks.id] }).onDelete('cascade'),
+  check('notifications_kind_check', sql`kind = any (array['task_due'])`),
+  index('idx_notifications_mine').on(t.workspaceId, t.userId, t.createdAt.desc(), t.id.desc()),
+  index('idx_notifications_unread').on(t.workspaceId, t.userId).where(sql`read_at is null`),
+  index('idx_notifications_task').on(t.workspaceId, t.taskId),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
-  pipelines, stages, deals,
+  pipelines, stages, deals, tasks, notifications,
 };

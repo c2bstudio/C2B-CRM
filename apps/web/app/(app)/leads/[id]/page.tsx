@@ -17,6 +17,7 @@ import { LeadForm } from '../lead-form';
 import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { StatusBadge } from '../status';
+import { TaskPanel } from '../../task-list';
 
 export default function LeadPage() {
   const { id } = useParams<{ id: string }>();
@@ -236,6 +237,7 @@ function LeadView({ id }: { id: string }) {
         </div>
       </div>
 
+      <TaskPanel key={`tasks/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
       <Timeline key={lead.id} entity="lead" recordId={lead.id} members={members} canWrite={canWrite} />
     </div>
   );

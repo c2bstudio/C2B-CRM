@@ -1,9 +1,16 @@
+import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
+import { citext } from '@electric-sql/pglite/contrib/citext';
+import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
+import { drizzle } from 'drizzle-orm/pglite';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { sql } from 'drizzle-orm';
 import { agencyMembers, memberships, sessions, users, workspaces } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { migrate, MIGRATIONS_DIR, type SqlRunner } from '../src/migrate.js';
 import { connectionProblems, inspectConnection } from '../src/safety.js';
 import { testDb } from './helpers.js';
 
@@ -126,16 +133,48 @@ describe('auth functions (audit findings 2, 12)', () => {
 });
 
 describe('connection safety check (audit finding 6)', () => {
-  it('flags a superuser login and passes the crm_app role', async () => {
-    expect(connectionProblems(await inspectConnection(db))).toContain('is a superuser');
-    await pg.exec('set role crm_app');
+  it.each([['crm_app', 'api', 'worker'], ['crm_worker', 'worker', 'api']] as const)('flags a superuser login and passes %s for the %s only', async (login, own, other) => {
+    expect(connectionProblems(await inspectConnection(db), own)).toContain('is a superuser');
+    await pg.exec(`set role ${login}`);
     try {
-      expect(connectionProblems(await inspectConnection(db))).toEqual([]);
+      expect(connectionProblems(await inspectConnection(db), own)).toEqual([]);
+      expect(connectionProblems(await inspectConnection(db), other)).toHaveLength(1);
       await expectDbError(db.execute(sql`select * from contacts`), /permission denied/);
     } finally {
       await pg.exec('reset role');
     }
   });
+});
+
+it('lets only the worker do work across workspaces', async () => {
+  const { rows: [r] } = await pg.query(`select pg_has_role('crm_app', 'job_runner', 'member') as app, pg_has_role('crm_worker', 'job_runner', 'member') as worker`);
+  expect(r).toEqual({ app: false, worker: true });
+});
+
+it('gives the worker an empty queue of its own and leaves the old worker its own', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'c2b-queue-'));
+  const old = new PGlite({ extensions: { citext, pg_trgm } });
+  const as = async (role: string, work: () => Promise<unknown>) => {
+    await old.exec(`set role ${role}`);
+    try { return await work(); } finally { await old.exec('reset role'); }
+  };
+  const run: SqlRunner = { exec: (s) => old.exec(s), query: (s, p) => old.query(s, p) };
+  try {
+    for (const f of (await readdir(MIGRATIONS_DIR)).filter((f) => f.endsWith('.sql') && f < '0035_')) await copyFile(join(MIGRATIONS_DIR, f), join(dir, f));
+    await migrate(run, dir);
+    await old.exec('create schema pgboss authorization crm_app');
+    await as('crm_app', () => old.exec(`create table pgboss.job (id serial primary key, name text);
+      create function pgboss.add() returns void language sql as 'insert into pgboss.job (name) values (''sweep'')'`));
+    await migrate(run);
+    const work = () => as('crm_app', () => old.exec(`select pgboss.add(); update pgboss.job set name = 'done'; delete from pgboss.job`));
+    await work();
+    await as('crm_worker', () => old.exec('create table jobs.job (id int)'));
+    await expectDbError(as('crm_app', () => old.exec('insert into jobs.job values (1)')), /permission denied/);
+    await expectDbError(as('crm_worker', () => old.exec('select * from pgboss.job')), /permission denied/);
+  } finally {
+    await old.close();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe('session sweep', () => {

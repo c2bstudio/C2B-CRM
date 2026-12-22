@@ -1135,3 +1135,86 @@ export interface Board {
   pipelineId: string;
   columns: BoardColumn[];
 }
+
+// Tasks ---------------------------------------------------------------------------
+export const TASK_PRIORITIES = ['low', 'normal', 'high'] as const;
+export type TaskPriority = (typeof TASK_PRIORITIES)[number];
+/** The records a task can be about. */
+export const TASK_ENTITIES = ['contact', 'company', 'lead', 'deal', 'project', 'quote', 'invoice'] as const;
+export type TaskEntity = (typeof TASK_ENTITIES)[number];
+
+const taskTitle = z.string().check(
+  z.trim(), z.minLength(1, 'Say what needs doing'), z.maxLength(200, 'Keep it under 200 characters'),
+  z.refine(noNullChar, 'Remove the null character'),
+);
+const dueTime = z.string().check(z.regex(/^([01]\d|2[0-3]):[0-5]\d$/, 'Pick a time'));
+/** Date and time as the person's own clock shows them; the server turns them into a moment. */
+const taskDay = isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date in this century'));
+const taskDue = { dueOn: nullable(taskDay), dueTime: nullable(dueTime) };
+const timeNeedsDay = (v: { dueOn?: string | null; dueTime?: string | null }) => !v.dueTime || !!v.dueOn;
+const TIME_NEEDS_DAY = { message: 'Pick a day for that time', path: ['dueOn'] };
+
+export const createTaskInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried create returns the same task. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  title: taskTitle,
+  priority: z._default(z.enum(TASK_PRIORITIES), 'normal'),
+  assigneeId: optionalRef,
+  ...taskDue,
+  entity: z.optional(z.enum(TASK_ENTITIES)),
+  recordId: z.optional(z.uuid({ version: 'v7', error: 'Invalid record' })),
+}).check(
+  z.refine(timeNeedsDay, TIME_NEEDS_DAY),
+  z.refine((v) => (v.entity === undefined) === (v.recordId === undefined), { message: 'Give both the record and its type', path: ['recordId'] }),
+);
+export type CreateTaskInput = z.infer<typeof createTaskInput>;
+
+/** `dueOn` replaces the whole due time: without `dueTime` the task is due that day. */
+export const updateTaskInput = z.strictObject({
+  /** The version this change was made from; also for ticking it off or back on. */
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  title: z.optional(taskTitle),
+  priority: z.optional(z.enum(TASK_PRIORITIES)),
+  assigneeId: optionalRef,
+  ...taskDue,
+  done: z.optional(z.boolean()),
+}).check(
+  z.refine(timeNeedsDay, TIME_NEEDS_DAY),
+  z.refine((v) => Object.keys(v).some((k) => k !== 'expectedRevision'), 'Nothing to change'),
+);
+export type UpdateTaskInput = z.infer<typeof updateTaskInput>;
+
+export const listTasksQuery = z.strictObject({
+  status: z._default(z.enum(['open', 'done']), 'open'),
+  /** `now` leaves only what is overdue or due today. */
+  due: z.optional(z.enum(['now'])),
+  assignee: z._default(z.enum(['me', 'anyone']), 'anyone'),
+  entity: z.optional(z.enum(TASK_ENTITIES)),
+  recordId: z.optional(z.uuid({ version: 'v7', error: 'Invalid record' })),
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+}).check(z.refine((v) => (v.entity === undefined) === (v.recordId === undefined), { message: 'Give both the record and its type', path: ['recordId'] }));
+export type ListTasksQuery = z.infer<typeof listTasksQuery>;
+
+export type TaskBucket = 'overdue' | 'today' | 'upcoming' | 'none' | 'done';
+export interface Task {
+  id: string; title: string; priority: TaskPriority;
+  assigneeId: string | null; assigneeName: string | null;
+  /** The due day and time on the reader's clock; no time means any time that day. */
+  dueOn: string | null; dueTime: string | null;
+  bucket: TaskBucket;
+  /** What it is about; null when nothing, or when that record was deleted. */
+  link: { entity: TaskEntity; id: string; name: string } | null;
+  doneAt: string | null; createdAt: string;
+  /** Goes up by one on every edit. */
+  revision: number;
+}
+export interface TaskPage { items: Task[]; nextCursor: string | null }
+export interface TaskCounts { overdue: number; today: number }
+
+export interface Notification { id: string; kind: 'task_due'; createdAt: string; readAt: string | null; task: Task }
+export interface NotificationList { unread: number; items: Notification[] }
+export const readNotificationsInput = z.strictObject({
+  ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
+});
+export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;

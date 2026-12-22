@@ -16,6 +16,7 @@ import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
 import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
+import { TaskPanel } from '../../task-list';
 
 export default function CompanyPage() {
   const { id } = useParams<{ id: string }>();
@@ -161,6 +162,7 @@ function CompanyView({ id }: { id: string }) {
         </div>
       </div>
 
+      <TaskPanel key={`tasks/${company.id}`} entity="company" recordId={company.id} canWrite={canWrite} />
       <Timeline key={company.id} entity="company" recordId={company.id} members={members} canWrite={canWrite} />
     </div>
   );
