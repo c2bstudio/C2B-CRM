@@ -31,6 +31,7 @@ jobs:
       WORKER_DATABASE_URL: ${{ secrets.WORKER_DATABASE_URL }}
       SESSION_SECRET: ${{ secrets.SESSION_SECRET }}
       MFA_ENCRYPTION_KEY: ${{ secrets.MFA_ENCRYPTION_KEY }}
+      WEBHOOK_SIGNING_KEY: ${{ secrets.WEBHOOK_SIGNING_KEY }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       GIT_SHA: ${{ github.sha }}
     steps:

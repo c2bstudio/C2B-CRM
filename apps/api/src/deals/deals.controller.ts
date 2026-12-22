@@ -10,6 +10,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { DealsService } from './deals.service.js';
 
@@ -21,6 +22,7 @@ const anyUuid = new ZodPipe(anyUuidParam);
 export class DealsController {
   constructor(private readonly deals: DealsService) {}
 
+  @InApi('deals:read', 'List pipelines and their stages')
   @Get('pipelines')
   listPipelines(@Auth() auth: AuthContext, @Query(new ZodPipe(listPipelinesQuery)) query: ListPipelinesQuery): Promise<Pipeline[]> {
     return this.deals.listPipelines(auth, query);
@@ -62,12 +64,14 @@ export class DealsController {
     return this.deals.board(auth, query.pipelineId);
   }
 
+  @InApi('deals:read', 'List deals')
   @Get('deals')
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listDealsQuery)) query: ListDealsQuery): Promise<DealPage> {
     return this.deals.list(auth, query);
   }
 
   /** 201 when created; 200 when a retry with the same id and content returns the existing deal. */
+  @InApi('deals:write', 'Add a deal')
   @Post('deals')
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createDealInput)) body: CreateDealInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Deal> {
@@ -76,17 +80,20 @@ export class DealsController {
     return deal;
   }
 
+  @InApi('deals:read', 'Get a deal')
   @Get('deals/:id')
   get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Deal> {
     return this.deals.get(auth, id);
   }
 
+  @InApi('deals:write', 'Change a deal')
   @Patch('deals/:id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateDealInput)) body: UpdateDealInput, @Req() req: FastifyRequest): Promise<Deal> {
     return this.deals.update(auth, id, body, requestMeta(req));
   }
 
+  @InApi('deals:write', 'Delete a deal')
   @Delete('deals/:id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

@@ -1,0 +1,103 @@
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
+import {
+  anyUuidParam, createApiKeyInput, createWebhookInput, listDeliveriesQuery, updateWebhookInput,
+  type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type ListDeliveriesQuery, type UpdateWebhookInput,
+  type Webhook, type WebhookDelivery, type WebhookDeliveryPage,
+} from '@c2b/schemas';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
+import type { AuthContext } from '../auth/auth.service.js';
+import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { requestMeta } from '../auth/session-cookie.js';
+import { ApiKeysService } from './api-keys.service.js';
+import { InApi } from './api-scope.js';
+import { OpenApiService } from './openapi.service.js';
+import { WebhooksService } from './webhooks.service.js';
+
+const uuid = new IdPipe();
+/** Deliveries are made in the database, with ids that are not v7. */
+const deliveryUuid = new ZodPipe(anyUuidParam);
+
+/** Keys are made and revoked by a person, never by another key. */
+@Controller('v1/api-keys')
+@UseGuards(SessionGuard)
+export class ApiKeysController {
+  constructor(private readonly keys: ApiKeysService) {}
+
+  @Get()
+  list(@Auth() auth: AuthContext): Promise<ApiKey[]> {
+    return this.keys.list(auth);
+  }
+
+  @Post()
+  issue(@Auth() auth: AuthContext, @Body(new ZodPipe(createApiKeyInput)) body: CreateApiKeyInput, @Req() req: FastifyRequest): Promise<IssuedApiKey> {
+    return this.keys.issue(auth, body, requestMeta(req));
+  }
+
+  @Delete(':id')
+  revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<ApiKey> {
+    return this.keys.revoke(auth, id, requestMeta(req));
+  }
+}
+
+@Controller('v1/webhooks')
+@UseGuards(SessionGuard)
+export class WebhooksController {
+  constructor(private readonly webhooks: WebhooksService) {}
+
+  @InApi('webhooks:read', 'List webhooks')
+  @Get()
+  list(@Auth() auth: AuthContext): Promise<Webhook[]> {
+    return this.webhooks.list(auth);
+  }
+
+  @InApi('webhooks:write', 'Add a webhook')
+  @Post()
+  async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createWebhookInput)) body: CreateWebhookInput,
+    @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<IssuedWebhook> {
+    const { webhook, created } = await this.webhooks.create(auth, body, requestMeta(req));
+    res.status(created ? 201 : 200);
+    return webhook;
+  }
+
+  @InApi('webhooks:write', 'Change a webhook')
+  @Patch(':id')
+  update(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(updateWebhookInput)) body: UpdateWebhookInput, @Req() req: FastifyRequest): Promise<IssuedWebhook> {
+    return this.webhooks.update(auth, id, body, requestMeta(req));
+  }
+
+  @InApi('webhooks:write', 'Delete a webhook')
+  @Delete(':id')
+  @HttpCode(204)
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.webhooks.remove(auth, id, requestMeta(req));
+  }
+
+  @Post(':id/test')
+  test(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<WebhookDelivery> {
+    return this.webhooks.test(auth, id);
+  }
+
+  @Get(':id/deliveries')
+  deliveries(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(listDeliveriesQuery)) query: ListDeliveriesQuery): Promise<WebhookDeliveryPage> {
+    return this.webhooks.deliveries(auth, id, query);
+  }
+
+  @Post(':id/deliveries/:deliveryId/again')
+  @HttpCode(200)
+  again(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('deliveryId', deliveryUuid) deliveryId: string, @Req() req: FastifyRequest): Promise<WebhookDelivery> {
+    return this.webhooks.again(auth, id, deliveryId, requestMeta(req));
+  }
+}
+
+/** The description of the public API, for people and for tools that read OpenAPI. */
+@Controller('v1/openapi.json')
+export class OpenApiController {
+  constructor(private readonly docs: OpenApiService) {}
+
+  @Get()
+  @Header('cache-control', 'public, max-age=300')
+  read(): object {
+    return this.docs.document;
+  }
+}

@@ -42,6 +42,8 @@ const RULES = {
   'chat_widget.manage': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
+  // Migration 0044 enforces the same in row-level security.
+  'api.manage': ['owner', 'admin'],
   'pipelines.manage': ['owner', 'admin'],
 } as const satisfies Record<string, readonly Role[]>;
 
