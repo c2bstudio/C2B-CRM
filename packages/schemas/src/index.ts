@@ -1708,8 +1708,8 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     trigger: { kind: 'project_done', match: null }, steps: [waitDays('wait', 3), taskStep('ask', 'Ask the client of {name} for a review', 1)],
   },
   { key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
 ];
 
 export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
