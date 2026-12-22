@@ -1,8 +1,8 @@
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  forgotPasswordInput, mfaVerifyInput, resetPasswordInput, signInInput, signUpInput, switchWorkspaceInput,
-  type ForgotPasswordInput, type Me, type MfaVerifyInput, type ResetPasswordInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput,
+  forgotPasswordInput, mfaVerifyInput, resetPasswordInput, signInInput, signUpInput, switchWorkspaceInput, verifyEmailInput,
+  type ForgotPasswordInput, type Me, type MfaVerifyInput, type ResetPasswordInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput, type VerifyEmailInput, type VerifyEmailSent,
 } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import { CONFIG } from '../tokens.js';
@@ -11,7 +11,7 @@ import { clientIp } from '../client-ip.js';
 import { MfaService } from '../mfa/mfa.service.js';
 import { readChallenge } from '../mfa/totp.js';
 import { AuthService, type AuthContext } from './auth.service.js';
-import { clearAccountLimit, clearMfaLimit, limitAuth, limitForgot, limitMfa } from './rate-limit.js';
+import { clearAccountLimit, clearMfaLimit, limitAuth, limitForgot, limitMfa, limitVerifySend } from './rate-limit.js';
 import { Auth, SESSION_COOKIE, SessionGuard, sessionToken } from './session.guard.js';
 import { requestMeta, sendSession } from './session-cookie.js';
 
@@ -82,6 +82,22 @@ export class AuthController {
   async reset(@Body(new ZodPipe(resetPasswordInput)) body: ResetPasswordInput, @Req() req: FastifyRequest): Promise<void> {
     await limitAuth(clientIp(req));
     await this.auth.resetPassword(body.token, body.password, requestMeta(req));
+  }
+
+  /** Another link to confirm the signed-in person's address. */
+  @Post('verify-email/send')
+  @HttpCode(200)
+  @UseGuards(SessionGuard)
+  async sendVerification(@Auth() ctx: AuthContext): Promise<VerifyEmailSent> {
+    await limitVerifySend(ctx.userId);
+    return this.auth.sendVerification(ctx);
+  }
+
+  @Post('verify-email')
+  @HttpCode(204)
+  async verifyEmail(@Body(new ZodPipe(verifyEmailInput)) body: VerifyEmailInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitAuth(clientIp(req));
+    await this.auth.verifyEmail(body.token, requestMeta(req));
   }
 
   @Post('sign-out')

@@ -10,12 +10,21 @@ import * as z from 'zod/mini';
 export const email = z.string().check(z.trim(), z.toLowerCase(), z.email('Enter a valid email address'), z.maxLength(254));
 export const password = z.string().check(z.minLength(10, 'Use at least 10 characters'), z.maxLength(200));
 
+/** What Cloudflare Turnstile gave the browser, where it is set up. */
+const turnstile = z.optional(z.string().check(z.maxLength(2048)));
+
 export const signUpInput = z.object({
   name: z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120)),
   email,
   password,
   workspaceName: z.string().check(z.trim(), z.minLength(1, 'Enter your business or agency name'), z.maxLength(120)),
+  turnstile,
 });
+export const verifyEmailInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
+export type VerifyEmailInput = z.infer<typeof verifyEmailInput>;
+/** `done`: confirmed already. `wait`: three links are on their way. */
+export interface VerifyEmailSent { status: 'sent' | 'done' | 'wait' }
+
 export type SignUpInput = z.infer<typeof signUpInput>;
 
 const inviteToken = z.string().check(z.trim(), z.minLength(20, 'This invitation link is incomplete'), z.maxLength(200));
@@ -51,6 +60,8 @@ export const me = z.object({
   mfaEnabled: z.boolean(),
   /** Owners and admins must turn on two-factor sign-in. */
   mfaSetupRequired: z.boolean(),
+  /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
+  confirmEmail: z.boolean(),
   /** This workspace runs the product: its owners and admins see how it is used. */
   operator: z.boolean(),
   /** One of the people of the agency this workspace belongs to. */
@@ -1465,6 +1476,7 @@ export const submitFormInput = z.strictObject({
   /** Answers by field; a tick box sends "true". */
   values: z.record(z.string().check(z.maxLength(60)), z.string().check(z.maxLength(5000))).check(z.refine((v) => Object.keys(v).length <= 40, 'Too many answers')),
   attribution: intakeLeadInput.shape.attribution,
+  turnstile,
 });
 export type SubmitFormInput = z.infer<typeof submitFormInput>;
 export interface FormReceipt { thankYou: string; redirectUrl: string | null }

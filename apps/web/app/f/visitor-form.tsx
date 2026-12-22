@@ -8,6 +8,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
+import { BOT_CHECK, BotCheck } from '../bot-check';
 import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
@@ -21,6 +22,8 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [thanks, setThanks] = useState<string | null>(null);
+  const [turnstile, setTurnstile] = useState('');
+  const [round, setRound] = useState(0);
   /** One id for this enquiry, kept across tries, so a lost answer never makes a second lead. */
   const sendId = useRef<string>(undefined);
   const done = useRef<HTMLDivElement>(null);
@@ -35,6 +38,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy || !form) return;
+    if (BOT_CHECK && !turnstile) return setError({ field: null, text: 'Wait for the check that you are a person, then try again.' });
     setBusy(true);
     setError(null);
     const data = new FormData(e.currentTarget);
@@ -43,7 +47,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
     sendId.current ??= uuidv7();
     try {
       const receipt = await api<FormReceipt>(`/v1/public-forms/${form.id}/submissions`, {
-        method: 'POST', body: { id: sendId.current, started: form.started, values, attribution: attribution(), ...(homepage && { homepage }) },
+        method: 'POST', body: { id: sendId.current, started: form.started, values, attribution: attribution(), ...(homepage && { homepage }), ...(turnstile && { turnstile }) },
       });
       if (next) return window.location.assign(next);
       // The whole page moves on, not just the frame.
@@ -52,6 +56,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
     } catch (err) {
       const field = err instanceof ApiFailure && typeof err.details.field === 'string' ? err.details.field : null;
       setError({ field, text: errorMessage(err) });
+      setRound((n) => n + 1); // a check counts once
       if (field) document.getElementById(`f-${field}`)?.focus();
     } finally {
       setBusy(false);
@@ -78,6 +83,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
       {form.fields.map((f) => <Answer key={f.target} field={f} error={error?.field === f.target ? error.text : null} />)}
       {/* Hidden from people and screen readers; bots fill it in. */}
       <div aria-hidden className="absolute -left-[9999px]"><label>Homepage<input name="homepage" tabIndex={-1} autoComplete="off" maxLength={500} /></label></div>
+      <BotCheck key={round} onToken={setTurnstile} />
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
       <Button type="submit" disabled={busy} className="w-full sm:w-fit">{busy ? 'Sending…' : form.buttonLabel}</Button>
     </form>

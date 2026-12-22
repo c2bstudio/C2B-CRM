@@ -26,6 +26,7 @@ const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-
 beforeAll(async () => {
   ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: TOPIC } }));
   owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
+  await pg.query('update users set email_verified_at = now()');
 });
 afterAll(() => app?.close());
 

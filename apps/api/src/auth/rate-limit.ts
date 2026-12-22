@@ -39,6 +39,8 @@ export const clearMfaLimit = (userId: string) => perMfaUser.delete(userId);
  */
 const perPasswordUser = new RateLimiterMemory({ keyPrefix: 'password_user', points: 5, duration: 15 * 60 });
 export const limitPasswordChange = (userId: string) => guard(() => perPasswordUser.consume(userId));
+const perVerifyUser = new RateLimiterMemory({ keyPrefix: 'verify_user', points: 5, duration: 60 * 60 });
+export const limitVerifySend = (userId: string) => guard(() => perVerifyUser.consume(userId));
 export const limitInvites = (ip: string) => guard(() => perIpInvites.consume(ip));
 
 /**

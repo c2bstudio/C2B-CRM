@@ -22,6 +22,7 @@ import { api } from '@/lib/api';
 import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
+import { ConfirmEmail, PlanNotice } from './notices';
 import { dueText, taskHref } from './task-list';
 
 interface NavItem { href: string; label: string; icon: ComponentType<LucideProps>; ready: boolean }
@@ -56,7 +57,6 @@ const SECTIONS: NavSection[] = [
     label: 'Money',
     items: [
       { href: '/invoices', label: 'Invoices', icon: Receipt, ready: true },
-      { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
       { href: '/payments', label: 'Payments', icon: IndianRupee, ready: true },
       { href: '/expenses', label: 'Expenses', icon: Wallet, ready: true },
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
@@ -214,6 +214,8 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
 
       <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset px-4 py-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
+          {me.confirmEmail && <ConfirmEmail email={me.user.email} />}
+          <PlanNotice key={me.workspace.id} path={path} />
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">
               <ShieldAlert />

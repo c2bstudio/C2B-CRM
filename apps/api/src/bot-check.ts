@@ -1,0 +1,27 @@
+import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import type { Config } from './config.js';
+
+/**
+ * Asks Cloudflare Turnstile whether a person passed its check; nothing to ask
+ * while no key is set. When Cloudflare does not answer, `ifDown` decides: a
+ * client's enquiry is let through (its other guards remain), a new account is not.
+ */
+export async function botCheck(config: Config, token: string | undefined, ip: string | undefined, ifDown: 'allow' | 'refuse'): Promise<void> {
+  if (!config.TURNSTILE_SECRET_KEY) return;
+  const failed = () => new BadRequestException({ error: { code: 'bot_check', message: 'We could not tell that you are a person. Wait for the check to finish, then try again.' } });
+  if (!token) throw failed();
+  let ok: boolean;
+  try {
+    const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ secret: config.TURNSTILE_SECRET_KEY, response: token, ...(ip && { remoteip: ip }) }),
+    });
+    const said = (await res.json()) as { success?: unknown; 'error-codes'?: unknown };
+    if (typeof said.success !== 'boolean' || res.status >= 500 || (Array.isArray(said['error-codes']) && said['error-codes'].includes('internal-error'))) throw new Error('no answer');
+    ok = said.success;
+  } catch {
+    if (ifDown === 'allow') return;
+    throw new ServiceUnavailableException({ error: { code: 'bot_check_down', message: 'The check that you are a person is not answering. Try again in a minute.' } });
+  }
+  if (!ok) throw failed();
+}

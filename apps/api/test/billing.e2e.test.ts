@@ -89,6 +89,8 @@ beforeAll(async () => {
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@bill.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token;
   owner = await signUp('mira');
   other = await signUp('other');
+  // These are about plans; trials have their own tests.
+  await pg.query('update agencies set trial_plan = null, trial_ends_at = null');
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
   member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
 });

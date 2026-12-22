@@ -6,6 +6,7 @@ import {
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
+import { botCheck } from '../bot-check.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { limitForm, limitFormRead, limitFormSend } from '../auth/rate-limit.js';
 import { isDay, type FieldDef } from '../custom-fields/custom-values.js';
@@ -152,6 +153,8 @@ export class FormsService {
     // The bot hears that it worked, so it does not try another way.
     if (input.homepage) return receipt;
     if (Date.now() - startedAt < MIN_FILL_MS) throw new BadRequestException({ error: { code: 'too_fast', message: 'Wait a moment, then send it again.' } });
+
+    await botCheck(this.config, input.turnstile, meta.ip, 'allow');
 
     const lead: Record<string, unknown> = { source: form.name, attribution: input.attribution };
     const custom: Record<string, CustomValue> = {};

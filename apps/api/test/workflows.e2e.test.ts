@@ -29,11 +29,14 @@ const lead = async (over: object = {}, token = owner) => (await call('POST', '/v
 const runs = async (w: Workflow) => ((await call('GET', `/v1/workflows/${w.id}/runs`, undefined, viewer)).json() as WorkflowRunPage).items;
 
 beforeAll(async () => {
-  ({ app } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com' } }));
+  const made = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com' } });
+  app = made.app;
+  const pg = made.pg;
   db = app.get<Db>(DB);
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@workflows.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
   owner = await signUp('ravi');
   other = await signUp('other');
+  await pg.query('update users set email_verified_at = now()');
   const join = async (role: string) => {
     const { inviteUrl } = (await call('POST', '/v1/invitations', { email: `${role}@workflows.test`, role }, owner)).json();
     return (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: role, password: PASSWORD })).json().token;
