@@ -13,16 +13,16 @@ import { uuidv7 } from '@/lib/uuid';
 // Priced items, shared by proposals and invoices: the same item rules and totals as the API.
 
 /** A line as typed: text until saved, so half-typed numbers are not lost. */
-export interface Row { key: string; description: string; qty: string; price: string; taxRateBp: number }
-export const toRow = (i: QuoteItem): Row => ({ key: uuidv7(), description: i.description, qty: String(i.qty), price: (i.unitPaise / 100).toFixed(2), taxRateBp: i.taxRateBp });
-export const emptyRow = (): Row => ({ key: uuidv7(), description: '', qty: '1', price: '', taxRateBp: 1800 });
+export interface Row { key: string; description: string; qty: string; price: string; hsn: string; taxRateBp: number }
+export const toRow = (i: QuoteItem): Row => ({ key: uuidv7(), description: i.description, qty: String(i.qty), price: (i.unitPaise / 100).toFixed(2), hsn: i.hsn ?? '', taxRateBp: i.taxRateBp });
+export const emptyRow = (): Row => ({ key: uuidv7(), description: '', qty: '1', price: '', hsn: '', taxRateBp: 1800 });
 export const startRows = (items: readonly QuoteItem[]): Row[] => (items.length ? items.map(toRow) : [emptyRow()]);
 
 /** The row as an item, or null while it is not a valid one (the same check the API makes). */
 function toItem(r: Row): QuoteItem | null {
   const unitPaise = parseMoney(r.price);
   if (unitPaise === null) return null;
-  const parsed = quoteItem.safeParse({ description: r.description, qty: Number(r.qty), unitPaise, taxRateBp: r.taxRateBp });
+  const parsed = quoteItem.safeParse({ description: r.description, qty: Number(r.qty), unitPaise, taxRateBp: r.taxRateBp, hsn: r.hsn.trim() || undefined });
   return parsed.success ? parsed.data : null;
 }
 
@@ -31,11 +31,11 @@ function toItem(r: Row): QuoteItem | null {
  * not valid stops the save with a message naming it.
  */
 export function rowsToItems(rows: readonly Row[]): { items: QuoteItem[]; error: null } | { items: null; error: string } {
-  const filled = rows.filter((r) => r.description.trim() || r.price.trim());
+  const filled = rows.filter((r) => r.description.trim() || r.price.trim() || r.hsn.trim());
   const items = filled.map(toItem);
   const bad = items.findIndex((i) => i === null);
   if (bad >= 0) {
-    return { items: null, error: `Item ${rows.indexOf(filled[bad]!) + 1} needs a description, a quantity from 0.01 (2 decimals at most) and a price like 1499.50.` };
+    return { items: null, error: `Item ${rows.indexOf(filled[bad]!) + 1} needs a description, a quantity from 0.01 (2 decimals at most) and a price like 1499.50. An HSN or SAC code has 4, 6 or 8 digits.` };
   }
   return { items: items as QuoteItem[], error: null };
 }
@@ -77,7 +77,7 @@ export function ItemsTable({ items, currency, subtotalPaise, taxPaise, totalPais
             <TableBody>
               {items.map((i, n) => (
                 <TableRow key={n}>
-                  <TableCell className="whitespace-normal">{i.description}</TableCell>
+                  <TableCell className="whitespace-normal">{i.description}{i.hsn && <span className="block text-xs text-muted-foreground">HSN/SAC {i.hsn}</span>}</TableCell>
                   <TableCell className="text-right tabular-nums">{i.qty}</TableCell>
                   <TableCell className="hidden text-right tabular-nums @lg:table-cell">{formatMoney(i.unitPaise, currency)}</TableCell>
                   <TableCell className="hidden text-right tabular-nums @lg:table-cell">{i.taxRateBp / 100}%</TableCell>
@@ -102,13 +102,15 @@ export function ItemRows({ rows, setRows, currency, disabled, onDirty }: {
     <>
       <fieldset disabled={disabled} className="@container grid gap-2">
         <legend className="mb-2 text-sm font-medium">Items</legend>
-        <div className="hidden grid-cols-[1fr_4.5rem_7rem_6rem_6.5rem_2rem] gap-2 px-1 text-xs text-muted-foreground @2xl:grid">
-          <span>Description</span><span>Qty</span><span>Price</span><span>Tax</span><span className="text-right">Amount</span><span />
+        <div className="hidden grid-cols-[1fr_5.5rem_4.5rem_7rem_6rem_6.5rem_2rem] gap-2 px-1 text-xs text-muted-foreground @2xl:grid">
+          <span>Description</span><span>HSN/SAC</span><span>Qty</span><span>Price</span><span>Tax</span><span className="text-right">Amount</span><span />
         </div>
         {rows.map((r, n) => (
-          <div key={r.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_2.25rem] items-center gap-2 rounded-md border p-2 @2xl:grid-cols-[minmax(0,1fr)_4.5rem_7rem_6rem_6.5rem_2rem] @2xl:border-0 @2xl:p-0">
+          <div key={r.key} className="grid grid-cols-[4.5rem_minmax(0,1fr)_5.5rem_2.25rem] items-center gap-2 rounded-md border p-2 @2xl:grid-cols-[minmax(0,1fr)_5.5rem_4.5rem_7rem_6rem_6.5rem_2rem] @2xl:border-0 @2xl:p-0">
             <Input aria-label={`Item ${n + 1} description`} className="col-span-4 @2xl:col-span-1" value={r.description}
               onChange={(e) => setRow(r.key, { description: e.target.value })} placeholder="What you will deliver" />
+            <Input aria-label={`Item ${n + 1} HSN or SAC code (optional)`} className="col-span-4 @2xl:col-span-1" inputMode="numeric" maxLength={8} value={r.hsn}
+              onChange={(e) => setRow(r.key, { hsn: e.target.value })} placeholder="HSN/SAC" />
             <Input aria-label={`Item ${n + 1} quantity`} inputMode="decimal" value={r.qty} onChange={(e) => setRow(r.key, { qty: e.target.value })} />
             <Input aria-label={`Item ${n + 1} price`} inputMode="decimal" value={r.price} onChange={(e) => setRow(r.key, { price: e.target.value })} placeholder="0.00" />
             <NativeSelect aria-label={`Item ${n + 1} tax`} value={r.taxRateBp} onChange={(e) => setRow(r.key, { taxRateBp: Number(e.target.value) })}>

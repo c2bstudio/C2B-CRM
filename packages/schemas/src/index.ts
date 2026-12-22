@@ -611,6 +611,8 @@ export const quoteItem = z.object({
     z.minimum(0.01, 'Quantity must be at least 0.01')),
   unitPaise: z.number().check(z.int('Price must be whole paise'), z.minimum(0), z.maximum(100_000_000_000)),
   taxRateBp: z.number().check(z.int(), z.minimum(0), z.maximum(10_000)),
+  /** GST's code for the goods (HSN) or service (SAC). */
+  hsn: z.optional(z.string().check(z.trim(), z.regex(/^(\d{4}|\d{6}|\d{8})$/, 'An HSN or SAC code has 4, 6 or 8 digits'))),
 });
 export type QuoteItem = z.infer<typeof quoteItem>;
 /** GST slabs offered in the form, in basis points; any rate from 0 to 100% is accepted. */
@@ -789,8 +791,20 @@ export type InvoiceItem = QuoteItem;
 export const invoiceNumber = (fy: number, seq: number) =>
   `INV/${String(fy % 100).padStart(2, '0')}-${String((fy + 1) % 100).padStart(2, '0')}/${String(seq).padStart(4, '0')}`;
 
+/** Places of supply by GST code. */
+export const GST_PLACES: Readonly<Record<string, string>> = {
+  '01': 'Jammu and Kashmir', '02': 'Himachal Pradesh', '03': 'Punjab', '04': 'Chandigarh', '05': 'Uttarakhand', '06': 'Haryana', '07': 'Delhi',
+  '08': 'Rajasthan', '09': 'Uttar Pradesh', 10: 'Bihar', 11: 'Sikkim', 12: 'Arunachal Pradesh', 13: 'Nagaland', 14: 'Manipur', 15: 'Mizoram',
+  16: 'Tripura', 17: 'Meghalaya', 18: 'Assam', 19: 'West Bengal', 20: 'Jharkhand', 21: 'Odisha', 22: 'Chhattisgarh', 23: 'Madhya Pradesh',
+  24: 'Gujarat', 26: 'Dadra and Nagar Haveli and Daman and Diu', 27: 'Maharashtra', 29: 'Karnataka', 30: 'Goa', 31: 'Lakshadweep', 32: 'Kerala',
+  33: 'Tamil Nadu', 34: 'Puducherry', 35: 'Andaman and Nicobar Islands', 36: 'Telangana', 37: 'Andhra Pradesh', 38: 'Ladakh',
+  96: 'Outside India', 97: 'Other Territory',
+};
+
 const invoiceTitle = z.string().check(z.trim(), z.minLength(1, 'Give the invoice a title'), z.maxLength(200, 'Keep the title under 200 characters'));
 const invoiceFields = {
+  /** GST state code; null lets the client's address decide. */
+  placeOfSupply: nullable(z.string().check(z.refine((v) => Object.hasOwn(GST_PLACES, v), 'Pick a place of supply from the list'))),
   contactId: optionalRef,
   projectId: optionalRef,
   currency: z.optional(currency),
@@ -847,7 +861,7 @@ export interface Invoice {
   title: string; contactId: string | null; quoteId: string | null; projectId: string | null;
   status: InvoiceStatus; currency: string;
   items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
-  notes: string | null; dueOn: string | null;
+  notes: string | null; dueOn: string | null; placeOfSupply: string | null;
   issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
   createdAt: string; updatedAt: string;
   /** Goes up by one on every save. */
@@ -1218,3 +1232,66 @@ export const readNotificationsInput = z.strictObject({
   ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
 });
 export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;
+
+// Printed documents -----------------------------------------------------------------
+export interface DocumentParty {
+  name: string; contact: string | null; gstin: string | null; address: Record<string, string>;
+  email: string | null; phone: string | null;
+  /** GST state code, when known. */
+  state: string | null;
+}
+/** A proposal or invoice as its client reads it. An issued invoice keeps the parties it was issued with. */
+export interface PrintDocument {
+  kind: 'invoice' | 'quote';
+  number: string | null; title: string; status: InvoiceStatus | QuoteStatus; currency: string;
+  items: QuoteItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
+  /** Issued or sent on, and due by or valid until, as the workspace's calendar has them. */
+  date: string | null; until: string | null;
+  seller: DocumentParty; buyer: DocumentParty | null; placeOfSupply: string | null;
+}
+
+/** CGST and SGST inside one state, IGST across; none for a seller without a GSTIN or a state on either side. */
+export function gstKind(doc: Pick<PrintDocument, 'seller' | 'placeOfSupply'>): 'intra' | 'inter' | null {
+  if (!doc.seller.gstin || !doc.seller.state || !doc.placeOfSupply) return null;
+  return doc.seller.state === doc.placeOfSupply ? 'intra' : 'inter';
+}
+
+export interface GstRow { taxRateBp: number; taxablePaise: number; taxPaise: number; cgstPaise: number; sgstPaise: number }
+/** Tax by rate, adding up to the document's own totals. An odd paisa goes to CGST, so the halves still add up. */
+export function gstSummary(items: readonly QuoteItem[]): GstRow[] {
+  const { lines } = quoteTotals(items);
+  const byRate = new Map<number, GstRow>();
+  items.forEach((item, n) => {
+    const row = byRate.get(item.taxRateBp) ?? { taxRateBp: item.taxRateBp, taxablePaise: 0, taxPaise: 0, cgstPaise: 0, sgstPaise: 0 };
+    row.taxablePaise += lines[n]!.amountPaise;
+    row.taxPaise += lines[n]!.taxPaise;
+    byRate.set(item.taxRateBp, row);
+  });
+  return [...byRate.values()].sort((a, b) => a.taxRateBp - b.taxRateBp)
+    .map((r) => ({ ...r, cgstPaise: Math.ceil(r.taxPaise / 2), sgstPaise: Math.floor(r.taxPaise / 2) }));
+}
+
+const ONES = ['', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve', 'thirteen', 'fourteen', 'fifteen', 'sixteen', 'seventeen', 'eighteen', 'nineteen'];
+const TENS = ['', '', 'twenty', 'thirty', 'forty', 'fifty', 'sixty', 'seventy', 'eighty', 'ninety'];
+function words(n: number): string {
+  if (n < 20) return ONES[n]!;
+  if (n < 100) return [TENS[Math.floor(n / 10)], ONES[n % 10]].filter(Boolean).join('-');
+  for (const [size, name] of [[10_000_000, 'crore'], [100_000, 'lakh'], [1000, 'thousand'], [100, 'hundred']] as const) {
+    if (n >= size) return [words(Math.floor(n / size)), name, words(n % size)].filter(Boolean).join(' ');
+  }
+  return '';
+}
+/** ₹1,23,456.50 as "Rupees one lakh twenty-three thousand four hundred fifty-six and fifty paise only". */
+export function rupeesInWords(paise: number): string {
+  const rupees = Math.floor(paise / 100);
+  const rest = paise % 100;
+  return `Rupees ${words(rupees) || 'zero'}${rest ? ` and ${words(rest)} paise` : ''} only`;
+}
+
+export const createDocumentLinkInput = z.strictObject({ days: z.number().check(z.int(), z.minimum(1), z.maximum(365)) });
+export type CreateDocumentLinkInput = z.infer<typeof createDocumentLinkInput>;
+export interface DocumentLink { id: string; createdAt: string; expiresAt: string }
+/** Returned once, when the link is made: the address is not stored and cannot be shown again. */
+export interface IssuedDocumentLink { link: DocumentLink; url: string }
+export const openDocumentInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
+export type OpenDocumentInput = z.infer<typeof openDocumentInput>;

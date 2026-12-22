@@ -458,7 +458,12 @@ export const invoices = pgTable('invoices', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  placeOfSupply: text('place_of_supply'),
+  /** Seller, buyer and place of supply as they were when issued; the database fills it (migration 0036). */
+  parties: jsonb('parties'),
 }, (t) => [
+  check('ck_invoices_place', sql`place_of_supply is null or place_of_supply ~ '^(0[1-9]|[12][0-9]|3[0-8]|96|97)$'`),
+  check('ck_invoices_parties', sql`(status = 'draft') = (parties is null)`),
   check('invoices_revision_check', sql`revision >= 0`),
   unique('uq_invoices_ws_id').on(t.workspaceId, t.id),
   unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
@@ -809,8 +814,35 @@ export const notifications = pgTable('notifications', {
   index('idx_notifications_task').on(t.workspaceId, t.taskId),
 ]);
 
+/** Expiring links to one invoice or proposal, opened without signing in (migration 0036). Only the secret's hash is kept. */
+export const documentLinks = pgTable('document_links', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  invoiceId: uuid('invoice_id'),
+  quoteId: uuid('quote_id'),
+  tokenHash: bytea('token_hash').notNull(),
+  createdBy: uuid('created_by'),
+  expiresAt: ts('expires_at').notNull(),
+  revokedAt: ts('revoked_at'),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_document_links_token').on(t.tokenHash),
+  unique('uq_document_links_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'document_links_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_document_links_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_document_links_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }).onDelete('cascade'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_document_links_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('document_links_token_hash_check', sql`octet_length(token_hash) = 32`),
+  check('ck_document_links_one', sql`num_nonnulls(invoice_id, quote_id) = 1`),
+  check('ck_document_links_expiry', sql`expires_at > created_at and expires_at <= created_at + '1 year'::interval`),
+  index('idx_document_links_invoice').on(t.workspaceId, t.invoiceId, t.createdAt.desc()).where(sql`invoice_id is not null`),
+  index('idx_document_links_quote').on(t.workspaceId, t.quoteId, t.createdAt.desc()).where(sql`quote_id is not null`),
+  index('idx_document_links_creator').on(t.workspaceId, t.createdBy),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
-  pipelines, stages, deals, tasks, notifications,
+  pipelines, stages, deals, tasks, notifications, documentLinks,
 };

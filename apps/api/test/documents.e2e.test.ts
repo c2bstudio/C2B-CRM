@@ -1,0 +1,131 @@
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { newId } from '@c2b/db';
+import { gstKind, gstSummary, rupeesInWords, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
+import { testApp } from './helpers.js';
+
+let app: NestFastifyApplication;
+let ip = 0;
+const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
+  app.inject({
+    method, url, payload: body, remoteAddress: `10.36.${Math.floor(++ip / 250)}.${ip % 250}`,
+    headers: token ? { authorization: `Bearer ${token}` } : {},
+  });
+
+const PASSWORD = 'long enough pass';
+let owner = '';
+let viewer = '';
+let other = '';
+let contactId = '';
+let companyId = '';
+
+beforeAll(async () => {
+  ({ app } = await testApp());
+  const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@docs.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
+  owner = await signUp('ravi');
+  other = await signUp('other');
+  const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'viewer@docs.test', role: 'viewer' }, owner)).json();
+  viewer = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'viewer', password: PASSWORD })).json().token;
+  const business = await call('PATCH', '/v1/business', { legalName: 'Ravi Studio LLP', gstin: '33ABCDE1234F1Z5', address: { line1: '1 Main Rd', city: 'Chennai', state: 'Tamil Nadu' } }, owner);
+  expect(business.statusCode, business.body).toBe(200);
+  companyId = (await call('POST', '/v1/companies', { name: 'Acme', gstin: '29ABCDE1234F1Z5', address: { city: 'Bengaluru', state: 'Karnataka' } }, owner)).json().id;
+  contactId = (await call('POST', '/v1/contacts', { name: 'Asha', companyId }, owner)).json().id;
+});
+afterAll(() => app?.close());
+
+const ITEMS = [
+  { description: 'Design', qty: 1, unitPaise: 10_000_01, taxRateBp: 1800, hsn: '998314' },
+  { description: 'Print', qty: 2, unitPaise: 500_00, taxRateBp: 500 },
+];
+async function issued(over: Record<string, unknown> = {}): Promise<string> {
+  const id = newId();
+  const made = await call('POST', '/v1/invoices', { id, title: 'Website', contactId, items: ITEMS, notes: 'team only', ...over }, owner);
+  expect(made.statusCode, made.body).toBe(201);
+  expect((await call('PATCH', `/v1/invoices/${id}`, { status: 'sent' }, owner)).statusCode).toBe(200);
+  return id;
+}
+const doc = async (id: string, kind = 'invoices') => (await call('GET', `/v1/${kind}/${id}/document`, undefined, viewer)).json() as PrintDocument;
+const open = (url: string) => call('POST', '/v1/shared-documents/open', { token: url.split('#')[1] });
+
+describe('printed documents', () => {
+  it('an issued invoice keeps its parties whatever changes later', async () => {
+    const id = await issued();
+    const before = await doc(id);
+    expect(before).toMatchObject({
+      kind: 'invoice', title: 'Website', placeOfSupply: '29', items: ITEMS,
+      seller: { name: 'Ravi Studio LLP', gstin: '33ABCDE1234F1Z5', state: '33' },
+      buyer: { name: 'Acme', contact: 'Asha', gstin: '29ABCDE1234F1Z5', state: '29' },
+    });
+    expect(before.number).toMatch(/^INV\/\d\d-\d\d\/\d{4}$/);
+    expect(before.date).toMatch(/^\d{4}-\d\d-\d\d$/);
+    expect(JSON.stringify(before)).not.toContain('team only');
+    expect(gstKind(before)).toBe('inter');
+
+    await call('PATCH', '/v1/business', { legalName: 'New Name LLP' }, owner);
+    await call('PATCH', `/v1/companies/${companyId}`, { name: 'Acme Renamed' }, owner);
+    expect(await doc(id)).toEqual(before);
+    await call('PATCH', '/v1/business', { legalName: 'Ravi Studio LLP' }, owner);
+    await call('PATCH', `/v1/companies/${companyId}`, { name: 'Acme' }, owner);
+  });
+
+  it('a chosen place of supply decides the split, and is fixed once issued', async () => {
+    const id = await issued({ placeOfSupply: '33' });
+    expect(gstKind(await doc(id))).toBe('intra');
+    const late = await call('PATCH', `/v1/invoices/${id}`, { placeOfSupply: '29' }, owner);
+    expect([late.statusCode, late.json().error.code]).toEqual([409, 'invoice_locked']);
+    expect((await call('POST', '/v1/invoices', { title: 'x', placeOfSupply: '25' }, owner)).statusCode).toBe(400);
+    expect((await call('POST', '/v1/invoices', { title: 'x', items: [{ ...ITEMS[0], hsn: '99831' }] }, owner)).statusCode).toBe(400);
+  });
+
+  it('tax by rate adds up to the stored totals, and amounts read out in Indian words', async () => {
+    const d = await doc(await issued());
+    const rows = gstSummary(d.items);
+    expect(rows.map((r) => r.taxRateBp)).toEqual([500, 1800]);
+    expect(rows.reduce((t, r) => t + r.taxPaise, 0)).toBe(d.taxPaise);
+    for (const r of rows) expect(r.cgstPaise + r.sgstPaise).toBe(r.taxPaise);
+    expect([0, 100, 50, 1_23_456_50, 1_00_00_000_00, 10_15_00_00_00_019_00].map(rupeesInWords)).toEqual([
+      'Rupees zero only', 'Rupees one only', 'Rupees zero and fifty paise only',
+      'Rupees one lakh twenty-three thousand four hundred fifty-six and fifty paise only', 'Rupees one crore only',
+      'Rupees one lakh one thousand five hundred crore nineteen only',
+    ]);
+  });
+
+  it('a link shows a proposal without signing in until it is turned off', async () => {
+    const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Proposal', contactId, items: ITEMS }, owner)).json();
+    const draft = await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner);
+    expect([draft.statusCode, draft.json().error.code]).toEqual([409, 'still_draft']);
+    await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'sent' }, owner);
+
+    const made = await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner);
+    expect([made.statusCode, made.headers['cache-control']]).toEqual([201, 'no-store']);
+    const { link, url } = made.json() as IssuedDocumentLink;
+    const shown = await open(url);
+    expect([shown.statusCode, shown.json()]).toEqual([200, await doc(quote.id, 'quotes')]);
+    expect((await call('GET', `/v1/quotes/${quote.id}/links`, undefined, viewer)).json()).toEqual([link]);
+
+    // Someone else's id, or the wrong document's, turns off nothing.
+    expect((await call('DELETE', `/v1/quotes/${quote.id}/links/${link.id}`, undefined, other)).statusCode).toBe(404);
+    expect((await call('DELETE', `/v1/invoices/${await issued()}/links/${link.id}`, undefined, owner)).statusCode).toBe(404);
+    expect((await open(url)).statusCode).toBe(200);
+    for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/quotes/${quote.id}/links/${link.id}`, undefined, owner)).statusCode).toBe(204);
+    const closed = await open(url);
+    expect([closed.statusCode, closed.json().error.code]).toEqual([404, 'link_closed']);
+  });
+
+  it('refuses viewers, other workspaces, strangers and bad input', async () => {
+    const id = await issued();
+    expect((await call('POST', `/v1/invoices/${id}/links`, { days: 7 }, viewer)).statusCode).toBe(403);
+    expect((await call('GET', `/v1/invoices/${id}/document`)).statusCode).toBe(401);
+    for (const path of ['document', 'links']) expect((await call('GET', `/v1/invoices/${id}/${path}`, undefined, other)).statusCode).toBe(404);
+    expect((await call('POST', `/v1/invoices/${id}/links`, { days: 7 }, other)).statusCode).toBe(404);
+    for (const days of [0, 366, 1.5]) expect((await call('POST', `/v1/invoices/${id}/links`, { days }, owner)).statusCode).toBe(400);
+    expect((await open('#short')).statusCode).toBe(400);
+    expect((await open(`#${'A'.repeat(43)}`)).statusCode).toBe(404);
+  });
+
+  it('limits how often one address opens links', async () => {
+    const tries = await Promise.all(Array.from({ length: 61 }, () => app.inject({
+      method: 'POST', url: '/v1/shared-documents/open', payload: { token: 'B'.repeat(43) }, remoteAddress: '10.99.0.1' })));
+    expect(tries.filter((r) => r.statusCode === 429)).toHaveLength(1);
+  });
+});

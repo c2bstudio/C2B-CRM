@@ -1,0 +1,61 @@
+import { Body, Controller, Delete, Get, Header, HttpCode, Param, Post, Req, UseGuards } from '@nestjs/common';
+import type { FastifyRequest } from 'fastify';
+import {
+  createDocumentLinkInput, openDocumentInput,
+  type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type OpenDocumentInput, type PrintDocument,
+} from '@c2b/schemas';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
+import type { AuthContext } from '../auth/auth.service.js';
+import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { requestMeta } from '../auth/session-cookie.js';
+import { limitDocuments } from '../auth/rate-limit.js';
+import { DocumentsService, type DocumentKind } from './documents.service.js';
+
+const uuid = new IdPipe();
+const PATH = ':kind(invoices|quotes)/:id';
+const kindOf = (path: string): DocumentKind => (path === 'invoices' ? 'invoice' : 'quote');
+
+/** The printed form of invoices and proposals, and the links that share it. */
+@Controller('v1')
+@UseGuards(SessionGuard)
+export class DocumentsController {
+  constructor(private readonly documents: DocumentsService) {}
+
+  @Get(`${PATH}/document`)
+  get(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string): Promise<PrintDocument> {
+    return this.documents.get(auth, kindOf(kind), id);
+  }
+
+  @Get(`${PATH}/links`)
+  links(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string): Promise<DocumentLink[]> {
+    return this.documents.links(auth, kindOf(kind), id);
+  }
+
+  @Post(`${PATH}/links`)
+  @Header('cache-control', 'no-store')
+  share(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string,
+    @Body(new ZodPipe(createDocumentLinkInput)) body: CreateDocumentLinkInput, @Req() req: FastifyRequest): Promise<IssuedDocumentLink> {
+    return this.documents.share(auth, kindOf(kind), id, body.days, requestMeta(req));
+  }
+
+  @Delete(`${PATH}/links/:linkId`)
+  @HttpCode(204)
+  unshare(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string, @Param('linkId', uuid) linkId: string,
+    @Req() req: FastifyRequest): Promise<void> {
+    return this.documents.unshare(auth, kindOf(kind), id, linkId, requestMeta(req));
+  }
+}
+
+/** Opened by a client with a link, without signing in. The secret comes in the body, so it is never logged. */
+@Controller('v1/shared-documents')
+export class SharedDocumentsController {
+  constructor(private readonly documents: DocumentsService) {}
+
+  @Post('open')
+  @HttpCode(200)
+  @Header('cache-control', 'no-store')
+  async open(@Body(new ZodPipe(openDocumentInput)) body: OpenDocumentInput, @Req() req: FastifyRequest): Promise<PrintDocument> {
+    await limitDocuments(req.ip);
+    return this.documents.open(body.token);
+  }
+}

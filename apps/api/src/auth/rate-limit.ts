@@ -57,6 +57,10 @@ export const checkBadIntake = (ip: string) => guard(async () => {
   if (used && used.consumedPoints >= perIpBadIntake.points) throw used;
 });
 
+/** Opening shared documents: plenty for a client reading theirs, too few for guessing links. */
+const perIpDocuments = new RateLimiterMemory({ keyPrefix: 'document_ip', points: 60, duration: 15 * 60 });
+export const limitDocuments = (ip: string) => guard(() => perIpDocuments.consume(ip));
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();
