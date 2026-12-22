@@ -1,0 +1,229 @@
+import { randomBytes } from 'node:crypto';
+import { sql, type SQL } from 'drizzle-orm';
+import { newId } from './ids.js';
+import { auditLogs, contactTags, leadTags, tasks } from './schema.js';
+import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
+
+// Carries out the runs that migration 0040's triggers start. Every step is one
+// transaction: hold the run, make the change as the member who published the
+// workflow (so row-level security applies), write what was done and what is
+// left. A worker that dies before the commit leaves nothing behind, and the
+// step is taken again when its hold runs out; after the commit it is never
+// taken twice.
+
+export type WorkflowRecordType = 'lead' | 'contact' | 'deal' | 'invoice';
+/** The steps as stored; the API checks them before a workflow is published (workflowSteps in @c2b/schemas). */
+export type WorkflowStep = { id: string } & (
+  | { kind: 'wait'; minutes: number }
+  | { kind: 'wait_until'; on: string }
+  | { kind: 'if'; field: string; op: 'is' | 'is_not' | 'more' | 'less' | 'set' | 'not_set'; value: string; then: WorkflowStep[]; else: WorkflowStep[] }
+  | { kind: 'create_task'; title: string; dueInDays: number | null; priority: 'low' | 'normal' | 'high'; assign: 'owner' | 'nobody' }
+  | { kind: 'set_status'; status: string }
+  | { kind: 'add_tag'; tagId: string }
+  | { kind: 'assign_owner'; ownerId: string });
+/** What conditions and texts may use of a record. */
+export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
+export interface WorkflowPreview { stepId: string; kind: string; detail: string }
+
+interface Claim { id: string; workspace_id: string; workflow_id: string; actor_id: string | null; lease: number }
+interface Held { todo: WorkflowStep[]; subject_type: WorkflowRecordType; subject_id: string; chain: string[] }
+
+/** A step that cannot work. `final`: trying again would not help. The message is shown to the workspace. */
+class StepError extends Error {
+  constructor(message: string, readonly final = true) { super(message); }
+}
+
+const rows = <T>(res: unknown): T[] => (res as { rows: T[] }).rows;
+
+/** The columns each kind of record offers, named as conditions name them. */
+export const WORKFLOW_RECORDS: Record<WorkflowRecordType, { table: string; name: string; owner: boolean; fields: Record<string, string> }> = {
+  lead: { table: 'leads', name: 'name', owner: true, fields: { status: 'status', source: 'source', score: 'score', email: 'email', phone: 'phone' } },
+  contact: { table: 'contacts', name: 'name', owner: true, fields: { source: 'source', email: 'email', phone: 'phone' } },
+  deal: { table: 'deals', name: 'title', owner: true, fields: { status: 'status', value: 'value_paise' } },
+  invoice: { table: 'invoices', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise' } },
+};
+
+/** The record as it is now; null once it is deleted. */
+export async function loadWorkflowRecord(tx: Tx, type: WorkflowRecordType, id: string): Promise<WorkflowRecord | null> {
+  const t = WORKFLOW_RECORDS[type];
+  const fields = sql.join(Object.entries(t.fields).map(([k, c]) => sql`${k}::text, r.${sql.identifier(c)}`), sql`, `);
+  const [r] = rows<{ name: string; owner_id: string | null; fields: Record<string, string | number | null> }>(await tx.execute(sql`
+    select r.${sql.identifier(t.name)} as name, ${t.owner ? sql`r.owner_id` : sql`null::uuid`} as owner_id, jsonb_build_object(${fields}) as fields
+    from ${sql.identifier(t.table)} r where r.id = ${id} and r.deleted_at is null`));
+  if (!r) return null;
+  const money = Object.entries(t.fields).filter(([, c]) => c.endsWith('_paise')).map(([k]) => [k, Number(r.fields[k]) / 100] as const);
+  return { type, id, name: r.name, ownerId: r.owner_id, fields: { ...r.fields, ...Object.fromEntries(money) } };
+}
+
+/** Text compares without regard to case; a number that is not there is neither more nor less. */
+function matches(record: WorkflowRecord, step: Extract<WorkflowStep, { kind: 'if' }>): boolean {
+  const have = record.fields[step.field] ?? null;
+  const text = have === null ? '' : String(have).trim().toLowerCase();
+  const want = step.value.trim().toLowerCase();
+  // 50 and 50.00 are the same amount.
+  const same = text === want || (typeof have === 'number' && want !== '' && have === Number(want));
+  switch (step.op) {
+    case 'is': return same;
+    case 'is_not': return !same;
+    case 'more': return have !== null && Number(have) > Number(step.value);
+    case 'less': return have !== null && Number(have) < Number(step.value);
+    case 'set': return text !== '';
+    case 'not_set': return text === '';
+  }
+}
+
+const span = (minutes: number) => {
+  const [n, unit] = minutes % 1440 === 0 ? [minutes / 1440, 'day'] : minutes % 60 === 0 ? [minutes / 60, 'hour'] : [minutes, 'minute'];
+  return `${n} ${unit}${n === 1 ? '' : 's'}`;
+};
+const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
+
+/** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
+export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
+  return steps.flatMap((s): WorkflowPreview[] => {
+    const line = (detail: string) => ({ stepId: s.id, kind: s.kind, detail });
+    switch (s.kind) {
+      case 'wait': return [line(`Would wait ${span(s.minutes)}`)];
+      case 'wait_until': return [line(`Would wait until ${s.on}`)];
+      case 'if': {
+        const yes = matches(record, s);
+        return [line(yes ? 'Yes' : 'No'), ...previewWorkflow(yes ? s.then : s.else, record)];
+      }
+      case 'create_task': return [line(`Would add the task “${taskTitle(s.title, record)}”`)];
+      case 'set_status': return [line(`Would set the status to ${s.status}`)];
+      case 'add_tag': return [line('Would add the tag')];
+      case 'assign_owner': return [line('Would set the owner')];
+    }
+  });
+}
+
+/** Does one step. Returns what to log, steps to put in front of the rest, and when to go on if not now. */
+async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowStep): Promise<{ detail: string; first?: WorkflowStep[]; due?: SQL }> {
+  const { workspace_id: workspaceId } = claim;
+  switch (step.kind) {
+    case 'wait': return { detail: `Wait of ${span(step.minutes)}`, due: sql`now() + make_interval(mins => ${step.minutes}::int)` };
+    case 'wait_until': return {
+      detail: `Wait until ${step.on}`,
+      due: sql`(select greatest(now(), (${step.on}::date + time '09:00') at time zone known_time_zone(w.timezone)) from workspaces w where w.id = ${workspaceId})`,
+    };
+    case 'if': {
+      const yes = matches(record, step);
+      return { detail: yes ? 'Yes' : 'No', first: yes ? step.then : step.else };
+    }
+  }
+
+  // The rest change records, so the publisher must still be allowed to.
+  const [me] = rows<{ role: string | null }>(await tx.execute(sql`select app_role() as role`));
+  if (me?.role !== 'owner' && me?.role !== 'admin' && me?.role !== 'member') {
+    throw new StepError('The person who published this workflow can no longer change records here. Publish it again.');
+  }
+  const table = sql.identifier(WORKFLOW_RECORDS[record.type].table);
+  const log = (action: string, type: string, id: string, fields?: string[]) => tx.insert(auditLogs).values({
+    id: newId(), workspaceId, actorType: 'system', actorId: null, action, entityType: type, entityId: id, diff: { workflow: claim.workflow_id, ...(fields && { fields }) },
+  });
+  switch (step.kind) {
+    case 'create_task': {
+      const id = newId();
+      const title = taskTitle(step.title, record);
+      // Its owner may have left since; the task is then for nobody.
+      const assigneeId = step.assign === 'owner' && record.ownerId && await memberLocked(tx, record.ownerId) ? record.ownerId : null;
+      await tx.insert(tasks).values({
+        id, workspaceId, title, priority: step.priority, assigneeId, createHash: randomBytes(32), [`${record.type}Id`]: record.id,
+        dueOn: step.dueInDays === null ? null
+          : sql`(select (now() at time zone known_time_zone(w.timezone))::date + ${step.dueInDays}::int from workspaces w where w.id = ${workspaceId})`,
+      });
+      await log('task.created', 'task', id);
+      return { detail: `Added the task “${title}”` };
+    }
+    case 'set_status': {
+      if (record.type !== 'lead') throw new StepError('Only a lead has a status to set');
+      if (record.fields.status === step.status) return { detail: `The status was ${step.status} already` };
+      const done = rows(await tx.execute(sql`update leads set status = ${step.status} where id = ${record.id} and deleted_at is null and status <> 'converted' returning id`));
+      if (!done.length) return { detail: 'Left as it was: the lead is converted' };
+      await log('lead.updated', 'lead', record.id, ['status']);
+      return { detail: `Set the status to ${step.status}` };
+    }
+    case 'add_tag': {
+      const links = record.type === 'lead' ? leadTags : record.type === 'contact' ? contactTags : null;
+      if (!links) throw new StepError('Only a lead or contact can have tags');
+      const [tag] = rows<{ name: string }>(await tx.execute(sql`select name from tags where id = ${step.tagId} for key share`));
+      if (!tag) throw new StepError('The tag was deleted');
+      const added = await tx.insert(links).values({ workspaceId, recordId: record.id, tagId: step.tagId }).onConflictDoNothing().returning({ tagId: links.tagId });
+      if (added.length) await log('tags.applied', record.type, record.id);
+      return { detail: added.length ? `Added the tag ${tag.name}` : `Had the tag ${tag.name} already` };
+    }
+    case 'assign_owner': {
+      if (!WORKFLOW_RECORDS[record.type].owner) throw new StepError('This kind of record has no owner');
+      if (!await memberLocked(tx, step.ownerId)) throw new StepError('The new owner is no longer in the team');
+      if (record.ownerId === step.ownerId) return { detail: 'Had that owner already' };
+      // A deal's open dialogs find out through its revision.
+      await tx.execute(sql`update ${table} set owner_id = ${step.ownerId}${record.type === 'deal' ? sql`, revision = revision + 1` : sql``} where id = ${record.id} and deleted_at is null`);
+      await log(`${record.type}.updated`, record.type, record.id, ['ownerId']);
+      return { detail: 'Set the owner' };
+    }
+  }
+}
+
+/** True while the person is a member, who then stays one until this step is written. */
+async function memberLocked(tx: Tx, userId: string): Promise<boolean> {
+  if (!rows(await tx.execute(sql`select id from memberships where user_id = ${userId}`)).length) return false;
+  await tx.execute(sql`select member_lock(${userId})`);
+  return true;
+}
+
+const become = (tx: Tx, role: 'app_user' | 'job_runner') => tx.execute(sql`select set_config('role', ${role}, true)`);
+
+/** The next step of a run. True when there is another to take now. */
+async function takeStep(db: Db, claim: Claim): Promise<boolean> {
+  let step: WorkflowStep | undefined;
+  try {
+    return await withTenant(db, { workspaceId: claim.workspace_id, actorId: claim.actor_id }, async (tx) => {
+      await become(tx, 'job_runner');
+      const [run] = rows<Held>(await tx.execute(sql`select todo, subject_type, subject_id, chain from hold_workflow_run(${claim.id}, ${claim.lease})`));
+      step = run?.todo[0];
+      if (!run || !step) return false;
+      await become(tx, 'app_user');
+      // Whatever this changes must not start a workflow that led here.
+      await tx.execute(sql`select set_config('app.workflow_chain', ${`{${run.chain.join(',')}}`}, true)`);
+      const record = await loadWorkflowRecord(tx, run.subject_type, run.subject_id);
+      if (!record) throw new StepError('The record was deleted');
+      const { detail, first = [], due } = await act(tx, claim, record, step);
+      const todo = [...first, ...run.todo.slice(1)];
+      await become(tx, 'job_runner');
+      // The time comes from tables the job role cannot read, so it is worked out before.
+      await tx.execute(sql`select advance_workflow_run(${claim.id}, ${step.id}, ${step.kind}, ${detail}, ${JSON.stringify(todo)}::jsonb, ${due ? sql`${await at(tx, due)}::timestamptz` : sql`null`})`);
+      return todo.length > 0 && !due;
+    });
+  } catch (err) {
+    const known = err instanceof StepError;
+    const message = known ? err.message : 'Something went wrong in this step';
+    await asJobRunner(db, (tx) => tx.execute(sql`select fail_workflow_run(${claim.id}, ${claim.lease}, ${step?.id ?? '-'}, ${step?.kind ?? 'unknown'}, ${message}, ${known && err.final})`));
+    return false;
+  }
+}
+
+async function at(tx: Tx, when: SQL): Promise<string> {
+  await become(tx, 'app_user');
+  const [row] = rows<{ at: string }>(await tx.execute(sql`select (${when})::text as at`));
+  await become(tx, 'job_runner');
+  return row!.at;
+}
+
+/** Runs what is due until nothing is, or the time is up. Several workers may do so at once. */
+export async function runWorkflows(db: Db, ms = 50_000): Promise<{ started: number; steps: number }> {
+  const until = Date.now() + ms;
+  const [o] = rows<{ n: number }>(await asJobRunner(db, (tx) => tx.execute(sql`select start_overdue_workflow_runs() as n`)));
+  let steps = 0;
+  while (Date.now() < until) {
+    const claims = rows<Claim>(await asJobRunner(db, (tx) => tx.execute(sql`select id, workspace_id, workflow_id, actor_id, lease from claim_workflow_runs(60)`)));
+    if (!claims.length) break;
+    const queue = [...claims];
+    // Three at a time: the worker keeps a connection free for its other jobs.
+    await Promise.all([1, 2, 3].map(async () => {
+      for (let claim = queue.shift(); claim; claim = queue.shift()) {
+        do { steps++; } while (await takeStep(db, claim));
+      }
+    }));
+  }
+  return { started: o?.n ?? 0, steps };
+}

@@ -33,6 +33,9 @@ const RULES = {
   // Migration 0039 enforces the same in row-level security.
   'retainers.read': ['owner', 'admin', 'member', 'viewer'],
   'retainers.write': ['owner', 'admin', 'member'],
+  // Migration 0040 enforces the same in row-level security.
+  'workflows.read': ['owner', 'admin', 'member', 'viewer'],
+  'workflows.manage': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
   'pipelines.manage': ['owner', 'admin'],

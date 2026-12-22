@@ -1,4 +1,4 @@
-import { asJobRunner, newId, sql, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, newId, runWorkflows, sql, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -52,6 +52,15 @@ export const scheduledJobs: ScheduledJob[] = [
         billed++;
       }
       return `went through ${billed} retainers`;
+    },
+  },
+  {
+    // Stops after 50 seconds; the next minute's run goes on from there.
+    name: 'workflows.run',
+    cron: '* * * * *',
+    async run(db) {
+      const { started, steps } = await runWorkflows(db);
+      return `started ${started} for overdue invoices, took ${steps} steps`;
     },
   },
 ];
