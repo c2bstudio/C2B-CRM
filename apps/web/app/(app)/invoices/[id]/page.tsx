@@ -258,7 +258,7 @@ function InvoiceView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
-          <DocumentCard kind="invoices" id={invoice.id} draft={invoice.status === 'draft'} canWrite={canWrite} />
+          <DocumentCard kind="invoices" id={invoice.id} template={invoice.template} draft={invoice.status === 'draft'} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

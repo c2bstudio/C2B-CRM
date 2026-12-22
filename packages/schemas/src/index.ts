@@ -707,6 +707,8 @@ export interface Quote {
   title: string; contactId: string | null; status: QuoteStatus; currency: string;
   items: QuoteItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
   notes: string | null; validUntil: string | null;
+  /** Its own layout, or null for the workspace's. */
+  template: DocumentTemplate | null;
   sentAt: string | null; acceptedAt: string | null; declinedAt: string | null;
   createdAt: string; updatedAt: string;
 }
@@ -883,6 +885,8 @@ export interface Invoice {
   status: InvoiceStatus; currency: string;
   items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
   notes: string | null; dueOn: string | null; placeOfSupply: string | null;
+  /** Its own layout, or null for the workspace's. */
+  template: DocumentTemplate | null;
   issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
   createdAt: string; updatedAt: string;
   /** Goes up by one on every save. */
@@ -1292,7 +1296,55 @@ export interface PrintDocument {
   /** Issued or sent on, and due by or valid until, as the workspace's calendar has them. */
   date: string | null; until: string | null;
   seller: DocumentParty; buyer: DocumentParty | null; placeOfSupply: string | null;
+  /** Kept from the day it was issued or sent; missing on documents from before there were any. */
+  terms?: string | null; bank?: string | null;
+  template: DocumentTemplate; color: string; logo: string | null;
 }
+
+export const DOCUMENT_TEMPLATES = ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] as const;
+export type DocumentTemplate = (typeof DOCUMENT_TEMPLATES)[number];
+export const MAX_LOGO_CHARS = 100_000;
+/** A PNG no wider or taller than 1200 dots, by its own header. */
+const isSmallPng = (url: string): boolean => {
+  try {
+    const head = Uint8Array.from(atob(url.slice(22, 22 + 32)), (c) => c.charCodeAt(0));
+    if (![0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((b, i) => head[i] === b)) return false;
+    const n = (at: number) => ((head[at]! << 24) | (head[at + 1]! << 16) | (head[at + 2]! << 8) | head[at + 3]!) >>> 0;
+    return n(16) >= 1 && n(16) <= 1200 && n(20) >= 1 && n(20) <= 1200;
+  } catch { return false; }
+};
+const blank = (max: number) => z.nullable(z.pipe(z.string().check(z.trim(), z.maxLength(max, `Keep it under ${max} characters`)), z.transform((v) => v || null)));
+export const documentSettingsInput = z.strictObject({
+  /** The revision being edited; 0 while nothing was saved yet. */
+  expectedRevision: z.int().check(z.minimum(0)),
+  template: z.enum(DOCUMENT_TEMPLATES),
+  color: z.string().check(z.regex(/^#[0-9a-f]{6}$/, 'Pick a colour')),
+  logo: z.nullable(z.string().check(z.maxLength(MAX_LOGO_CHARS, 'This logo is too detailed. Use a simpler or smaller picture.'), z.regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, 'Use a picture as the logo'), z.refine(isSmallPng, 'Use a picture as the logo'))),
+  invoiceTerms: blank(5000), proposalTerms: blank(5000), bankDetails: blank(1000),
+});
+export type DocumentSettingsInput = z.infer<typeof documentSettingsInput>;
+export type DocumentSettings = Omit<DocumentSettingsInput, 'expectedRevision'> & { revision: number };
+/** Null goes back to the workspace's own choice. */
+export const documentLookInput = z.strictObject({ template: z.nullable(z.enum(DOCUMENT_TEMPLATES)) });
+export type DocumentLookInput = z.infer<typeof documentLookInput>;
+
+const luminance = (hex: string): number => {
+  const [r, g, b] = [1, 3, 5].map((i) => { const v = parseInt(hex.slice(i, i + 2), 16) / 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** How far two colours stand apart, 1 to 21 (WCAG 2). */
+export const contrast = (a: string, b: string): number => {
+  const [x, y] = [luminance(a), luminance(b)];
+  return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05);
+};
+/** White or black, whichever reads on this colour; one of them always passes AA. */
+export const textOn = (color: string): string => (contrast(color, '#ffffff') >= 4.5 ? '#ffffff' : '#000000');
+/** The colour itself, darkened only as far as it takes to read as text on white. */
+export const inkOf = (color: string): string => {
+  let c = color;
+  while (contrast(c, '#ffffff') < 4.5) c = `#${[1, 3, 5].map((i) => Math.floor(parseInt(c.slice(i, i + 2), 16) * 0.92).toString(16).padStart(2, '0')).join('')}`;
+  return c;
+};
 
 /** CGST and SGST inside one state, IGST across; none for a seller without a GSTIN or a state on either side. */
 export function gstKind(doc: Pick<PrintDocument, 'seller' | 'placeOfSupply'>): 'intra' | 'inter' | null {

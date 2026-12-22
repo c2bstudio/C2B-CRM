@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, documentLinks, eq, gt, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
-import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
+import { and, desc, documentLinks, documentSettings, eq, gt, invoices, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type DocumentLookInput, type DocumentSettings, type DocumentSettingsInput, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -26,6 +26,11 @@ const hashOf = (token: string) => createHash('sha256').update(token).digest();
 const column = (kind: DocumentKind) => (kind === 'invoice' ? documentLinks.invoiceId : documentLinks.quoteId);
 const live = and(isNull(documentLinks.revokedAt), gt(documentLinks.expiresAt, sql`now()`));
 const linkColumns = { id: documentLinks.id, createdAt: documentLinks.createdAt, expiresAt: documentLinks.expiresAt };
+const settingsColumns = {
+  template: documentSettings.template, color: documentSettings.color, logo: documentSettings.logo, invoiceTerms: documentSettings.invoiceTerms,
+  proposalTerms: documentSettings.proposalTerms, bankDetails: documentSettings.bankDetails, revision: documentSettings.revision,
+};
+const UNSET: DocumentSettings = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null, revision: 0 };
 const toLink = (l: { id: string; createdAt: Date; expiresAt: Date }): DocumentLink =>
   ({ id: l.id, createdAt: l.createdAt.toISOString(), expiresAt: l.expiresAt.toISOString() });
 
@@ -42,6 +47,40 @@ export class DocumentsService {
   async get(ctx: AuthContext, kind: DocumentKind, id: string): Promise<PrintDocument> {
     assertCan(ctx.role, 'contacts.read');
     return this.inTenant(ctx, async (tx) => toDocument(await this.read(tx, ctx, kind, id)));
+  }
+
+  async settings(ctx: AuthContext): Promise<DocumentSettings> {
+    assertCan(ctx.role, 'contacts.read');
+    return this.inTenant(ctx, async (tx) => (await tx.select(settingsColumns).from(documentSettings).where(eq(documentSettings.workspaceId, ctx.workspaceId)))[0] ?? UNSET);
+  }
+
+  async saveSettings(ctx: AuthContext, { expectedRevision, ...input }: DocumentSettingsInput, meta: RequestMeta): Promise<DocumentSettings> {
+    assertCan(ctx.role, 'workspace.update');
+    return this.inTenant(ctx, async (tx) => {
+      const [saved] = expectedRevision === 0
+        ? await tx.insert(documentSettings).values({ workspaceId: ctx.workspaceId, ...input }).onConflictDoNothing().returning(settingsColumns)
+        : await tx.update(documentSettings).set({ ...input, revision: sql`${documentSettings.revision} + 1` })
+          .where(and(eq(documentSettings.workspaceId, ctx.workspaceId), eq(documentSettings.revision, expectedRevision))).returning(settingsColumns);
+      if (!saved) {
+        const [now] = await tx.select(settingsColumns).from(documentSettings).where(eq(documentSettings.workspaceId, ctx.workspaceId));
+        // It already holds what was sent: a retry of a save whose answer was lost.
+        if (now && (Object.keys(input) as (keyof typeof input)[]).every((k) => now[k] === input[k])) return now;
+        throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'document_settings.updated', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: Object.keys(input) } });
+      return saved;
+    });
+  }
+
+  /** Its own layout. Looks only, so an issued invoice may change it too. */
+  async look(ctx: AuthContext, kind: DocumentKind, id: string, { template }: DocumentLookInput, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'contacts.write');
+    await this.inTenant(ctx, async (tx) => {
+      const table = kind === 'invoice' ? invoices : quotes;
+      const [row] = await tx.update(table).set({ template }).where(and(eq(table.id, id), isNull(table.deletedAt))).returning({ id: table.id });
+      if (!row) throw notFound();
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.updated`, meta, { type: kind, id, diff: { fields: ['template'] } });
+    });
   }
 
   /** The links that still open, newest first. */

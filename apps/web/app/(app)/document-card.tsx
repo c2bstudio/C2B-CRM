@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Copy, Link2, Mail, Printer, X } from 'lucide-react';
-import type { DocumentLink, IssuedDocumentLink } from '@c2b/schemas';
+import { DOCUMENT_TEMPLATES, type DocumentLink, type DocumentTemplate, type IssuedDocumentLink } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
@@ -12,9 +12,13 @@ import { api } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { errorMessage } from '@/lib/save';
 
+export const TEMPLATE_NAME: Record<DocumentTemplate, string> = { classic: 'Classic', modern: 'Modern', minimal: 'Minimal', bold: 'Bold', compact: 'Compact', detailed: 'Detailed' };
+
 /** Prints an invoice or proposal, and makes the links a client opens. */
-export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; draft: boolean; canWrite: boolean }) {
-  const base = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}/links`;
+export function DocumentCard({ kind, id, draft, template, canWrite }: { kind: 'invoices' | 'proposals'; id: string; draft: boolean; template: DocumentTemplate | null; canWrite: boolean }) {
+  const record = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}`;
+  const base = `${record}/links`;
+  const [look, setLook] = useState(template);
   const [links, setLinks] = useState<DocumentLink[] | null>(null);
   const [days, setDays] = useState('30');
   const [made, setMade] = useState<IssuedDocumentLink | null>(null);
@@ -51,6 +55,10 @@ export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' |
     setLinks((had) => had && had.filter((l) => l.id !== link.id));
     setMade((m) => (m?.link.id === link.id ? null : m));
   });
+  const change = (next: DocumentTemplate | null) => act(async () => {
+    await api(`${record}/look`, { method: 'PATCH', body: { template: next } });
+    setLook(next);
+  });
   async function copy() {
     url.current?.select();
     // Without clipboard access the address stays selected, ready to copy by hand.
@@ -64,6 +72,12 @@ export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' |
         <CardDescription>{draft ? (kind === 'invoices' ? 'Issue it to share it with the client.' : 'Mark it as sent to share it with the client.') : 'A link opens it without signing in, until it ends.'}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">
+        {canWrite && (
+          <NativeSelect aria-label="Layout" value={look ?? ''} disabled={busy} onChange={(e) => void change((e.target.value || null) as DocumentTemplate | null)}>
+            <option value="">Your usual layout</option>
+            {DOCUMENT_TEMPLATES.map((t) => <option key={t} value={t}>{TEMPLATE_NAME[t]} layout</option>)}
+          </NativeSelect>
+        )}
         <Button asChild variant="outline"><Link href={`/print/${kind}/${id}`} target="_blank"><Printer /> {draft ? 'Preview' : 'Print or PDF'}</Link></Button>
         {!draft && canWrite && (
           <div className="flex flex-wrap gap-2">

@@ -12,7 +12,7 @@ const locked = () => new ConflictException({ error: { code: 'quote_locked', mess
 const columns = {
   id: quotes.id, number: quotes.number, title: quotes.title, contactId: quotes.contactId, status: quotes.status,
   currency: quotes.currency, items: quotes.items, subtotalPaise: quotes.subtotalPaise, taxPaise: quotes.taxPaise,
-  totalPaise: quotes.totalPaise, notes: quotes.notes, validUntil: quotes.validUntil,
+  totalPaise: quotes.totalPaise, notes: quotes.notes, validUntil: quotes.validUntil, template: quotes.template,
   sentAt: quotes.sentAt, acceptedAt: quotes.acceptedAt, declinedAt: quotes.declinedAt,
   createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
 };

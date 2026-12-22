@@ -17,7 +17,7 @@ const columns = {
   id: invoices.id, fy: invoices.fy, seq: invoices.seq, title: invoices.title, contactId: invoices.contactId,
   quoteId: invoices.quoteId, projectId: invoices.projectId, retainerId: invoices.retainerId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
-  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
+  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, template: invoices.template, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
   createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
 };
 type Row = Pick<typeof invoices.$inferSelect, keyof typeof columns>;

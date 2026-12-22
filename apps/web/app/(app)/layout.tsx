@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
@@ -67,6 +67,7 @@ const SECTIONS: NavSection[] = [
     items: [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
       { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
+      { href: '/settings/documents', label: 'Documents', icon: FileText, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
       { href: '/settings/setup', label: 'Starter sets', icon: Blocks, ready: true },
       { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },

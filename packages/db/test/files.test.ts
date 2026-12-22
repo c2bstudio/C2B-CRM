@@ -169,10 +169,10 @@ describe('checking', () => {
 
 it('speaks with ClamAV', async () => {
   let answer = '';
-  let got = Buffer.alloc(0);
+  let got: Buffer = Buffer.alloc(0);
   const server = createServer((s) => {
-    let all = Buffer.alloc(0);
-    s.on('data', (d) => {
+    let all: Buffer = Buffer.alloc(0);
+    s.on('data', (d: Buffer) => {
       all = Buffer.concat([all, d]);
       if (!all.subarray(-4).equals(Buffer.alloc(4))) return;
       expect(all.subarray(0, 10).toString()).toBe('zINSTREAM\0');
@@ -194,7 +194,7 @@ it('speaks with ClamAV', async () => {
   expect(got.equals(body)).toBe(true);
   answer = 'stream: Eicar-Test-Signature FOUND\0';
   expect(await scan(body)).toBe('Eicar-Test-Signature');
-  for (answer of ['INSTREAM size limit exceeded. ERROR\0', '']) await expect(scan(body)).rejects.toThrow(/no answer/);
+  for (const said of ['INSTREAM size limit exceeded. ERROR\0', '']) { answer = said; await expect(scan(body)).rejects.toThrow(/no answer/); }
   await new Promise((r) => server.close(r));
   await expect(scan(body)).rejects.toThrow();
 });
