@@ -1,8 +1,9 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Send, StickyNote } from 'lucide-react';
-import type { Conversation, ConversationStatus, Member, Message, MessagePage } from '@c2b/schemas';
+import { ArrowLeft, Send, StickyNote, Target } from 'lucide-react';
+import type { Conversation, ConversationStatus, Lead, Member, Message, MessagePage } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
@@ -24,6 +25,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
   const [older, setOlder] = useState<string | null>(null);
   const [error, setError] = useState<{ text: string; gone?: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [lead, setLead] = useState<Lead | null>(null);
   const [kind, setKind] = useState<'reply' | 'note'>('reply');
   const [body, setBody] = useState('');
   const [mentions, setMentions] = useState<string[]>([]);
@@ -121,6 +123,22 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     }
   }
 
+  /** The lead has the conversation's id: asked for again, by anyone, it is the same lead. */
+  async function makeLead() {
+    if (!conversation || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      setLead(await api<Lead>('/v1/leads', { method: 'POST', body: {
+        id: conversation.id, name: nameOf(conversation), source: 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
+      } }));
+    } catch (err) {
+      setError({ text: errorMessage(err) });
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const back = <Button variant="ghost" size="sm" className="w-fit lg:hidden" onClick={onBack}><ArrowLeft /> Inbox</Button>;
   if (!conversation || !messages) {
     return (
@@ -139,9 +157,13 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     <section aria-label={`Conversation with ${nameOf(c)}`} className="grid min-w-0 rounded-lg border bg-card">
       <header className="grid gap-3 border-b p-4">
         {back}
-        <div className="min-w-0">
-          <h2 className="truncate font-semibold">{nameOf(c)}</h2>
-          <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <div className="min-w-0">
+            <h2 className="truncate font-semibold">{nameOf(c)}</h2>
+            <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
+          </div>
+          {lead ? <Button asChild size="sm" variant="outline"><Link href={`/leads/${lead.id}`}><Target /> Open the lead</Link></Button>
+            : canWrite && <Button size="sm" variant="outline" disabled={busy} onClick={() => void makeLead()}><Target /> Make a lead</Button>}
         </div>
         {canWrite && (
           <div className="grid gap-2 sm:grid-cols-2">
