@@ -22,7 +22,9 @@ export const agencies = pgTable('agencies', {
   whiteLabel: jsonb('white_label').notNull().default({}),
   createdAt: created(),
   updatedAt: updated(),
-});
+  trialPlan: text('trial_plan'),
+  trialEndsAt: ts('trial_ends_at'),
+}, () => [check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`)]);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
@@ -1627,7 +1629,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 export const emails = pgTable('emails', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
-  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'] }).notNull(),
+  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing'] }).notNull(),
   toEmail: citext('to_email').notNull(),
   subject: text('subject').notNull(),
   content: jsonb('content'),
@@ -1649,7 +1651,7 @@ export const emails = pgTable('emails', {
   // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_emails_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_emails_ws_id').on(t.workspaceId, t.id),
-  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'])`),
+  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing'])`),
   check('emails_to_email_check', sql`to_email::text ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(to_email::text) <= 254`),
   check('emails_subject_check', sql`btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\\r\\n]'`),
   check('emails_content_check', sql`jsonb_typeof(content) = 'object'`),
@@ -1940,6 +1942,174 @@ export const paymentRefunds = pgTable('payment_refunds', {
   index('idx_payment_refunds_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
 ]);
 
+// What the product costs (migration 0056).
+const PLAN_KEYS = ['free', 'starter', 'growth', 'pro', 'agency'] as const;
+const PERIODS = ['monthly', 'yearly'] as const;
+const GATEWAYS = ['razorpay', 'stripe'] as const;
+const periodCheck = sql`period = any (array['monthly', 'yearly'])`;
+const gatewayCheck = sql`gateway = any (array['razorpay', 'stripe'])`;
+const gatewayIdCheck = sql`gateway_id ~ '^[A-Za-z0-9_]{1,100}$'`;
+const payUrlCheck = sql`pay_url ~ '^https://' and char_length(pay_url) <= 1000`;
+
+export const plans = pgTable('plans', {
+  key: text('key', { enum: PLAN_KEYS }).primaryKey(),
+  position: integer('position').notNull().unique('plans_position_key'),
+  monthlyPaise: bigint('monthly_paise', { mode: 'number' }).notNull(),
+  yearlyPaise: bigint('yearly_paise', { mode: 'number' }).notNull(),
+  seats: integer('seats').notNull(),
+  contacts: integer('contacts').notNull(),
+  workflows: integer('workflows'),
+  portalClients: integer('portal_clients'),
+  workspaces: integer('workspaces').notNull(),
+}, () => [
+  check('plans_key_check', sql`key = any (array['free', 'starter', 'growth', 'pro', 'agency'])`),
+  check('plans_monthly_paise_check', sql`monthly_paise >= 0`),
+  check('plans_yearly_paise_check', sql`yearly_paise >= 0`),
+  check('plans_seats_check', sql`seats > 0`),
+  check('plans_contacts_check', sql`contacts > 0`),
+  check('plans_workflows_check', sql`workflows >= 0`),
+  check('plans_portal_clients_check', sql`portal_clients >= 0`),
+  check('plans_workspaces_check', sql`workspaces > 0`),
+]);
+
+export const billingState = pgTable('billing_state', {
+  onlyOne: boolean('only_one').primaryKey().default(true),
+  enforced: boolean('enforced').notNull().default(false),
+}, () => [check('billing_state_only_one_check', sql`only_one`)]);
+
+export const subscriptions = pgTable('subscriptions', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  plan: text('plan', { enum: PLAN_KEYS }).notNull(),
+  period: text('period', { enum: PERIODS }).notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  gatewayId: text('gateway_id'),
+  status: text('status', { enum: ['made', 'active', 'past_due', 'ended'] }).notNull().default('made'),
+  payUrl: text('pay_url'),
+  currentEnd: ts('current_end'),
+  ends: boolean('ends').notNull().default(false),
+  nextPlan: text('next_plan', { enum: PLAN_KEYS }),
+  nextPeriod: text('next_period', { enum: PERIODS }),
+  syncedAt: ts('synced_at').notNull().defaultNow(),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  unique('uq_subscriptions_gateway').on(t.gateway, t.gatewayId),
+  unique('uq_subscriptions_agency_id').on(t.agencyId, t.id),
+  index('idx_subscriptions_agency').on(t.agencyId, t.createdAt.desc()),
+  index('idx_subscriptions_check').on(t.syncedAt).where(sql`status <> 'ended' and gateway_id is not null`),
+  check('subscriptions_plan_check', sql`plan <> 'free'`),
+  check('subscriptions_period_check', periodCheck),
+  check('subscriptions_gateway_check', gatewayCheck),
+  check('subscriptions_gateway_id_check', gatewayIdCheck),
+  check('subscriptions_status_check', sql`status = any (array['made', 'active', 'past_due', 'ended'])`),
+  check('subscriptions_pay_url_check', payUrlCheck),
+  check('subscriptions_next_period_check', sql`next_period = any (array['monthly', 'yearly'])`),
+  check('ck_subscriptions_next', sql`(next_plan is null) = (next_period is null)`),
+  check('ck_subscriptions_known', sql`status = 'made' or gateway_id is not null`),
+]);
+
+export const gatewayPlans = pgTable('gateway_plans', {
+  keyId: text('key_id').notNull(),
+  plan: text('plan', { enum: PLAN_KEYS }).notNull(),
+  period: text('period', { enum: PERIODS }).notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  gatewayId: text('gateway_id').notNull(),
+}, (t) => [
+  primaryKey({ name: 'gateway_plans_pkey', columns: [t.keyId, t.plan, t.period, t.amountPaise] }),
+  check('gateway_plans_period_check', periodCheck),
+  check('gateway_plans_amount_paise_check', sql`amount_paise > 0`),
+  check('gateway_plans_gateway_id_check', gatewayIdCheck),
+]);
+
+export const wallets = pgTable('wallets', {
+  agencyId: uuid('agency_id').primaryKey(),
+  balancePaise: bigint('balance_paise', { mode: 'number' }).notNull().default(0),
+  capPaise: bigint('cap_paise', { mode: 'number' }),
+  lowPaise: bigint('low_paise', { mode: 'number' }).notNull().default(10000),
+  lowToldAt: ts('low_told_at'),
+  updatedAt: updated(),
+}, () => [
+  check('wallets_balance_paise_check', sql`balance_paise >= 0`),
+  check('wallets_cap_paise_check', sql`cap_paise >= 0 and cap_paise <= 100000000`),
+  check('wallets_low_paise_check', sql`low_paise >= 0 and low_paise <= 100000000`),
+]);
+
+export const creditLedger = pgTable('credit_ledger', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  workspaceId: uuid('workspace_id'),
+  reason: text('reason', { enum: ['top_up', 'whatsapp', 'sms', 'email', 'ai', 'returned', 'refund'] }).notNull(),
+  quantity: integer('quantity').notNull().default(1),
+  deltaPaise: bigint('delta_paise', { mode: 'number' }).notNull(),
+  balanceAfterPaise: bigint('balance_after_paise', { mode: 'number' }).notNull(),
+  ref: text('ref').notNull(),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_credit_ledger_ref').on(t.agencyId, t.reason, t.ref),
+  index('idx_credit_ledger_agency').on(t.agencyId, t.createdAt.desc(), t.id.desc()),
+  index('idx_credit_ledger_ref').on(t.reason, t.ref),
+  check('credit_ledger_reason_check', sql`reason = any (array['top_up', 'whatsapp', 'sms', 'email', 'ai', 'returned', 'refund'])`),
+  check('credit_ledger_quantity_check', sql`quantity > 0`),
+  check('credit_ledger_delta_paise_check', sql`delta_paise <> 0`),
+  check('credit_ledger_balance_after_paise_check', sql`balance_after_paise >= 0`),
+  check('credit_ledger_ref_check', sql`ref <> '' and char_length(ref) <= 200`),
+  check('ck_credit_ledger_way', sql`(reason = any (array['top_up', 'returned'])) = (delta_paise > 0)`),
+]);
+
+export const walletTopUps = pgTable('wallet_top_ups', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  gatewayId: text('gateway_id'),
+  payUrl: text('pay_url'),
+  paidAt: ts('paid_at'),
+  checkedAt: ts('checked_at').notNull().defaultNow(),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_wallet_top_ups_gateway').on(t.gateway, t.gatewayId),
+  index('idx_wallet_top_ups_agency').on(t.agencyId, t.createdAt.desc()),
+  check('wallet_top_ups_amount_paise_check', sql`amount_paise >= 10000 and amount_paise <= 10000000`),
+  check('wallet_top_ups_gateway_check', gatewayCheck),
+  check('wallet_top_ups_gateway_id_check', gatewayIdCheck),
+  check('wallet_top_ups_pay_url_check', payUrlCheck),
+]);
+
+export const billingCharges = pgTable('billing_charges', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  kind: text('kind', { enum: ['plan', 'top_up'] }).notNull(),
+  about: text('about').notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  paymentId: text('payment_id').notNull(),
+  currency: char('currency', { length: 3 }).notNull().default('INR'),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  refundedPaise: bigint('refunded_paise', { mode: 'number' }).notNull().default(0),
+  fy: integer('fy').notNull(),
+  seq: integer('seq').notNull(),
+  buyer: jsonb('buyer').$type<{ name: string; gstin: string | null; address: Record<string, string>; email: string | null }>().notNull(),
+  paidAt: ts('paid_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_billing_charges_payment').on(t.gateway, t.paymentId),
+  unique('uq_billing_charges_number').on(t.fy, t.seq),
+  index('idx_billing_charges_agency').on(t.agencyId, t.paidAt.desc(), t.id.desc()),
+  check('billing_charges_kind_check', sql`kind = any (array['plan', 'top_up'])`),
+  check('billing_charges_about_check', sql`about <> '' and char_length(about) <= 200`),
+  check('billing_charges_gateway_check', gatewayCheck),
+  check('billing_charges_payment_id_check', sql`payment_id ~ '^[A-Za-z0-9_]{1,100}$'`),
+  check('billing_charges_currency_check', sql`currency ~ '^[A-Z]{3}$'`),
+  check('billing_charges_amount_paise_check', sql`amount_paise > 0`),
+  check('billing_charges_refunded_paise_check', sql`refunded_paise >= 0`),
+  check('billing_charges_fy_check', sql`fy >= 2020 and fy <= 2100`),
+  check('billing_charges_seq_check', sql`seq > 0`),
+  check('billing_charges_buyer_check', sql`jsonb_typeof(buyer) = 'object'`),
+  check('ck_billing_charges_refund', sql`refunded_paise <= amount_paise`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1949,4 +2119,5 @@ export const tables = {
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
   emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
+  plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
 };

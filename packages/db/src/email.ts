@@ -98,7 +98,7 @@ const postAws: EmailPost = async (url, headers, body) => {
 interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null }
 
 /** Our own account mail is from us; everything else reads as from the business, and answers go to it. */
-const OURS = new Set(['invitation', 'password_reset']);
+const OURS = new Set(['invitation', 'password_reset', 'billing']);
 /** What someone needs to get into their own account. Some of these come with later migrations. */
 const ACCOUNT = new Set(['password_reset', 'verify_email', 'billing']);
 

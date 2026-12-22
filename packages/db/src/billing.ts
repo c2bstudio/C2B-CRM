@@ -1,0 +1,97 @@
+import { sql } from 'drizzle-orm';
+import { newId } from './ids.js';
+import { razorpayCall, type RazorpayAnswer } from './razorpay.js';
+import { asJobRunner, type Db, type Tx } from './tenant.js';
+
+/** Our own Razorpay account, which customers pay for the product. Not to be mixed up with the accounts they connect for their invoices. */
+export interface BillingKeys { keyId: string; secret: string; webhookSecret: string }
+export function billingKeys(env: NodeJS.ProcessEnv = process.env): BillingKeys | null {
+  const [keyId, secret, webhookSecret] = ['BILLING_RAZORPAY_KEY_ID', 'BILLING_RAZORPAY_KEY_SECRET', 'BILLING_RAZORPAY_WEBHOOK_SECRET'].map((k) => env[k]?.trim());
+  if (!keyId && !secret && !webhookSecret) return null;
+  if (!keyId || !secret || !webhookSecret) throw new Error('Invalid environment: set all three of BILLING_RAZORPAY_KEY_ID, BILLING_RAZORPAY_KEY_SECRET and BILLING_RAZORPAY_WEBHOOK_SECRET, or none');
+  return { keyId, secret, webhookSecret };
+}
+
+/** Runs one transaction: withoutTenant in the API, asJobRunner in the worker. */
+export type Run = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
+type Status = 'made' | 'active' | 'past_due' | 'ended';
+/** Razorpay's words for a subscription. One that is halted has used up its retries: it is cancelled, and the customer subscribes again. */
+const STATUS: Record<string, Status> = {
+  created: 'made', authenticated: 'made', active: 'active', pending: 'past_due', paused: 'past_due', halted: 'ended', cancelled: 'ended', completed: 'ended', expired: 'ended',
+};
+const first = <T>(res: unknown): T | undefined => (res as { rows: T[] }).rows[0];
+const time = (seconds: unknown): string | null => (typeof seconds === 'number' && seconds > 0 ? new Date(seconds * 1000).toISOString() : null);
+
+export class BillingTrouble extends Error {}
+/** A call that must be answered with 200. */
+async function ask(keys: BillingKeys, go: typeof fetch, method: 'GET' | 'POST', path: string, body?: object): Promise<RazorpayAnswer['body']> {
+  const a = await razorpayCall(keys.keyId, keys.secret, method, path, body, go);
+  if (a.status !== 200) throw new BillingTrouble(`Razorpay answered ${a.status}`);
+  return a.body;
+}
+
+interface Invoice { payment_id?: string | null; amount_paid?: number; currency?: string; paid_at?: number | null; status?: string }
+/** Reads a subscription and what was paid for it from Razorpay, and stores that. False when it is not one of ours. */
+export async function syncSubscription(run: Run, keys: BillingKeys, id: string, gatewayId: string, go: typeof fetch = fetch): Promise<boolean> {
+  const path = `subscriptions/${encodeURIComponent(gatewayId)}`;
+  const s = await ask(keys, go, 'GET', path);
+  if ((s.notes as { subscription_id?: unknown } | undefined)?.subscription_id !== id) return false;
+  const status = STATUS[String(s.status)];
+  if (!status) throw new BillingTrouble('Razorpay said something new about a subscription');
+  if (s.status === 'halted') {
+    const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `${path}/cancel`, { cancel_at_cycle_end: false }, go);
+    if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);
+  }
+  const paid = status === 'made' ? [] : ((await ask(keys, go, 'GET', `invoices?subscription_id=${encodeURIComponent(gatewayId)}`)).items as Invoice[] | undefined) ?? [];
+  const known = await run(async (tx) => {
+    const plan = first<{ plan: string; period: string }>(await tx.execute(sql`select * from gateway_plan_is(${keys.keyId}, ${String(s.plan_id)})`));
+    const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}) as ok`))?.ok;
+    if (!ok) return false;
+    // Oldest first, so the numbers follow the days.
+    for (const i of paid.filter((x) => x.status === 'paid' && x.payment_id && x.amount_paid).sort((x, y) => (x.paid_at ?? 0) - (y.paid_at ?? 0))) {
+      await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz)`);
+    }
+    return true;
+  });
+  if (!known || status !== 'active') return known;
+  // The customer has moved to this one: nobody pays for two.
+  const old = (await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string }[] };
+  for (const o of old.rows) {
+    const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `subscriptions/${encodeURIComponent(o.gateway_id)}/cancel`, { cancel_at_cycle_end: false }, go);
+    // 400: it is over already, which the read then shows.
+    if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);
+    await syncSubscription(run, keys, o.id, o.gateway_id, go);
+  }
+  return true;
+}
+
+interface LinkPayment { payment_id?: string; amount?: number | string; status?: string; created_at?: number }
+/** Looks whether a top-up was paid, and fills the wallet if so. */
+export async function syncTopUp(run: Run, keys: BillingKeys, id: string, gatewayId: string, go: typeof fetch = fetch): Promise<boolean> {
+  const link = await ask(keys, go, 'GET', `payment_links/${encodeURIComponent(gatewayId)}`);
+  if (link.reference_id !== id) return false;
+  for (const p of (link.payments as LinkPayment[] | null | undefined) ?? []) {
+    if (p.status !== 'captured' || !p.payment_id) continue;
+    await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz)`));
+  }
+  return true;
+}
+
+/** Money given back on a payment to us, as Razorpay has it now. */
+export async function syncRefund(run: Run, keys: BillingKeys, paymentId: string, go: typeof fetch = fetch): Promise<void> {
+  const p = await ask(keys, go, 'GET', `payments/${encodeURIComponent(paymentId)}`);
+  if (Number(p.amount_refunded) > 0) await run((tx) => tx.execute(sql`select billing_refunded('razorpay', ${paymentId}, ${Number(p.amount_refunded)})`));
+}
+
+/** Looks again at whatever an event may have been lost for. Also what turns the plan limits on, once billing is set up. */
+export async function runBilling(db: Db, keys: BillingKeys | null, go: typeof fetch = fetch): Promise<number> {
+  const run: Run = (fn) => asJobRunner(db, fn);
+  await run((tx) => tx.execute(sql`select billing_enforce(${keys !== null})`));
+  if (!keys) return 0;
+  const claim = async (q: ReturnType<typeof sql>) => ((await run((tx) => tx.execute(q))) as unknown as { rows: { id: string; gateway_id: string }[] }).rows;
+  const subs = await claim(sql`select * from subscription_claim(20)`);
+  const tops = await claim(sql`select * from top_up_claim(20)`);
+  // One that fails is claimed again later; the others go on.
+  const done = await Promise.allSettled([...subs.map((s) => syncSubscription(run, keys, s.id, s.gateway_id, go)), ...tops.map((t) => syncTopUp(run, keys, t.id, t.gateway_id, go))]);
+  return done.filter((d) => d.status === 'fulfilled').length;
+}

@@ -15,7 +15,8 @@ export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,
   type StorageFetch, type StorageSetup, type VirusScan,
 } from './storage.js';
-export { credentialsKey, openCredential, razorpayCall, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential, type RazorpayAnswer } from './razorpay.js';
+export { credentialsKey, openCredential, razorpayCall, razorpaySays, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential, type RazorpayAnswer } from './razorpay.js';
+export { billingKeys, BillingTrouble, runBilling, syncRefund, syncSubscription, syncTopUp, type BillingKeys, type Run } from './billing.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';

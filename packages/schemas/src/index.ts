@@ -34,7 +34,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -2382,3 +2382,49 @@ export interface StoredFile {
 export interface CreatedFile { file: StoredFile; upload: { url: string; contentType: string } | null }
 /** Opens the file for one minute. */
 export interface FileLink { url: string }
+
+// What the product costs -------------------------------------------------------
+
+export const PLANS = ['free', 'starter', 'growth', 'pro', 'agency'] as const;
+export type PlanKey = (typeof PLANS)[number];
+export type BillingPeriod = 'monthly' | 'yearly';
+/** Null is no limit. All are for each workspace, but `workspaces`. */
+export interface PlanLimits { people: number; contacts: number; workflows: number | null; clientLogins: number | null; workspaces: number }
+export interface Plan { key: PlanKey; monthlyPaise: number; yearlyPaise: number; limits: PlanLimits }
+/** `enforced` is false while billing is not set up on the server: nothing is limited then. */
+export interface PlanStatus { plan: PlanKey; enforced: boolean; trialEndsAt: string | null; limits: PlanLimits; used: Record<keyof PlanLimits, number> }
+export interface Subscription {
+  id: string; plan: PlanKey; period: BillingPeriod; status: 'made' | 'active' | 'past_due' | 'ended'; payUrl: string | null; currentEnd: string | null;
+  /** It stops at the end of this period. */
+  ends: boolean;
+  nextPlan: PlanKey | null; nextPeriod: BillingPeriod | null;
+}
+export interface Wallet { balancePaise: number; capPaise: number | null; lowPaise: number; spentPaise: number }
+/** `subscription` is the one that counts; `waiting` was started and not paid yet. */
+export interface BillingOverview { subscription: Subscription | null; waiting: Subscription | null; wallet: Wallet; testMode: boolean }
+export interface LedgerLine {
+  id: string; reason: 'top_up' | 'whatsapp' | 'sms' | 'email' | 'ai' | 'returned' | 'refund'; quantity: number; deltaPaise: number; balanceAfterPaise: number; workspace: string | null; createdAt: string;
+}
+export interface LedgerPage { items: LedgerLine[]; nextCursor: string | null }
+export interface BillingCharge { id: string; number: string; about: string; currency: string; amountPaise: number; refundedPaise: number; paidAt: string }
+export interface BillingChargePage { items: BillingCharge[]; nextCursor: string | null }
+
+export const subscribeInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Pick a plan'),
+  period: z.enum(['monthly', 'yearly'], 'Pick monthly or yearly'),
+});
+export type SubscribeInput = z.infer<typeof subscribeInput>;
+export const topUpInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  amountPaise: paise.check(z.minimum(10_000, 'Top up at least \u20B9100'), z.maximum(10_000_000, 'Top up at most \u20B91,00,000 at a time')),
+});
+export type TopUpInput = z.infer<typeof topUpInput>;
+export const walletLimitsInput = z.strictObject({
+  /** The most to spend in a calendar month; null is no cap. */
+  capPaise: z.nullable(paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep the cap under \u20B910,00,000'))),
+  lowPaise: paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep it under \u20B910,00,000')),
+});
+export type WalletLimitsInput = z.infer<typeof walletLimitsInput>;
+export const billingListQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))) });
+export type BillingListQuery = z.infer<typeof billingListQuery>;

@@ -37,7 +37,7 @@ export function razorpaySigned(secret: string, body: Buffer, signature: string):
 
 export interface RazorpayAnswer { status: number; body: Record<string, unknown> }
 /** One call to Razorpay. Throws when it cannot be reached or answers something that is not JSON. */
-export async function razorpayCall(keyId: string, secret: string, method: 'GET' | 'POST', path: string, body?: object, go: typeof fetch = fetch): Promise<RazorpayAnswer> {
+export async function razorpayCall(keyId: string, secret: string, method: 'GET' | 'POST' | 'PATCH', path: string, body?: object, go: typeof fetch = fetch): Promise<RazorpayAnswer> {
   const res = await go(`https://api.razorpay.com/v1/${path}`, {
     method, redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: { authorization: `Basic ${Buffer.from(`${keyId}:${secret}`).toString('base64')}`, ...(body && { 'content-type': 'application/json' }) },
@@ -53,7 +53,7 @@ interface Due {
 interface Link { id: string; reference_id?: string; short_url?: string; status?: string; payments?: { payment_id?: string; amount?: number | string; method?: string; status?: string; created_at?: number }[] | null }
 interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'refused' | 'retry'; provider?: string; url?: string; error?: string }
 
-const describe = (a: RazorpayAnswer) => String((a.body.error as { description?: unknown } | undefined)?.description ?? '');
+export const razorpaySays = (a: RazorpayAnswer) => String((a.body.error as { description?: unknown } | undefined)?.description ?? '');
 
 async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Result> {
   const secret = openCredential(key, due.workspace_id, due.key_secret);
@@ -103,8 +103,8 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
       notify: { sms: false, email: false }, reminder_enable: false,
     });
     if (a.status !== 200) {
-      if (/reference/i.test(describe(a))) return { result: 'retry' }; // made after all: the next look finds it
-      return trouble(a) ?? { result: 'failed', error: describe(a) };
+      if (/reference/i.test(razorpaySays(a))) return { result: 'retry' }; // made after all: the next look finds it
+      return trouble(a) ?? { result: 'failed', error: razorpaySays(a) };
     }
     link = a.body as unknown as Link;
     if (!link.id || !link.short_url?.startsWith('https://')) return { result: 'retry' };
