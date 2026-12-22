@@ -45,7 +45,7 @@ export class SetupService {
         }],
         fields: set.fields.map((f) => ({ ...f, options: f.options ?? [] })),
         tags: set.tags.map(([name, colour]) => ({ name, colour })),
-        workflows: WORKFLOW_TEMPLATES.filter((t) => set.workflows.includes(t.key) && !t.needs),
+        workflows: WORKFLOW_TEMPLATES.filter((t) => set.workflows.includes(t.key)),
       });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'setup.starter_applied', meta, { type: 'workspace', id: ctx.workspaceId, diff: { industry } });
       return added;

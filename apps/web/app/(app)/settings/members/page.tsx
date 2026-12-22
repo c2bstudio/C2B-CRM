@@ -295,7 +295,7 @@ function InviteCard({ onInvited }: { onInvited: () => Promise<void> }) {
           <Alert>
             <AlertTitle>Invite link for {created.invitation.email}</AlertTitle>
             <AlertDescription className="grid gap-2">
-              <span>Send this link yourself for now; invitation emails arrive with the email sprint. It is shown only once.</span>
+              <span>{created.emailed ? 'We emailed it to them. You can also send it yourself; it is shown only once.' : 'Send this link yourself. It is shown only once.'}</span>
               <div className="flex gap-2">
                 <Input readOnly value={created.inviteUrl} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" aria-label="Invite link" />
                 <Button type="button" variant="outline" onClick={() => void copy()}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</Button>

@@ -10,6 +10,7 @@ import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
+import { Textarea } from '@c2b/ui/textarea';
 import { STATUS_LABEL } from '../../leads/status';
 import { FIELD, OP, STEP, SUBJECT } from '../words';
 
@@ -21,12 +22,12 @@ type Unit = keyof typeof UNITS;
 export interface Draft {
   id: string; kind: Kind;
   amount: string; unit: Unit; on: string;
-  title: string; days: string; priority: 'low' | 'normal' | 'high'; assign: 'owner' | 'nobody';
+  title: string; subject: string; body: string; days: string; priority: 'low' | 'normal' | 'high'; assign: 'owner' | 'nobody';
   status: string; tagId: string; ownerId: string;
   field: string; op: WorkflowOp; value: string; then: Draft[]; else: Draft[];
 }
 const newStep = (kind: Kind, subject: WorkflowSubject): Draft => ({
-  id: crypto.randomUUID().slice(0, 13), kind, amount: '1', unit: 'days', on: '', title: '', days: '1', priority: 'normal', assign: 'owner',
+  id: crypto.randomUUID().slice(0, 13), kind, amount: '1', unit: 'days', on: '', title: '', subject: '', body: '', days: '1', priority: 'normal', assign: 'owner',
   status: 'contacted', tagId: '', ownerId: '', field: Object.keys(WORKFLOW_FIELDS[subject])[0]!, op: 'is', value: '', then: [], else: [],
 });
 
@@ -54,6 +55,7 @@ export function toInput(d: Draft): unknown {
     case 'add_tag': return { id, kind, tagId: d.tagId };
     case 'assign_owner': return { id, kind, ownerId: d.ownerId };
     case 'tell_webhooks': return { id, kind };
+    case 'send_email': return { id, kind, subject: d.subject, body: d.body };
     case 'if': return { id, kind, field: d.field, op: d.op, value: d.op === 'set' || d.op === 'not_set' ? '' : d.value, then: d.then.map(toInput), else: d.else.map(toInput) };
   }
 }
@@ -124,6 +126,13 @@ function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; 
     case 'assign_owner': return row(<Field label="Owner" htmlFor={id('o')}><NativeSelect id={id('o')} value={s.ownerId} onChange={(e) => set({ ownerId: e.target.value })}>
       <option value="" disabled>Pick a person</option>{s.ownerId && !members.some((m) => m.userId === s.ownerId) && <option value={s.ownerId}>Someone not in the team</option>}{members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}
     </NativeSelect></Field>);
+    case 'send_email': return (
+      <div className="grid min-w-0 gap-3">
+        <Field label="Subject" htmlFor={id('sj')}><Input id={id('sj')} disabled={disabled} maxLength={150} value={s.subject} onChange={(e) => set({ subject: e.target.value })} /></Field>
+        <Field label="Email" htmlFor={id('b')}><Textarea id={id('b')} disabled={disabled} maxLength={5000} rows={7} value={s.body} onChange={(e) => set({ body: e.target.value })} /></Field>
+        <p className="-mt-1 text-xs text-muted-foreground">{`Goes to the ${subject === 'lead' || subject === 'contact' ? subject : `${SUBJECT[subject].one}’s contact`}, with a link to stop such emails. {person} becomes their name${subject === 'lead' || subject === 'contact' ? '' : ` and {name} the ${SUBJECT[subject].one}’s own`}. Someone without an email address is skipped.`}</p>
+      </div>
+    );
     case 'tell_webhooks': return <p className="text-sm text-muted-foreground">Every webhook that listens for “{WEBHOOK_EVENTS['workflow.step'].label}” gets this {SUBJECT[subject].one}. Add one in Settings, API and webhooks.</p>;
     case 'if': {
       const fields = WORKFLOW_FIELDS[subject];

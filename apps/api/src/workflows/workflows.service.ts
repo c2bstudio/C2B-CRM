@@ -8,7 +8,8 @@ import {
   type CreateWorkflowInput, type ListWorkflowsQuery, type UpdateWorkflowInput, type Workflow, type WorkflowPage, type WorkflowRunPage, type WorkflowRunStatus,
   type WorkflowRunStep, type WorkflowStepInput, type WorkflowSubject, type WorkflowTest, type WorkflowTrigger,
 } from '@c2b/schemas';
-import { DB } from '../tokens.js';
+import { CONFIG, DB } from '../tokens.js';
+import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
@@ -37,6 +38,7 @@ const columns = {
 export class WorkflowsService {
   constructor(
     @Inject(DB) private readonly db: Db,
+    @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
   ) {}
 
@@ -183,13 +185,14 @@ export class WorkflowsService {
       const [r] = rows<{ n: number }>(await tx.execute(sql`select count(*)::int as n from ${sql.identifier(table)} t where t.workspace_id = app_workspace_id() and t.${sql.identifier(column)} in (${list}) ${live ?? sql``}`));
       return r!.n === wanted.length;
     };
+    if (!this.config.EMAIL_FROM && all.some((s) => s.kind === 'send_email')) throw cannotPublish('Email is not set up yet, so its emails could not go out.');
     const tagIds = all.flatMap((s) => (s.kind === 'add_tag' ? [s.tagId] : []));
     if (trigger.match && (trigger.kind === 'lead_tagged' || trigger.kind === 'contact_tagged')) tagIds.push(trigger.match);
     if (!await has('tags', 'id', tagIds)) throw cannotPublish('A tag it uses was deleted. Pick another.');
     if (!await has('memberships', 'user_id', all.flatMap((s) => (s.kind === 'assign_owner' ? [s.ownerId] : [])))) throw cannotPublish('A person it uses is no longer in the team. Pick another.');
     if (trigger.kind === 'deal_stage' && trigger.match && !await has('stages', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The stage it waits for was removed. Pick another.');
     if (trigger.kind === 'form_submitted' && trigger.match && !await has('forms', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The form it waits for was archived. Pick another.');
-    if ((trigger.kind === 'lead_booked' || trigger.kind === 'contact_booked') && trigger.match && !await has('booking_pages', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The booking page it waits for was archived. Pick another.');
+    if ((trigger.kind === 'lead_booked' || trigger.kind === 'contact_booked' || trigger.kind === 'lead_missed' || trigger.kind === 'contact_missed') && trigger.match && !await has('booking_pages', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The booking page it waits for was archived. Pick another.');
   }
 
   private async lock(tx: Tx, id: string, expectedRevision: number) {

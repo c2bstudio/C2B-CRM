@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useState } from 'react';
 import { mfaCodeInput, signInInput, type SessionIssued, type SignInResult } from '@c2b/schemas';
@@ -62,6 +63,7 @@ function SignIn() {
         }}
         footer={{ text: 'New to C2B CRM?', href: '/sign-up', link: 'Create an account' }}
       />
+      <Link href="/forgot-password" className="mt-2 text-sm text-muted-foreground underline underline-offset-4">Forgot your password?</Link>
     </AuthShell>
   );
 }

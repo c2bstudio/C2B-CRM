@@ -1,0 +1,111 @@
+import { createHmac } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { signAws, type AwsKey } from './aws.js';
+import { asJobRunner, type Db } from './tenant.js';
+
+/** What an email says. The look is the same for all of them, so only the words are kept. */
+export interface EmailContent {
+  heading: string;
+  /** Paragraphs; a line break inside one is kept. */
+  lines: string[];
+  button?: { label: string; url: string };
+  /** Small print under the button. */
+  note?: string;
+}
+
+export interface EmailSetup {
+  from: string; region: string; key: AwsKey;
+  /** SES reports bounces and complaints through this configuration set. */
+  configurationSet: string | null;
+  webOrigin: string; apiOrigin: string; linkKey: Buffer;
+}
+
+/** How to send, or null while email is not set up. Half a setup stops the worker instead of losing mail quietly. */
+export function emailSetup(linkKey: Buffer, env: NodeJS.ProcessEnv = process.env): EmailSetup | null {
+  const get = (name: string) => env[name]?.trim() || null;
+  const from = get('EMAIL_FROM');
+  if (!from) return null;
+  const id = get('AWS_ACCESS_KEY_ID');
+  const secret = get('AWS_SECRET_ACCESS_KEY');
+  const webOrigin = get('WEB_ORIGIN');
+  const apiOrigin = get('API_ORIGIN');
+  if (!id || !secret || !webOrigin || !apiOrigin) throw new Error('Invalid environment: EMAIL_FROM needs AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WEB_ORIGIN and API_ORIGIN');
+  if (!/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(from)) throw new Error('Invalid environment: EMAIL_FROM must be one email address');
+  return { from, region: get('AWS_REGION') ?? 'ap-south-1', key: { id, secret }, configurationSet: get('SES_CONFIGURATION_SET'), webOrigin, apiOrigin, linkKey };
+}
+
+/** Proves an unsubscribe link came from us; worked out each time, so none is stored. */
+export const unsubscribeToken = (linkKey: Buffer, emailId: string): string => createHmac('sha256', linkKey).update(`unsubscribe.${emailId.toLowerCase()}`).digest('base64url');
+
+const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/** The same words as HTML and as plain text. Styles are inline: many mail apps drop the rest. */
+export function renderEmail(business: string, c: EmailContent, unsubscribe: string | null): { html: string; text: string } {
+  const p = (style: string, text: string) => `<p style="margin:0 0 16px;${style}">${escape(text).replace(/\n/g, '<br>')}</p>`;
+  const foot = unsubscribe ? `You get this because you are in touch with ${business}.` : `Sent for ${business}.`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"></head>
+<body style="margin:0;background:#f5f5f4;padding:24px 12px;font-family:-apple-system,'Segoe UI',Roboto,'Noto Sans',Arial,sans-serif;color:#1c1917">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e7e5e4;border-radius:8px"><tr><td style="padding:28px 24px;font-size:15px;line-height:1.6">
+${p('font-size:13px;color:#57534e', business)}<h1 style="margin:0 0 16px;font-size:20px;line-height:1.35">${escape(c.heading)}</h1>
+${c.lines.map((l) => p('', l)).join('\n')}
+${c.button ? `<p style="margin:24px 0"><a href="${escape(c.button.url)}" style="display:inline-block;background:#1c1917;color:#ffffff;text-decoration:none;padding:11px 18px;border-radius:6px;font-weight:600">${escape(c.button.label)}</a></p>
+${p('font-size:13px;color:#57534e;word-break:break-all', `Or open this address: ${c.button.url}`)}` : ''}
+${c.note ? p('font-size:13px;color:#57534e', c.note) : ''}</td></tr></table>
+<p style="margin:16px 0 0;font-size:12px;color:#57534e">${escape(foot)}${unsubscribe ? ` <a href="${escape(unsubscribe)}" style="color:#57534e">Stop these emails</a>` : ''}</p>
+</td></tr></table></body></html>`;
+  const text = [c.heading, ...c.lines, ...(c.button ? [`${c.button.label}: ${c.button.url}`] : []), ...(c.note ? [c.note] : []), `--\n${foot}${unsubscribe ? `\nStop these emails: ${unsubscribe}` : ''}`].join('\n\n');
+  return { html, text };
+}
+
+/** How SES answered. `final`: this email can never go, so it is not tried again. */
+export interface EmailResult { id: string | null; error: string | null; final: boolean }
+export type EmailPost = (url: string, headers: Record<string, string>, body: string) => Promise<{ status: number; body: string }>;
+
+const postAws: EmailPost = async (url, headers, body) => {
+  const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(15_000), redirect: 'error' });
+  return { status: res.status, body: await res.text() };
+};
+
+interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null }
+
+/** Our own account mail is from us; everything else reads as from the business, and answers go to it. */
+const OURS = new Set(['invitation', 'password_reset']);
+
+export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = postAws): Promise<EmailResult> {
+  const unsubscribe = e.optional ? `${e.id}.${unsubscribeToken(setup.linkKey, e.id)}` : null;
+  const { html, text } = renderEmail(OURS.has(e.kind) ? 'C2B CRM' : e.business, e.content, unsubscribe && `${setup.webOrigin}/unsubscribe#${unsubscribe}`);
+  // An encoded word, so a name in any script or with odd marks is safe in the header; a word may be 75 characters at most.
+  const name = [...(OURS.has(e.kind) ? 'C2B CRM' : e.business)].reduce((had, c) => (Buffer.byteLength(had + c) <= 45 ? had + c : had), '');
+  const url = `https://email.${setup.region}.amazonaws.com/v2/email/outbound-emails`;
+  const body = JSON.stringify({
+    FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${setup.from}>`,
+    Destination: { ToAddresses: [e.to_email] },
+    ...(e.reply_to && !OURS.has(e.kind) && { ReplyToAddresses: [e.reply_to] }),
+    ...(setup.configurationSet && { ConfigurationSetName: setup.configurationSet }),
+    Content: { Simple: {
+      Subject: { Data: e.subject, Charset: 'UTF-8' }, Body: { Html: { Data: html, Charset: 'UTF-8' }, Text: { Data: text, Charset: 'UTF-8' } },
+      ...(unsubscribe && { Headers: [
+        { Name: 'List-Unsubscribe', Value: `<${setup.apiOrigin}/v1/email/unsubscribe/${unsubscribe}>` }, { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' },
+      ] }),
+    } },
+  });
+  try {
+    const res = await post(url, signAws(setup.key, setup.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
+    if (res.status === 200) return { id: String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '') || null, error: null, final: false };
+    // 400 is this email (a bad address); 403, 429 and 5xx are our account or SES, and pass.
+    return { id: null, error: `ses ${res.status}`, final: res.status === 400 };
+  } catch {
+    return { id: null, error: 'connection', final: false };
+  }
+}
+
+/** Sends what is due, a batch at a time. Answers how many it tried. */
+export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): Promise<number> {
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10)`))) as unknown as { rows: Due[] };
+  await Promise.all(due.map(async (e) => {
+    const { id, error, final } = await sendEmail(setup, e, post);
+    await asJobRunner(db, (tx) => tx.execute(sql`select email_finish(${e.id}::uuid, ${e.attempt}, ${id}, ${error}, ${final})`));
+  }));
+  return due.length;
+}

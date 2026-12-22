@@ -16,6 +16,7 @@ export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId:
   const path = `/v1/contacts/${contactId}/portal`;
   const [access, setAccess] = useState<PortalAccess | null | undefined>(undefined);
   const [url, setUrl] = useState<string | null>(null);
+  const [emailed, setEmailed] = useState(false);
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -35,6 +36,7 @@ export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId:
     const made = await api<IssuedPortalLink>(path, { method: 'POST' });
     setAccess(made.access);
     setUrl(made.url);
+    setEmailed(made.emailed);
     setCopied(false);
   });
   const revoke = () => act(async () => {
@@ -65,7 +67,7 @@ export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId:
                 <Input ref={field} readOnly aria-label="Link for the client" value={url} onFocus={(e) => e.target.select()} />
                 <Button variant="outline" size="icon" aria-label="Copy the link" onClick={() => void copy()}><Copy /></Button>
               </div>
-              <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : `Send this to the client yourself. It works once, for ${access?.ready ? 'an hour' : '7 days'}, and is not shown again.`}</p>
+              <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : `${emailed ? 'We emailed it to the client. It' : 'Send this to the client yourself. It'} works once, for ${access?.ready ? 'an hour' : '7 days'}, and is not shown again.`}</p>
             </div>
           )}
           {!hasEmail && <p className="text-sm text-muted-foreground">Add and save an email first.</p>}

@@ -1,8 +1,8 @@
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  mfaVerifyInput, signInInput, signUpInput, switchWorkspaceInput,
-  type Me, type MfaVerifyInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput,
+  forgotPasswordInput, mfaVerifyInput, resetPasswordInput, signInInput, signUpInput, switchWorkspaceInput,
+  type ForgotPasswordInput, type Me, type MfaVerifyInput, type ResetPasswordInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput,
 } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import { CONFIG } from '../tokens.js';
@@ -11,7 +11,7 @@ import { clientIp } from '../client-ip.js';
 import { MfaService } from '../mfa/mfa.service.js';
 import { readChallenge } from '../mfa/totp.js';
 import { AuthService, type AuthContext } from './auth.service.js';
-import { clearAccountLimit, clearMfaLimit, limitAuth, limitMfa } from './rate-limit.js';
+import { clearAccountLimit, clearMfaLimit, limitAuth, limitForgot, limitMfa } from './rate-limit.js';
 import { Auth, SESSION_COOKIE, SessionGuard, sessionToken } from './session.guard.js';
 import { requestMeta, sendSession } from './session-cookie.js';
 
@@ -66,6 +66,22 @@ export class AuthController {
     });
     await clearMfaLimit(userId);
     return sendSession(res, session, this.config);
+  }
+
+  /** Always the same answer, whether the address has an account or not. */
+  @Post('forgot-password')
+  @HttpCode(204)
+  async forgot(@Body(new ZodPipe(forgotPasswordInput)) body: ForgotPasswordInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitForgot(clientIp(req), body.email);
+    await this.auth.forgotPassword(body.email);
+  }
+
+  /** The link's token comes in the body, so it is never logged. */
+  @Post('reset-password')
+  @HttpCode(204)
+  async reset(@Body(new ZodPipe(resetPasswordInput)) body: ResetPasswordInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitAuth(clientIp(req));
+    await this.auth.resetPassword(body.token, body.password, requestMeta(req));
   }
 
   @Post('sign-out')

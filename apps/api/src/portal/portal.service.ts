@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
-import { clientAnswers, contacts, desc, eq, and, isNull, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { clientAnswers, contacts, desc, eq, and, isNull, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
   invoiceNumber, type ClientAnswer, type ClientAnswerKind, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
@@ -10,6 +10,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
+import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string }
@@ -39,6 +40,7 @@ export class PortalService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
   ) {}
 
   // For the client ------------------------------------------------------------
@@ -175,7 +177,17 @@ export class PortalService {
         throw err;
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId });
-      return { access: toAccess(row!), url: `${this.config.WEB_ORIGIN}/portal/link#${token}` };
+      const url = `${this.config.WEB_ORIGIN}/portal/link#${token}`;
+      const [ws] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
+      const emailed = await this.email.queue(tx, ctx, {
+        kind: 'portal_link', to: c.email, aboutId: contactId, subject: had?.passwordSetAt ? `Choose a new password for ${ws!.name}` : `Your client area at ${ws!.name}`,
+        content: {
+          heading: had?.passwordSetAt ? 'Choose a new password' : `Welcome to ${ws!.name}`,
+          lines: [had?.passwordSetAt ? 'Use the link below to choose a new password for your client area.' : 'Follow your projects, answer proposals and see your invoices in one place. Choose a password to get in.'],
+          button: { label: 'Choose a password', url }, note: `The link works once, for ${had?.passwordSetAt ? 'an hour' : '7 days'}.`,
+        },
+      });
+      return { access: toAccess(row!), url, emailed };
     });
   }
 

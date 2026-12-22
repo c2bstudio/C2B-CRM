@@ -24,6 +24,9 @@ servers:
     env:
       secret:
         - DATABASE_URL:WORKER_DATABASE_URL   # its own login, crm_worker
+        # Only the worker sends email.
+        - AWS_ACCESS_KEY_ID
+        - AWS_SECRET_ACCESS_KEY
 
 proxy:
   host: <%= ENV.fetch("API_HOST") %>
@@ -52,6 +55,12 @@ env:
     API_PORT: 4000
     WEB_ORIGIN: <%= ENV.fetch("WEB_ORIGIN") %>
     LOG_LEVEL: info
+    # Email is off while EMAIL_FROM is empty.
+    API_ORIGIN: https://<%= ENV.fetch("API_HOST") %>
+    EMAIL_FROM: <%= ENV.fetch("EMAIL_FROM", "") %>
+    AWS_REGION: <%= ENV.fetch("AWS_REGION", "ap-south-1") %>
+    SES_CONFIGURATION_SET: <%= ENV.fetch("SES_CONFIGURATION_SET", "") %>
+    SES_TOPIC_ARN: <%= ENV.fetch("SES_TOPIC_ARN", "") %>
   secret:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
     - PUSH_PRIVATE_KEY      # the API hands out its public half, the worker signs with it

@@ -1,0 +1,213 @@
+import { sql } from 'drizzle-orm';
+import { beforeAll, describe, expect, it } from 'vitest';
+import { signAws } from '../src/aws.js';
+import { emailSetup, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
+import { newId } from '../src/ids.js';
+import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { runWorkflows } from '../src/workflow-engine.js';
+import { leads, passwordResets, workflows, workflowVersions } from '../src/schema.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+// Migration 0052: who may queue email, sending it once, and never again to who said no.
+
+let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
+let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let b: typeof a;
+let viewer = '';
+let member = '';
+const key = Buffer.alloc(32, 9);
+const env = { NODE_ENV: 'test', EMAIL_FROM: 'crm@mail.example.com', AWS_ACCESS_KEY_ID: 'AKID', AWS_SECRET_ACCESS_KEY: 'shh', WEB_ORIGIN: 'https://app.example.com', API_ORIGIN: 'https://api.example.com' };
+const setup = emailSetup(key, env)!;
+const as = <T>(actorId: string, fn: Parameters<typeof withTenant<T>>[2], w = a) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
+const rows = <T>(r: unknown) => (r as { rows: T[] }).rows;
+
+const queue = async (who = a.ownerId, over: { kind?: string; to?: string; subject?: string; optional?: boolean; ws?: string; by?: string } = {}) => {
+  const id = newId();
+  await as(who, (tx) => tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, optional, created_by)
+    values (${id}, ${over.ws ?? a.workspaceId}, ${over.kind ?? 'document'}, ${over.to ?? 'c@client.test'}, ${over.subject ?? 'Hello'}, '{"heading":"Hello","lines":["Hi"]}'::jsonb, ${over.optional ?? false}, ${over.by ?? who})`));
+  return id;
+};
+const state = async (id: string) => (await pg.query<{ status: string; attempts: number; content: unknown; last_error: string | null; provider_id: string | null }>('select status, attempts, content, last_error, provider_id from emails where id = $1', [id])).rows[0]!;
+interface Sent { FromEmailAddress: string; ReplyToAddresses?: string[]; Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Html: { Data: string }; Text: { Data: string } }; Headers?: { Name: string; Value: string }[] } } }
+async function send(status = 200, answer: () => string = () => JSON.stringify({ MessageId: newId() })) {
+  const sent: Sent[] = [];
+  const post: EmailPost = async (url, headers, body) => {
+    expect(url).toBe('https://email.ap-south-1.amazonaws.com/v2/email/outbound-emails');
+    expect(headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKID\/\d{8}\/ap-south-1\/ses\/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=[0-9a-f]{64}$/);
+    sent.push(JSON.parse(body) as Sent);
+    return { status, body: answer() };
+  };
+  await sendEmails(db, setup, post);
+  return sent;
+}
+async function refused(work: Promise<unknown>, pattern: RegExp) {
+  const err = await work.then(() => null, (e: unknown) => e as Error & { cause?: Error });
+  expect(`${err?.message} ${err?.cause?.message}`).toMatch(pattern);
+}
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  a = await seedWorkspaceWithOwner(db, 'Alpha');
+  b = await seedWorkspaceWithOwner(db, 'Beta');
+  const join = async (role: string) => {
+    const id = newId();
+    await pg.query('insert into users (id, email, name) values ($1, $2, $3)', [id, `${role}@alpha.test`, role]);
+    await pg.query('insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, $4)', [newId(), a.workspaceId, id, role]);
+    return id;
+  };
+  viewer = await join('viewer');
+  member = await join('member');
+  await pg.query(`update workspaces set email = 'hello@alpha.test' where id = $1`, [a.workspaceId]);
+});
+
+it('signs as the AWS documentation does', () => {
+  const headers = signAws({ id: 'AKIDEXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' }, 'us-east-1', 'iam', 'GET', new URL('https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08'),
+    { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' }, '', new Date('2015-08-30T12:36:00Z'));
+  expect(headers.authorization).toContain('Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7');
+});
+
+it('is off without a sender and refuses half a setup', () => {
+  expect(emailSetup(key, {})).toBeNull();
+  expect(() => emailSetup(key, { ...env, API_ORIGIN: '' })).toThrow(/API_ORIGIN/);
+  expect(() => emailSetup(key, { ...env, EMAIL_FROM: 'A <a@b.test>' })).toThrow(/EMAIL_FROM/);
+});
+
+it('writes safe HTML and the same words as text', () => {
+  const { html, text } = renderEmail('A & B <x>', { heading: '<script>', lines: ['வணக்கம்\nनमस्ते', '"q"'], button: { label: 'Go', url: 'https://x.test/?a="1"&b' } }, 'https://x.test/stop');
+  expect(html).not.toMatch(/<script>|<x>|="1"/);
+  expect(html).toContain('வணக்கம்<br>नमस्ते');
+  expect(text).toContain('Go: https://x.test/?a="1"&b');
+  expect(text).toContain('Stop these emails: https://x.test/stop');
+});
+
+describe('the queue', () => {
+  it('takes email from the team, not from viewers or for someone else', async () => {
+    await refused(queue(viewer), /row-level security/);
+    await refused(queue(member, { kind: 'invitation' }), /row-level security/);
+    await refused(queue(member, { kind: 'password_reset' }), /row-level security/);
+    await refused(queue(member, { by: a.ownerId }), /row-level security/);
+    await refused(queue(a.ownerId, { ws: b.workspaceId }), /row-level security/);
+    await refused(queue(a.ownerId, { subject: 'a\r\nBcc: x@y.z' }), /emails_subject_check/);
+    await refused(queue(a.ownerId, { to: 'a@b.test,c@d.test@' }), /emails_to_email_check/);
+  });
+
+  it('never shows the text to an app role, nor anything to another workspace', async () => {
+    const id = await queue(member);
+    await refused(as(a.ownerId, (tx) => tx.execute(sql`select content from emails`)), /permission denied/);
+    expect(rows(await as(viewer, (tx) => tx.execute(sql`select id from emails where id = ${id}`)))).toHaveLength(1);
+    expect(rows(await as(b.ownerId, (tx) => tx.execute(sql`select id from emails`), b))).toHaveLength(0);
+    await refused(as(a.ownerId, (tx) => tx.execute(sql`select * from email_claim(1)`)), /permission denied/);
+    await send();
+  });
+
+  it('sends once, from the business, and wipes the text', async () => {
+    const id = await queue();
+    const [first, ...more] = await send();
+    expect(more).toEqual([]);
+    expect(first!.Destination.ToAddresses).toEqual(['c@client.test']);
+    expect(first!.ReplyToAddresses).toEqual(['hello@alpha.test']);
+    const { rows: [ws] } = await pg.query<{ name: string }>('select name from workspaces where id = $1', [a.workspaceId]);
+    expect(first!.FromEmailAddress).toBe(`=?UTF-8?B?${Buffer.from(ws!.name).toString('base64')}?= <crm@mail.example.com>`);
+    expect(first!.Content.Simple.Headers).toBeUndefined();
+    expect(await state(id)).toMatchObject({ status: 'sent', attempts: 1, content: null });
+    expect(await send()).toEqual([]);
+  });
+
+  it('tries again when SES is busy, and gives up on a refusal or after six tries', async () => {
+    const busy = await queue();
+    await send(429);
+    expect(await state(busy)).toMatchObject({ status: 'pending', last_error: 'ses 429' });
+    expect(await send()).toEqual([]); // not yet
+    for (let i = 0; i < 5; i++) {
+      await pg.query('update emails set next_at = now() where id = $1', [busy]);
+      await send(503);
+    }
+    expect(await state(busy)).toMatchObject({ status: 'failed', attempts: 6, content: null });
+    const bad = await queue();
+    await send(400);
+    expect(await state(bad)).toMatchObject({ status: 'failed', attempts: 1, content: null });
+  });
+});
+
+it('stops everything after a bounce, and only optional email after an unsubscribe', async () => {
+  const feedback = (provider: string, to: string, reason = 'bounce') => withoutTenant(db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select email_feedback(${provider}, ${to}::citext, ${reason}) as ok`))[0]!.ok);
+  const optional = await queue(a.ownerId, { to: 'no@client.test', optional: true, kind: 'workflow' });
+  const [sent] = await send();
+  const token = `${optional}.${unsubscribeToken(key, optional)}`;
+  expect(sent!.Content.Simple.Headers).toEqual([{ Name: 'List-Unsubscribe', Value: `<https://api.example.com/v1/email/unsubscribe/${token}>` }, { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' }]);
+  expect(sent!.Content.Simple.Body.Html.Data).toContain(`https://app.example.com/unsubscribe#${token}`);
+  const stop = (id: string) => withoutTenant(db, async (tx) => rows<{ b: string | null }>(await tx.execute(sql`select email_unsubscribe(${id}::uuid) as b`))[0]!.b);
+  expect(await stop(await queue())).toBeNull(); // an invoice has no such link
+  await send();
+  expect([await stop(optional), await stop(optional)].every((x) => typeof x === 'string')).toBe(true);
+  const [again, invoice] = [await queue(a.ownerId, { to: 'NO@client.test', optional: true, kind: 'workflow' }), await queue(a.ownerId, { to: 'no@client.test' })];
+  await send();
+  expect([(await state(again)).status, (await state(invoice)).status]).toEqual(['suppressed', 'sent']);
+
+  const { provider_id: provider } = await state(invoice);
+  expect(await feedback(provider!, 'stranger@client.test')).toBe(false);
+  expect(await feedback('made-up', 'no@client.test')).toBe(false);
+  expect(await feedback(provider!, 'no@client.test', 'unsubscribe')).toBe(false);
+  expect(await feedback(provider!, 'no@client.test')).toBe(true);
+  const after = await queue(a.ownerId, { to: 'no@client.test' });
+  expect(await send()).toEqual([]);
+  expect((await state(after)).status).toBe('suppressed');
+});
+
+it('holds what it takes, so two workers do not send the same', async () => {
+  const ids = [await queue(), await queue(), await queue()];
+  const claim = () => asJobRunner(db, async (tx) => rows<{ id: string }>(await tx.execute(sql`select id from email_claim(2)`)).map((r) => r.id));
+  const [one, two, three] = [await claim(), await claim(), await claim()];
+  expect([...one, ...two].sort()).toEqual(ids.sort());
+  expect(three).toEqual([]);
+});
+
+describe('a forgotten password', () => {
+  const forgot = (email: string, hash: string) => withoutTenant(db, (tx) => tx.execute(sql`select auth_forgot_password(${email}::citext, ${hash}, ${newId()}::uuid, ${newId()}::uuid, 'Choose', '{"heading":"x","lines":[]}'::jsonb)`));
+  const reset = (hash: string, pw = 'new-hash') => withoutTenant(db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select auth_reset_password(${hash}, ${pw}, null) as ok`))[0]!.ok);
+  const h = (c: string) => c.repeat(64);
+  it('sends a link only to someone with an account, three at most, and works once', async () => {
+    await pg.query(`update users set password_hash = 'old' where id = $1`, [member]);
+    const count = async () => Number((await pg.query<{ n: string }>('select count(*) as n from password_resets')).rows[0]!.n);
+    await forgot('nobody@alpha.test', h('0'));
+    expect(await count()).toBe(0);
+    for (const c of ['1', '2', '3', '4']) await forgot('member@alpha.test', h(c));
+    expect(await count()).toBe(3);
+    await pg.query(`insert into sessions (id, user_id, workspace_id, expires_at) values ('s', $1, $2, now() + interval '1 day')`, [member, a.workspaceId]);
+    await refused(as(a.ownerId, (tx) => tx.select().from(passwordResets)), /permission denied/);
+    expect(await reset(h('9'))).toBe(false);
+    expect(await reset(h('2'))).toBe(true);
+    expect([await reset(h('2')), await reset(h('1'))]).toEqual([false, false]);
+    const { rows: [u] } = await pg.query('select password_hash, (select count(*)::int from sessions where user_id = u.id) as sessions from users u where id = $1', [member]);
+    expect(u).toEqual({ password_hash: 'new-hash', sessions: 0 });
+  });
+  it('refuses a link that is too old', async () => {
+    await forgot('member@alpha.test', h('5'));
+    await pg.query(`update password_resets set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour'`);
+    expect(await reset(h('5'))).toBe(false);
+  });
+});
+
+it('is a step of a workflow, to the lead or the contact behind a record', async () => {
+  const publish = async (kind: string) => {
+    const id = newId();
+    const steps = [{ id: 's', kind: 'send_email', subject: 'Hi {person}', body: 'About {name}\n\nBye' }];
+    await as(a.ownerId, async (tx) => {
+      await tx.insert(workflows).values({ id, workspaceId: a.workspaceId, name: kind, trigger: { kind, match: null }, steps, createHash: Buffer.alloc(32) });
+      await tx.insert(workflowVersions).values({ id: newId(), workspaceId: a.workspaceId, workflowId: id, version: 1, triggerKind: kind, triggerMatch: null, steps, publishedBy: a.ownerId });
+      await tx.update(workflows).set({ liveVersion: 1, lastVersion: 1 }).where(sql`id = ${id}`);
+    });
+    return async () => (await pg.query<{ detail: string }>(`select s.detail from workflow_run_steps s join workflow_runs r on r.id = s.run_id where r.workflow_id = $1 order by s.detail`, [id])).rows.map((r) => r.detail);
+  };
+  const said = await publish('lead_created');
+  for (const [name, email] of [['Asha', 'asha@client.test'], ['Nobody', null], ['Stopped', 'no@client.test']] as const) {
+    await as(a.ownerId, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name, email }));
+  }
+  await runWorkflows(db, 5000);
+  expect(await said()).toEqual(['Sent nothing: there is no email address', 'Sent nothing: this address asked for no more email, or does not work', 'Sent the email “Hi Asha”']);
+  await pg.query(`update emails set next_at = now() + interval '1 day' where kind <> 'workflow' and status = 'pending'`);
+  const [mail] = await send();
+  expect(mail!.Content.Simple.Body.Text.Data).toContain('About Asha\n\nBye');
+  expect(mail!.Content.Simple.Subject.Data).toBe('Hi Asha');
+});

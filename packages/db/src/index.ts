@@ -9,6 +9,8 @@ export {
   isPublicAddress, postWebhook, sendWebhooks, signWebhook, webhookKey, webhookSecret,
   type WebhookPost, type WebhookResult,
 } from './webhooks.js';
+export { emailSetup, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
+export { signAws, type AwsKey } from './aws.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';

@@ -1,0 +1,185 @@
+import { execFileSync } from 'node:child_process';
+import { createSign, generateKeyPairSync } from 'node:crypto';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { PGlite } from '@electric-sql/pglite';
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { newId, unsubscribeToken, webhookKey, type EmailContent } from '@c2b/db';
+import type { Booking, BookingReceipt } from '@c2b/schemas';
+import { EmailService } from '../src/email/email.service.js';
+import { testApp } from './helpers.js';
+
+let app: NestFastifyApplication;
+let pg: PGlite;
+let ip = 0;
+let owner = '';
+const PASSWORD = 'long enough pass';
+const TOPIC = 'arn:aws:sns:ap-south-1:123456789012:ses-events';
+const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object | string, token = owner, headers = {}) =>
+  app.inject({ method, url, payload: body, remoteAddress: `10.52.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } });
+interface Row { id: string; kind: string; to_email: string; subject: string; content: EmailContent | null; status: string }
+const mails = async (kind: string) => (await pg.query<Row>(`select id, kind, to_email::text, subject, content, status from emails where kind = $1 order by created_at, id`, [kind])).rows;
+const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-in', { email, password }, '');
+
+beforeAll(async () => {
+  ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: TOPIC } }));
+  owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
+});
+afterAll(() => app?.close());
+
+it('emails an invitation with the same link the inviter sees', async () => {
+  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true });
+  const res = (await call('POST', '/v1/invitations', { email: 'new@mail.test', role: 'member' })).json();
+  expect(res.emailed).toBe(true);
+  const [mail] = await mails('invitation');
+  expect(mail).toMatchObject({ to_email: 'new@mail.test', subject: 'Mira invited you to Mira Studio', content: { button: { url: res.inviteUrl } } });
+});
+
+describe('a forgotten password', () => {
+  const forgot = (email: string) => call('POST', '/v1/auth/forgot-password', { email }, '');
+  const tokenOf = (m: Row) => m.content!.button!.url.split('#')[1]!;
+  it('answers the same for every address, and the link works once', async () => {
+    for (const email of ['mira@mail.test', 'nobody@mail.test']) expect([(await forgot(email)).statusCode, (await forgot(email)).body]).toEqual([204, '']);
+    const sent = await mails('password_reset');
+    expect(sent.map((m) => m.to_email)).toEqual(['mira@mail.test', 'mira@mail.test']);
+    const reset = (token: string, password: string) => call('POST', '/v1/auth/reset-password', { token, password }, '');
+    expect((await reset(tokenOf(sent[0]!), 'short')).statusCode).toBe(400);
+    expect((await reset('A'.repeat(43), 'another good one')).statusCode).toBe(410);
+    expect((await reset(tokenOf(sent[0]!), 'another good one')).statusCode).toBe(204);
+    expect((await reset(tokenOf(sent[1]!), 'yet another one')).statusCode).toBe(410);
+    expect((await call('GET', '/v1/auth/me')).statusCode).toBe(401);
+    expect((await signIn('mira@mail.test', PASSWORD)).statusCode).toBe(401);
+    owner = (await signIn('mira@mail.test', 'another good one')).json().token;
+    expect(owner).toBeTruthy();
+  });
+  it('does not fill a mailbox', async () => {
+    const codes = [];
+    for (let i = 0; i < 4; i++) codes.push((await forgot('victim@mail.test')).statusCode);
+    expect(codes).toEqual([204, 204, 204, 429]);
+  });
+});
+
+it('emails a proposal to its contact only', async () => {
+  const contact = async (over: object) => (await call('POST', '/v1/contacts', { id: newId(), name: 'Asha', ...over })).json().id as string;
+  const quote = async (contactId: string) => {
+    const made = await call('POST', '/v1/quotes', { id: newId(), title: 'New site', contactId, items: [{ description: 'Design', qty: 1, unitPaise: 1000000, taxRateBp: 1800 }] });
+    expect(made.statusCode, made.body).toBe(201);
+    const sent = await call('PATCH', `/v1/quotes/${made.json().id}`, { status: 'sent' });
+    expect(sent.statusCode, sent.body).toBeLessThan(300);
+    return made.json().id as string;
+  };
+  const id = await quote(await contact({ email: 'asha@client.test' }));
+  const res = (await call('POST', `/v1/quotes/${id}/links`, { days: 7, email: true })).json();
+  expect(res.emailed).toBe(true);
+  expect((await call('POST', `/v1/quotes/${id}/links`, { days: 7 })).json().emailed).toBe(false);
+  const [mail, ...more] = await mails('document');
+  expect(more).toEqual([]);
+  expect(mail).toMatchObject({ to_email: 'asha@client.test', content: { heading: 'New site', button: { url: res.url } } });
+  expect((await call('POST', `/v1/quotes/${await quote(await contact({}))}/links`, { days: 7, email: true })).json().error.code).toBe('email_missing');
+});
+
+it('emails a portal link', async () => {
+  const id = (await call('POST', '/v1/contacts', { id: newId(), name: 'Ravi', email: 'ravi@client.test' })).json().id;
+  const res = (await call('POST', `/v1/contacts/${id}/portal`)).json();
+  expect(res.emailed).toBe(true);
+  expect(await mails('portal_link')).toMatchObject([{ to_email: 'ravi@client.test', content: { button: { url: res.url } } }]);
+});
+
+it('tells a visitor about their meeting, once a change, and reminds them only of the time that holds', async () => {
+  const page = (await call('POST', '/v1/booking-pages', { id: newId(), name: 'Intro call' })).json();
+  const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+  const times = (await call('GET', `/v1/public-bookings/pages/${page.id}/times?from=${day(3)}&to=${day(12)}`, undefined, '')).json().times as string[];
+  const { started } = (await call('GET', `/v1/public-bookings/pages/${page.id}`, undefined, '')).json();
+  await new Promise((r) => setTimeout(r, 2600));
+  const id = newId();
+  const body = { id, started, startsAt: times[0], name: 'Vera', email: 'vera@client.test', phone: '+919876543210', answers: [], timeZone: 'Asia/Kolkata' };
+  const made = (await call('POST', `/v1/public-bookings/pages/${page.id}`, body, '')).json() as BookingReceipt;
+  await call('POST', `/v1/public-bookings/pages/${page.id}`, body, ''); // a retry
+  expect(await mails('booking')).toMatchObject([{ to_email: 'vera@client.test', status: 'pending', content: { heading: 'Your meeting is booked', button: { url: `http://localhost:3000/meeting/${id}#${made.token}` } } }]);
+  expect(await mails('booking_reminder')).toHaveLength(1);
+  await call('POST', '/v1/public-bookings/move', { id, token: made.token, startsAt: times[1] }, '');
+  expect((await mails('booking')).map((m) => m.status)).toEqual(['cancelled', 'pending']);
+  expect((await mails('booking_reminder')).map((m) => m.status)).toEqual(['cancelled', 'pending']);
+  const [meeting] = (await call('GET', '/v1/bookings')).json().items as Booking[];
+  expect((await call('PATCH', `/v1/bookings/${id}`, { status: 'cancelled', expectedRevision: meeting!.revision })).statusCode).toBeLessThan(300);
+  expect((await mails('booking')).at(-1)).toMatchObject({ status: 'pending', content: { heading: 'Your meeting is cancelled' } });
+  expect((await mails('booking_reminder')).map((m) => m.status)).toEqual(['cancelled', 'cancelled']);
+});
+
+it('stops optional email with the link at its foot', async () => {
+  const id = newId();
+  await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, optional) select $1, id, 'workflow', 'out@client.test', 'x', '{}', true from workspaces limit 1`, [id]);
+  const token = `${id}.${unsubscribeToken(webhookKey(), id)}`;
+  expect((await call('POST', '/v1/email/unsubscribe', { token: `${id}.${'A'.repeat(43)}` }, '')).statusCode).toBe(404);
+  expect((await call('POST', '/v1/email/unsubscribe', { token }, '')).json()).toEqual({ business: 'Mira Studio' });
+  const oneClick = await call('POST', `/v1/email/unsubscribe/${token}`, 'List-Unsubscribe=One-Click', '', { 'content-type': 'application/x-www-form-urlencoded' });
+  expect(oneClick.statusCode).toBe(200);
+  expect((await pg.query(`select reason from email_suppressions where email = 'out@client.test'`)).rows).toEqual([{ reason: 'unsubscribe' }]);
+});
+
+describe('reports from SES', () => {
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const openssl = [process.env.OPENSSL, 'C:/Program Files/Git/usr/bin/openssl.exe', '/usr/bin/openssl'].find((p) => p && existsSync(p));
+  const url = 'https://sns.ap-south-1.amazonaws.com/SimpleNotificationService-abc123.pem';
+  const sign = (m: Record<string, string>) => {
+    const text = ['Message', 'MessageId', 'Subject', 'SubscribeURL', 'Timestamp', 'Token', 'TopicArn', 'Type'].filter((k) => k in m).map((k) => `${k}\n${m[k]}\n`).join('');
+    return { ...m, SignatureVersion: '2', SigningCertURL: url, Signature: createSign('RSA-SHA256').update(text).sign(privateKey, 'base64') };
+  };
+  const note = (over = {}, message: object = {}) => sign({ Type: 'Notification', MessageId: 'm', TopicArn: TOPIC, Message: JSON.stringify(message), Timestamp: new Date().toISOString(), ...over });
+  const post = (m: object) => call('POST', '/v1/email/ses', JSON.stringify(m), '', { 'content-type': 'text/plain; charset=UTF-8' });
+  const fetched: string[] = [];
+  beforeAll(() => {
+    const dir = mkdtempSync(join(tmpdir(), 'sns-'));
+    let cert = '';
+    try {
+      writeFileSync(join(dir, 'key.pem'), privateKey.export({ type: 'pkcs8', format: 'pem' }));
+      cert = execFileSync(openssl!, ['req', '-x509', '-new', '-key', join(dir, 'key.pem'), '-subj', '/CN=sns.amazonaws.com', '-days', '1'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    } finally {
+      rmSync(dir, { recursive: true });
+    }
+    app.get(EmailService).fetchText = async (u) => { fetched.push(u); return cert; };
+  });
+
+  it('are taken only when Amazon signed them, for our topic, just now', async () => {
+    expect((await post(note())).statusCode).toBe(204);
+    for (const bad of [
+      { ...note(), Message: '{"changed":1}' }, note({ TopicArn: `${TOPIC}x` }), note({ Timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString() }),
+      { ...note(), SignatureVersion: '1' }, { ...note(), SigningCertURL: 'https://evil.example.com/SimpleNotificationService-abc123.pem' },
+      { ...note(), SigningCertURL: 'https://sns.ap-south-1.amazonaws.com.evil.com/SimpleNotificationService-a.pem' }, { Type: 'Notification' }, [], 'x' as unknown as object,
+      sign({ Type: 'SubscriptionConfirmation', MessageId: 'm', TopicArn: TOPIC, Message: 'x', Timestamp: new Date().toISOString(), Token: 't', SubscribeURL: 'https://evil.example.com/?Action=ConfirmSubscription&x' }),
+    ]) expect((await post(bad)).statusCode, JSON.stringify(bad).slice(0, 80)).toBe(403);
+    expect(fetched).toEqual([url]);
+    const confirm = 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=x&Token=t';
+    expect((await post(sign({ Type: 'SubscriptionConfirmation', MessageId: 'm', TopicArn: TOPIC, Message: 'x', Timestamp: new Date().toISOString(), Token: 't', SubscribeURL: confirm }))).statusCode).toBe(204);
+    expect(fetched).toEqual([url, confirm]);
+  });
+
+  it('stop email to an address that bounced for good', async () => {
+    const add = async (provider: string, to: string) => pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, status, sent_at, provider_id) select $1, id, 'document', $2, 'x', 'sent', now(), $3 from workspaces limit 1`, [newId(), to, provider]);
+    await add('p1', 'gone@client.test');
+    await add('p2', 'full@client.test');
+    await add('p3', 'angry@client.test');
+    await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p1' }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'gone@client.test' }] } }));
+    await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p2' }, bounce: { bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'full@client.test' }] } }));
+    await post(note({}, { eventType: 'Complaint', mail: { messageId: 'p3' }, complaint: { complainedRecipients: [{ emailAddress: 'Angry <angry@client.test>' }] } }));
+    expect((await pg.query(`select email::text, reason from email_suppressions where reason <> 'unsubscribe' order by email`)).rows).toEqual([{ email: 'angry@client.test', reason: 'complaint' }, { email: 'gone@client.test', reason: 'bounce' }]);
+  });
+});
+
+it('stays out of the way while it is not set up', async () => {
+  const { app: plain } = await testApp();
+  try {
+    const go = (url: string, payload: object, token = '') => plain.inject({ method: 'POST', url, payload, remoteAddress: '10.52.200.1', headers: token ? { authorization: `Bearer ${token}` } : {} });
+    const { token } = (await go('/v1/auth/sign-up', { name: 'O', email: 'o@plain.test', password: PASSWORD, workspaceName: 'Plain' })).json();
+    expect((await go('/v1/invitations', { email: 'x@plain.test', role: 'member' }, token)).json().emailed).toBe(false);
+    expect((await go('/v1/auth/forgot-password', { email: 'o@plain.test' })).json().error.code).toBe('email_off');
+    expect((await go('/v1/email/ses', {})).statusCode).toBe(403);
+    const flow = (await go('/v1/workflows', { id: newId(), name: 'Reply', trigger: { kind: 'lead_created', match: null }, steps: [{ id: 's', kind: 'send_email', subject: 'Hi', body: 'Hello' }] }, token)).json();
+    const live = await plain.inject({ method: 'PUT', url: `/v1/workflows/${flow.id}/live`, payload: { live: true, expectedRevision: flow.revision }, headers: { authorization: `Bearer ${token}` } });
+    expect([live.statusCode, live.json().error.message]).toEqual([400, 'Email is not set up yet, so its emails could not go out.']);
+  } finally {
+    await plain.close();
+  }
+});

@@ -21,6 +21,7 @@ export type WorkflowStep = { id: string } & (
   | { kind: 'set_status'; status: string }
   | { kind: 'add_tag'; tagId: string }
   | { kind: 'assign_owner'; ownerId: string }
+  | { kind: 'send_email'; subject: string; body: string }
   | { kind: 'tell_webhooks' });
 /** What conditions and texts may use of a record. */
 export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
@@ -81,6 +82,18 @@ const span = (minutes: number) => {
 };
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
+/** Who an email about this record goes to: the lead or contact itself, or the contact it is for. */
+export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<{ name: string; email: string | null } | null> {
+  const own = record.type === 'lead' || record.type === 'contact';
+  const table = sql.identifier(WORKFLOW_RECORDS[record.type].table);
+  const [p] = rows<{ name: string; email: string | null }>(await tx.execute(own
+    ? sql`select r.name, r.email::text as email from ${table} r where r.id = ${record.id} and r.deleted_at is null`
+    : sql`select c.name, c.email::text as email from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
+  return p ?? null;
+}
+/** {person} is who it goes to, {name} the record. */
+const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => (k === 'name' ? record.name : person));
+
 /** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
 export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
   return steps.flatMap((s): WorkflowPreview[] => {
@@ -96,6 +109,7 @@ export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): 
       case 'set_status': return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
+      case 'send_email': return [line(`Would email “${fill(s.subject, record, record.name)}”`)];
       case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });
@@ -164,6 +178,19 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
       await tx.execute(sql`update ${table} set owner_id = ${step.ownerId}${record.type === 'deal' ? sql`, revision = revision + 1` : sql``} where id = ${record.id} and deleted_at is null`);
       await log(`${record.type}.updated`, record.type, record.id, ['ownerId']);
       return { detail: 'Set the owner' };
+    }
+    case 'send_email': {
+      const person = await workflowPerson(tx, record);
+      if (!person?.email) return { detail: 'Sent nothing: there is no email address' };
+      const [stop] = rows(await tx.execute(sql`select 1 from email_suppressions where email = ${person.email}::citext limit 1`));
+      if (stop) return { detail: 'Sent nothing: this address asked for no more email, or does not work' };
+      const subject = fill(step.subject, record, person.name).replace(/\s+/g, ' ').trim().slice(0, 200);
+      const id = newId();
+      // Named columns only: the role may not write the rest, not even as defaults.
+      await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, optional, created_by) values (${id}, ${workspaceId}, 'workflow', ${person.email}, ${subject},
+        ${JSON.stringify({ heading: subject, lines: fill(step.body, record, person.name).split(/\n{2,}/) })}::jsonb, ${record.id}, true, ${claim.actor_id})`);
+      await log('email.queued', record.type, record.id);
+      return { detail: `Sent the email “${subject}”` };
     }
     case 'tell_webhooks': {
       // Named and counted as in the other webhooks: a proposal, and money in paise.

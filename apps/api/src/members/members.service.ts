@@ -2,12 +2,13 @@ import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import {
-  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, sql, users, withoutTenant, withTenant, type Db, type Tx,
+  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, sql, users, workspaces, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreatedInvitation, Invitation, InvitationPreview, Member, Role } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, rows, sha256, type AuthContext, type IssuedSession, type RequestMeta } from '../auth/auth.service.js';
+import { EmailService } from '../email/email.service.js';
 import { assertCan, can } from '../permissions.js';
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -19,6 +20,7 @@ export class MembersService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
   ) {}
 
   // Members -------------------------------------------------------------------
@@ -139,11 +141,26 @@ export class MembersService {
         .values({ id, workspaceId: ctx.workspaceId, email, role, tokenHash: sha256(token), invitedBy: ctx.userId, expiresAt })
         .returning({ createdAt: invitations.createdAt });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.invited', meta, { type: 'invitation', id, diff: { role } });
+      const inviteUrl = `${this.config.WEB_ORIGIN}/invite#${token}`;
+      const emailed = this.email.on && await this.email.queue(tx, ctx, {
+        kind: 'invitation', to: email, aboutId: id, ...await this.invitationText(tx, ctx, inviteUrl),
+      });
       return {
         invitation: { id, email, role, invitedBy: null, expiresAt: expiresAt.toISOString(), createdAt: created!.createdAt.toISOString() },
-        inviteUrl: `${this.config.WEB_ORIGIN}/invite#${token}`,
+        inviteUrl, emailed,
       };
     });
+  }
+
+  private async invitationText(tx: Tx, ctx: AuthContext, url: string) {
+    const [who] = await tx.select({ person: users.name, workspace: workspaces.name }).from(users).innerJoin(workspaces, eq(workspaces.id, ctx.workspaceId)).where(eq(users.id, ctx.userId));
+    return {
+      subject: `${who!.person} invited you to ${who!.workspace}`,
+      content: {
+        heading: `Join ${who!.workspace}`, lines: [`${who!.person} invited you to work together in ${who!.workspace} on C2B CRM.`],
+        button: { label: 'Accept the invitation', url }, note: 'The link works once, for 7 days. If you did not expect this, you can ignore it.',
+      },
+    };
   }
 
   async revokeInvitation(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
