@@ -2,19 +2,20 @@
 
 import Link from 'next/link';
 import { useEffect, useState, type ComponentType } from 'react';
-import { ArrowRight, CheckCircle2, Circle, ListTodo, MailPlus, ShieldCheck, Users, type LucideProps } from 'lucide-react';
-import type { Invitation, Member, Profile, TaskCounts } from '@c2b/schemas';
+import { ArrowRight, CheckCircle2, Circle, FilePen, ListTodo, Receipt, SquareKanban, Target, Timer, type LucideProps } from 'lucide-react';
+import type { HomeNumbers, Invitation, Member, Profile, TaskCounts } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
+import { formatMoney } from '@/lib/money';
 import { useSession } from '@/lib/session';
 import { TaskList, useTasks } from './task-list';
 
 /** Each part: undefined while loading, null if it could not load. */
-interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null; tasks?: TaskCounts | null }
+interface Data { profile?: Profile | null; members?: Member[] | null; invitations?: Invitation[] | null; tasks?: TaskCounts | null; numbers?: HomeNumbers | null }
 
 const greeting = (h: number) => (h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening');
 
@@ -51,12 +52,14 @@ export default function Home() {
     api<Profile>('/v1/profile').then(put('profile'), () => put('profile')(null));
     api<Member[]>('/v1/members').then(put('members'), () => put('members')(null));
     api<TaskCounts>('/v1/tasks/counts').then(put('tasks'), () => put('tasks')(null));
+    api<HomeNumbers>('/v1/reports/home').then(put('numbers'), () => put('numbers')(null));
     if (manager) api<Invitation[]>('/v1/invitations').then(put('invitations'), () => put('invitations')(null));
     return () => { live = false; };
   }, [ws, manager, attempt]);
 
   const members = data.members;
-  const secured = members?.filter((m) => m.mfaEnabled).length;
+  const n = data.numbers;
+  const overdue = n?.invoices.reduce((t, i) => t + i.overdue, 0) ?? 0;
   const steps: Step[] = [
     {
       title: 'Complete your profile', text: 'Add your job title and phone so your team knows who to reach.',
@@ -81,17 +84,19 @@ export default function Home() {
         <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting(now.getHours())}, {me.user.name.split(' ')[0]}</h1>
       </header>
 
-      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4">
+      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
         <Tile icon={ListTodo} label="Tasks due" value={data.tasks ? data.tasks.overdue + data.tasks.today : undefined} href="/tasks"
           note={data.tasks ? (data.tasks.overdue ? `${data.tasks.overdue} overdue` : 'Nothing overdue') : undefined} />
-        <Tile icon={Users} label="Team members" value={members?.length} href="/settings/members" />
-        <Tile icon={ShieldCheck} label="Using two-factor" value={members ? `${secured} of ${members.length}` : undefined}
-          note={members && secured !== undefined
-            ? (secured === members.length ? 'Everyone is protected' : `${members.length - secured} without it yet`)
-            : undefined} />
-        {manager && <Tile icon={MailPlus} label="Pending invitations" value={data.invitations?.length} href="/settings/members" />}
+        <Tile icon={Target} label="New leads" value={n?.newLeads} href="/leads" note={n ? `Last 30 days, ${n.newLeadsBefore} in the 30 before` : undefined} />
+        <Tile icon={Timer} label="First reply" value={n ? (n.responseMinutes === null ? 'None yet' : waitText(n.responseMinutes)) : undefined} note="Typical wait for a lead that came in, last 30 days" />
+        <Tile icon={FilePen} label="Proposals sent" value={n?.proposalsSent} href="/proposals" note={n ? `${n.proposalsAccepted} accepted, last 30 days` : undefined} />
+        <Tile icon={SquareKanban} label="Open deals" value={n?.pipeline.reduce((t, p) => t + p.deals, 0)} href="/deals" note={n ? moneyByCurrency(n.pipeline.map((p) => [p.currency, p.valuePaise])) : undefined} />
+        <Tile icon={Receipt} label="Unpaid invoices" value={n?.invoices.reduce((t, i) => t + i.due + i.overdue, 0)} href="/invoices"
+          note={n ? (overdue ? `${overdue} overdue: ${moneyByCurrency(n.invoices.map((i) => [i.currency, i.overduePaise]))}` : 'Nothing overdue') : undefined} />
       </section>
 
+      {n === null && <p role="alert" className="text-sm text-destructive">Could not load this workspace&apos;s numbers. <Button type="button" variant="link" className="h-auto p-0 underline" onClick={retry}>Try again</Button></p>}
+      {!!n?.pipeline.length && <PipelineCard rows={n.pipeline} />}
       <DueNow key={`${ws}/${attempt}`} canWrite={me.role !== 'viewer'} />
 
       <div className="grid gap-6 lg:grid-cols-[2fr_1fr]">
@@ -99,6 +104,37 @@ export default function Home() {
         <TeamCard members={members} />
       </div>
     </div>
+  );
+}
+
+/** "₹1,000.00 + $50.00": amounts in different currencies are never added up. */
+function moneyByCurrency(amounts: [string, number][]): string {
+  const totals = new Map<string, number>();
+  for (const [c, paise] of amounts) totals.set(c, (totals.get(c) ?? 0) + paise);
+  return [...totals].filter(([, paise]) => paise > 0).map(([c, paise]) => formatMoney(paise, c)).join(' + ');
+}
+const waitText = (minutes: number) => (minutes < 60 ? `${minutes} min` : minutes < 48 * 60 ? `${Math.round(minutes / 60)} h` : `${Math.round(minutes / 1440)} days`);
+
+/** What open deals are worth, stage by stage. */
+function PipelineCard({ rows }: { rows: HomeNumbers['pipeline'] }) {
+  const several = new Set(rows.map((r) => r.pipelineId)).size > 1;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle>Pipeline by stage</CardTitle>
+        <CardDescription>What your open deals are worth. <Link href="/reports" className="font-medium text-foreground underline underline-offset-4">All reports</Link></CardDescription>
+      </CardHeader>
+      <CardContent>
+        <ul className="divide-y">
+          {rows.map((r) => (
+            <li key={`${r.stageId}/${r.currency}`} className="flex items-baseline justify-between gap-4 py-2 text-sm">
+              <span className="min-w-0 truncate">{several && <span className="text-muted-foreground">{r.pipeline}: </span>}{r.stage} <span className="text-muted-foreground">({r.deals})</span></span>
+              <span className="shrink-0 font-medium tabular-nums">{formatMoney(r.valuePaise, r.currency)}</span>
+            </li>
+          ))}
+        </ul>
+      </CardContent>
+    </Card>
   );
 }
 

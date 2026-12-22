@@ -1364,3 +1364,31 @@ export const submitFormInput = z.strictObject({
 });
 export type SubmitFormInput = z.infer<typeof submitFormInput>;
 export interface FormReceipt { thankYou: string; redirectUrl: string | null }
+
+// Reports ------------------------------------------------------------------------------
+/** Whole days, both included, five years at most. */
+export const reportQuery = z.strictObject({ from: isoDate, to: isoDate }).check(
+  z.refine((q) => q.from <= q.to, 'The first day must come before the last'),
+  z.refine((q) => Date.parse(q.to) - Date.parse(q.from) <= 1826 * 86_400_000, 'Pick five years at most'),
+);
+export type ReportQuery = z.infer<typeof reportQuery>;
+/** Home's numbers. Leads and proposals are for the last 30 days. Money comes per currency. */
+export interface HomeNumbers {
+  newLeads: number; newLeadsBefore: number;
+  /** Half of the leads that came in by themselves heard back faster than this; null when none has yet. */
+  responseMinutes: number | null;
+  proposalsSent: number; proposalsAccepted: number;
+  pipeline: { pipelineId: string; pipeline: string; stageId: string; stage: string; currency: string; deals: number; valuePaise: number }[];
+  invoices: { currency: string; due: number; duePaise: number; overdue: number; overduePaise: number }[];
+}
+export interface Reports {
+  from: string; to: string;
+  /** Leads that came in, and how many of them have become contacts since. */
+  sources: { source: string | null; leads: number; converted: number }[];
+  /** Invoices by the month they were issued; void ones are left out. */
+  revenue: { month: string; currency: string; invoices: number; taxablePaise: number; taxPaise: number; totalPaise: number; paidPaise: number }[];
+  /** Deals won. */
+  owners: { ownerId: string | null; owner: string | null; currency: string; deals: number; valuePaise: number }[];
+  /** Unpaid invoices today, by days past due. */
+  receivables: { currency: string; invoices: number; notDuePaise: number; days30Paise: number; days60Paise: number; days90Paise: number; olderPaise: number; totalPaise: number }[];
+}

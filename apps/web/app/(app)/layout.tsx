@@ -54,7 +54,7 @@ const SECTIONS: NavSection[] = [
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: false },
     ],
   },
-  { items: [{ href: '/reports', label: 'Reports', icon: BarChart3, ready: false }] },
+  { items: [{ href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
   {
     label: 'Settings',
     items: [
