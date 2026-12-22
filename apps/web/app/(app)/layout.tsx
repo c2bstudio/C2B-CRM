@@ -8,7 +8,7 @@ import {
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook,
 } from 'lucide-react';
-import type { Me, NotificationList } from '@c2b/schemas';
+import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import {
@@ -16,6 +16,7 @@ import {
 } from '@c2b/ui/dropdown-menu';
 import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
+import { turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
@@ -221,7 +222,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   );
 }
 
-/** My reminders, asked for again every minute and on return to the tab. */
+/** My notices, asked for again every minute and on return to the tab. */
 function useNotifications(workspaceId: string) {
   const [state, setState] = useState<{ ws: string; list: NotificationList } | null>(null);
   const gen = useRef(0);
@@ -246,25 +247,33 @@ function useNotifications(workspaceId: string) {
   return { list, markRead };
 }
 
+function notice(n: Notification): { title: string; text: string; href: string } {
+  switch (n.kind) {
+    case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
+    case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
+    case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
+  }
+}
+
 function NotificationBell({ list, markRead, className }: ReturnType<typeof useNotifications> & { className?: string }) {
   const unread = list?.unread ?? 0;
   return (
     <DropdownMenu onOpenChange={(open) => { if (!open) markRead(); }}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className={cn('relative shrink-0', className)} aria-label={unread ? `Reminders, ${unread} new` : 'Reminders'}>
+        <Button variant="ghost" size="icon" className={cn('relative shrink-0', className)} aria-label={unread ? `Notifications, ${unread} new` : 'Notifications'}>
           <Bell />
           {unread > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-4 min-w-4 place-items-center rounded-sm bg-destructive px-1 text-[10px] font-semibold text-white">{unread > 9 ? '9+' : unread}</span>}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
-        <DropdownMenuLabel>Reminders</DropdownMenuLabel>
+        <DropdownMenuLabel>Notifications</DropdownMenuLabel>
         {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
-        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due.</p>}
+        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in or a visitor writes.</p>}
         {list?.items.map((n) => (
           <DropdownMenuItem key={n.id} asChild>
-            <Link href={taskHref(n.task)} className="grid gap-0.5">
-              <span className={cn('min-w-0 break-words', !n.readAt && 'font-semibold')}>{!n.readAt && <span className="sr-only">New: </span>}{n.task.title}</span>
-              <span className="text-xs text-muted-foreground">{[dueText(n.task), n.task.link?.name].filter(Boolean).join(' · ')}</span>
+            <Link href={notice(n).href} className="grid gap-0.5">
+              <span className={cn('min-w-0 break-words', !n.readAt && 'font-semibold')}>{!n.readAt && <span className="sr-only">New: </span>}{notice(n).title}</span>
+              <span className="line-clamp-2 text-xs text-muted-foreground">{notice(n).text}</span>
             </Link>
           </DropdownMenuItem>
         ))}
@@ -338,6 +347,7 @@ function UserMenu() {
   const router = useRouter();
   const install = useInstall();
   async function signOut() {
+    await turnOffPush().catch(() => {}); // this device is no longer mine
     await api('/v1/auth/sign-out', { method: 'POST' });
     router.replace('/sign-in');
   }

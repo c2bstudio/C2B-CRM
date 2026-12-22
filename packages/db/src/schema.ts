@@ -958,18 +958,42 @@ export const notifications = pgTable('notifications', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   userId: uuid('user_id').notNull(),
-  kind: text('kind', { enum: ['task_due'] }).notNull(),
-  taskId: uuid('task_id').notNull(),
+  kind: text('kind', { enum: ['task_due', 'lead_new', 'message_new'] }).notNull(),
+  taskId: uuid('task_id'),
+  leadId: uuid('lead_id'),
+  conversationId: uuid('conversation_id'),
   readAt: ts('read_at'),
+  pushedAt: ts('pushed_at'),
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'notifications_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_notifications_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
   foreignKey({ name: 'fk_notifications_task', columns: [t.workspaceId, t.taskId], foreignColumns: [tasks.workspaceId, tasks.id] }).onDelete('cascade'),
-  check('notifications_kind_check', sql`kind = any (array['task_due'])`),
+  foreignKey({ name: 'fk_notifications_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_notifications_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
+  check('notifications_kind_check', sql`kind = any (array['task_due', 'lead_new', 'message_new'])`),
+  check('ck_notifications_about', sql`num_nonnulls(task_id, lead_id, conversation_id) = 1 and (kind = 'task_due') = (task_id is not null) and (kind = 'lead_new') = (lead_id is not null)`),
   index('idx_notifications_mine').on(t.workspaceId, t.userId, t.createdAt.desc(), t.id.desc()),
   index('idx_notifications_unread').on(t.workspaceId, t.userId).where(sql`read_at is null`),
   index('idx_notifications_task').on(t.workspaceId, t.taskId),
+  index('idx_notifications_lead').on(t.workspaceId, t.leadId).where(sql`lead_id is not null`),
+  index('idx_notifications_conversation').on(t.workspaceId, t.conversationId).where(sql`conversation_id is not null`),
+  index('idx_notifications_to_push').on(t.createdAt).where(sql`pushed_at is null`),
+]);
+
+/** One browser or phone of one person that may be woken for a notice (migration 0045). */
+export const pushSubscriptions = pgTable('push_subscriptions', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  endpoint: text('endpoint').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'push_subscriptions_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_push_subscriptions_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
+  unique('uq_push_subscriptions_ws_id').on(t.workspaceId, t.id),
+  unique('uq_push_subscriptions_endpoint').on(t.workspaceId, t.userId, t.endpoint),
+  check('push_subscriptions_endpoint_check', sql`endpoint ~ '^https://[^\\s]+$' and char_length(endpoint) <= 1000`),
 ]);
 
 /** Expiring links to one invoice or proposal, opened without signing in (migration 0036). Only the secret's hash is kept. */
@@ -1377,5 +1401,5 @@ export const tables = {
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
-  webhooks, webhookDeliveries,
+  webhooks, webhookDeliveries, pushSubscriptions,
 };

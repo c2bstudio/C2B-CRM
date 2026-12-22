@@ -1243,12 +1243,29 @@ export interface Task {
 export interface TaskPage { items: Task[]; nextCursor: string | null }
 export interface TaskCounts { overdue: number; today: number }
 
-export interface Notification { id: string; kind: 'task_due'; createdAt: string; readAt: string | null; task: Task }
+/** What a notice is about: a task that is due, a new lead, or a chat a visitor wrote in. */
+export type Notification = { id: string; createdAt: string; readAt: string | null } & (
+  | { kind: 'task_due'; task: Task }
+  | { kind: 'lead_new'; lead: { id: string; name: string } }
+  | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } });
 export interface NotificationList { unread: number; items: Notification[] }
 export const readNotificationsInput = z.strictObject({
   ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
 });
 export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;
+
+/** The companies that carry pushes for Chrome, Edge, Firefox and Safari; nothing else is ever called. */
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)$/;
+export const pushSubscriptionInput = z.strictObject({
+  endpoint: z.string().check(z.maxLength(1000), z.regex(/^https:\/\/[^\s]+$/, 'Not a push address'), z.refine((v) => {
+    if (!URL.canParse(v)) return false;
+    const u = new URL(v);
+    return PUSH_HOSTS.test(u.hostname) && !u.port && !u.username && !u.password;
+  }, 'Not a push address')),
+});
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>;
+/** The key a browser subscribes with; null when push is not set up on this server. */
+export interface PushSetup { publicKey: string | null }
 
 // Printed documents -----------------------------------------------------------------
 export interface DocumentParty {

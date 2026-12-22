@@ -54,6 +54,7 @@ env:
     LOG_LEVEL: info
   secret:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
+    - PUSH_PRIVATE_KEY      # the API hands out its public half, the worker signs with it
     - SENTRY_DSN
     - GIT_SHA
 

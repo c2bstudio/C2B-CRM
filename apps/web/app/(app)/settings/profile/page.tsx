@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { KeyRound, SlidersHorizontal, UserRound } from 'lucide-react';
+import { BellRing, KeyRound, SlidersHorizontal, UserRound } from 'lucide-react';
 import {
   changePasswordInput, updateProfileInput, type DateFormat, type Profile,
 } from '@c2b/schemas';
@@ -11,6 +11,7 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
+import { usePush, type PushState } from '@/lib/push';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { errorMessage, SavedNote, useSave, useTimeZones } from '@/lib/save';
@@ -66,7 +67,8 @@ export default function ProfilePage() {
 
       <DetailsCard profile={profile} onSaved={saved} />
       <PreferencesCard profile={profile} onSaved={saved} />
-      <PasswordCard />
+      <PushCard />
+<PasswordCard />
     </div>
   );
 }
@@ -149,6 +151,36 @@ function PreferencesCard({ profile, onSaved }: { profile: Profile; onSaved: (p: 
           <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save preferences'}</Button>
         </CardFooter>
       </form>
+    </Card>
+  );
+}
+
+const PUSH_TEXT: Record<PushState, string> = {
+  loading: 'Checking this device…',
+  unsupported: 'This browser cannot show them. On an iPhone, first add the app to the Home Screen and open it from there.',
+  unavailable: 'Not set up on this server yet.',
+  blocked: 'You blocked notifications for this site. Allow them in the browser’s site settings, then come back here.',
+  off: 'Off on this device.',
+  on: 'On for this device.',
+};
+
+function PushCard() {
+  const { state, busy, error, turn } = usePush();
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2"><BellRing className="size-5 text-muted-foreground" aria-hidden /> Notifications on this device</CardTitle>
+        <CardDescription>New leads and chat messages for you, and tasks that are due, even when the app is closed.</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0 text-sm">
+          <p role="status">{PUSH_TEXT[state]}</p>
+          {error && <p role="alert" className="text-destructive">{error}</p>}
+        </div>
+        {(state === 'on' || state === 'off') && (
+          <Button variant="outline" disabled={busy} onClick={() => void turn(state === 'off')}>{busy ? 'Working…' : state === 'on' ? 'Turn off' : 'Turn on'}</Button>
+        )}
+      </CardContent>
     </Card>
   );
 }

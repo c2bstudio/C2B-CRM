@@ -2,7 +2,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
-import type { NotificationList, Task, TaskPage } from '@c2b/schemas';
+import type { Notification, NotificationList, Task, TaskPage } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
@@ -173,6 +173,7 @@ describe('tasks', () => {
 });
 
 describe('notifications', () => {
+  const taskOf = (n: Notification) => (n.kind === 'task_due' ? n.task : undefined);
   const mine = async (token: string) => (await call('GET', '/v1/notifications', undefined, token)).json() as NotificationList;
 
   it('arrive once when a task is due, again for a new time or person, and go with their task', async () => {
@@ -182,7 +183,7 @@ describe('notifications', () => {
     await remind();
     await remind();
     let got = await mine(member);
-    expect([got.unread, got.items[0]!.task.title, got.items[0]!.readAt]).toEqual([base + 1, 'Ring the client', null]);
+    expect([got.unread, taskOf(got.items[0]!)?.title, got.items[0]!.readAt]).toEqual([base + 1, 'Ring the client', null]);
 
     // Another person cannot mark it read.
     const ids = [got.items[0]!.id];
@@ -201,13 +202,13 @@ describe('notifications', () => {
 
     await call('PATCH', `/v1/tasks/${task.id}`, { assigneeId: ownerId, expectedRevision: 2 }, member);
     await remind();
-    expect((await mine(owner)).items[0]!.task.id).toBe(task.id);
+    expect(taskOf((await mine(owner)).items[0]!)?.id).toBe(task.id);
     // It is no longer the member's: what they were told of it is gone.
     expect((await mine(member)).unread).toBe(base);
 
     await call('DELETE', `/v1/tasks/${task.id}`, undefined, owner);
     got = await mine(member);
-    expect([got.unread, got.items.some((n) => n.task.id === task.id)]).toEqual([base, false]);
+    expect([got.unread, got.items.some((n) => taskOf(n)?.id === task.id)]).toEqual([base, false]);
   });
 
   it('show older unread ones once the newer are read', async () => {
