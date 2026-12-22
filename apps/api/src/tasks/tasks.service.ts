@@ -181,6 +181,7 @@ export class TasksService {
           const base = { id: n.id, createdAt: new Date(n.created_at).toISOString(), readAt: n.read_at && new Date(n.read_at).toISOString() };
           if (n.lead_id) return [{ ...base, kind: 'lead_new' as const, lead: { id: n.lead_id, name: n.lead_name! } }];
           if (n.conversation_id) return [{ ...base, kind: 'message_new' as const, conversation: { id: n.conversation_id, name: n.chat_name, preview: n.preview ?? '' } }];
+          if (n.kind === 'support_reply') return [{ ...base, kind: 'support_reply' as const }];
           const task = about.get(n.task_id!);
           return task ? [{ ...base, kind: 'task_due' as const, task }] : [];
         }),

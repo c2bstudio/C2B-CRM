@@ -958,7 +958,7 @@ export const notifications = pgTable('notifications', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   userId: uuid('user_id').notNull(),
-  kind: text('kind', { enum: ['task_due', 'lead_new', 'message_new'] }).notNull(),
+  kind: text('kind', { enum: ['task_due', 'lead_new', 'message_new', 'support_reply'] }).notNull(),
   taskId: uuid('task_id'),
   leadId: uuid('lead_id'),
   conversationId: uuid('conversation_id'),
@@ -971,14 +971,26 @@ export const notifications = pgTable('notifications', {
   foreignKey({ name: 'fk_notifications_task', columns: [t.workspaceId, t.taskId], foreignColumns: [tasks.workspaceId, tasks.id] }).onDelete('cascade'),
   foreignKey({ name: 'fk_notifications_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
   foreignKey({ name: 'fk_notifications_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
-  check('notifications_kind_check', sql`kind = any (array['task_due', 'lead_new', 'message_new'])`),
-  check('ck_notifications_about', sql`num_nonnulls(task_id, lead_id, conversation_id) = 1 and (kind = 'task_due') = (task_id is not null) and (kind = 'lead_new') = (lead_id is not null)`),
+  check('notifications_kind_check', sql`kind = any (array['task_due', 'lead_new', 'message_new', 'support_reply'])`),
+  check('ck_notifications_about', sql`num_nonnulls(task_id, lead_id, conversation_id) = (case when kind = 'support_reply' then 0 else 1 end) and (kind = 'task_due') = (task_id is not null) and (kind = 'lead_new') = (lead_id is not null)`),
   index('idx_notifications_mine').on(t.workspaceId, t.userId, t.createdAt.desc(), t.id.desc()),
   index('idx_notifications_unread').on(t.workspaceId, t.userId).where(sql`read_at is null`),
   index('idx_notifications_task').on(t.workspaceId, t.taskId),
   index('idx_notifications_lead').on(t.workspaceId, t.leadId).where(sql`lead_id is not null`),
   index('idx_notifications_conversation').on(t.workspaceId, t.conversationId).where(sql`conversation_id is not null`),
   index('idx_notifications_to_push').on(t.createdAt).where(sql`pushed_at is null`),
+]);
+
+/** The one workspace that runs the product, set by hand (migration 0046). */
+export const productOperator = pgTable('product_operator', {
+  onlyOne: boolean('only_one').primaryKey().default(true),
+  workspaceId: uuid('workspace_id').notNull(),
+  replyWithinHours: integer('reply_within_hours').notNull().default(24),
+}, (t) => [
+  foreignKey({ name: 'product_operator_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('product_operator_only_one_check', sql`only_one`),
+  check('product_operator_reply_within_hours_check', sql`reply_within_hours >= 1 and reply_within_hours <= 168`),
+  index('idx_product_operator_ws').on(t.workspaceId),
 ]);
 
 /** One browser or phone of one person that may be woken for a notice (migration 0045). */
@@ -1169,6 +1181,10 @@ export const conversations = pgTable('conversations', {
   revision: integer('revision').notNull().default(0),
   createdAt: created(),
   updatedAt: updated(),
+  customerWorkspaceId: uuid('customer_workspace_id'),
+  customerWorkspace: text('customer_workspace'),
+  customerUserId: uuid('customer_user_id'),
+  rating: text('rating', { enum: ['good', 'bad'] }),
 }, (t) => [
   foreignKey({ name: 'conversations_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_conversations_widget', columns: [t.workspaceId, t.widgetId], foreignColumns: [chatWidgets.workspaceId, chatWidgets.id] }).onDelete('restrict'),
@@ -1182,6 +1198,9 @@ export const conversations = pgTable('conversations', {
   check('conversations_status_check', sql`status = any (array['open', 'pending', 'snoozed', 'closed'])`),
   check('conversations_preview_check', sql`char_length(preview) <= 200`),
   check('conversations_revision_check', sql`revision >= 0`),
+  check('conversations_customer_workspace_check', sql`btrim(customer_workspace) <> '' and char_length(customer_workspace) <= 200`),
+  check('conversations_rating_check', sql`rating = any (array['good', 'bad'])`),
+  check('ck_conversations_customer', sql`num_nonnulls(customer_workspace_id, customer_workspace, customer_user_id) = any (array[0, 3])`),
   check('ck_conversations_snoozed', sql`(status = 'snoozed') = (snoozed_until is not null)`),
   index('idx_conversations_ws_last').on(t.workspaceId, t.lastMessageAt.desc(), t.id.desc()),
   index('idx_conversations_ws_status').on(t.workspaceId, t.status, t.lastMessageAt.desc(), t.id.desc()),
@@ -1401,5 +1420,5 @@ export const tables = {
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
-  webhooks, webhookDeliveries, pushSubscriptions,
+  webhooks, webhookDeliveries, pushSubscriptions, productOperator,
 };

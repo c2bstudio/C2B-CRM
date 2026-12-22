@@ -1,13 +1,13 @@
 'use client';
 
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { Send, X } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { X } from 'lucide-react';
 import type { PublicChat, VisitorReceipt } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
-import { Textarea } from '@c2b/ui/textarea';
+import { ChatBox, ChatMessages } from '@/app/chat-parts';
 import { api, ApiFailure } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
@@ -32,7 +32,6 @@ function Chat({ id }: { id: string }) {
   const token = useRef<string | null>(null);
   const tried = useRef({ text: '', id: '', key: '' });
   const gen = useRef(0);
-  const box = useRef<HTMLOListElement>(null);
   const [framed, setFramed] = useState(false);
   useEffect(() => { setFramed(window.parent !== window); }, []);
   const headers = useCallback((): Record<string, string> => (token.current ? { 'x-chat-token': token.current } : {}), []);
@@ -59,8 +58,6 @@ function Chat({ id }: { id: string }) {
     return () => document.removeEventListener('visibilitychange', back);
   }, [load]);
   useUnloadWarning(body.trim() !== '');
-  const newest = chat?.messages.at(-1)?.id;
-  useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [newest]);
 
   async function send(e: FormEvent) {
     e.preventDefault();
@@ -107,15 +104,7 @@ function Chat({ id }: { id: string }) {
         </div>
         {close}
       </header>
-      <ol ref={box} aria-label="Messages" aria-live="polite" tabIndex={0} className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto p-4 text-sm">
-        <li className="max-w-[85%] justify-self-start rounded-md border bg-muted px-3 py-2 break-words whitespace-pre-wrap">{chat.greeting}</li>
-        {chat.messages.map((m) => (
-          <li key={m.id} className={`grid max-w-[85%] gap-1 ${m.mine ? 'justify-self-end' : 'justify-self-start'}`}>
-            <span className="text-xs text-muted-foreground">{m.mine ? 'You' : m.author ?? chat.businessName} · {new Date(m.at).toLocaleTimeString(undefined, { timeStyle: 'short' })}</span>
-            <p className={`rounded-md border px-3 py-2 break-words whitespace-pre-wrap ${m.mine ? 'bg-brand/10' : 'bg-muted'}`}>{m.body}</p>
-          </li>
-        ))}
-      </ol>
+      <ChatMessages first={chat.greeting} them={chat.businessName} messages={chat.messages} />
       <form onSubmit={(e) => void send(e)} className="grid gap-3 border-t p-4">
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         {askEmail && (
@@ -125,11 +114,7 @@ function Chat({ id }: { id: string }) {
           </div>
         )}
         <input name="homepage" tabIndex={-1} autoComplete="off" aria-hidden value={homepage} onChange={(e) => setHomepage(e.target.value)} className="absolute -left-[9999px] size-px" />
-        <div className="flex items-end gap-2">
-          <Textarea aria-label="Your message" rows={2} maxLength={5000} placeholder="Write a message…" value={body} disabled={busy} onChange={(e) => setBody(e.target.value)} className="min-w-0 flex-1"
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
-          <Button type="submit" size="icon" aria-label="Send" disabled={busy || !body.trim()}><Send /></Button>
-        </div>
+        <ChatBox value={body} onChange={setBody} busy={busy} />
       </form>
     </main>
   );

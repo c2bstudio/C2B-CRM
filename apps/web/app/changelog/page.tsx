@@ -1,0 +1,36 @@
+import type { Metadata } from 'next';
+
+export const metadata: Metadata = { title: "What's new", description: 'What changed in the CRM, newest first.' };
+
+/** Newest first. Add an entry with the change it is about. */
+const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
+  {
+    month: 'December 2026',
+    items: [
+      ['Help inside the app', 'Ask a question or send an idea from the account menu, and get the answer in the same place.'],
+      ['Notifications on your phone', 'Install the app and turn on notifications for new leads, chat messages and due tasks.'],
+      ['Public API and webhooks', 'Connect your own tools with keys that do only what you allow.'],
+      ['Client portal', 'Clients sign in to see their projects, accept proposals and find their invoices.'],
+      ['Inbox and website chat', 'Chat with visitors of your website, assign conversations and leave notes for your team.'],
+      ['Workflows', 'Let the CRM create tasks, move deals and remind people when something happens.'],
+      ['Retainers and expenses', 'Bill the same amount each month without making the invoice again, and record what you spend.'],
+      ['Forms and reports', 'Put a lead form on any website, and see revenue, unpaid invoices and lead sources.'],
+    ],
+  },
+];
+
+export default function ChangelogPage() {
+  return (
+    <main className="mx-auto grid max-w-2xl gap-8 px-4 py-10">
+      <h1 className="text-2xl font-semibold">What&apos;s new</h1>
+      {ENTRIES.map((e) => (
+        <section key={e.month} className="grid gap-4">
+          <h2 className="font-semibold">{e.month}</h2>
+          <dl className="grid gap-4">
+            {e.items.map(([title, text]) => <div key={title}><dt className="font-medium">{title}</dt><dd className="text-sm text-muted-foreground">{text}</dd></div>)}
+          </dl>
+        </section>
+      ))}
+    </main>
+  );
+}
