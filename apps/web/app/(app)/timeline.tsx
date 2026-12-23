@@ -37,7 +37,8 @@ function describe(item: TimelineItem, entity: CustomEntity, recordId: string): s
   if (thing === 'meeting') return verb === 'missed' ? 'marked a meeting as missed' : `${verb} a meeting`;
   const type = item.subject?.type ?? entity;
   const self = type === entity && item.subject?.id === recordId;
-  const what = self ? `this ${NOUN[type] ?? type}` : `a ${NOUN[type] ?? type}`;
+  const noun = NOUN[type] ?? type;
+  const what = self ? `this ${noun}` : `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
   if (verb.startsWith('file_')) return `${FILE_VERB[verb] ?? 'changed a file on'} ${what}`;
   const done = VERB[verb] ?? verb.replace(/_/g, ' ');
   return `${done} ${what}${item.fields?.length ? `: ${item.fields.join(', ')}` : ''}`;
