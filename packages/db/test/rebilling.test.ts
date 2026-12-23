@@ -1,0 +1,130 @@
+import { beforeAll, expect, it } from 'vitest';
+import { sql } from 'drizzle-orm';
+import { newId } from '../src/ids.js';
+import { asJobRunner, withTenant, type Db } from '../src/tenant.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+// Rules from migration 0065: a client's usage goes on its next bill once, at the markup it was used under.
+
+let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
+let home: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let other: typeof home;
+let agency = '';
+let client = '';
+const retainer = newId();
+const all = async <T = Record<string, unknown>>(q: string, args: unknown[] = []) => (await pg.query<T>(q, args)).rows;
+const as = <T>(w: typeof home, q: ReturnType<typeof sql>) => withTenant(db, { workspaceId: w.workspaceId, actorId: w.ownerId }, async (tx) => (await tx.execute(q) as unknown as { rows: T[] }).rows);
+const start = async (r: string, account: string, w = home) => (await as<{ said: string }>(w, sql`select rebill_start(${r}::uuid, ${account}::uuid, 2500) as said`))[0]!.said;
+const spend = async (reason: string, n: number, paise: number, ref = newId()) => {
+  expect((await all<{ s: string }>('select wallet_spend($1, $2, $3, $4, $5) as s', [client, reason, n, paise, ref]))[0]!.s).toBe('ok');
+  return ref;
+};
+/** An hour goes by. */
+const age = async () => { await all("update credit_ledger set created_at = created_at - interval '1 hour'"); await all("update rebillings set usage_from = usage_from - interval '1 hour'"); };
+/** Makes its next day come round again, then bills it. */
+const bill = async (id = retainer) => {
+  // One invoice a day: the earlier ones move out of the way.
+  await all("update invoices i set retainer_day = i.retainer_day - r.next_n from retainers r where r.id = i.retainer_id and r.id = $1 and i.retainer_day = (now() at time zone 'UTC')::date", [id]);
+  await all("update retainers set starts_on = (now() at time zone 'UTC')::date - (next_n || ' months')::interval, next_on = ((((now() at time zone 'UTC')::date - (next_n || ' months')::interval)::date) + (next_n || ' months')::interval)::date where id = $1", [id]);
+  const invoice = newId();
+  await asJobRunner(db, (tx) => tx.execute(sql`select bill_next_retainer(${invoice})`));
+  return (await all<{ items: { description: string; unitPaise: number; hsn?: string }[]; subtotal_paise: number; tax_paise: number; total_paise: number }>('select items, subtotal_paise, tax_paise, total_paise from invoices where id = $1', [invoice]))[0];
+};
+const addRetainer = async (id: string, paise: number) => {
+  const contact = newId();
+  await all('insert into contacts (id, workspace_id, name) values ($1, $2, $3)', [contact, home.workspaceId, 'Client']);
+  const tax = paise * 18 / 100;
+  await all(`insert into retainers (id, workspace_id, title, contact_id, items, subtotal_paise, tax_paise, total_paise, every_months, starts_on, next_on, create_hash)
+    values ($1, $2, 'CRM', $3, $4, $5, $6, $7, 1, current_date, current_date, decode(repeat('00', 32), 'hex'))`,
+  [id, home.workspaceId, contact, JSON.stringify([{ description: 'CRM', qty: 1, unitPaise: paise, taxRateBp: 1800, hsn: '998314' }]), paise, tax, paise + tax]);
+};
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  home = await seedWorkspaceWithOwner(db, 'Agency');
+  other = await seedWorkspaceWithOwner(db, 'Other');
+  agency = (await all<{ agency_id: string }>('select agency_id from workspaces where id = $1', [home.workspaceId]))[0]!.agency_id;
+  await all("update agencies set plan = 'agency' where id = $1", [agency]);
+  client = newId();
+  await all('insert into workspaces (id, agency_id, name, slug) values ($1, $2, $3, $4)', [client, agency, 'Client', 'client-x']);
+  await all('insert into wallets (agency_id, balance_paise) values ($1, 1000000)', [agency]);
+  await addRetainer(retainer, 100_000);
+});
+
+it('ties a retainer to a workspace of the same agency only, and one bill to a client', async () => {
+  expect(await start(retainer, home.workspaceId)).toBe('itself');
+  expect(await start(retainer, other.workspaceId)).toBe('not_found');
+  expect(await start(newId(), client)).toBe('not_found');
+  expect(await start(retainer, client, other)).toBe('not_found');
+  expect(await start(retainer, client)).toBe('done');
+  expect(await start(retainer, client)).toBe('done');
+  const second = newId();
+  await addRetainer(second, 5_000);
+  expect(await start(second, client)).toBe('taken');
+  await all('update retainers set paused_at = now() where id = $1', [second]);
+  expect(await as(other, sql`select 1 as x from rebillings`)).toHaveLength(0);
+  expect(await as(home, sql`select 1 as x from rebillings`)).toHaveLength(1);
+});
+
+it('bills usage once, with the markup of the time, and gives returned usage back', async () => {
+  await all("update rebillings set usage_from = now() - interval '1 day'");
+  await spend('whatsapp', 3, 333);
+  const back = await spend('sms', 2, 60);
+  await all('select wallet_return($1, $2)', ['sms', back]);
+  await age();
+  await spend('ai', 1, 500); // just now: waits for the next bill
+  const first = await bill();
+  // 333 paise and a quarter: 416.25, so 416. GST 18% of it: 74.88, so 75.
+  expect(first).toMatchObject({ subtotal_paise: 100_416, tax_paise: 18_075, total_paise: 118_491 });
+  expect(first!.items[1]).toMatchObject({ unitPaise: 416, hsn: '998314', description: expect.stringMatching(/^Usage, .*: 3 WhatsApp$/) });
+
+  await as(home, sql`update rebillings set next_markup_bp = 10000`);
+  await age();
+  expect((await bill())!.items[1]).toMatchObject({ unitPaise: 625, description: expect.stringMatching(/: 1 assistant$/) }); // still a quarter
+  await spend('email', 10, 100);
+  await age();
+  expect((await bill())!.items[1]).toMatchObject({ unitPaise: 200 }); // double from here
+  expect((await bill())!.items).toHaveLength(1);
+  expect(await all('select cost_paise, price_paise, markup_bp from rebill_charges order by created_at')).toEqual([
+    { cost_paise: 333, price_paise: 416, markup_bp: 2500 }, { cost_paise: 500, price_paise: 625, markup_bp: 2500 },
+    { cost_paise: 100, price_paise: 200, markup_bp: 10_000 }, { cost_paise: 0, price_paise: 0, markup_bp: 10_000 },
+  ]);
+});
+
+it('keeps the bill in rupees', async () => {
+  const err = await as(home, sql`update retainers set currency = 'USD' where id = ${retainer}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code);
+  expect(err).toBe('C2B02');
+});
+
+it('stops billing and spending while the agency is suspended', async () => {
+  await all("update agencies set status = 'suspended' where id = $1", [agency]);
+  expect(await bill()).toBeUndefined();
+  expect(await all("select wallet_spend($1, 'sms', 1, 30, 'x') as s", [client])).toEqual([{ s: 'empty' }]);
+  await all("update agencies set status = 'active' where id = $1", [agency]);
+  expect(await bill()).toBeDefined();
+});
+
+it('tells the agency once about a client who is late', async () => {
+  const [late] = await all<{ id: string }>("update invoices set status = 'sent', fy = 2026, seq = 1, issued_at = now(), due_on = current_date - 3 where id = (select invoice_id from rebill_charges order by created_at limit 1) returning id");
+  expect(late).toBeDefined();
+  const unpaid = async () => (await asJobRunner(db, (tx) => tx.execute(sql`select rebill_unpaid() as n`)) as unknown as { rows: { n: number }[] }).rows[0]!.n;
+  expect([await unpaid(), await unpaid()]).toEqual([1, 0]);
+  expect(await all("select user_id from notifications where kind = 'client_unpaid'")).toEqual([{ user_id: home.ownerId }]);
+});
+
+it('bills nothing for a client who left, or by a deleted retainer', async () => {
+  await all('update workspaces set agency_id = (select agency_id from workspaces where id = $2) where id = $1', [client, other.workspaceId]);
+  expect(await all('select ended_at is not null as ended from rebillings')).toEqual([{ ended: true }]);
+  expect(await bill()).toBeUndefined();
+  expect(await all('select paused_at is not null as paused from retainers where id = $1', [retainer])).toEqual([{ paused: true }]);
+
+  await all('update workspaces set agency_id = $2 where id = $1', [client, agency]);
+  const again = newId();
+  await addRetainer(again, 0);
+  expect(await start(again, client)).toBe('done');
+  expect(await bill(again)).toBeUndefined(); // by usage only, and nothing used
+  expect(await all('select next_n from retainers where id = $1', [again])).toEqual([{ next_n: 1 }]);
+  await as(home, sql`update retainers set deleted_at = now() where id = ${again}`);
+  expect(await all('select 1 as x from rebillings where ended_at is null')).toHaveLength(0);
+});

@@ -5,7 +5,7 @@ import {
   type CreateRetainerInput, type InvoiceItem, type ListRetainersQuery, type Retainer, type RetainerPage, type UpdateRetainerInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
-import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor, lockContact, lockLiveProject } from '../paging.js';
 
@@ -56,20 +56,23 @@ export class RetainersService {
 
   async create(ctx: AuthContext, input: CreateRetainerInput, meta: RequestMeta): Promise<{ retainer: Retainer; created: boolean }> {
     assertCan(ctx.role, 'retainers.write');
+    return this.inTenant(ctx, (tx) => this.createIn(tx, ctx, input, meta));
+  }
+
+  /** As part of a larger change. */
+  async createIn(tx: Tx, ctx: AuthContext, input: CreateRetainerInput, meta: RequestMeta): Promise<{ retainer: Retainer; created: boolean }> {
     const hash = bodyHash(input);
-    return this.inTenant(ctx, async (tx) => {
-      if (await this.earlier(tx, input.id, hash)) return { retainer: await this.one(tx, input.id), created: false };
-      if (input.nextOn < await this.today(tx)) throw dayPassed();
-      await lockContact(tx, input.contactId);
-      if (input.projectId) await lockLiveProject(tx, input.projectId);
-      const made = await tx.insert(retainers).values({
-        ...input, ...totalsOf(input.items), workspaceId: ctx.workspaceId, startsOn: input.nextOn, createHash: hash,
-      }).onConflictDoNothing({ target: retainers.id }).returning({ id: retainers.id });
-      // Lost a race with the same request, or the id belongs to another workspace.
-      if (!made.length && !(await this.earlier(tx, input.id, hash))) throw idTaken();
-      if (made.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'retainer.created', meta, { type: 'retainer', id: input.id });
-      return { retainer: await this.one(tx, input.id), created: made.length > 0 };
-    });
+    if (await this.earlier(tx, input.id, hash)) return { retainer: await this.one(tx, input.id), created: false };
+    if (input.nextOn < await this.today(tx)) throw dayPassed();
+    await lockContact(tx, input.contactId);
+    if (input.projectId) await lockLiveProject(tx, input.projectId);
+    const made = await tx.insert(retainers).values({
+      ...input, ...totalsOf(input.items), workspaceId: ctx.workspaceId, startsOn: input.nextOn, createHash: hash,
+    }).onConflictDoNothing({ target: retainers.id }).returning({ id: retainers.id });
+    // Lost a race with the same request, or the id belongs to another workspace.
+    if (!made.length && !(await this.earlier(tx, input.id, hash))) throw idTaken();
+    if (made.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'retainer.created', meta, { type: 'retainer', id: input.id });
+    return { retainer: await this.one(tx, input.id), created: made.length > 0 };
   }
 
   /** A new next day or interval starts the count again from that day. Resuming skips the days that passed meanwhile. */
@@ -100,7 +103,10 @@ export class RetainersService {
         ...(paused !== undefined && { pausedAt: paused ? (now.pausedAt ?? new Date()) : null }),
         // What stopped its last invoice may be what was just fixed.
         failedAt: null, revision: now.revision + 1,
-      }).where(eq(retainers.id, id));
+      }).where(eq(retainers.id, id)).catch((err: unknown) => {
+        if (pgCode(err) === 'C2B02') throw new ConflictException({ error: { code: 'billed_in_rupees', message: 'This retainer bills a client workspace, so it stays in rupees' } });
+        throw err;
+      });
       const action = paused === undefined || paused === (now.pausedAt !== null) ? 'retainer.updated' : paused ? 'retainer.paused' : 'retainer.resumed';
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'retainer', id, diff: { fields: Object.keys(input).filter((k) => k !== 'expectedRevision') } });
       return this.one(tx, id);

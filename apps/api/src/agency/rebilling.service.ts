@@ -1,0 +1,105 @@
+import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, contacts, desc, eq, invoices, isNull, rebillCharges, rebillings, retainers, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import type { Rebilling, RebillingReport, RebillingReportQuery, StartRebillingInput } from '@c2b/schemas';
+import { DB } from '../tokens.js';
+import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { assertCan } from '../permissions.js';
+import { RetainersService } from '../retainers/retainers.service.js';
+import { AgencyService } from './agency.service.js';
+
+const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
+const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
+/** As bill_next_retainer() rounds it; more was given back than used shows as nothing yet. */
+const priced = (cost: number, bp: number) => Number((BigInt(Math.max(cost, 0)) * BigInt(10_000 + bp) + 5_000n) / 10_000n);
+
+/** What an agency charges its clients: a retainer in the open workspace plus their usage with a markup (migration 0065). */
+@Injectable()
+export class RebillingService {
+  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly agency: AgencyService, private readonly retainers: RetainersService) {}
+
+  async list(ctx: AuthContext): Promise<Rebilling[]> {
+    return this.inTenant(ctx, async (tx) => {
+      await this.agency.mine(tx, ctx.userId);
+      const names = new Map((await this.agency.accounts(tx)).map((a) => [a.id, a.name]));
+      const used = new Map(rows<{ retainer_id: string; cost: string | number; said: string }>(await tx.execute(sql`select * from rebill_so_far()`)).map((u) => [u.retainer_id, u]));
+      const found = await tx.select({
+        retainerId: rebillings.retainerId, accountId: rebillings.accountId, contactName: contacts.name, currency: retainers.currency, pricePaise: retainers.subtotalPaise,
+        everyMonths: retainers.everyMonths, nextOn: retainers.nextOn, endsOn: retainers.endsOn, pausedAt: retainers.pausedAt, failedAt: retainers.failedAt,
+        markupBp: rebillings.markupBp, nextMarkupBp: rebillings.nextMarkupBp,
+      }).from(rebillings).innerJoin(retainers, and(eq(retainers.workspaceId, rebillings.workspaceId), eq(retainers.id, rebillings.retainerId)))
+        .innerJoin(contacts, and(eq(contacts.workspaceId, retainers.workspaceId), eq(contacts.id, retainers.contactId)))
+        .where(isNull(rebillings.endedAt)).orderBy(desc(rebillings.createdAt), desc(rebillings.retainerId));
+      return found.map(({ endsOn, pausedAt, failedAt, everyMonths, ...r }) => {
+        const u = used.get(r.retainerId);
+        const cost = Number(u?.cost ?? 0);
+        return {
+          ...r, everyMonths: everyMonths as 1 | 3, accountName: names.get(r.accountId) ?? '', failing: failedAt !== null,
+          status: endsOn !== null && r.nextOn > endsOn ? 'ended' : pausedAt ? 'paused' : 'active',
+          usage: { costPaise: Math.max(cost, 0), pricePaise: priced(cost, r.markupBp), about: u?.said ?? '' },
+        };
+      });
+    });
+  }
+
+  /** The retainer's id comes from the client, so trying again finds what was made. */
+  async start(ctx: AuthContext, input: StartRebillingInput, meta: RequestMeta): Promise<{ created: boolean }> {
+    assertCan(ctx.role, 'retainers.write');
+    return this.inTenant(ctx, async (tx) => {
+      await this.agency.mine(tx, ctx.userId);
+      const { retainer, created } = await this.retainers.createIn(tx, ctx, input.retainer, meta);
+      const [row] = rows<{ said: string }>(await tx.execute(sql`select rebill_start(${retainer.id}::uuid, ${input.accountId}::uuid, ${input.markupBp}::int) as said`));
+      if (row!.said === 'itself') throw refused('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
+      if (row!.said === 'taken') throw refused('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
+      if (row!.said !== 'done') throw notFound('Workspace');
+      if (created) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.started', meta, { type: 'retainer', id: retainer.id });
+      return { created };
+    });
+  }
+
+  /** What was used until the next bill still goes at the old markup. */
+  async setMarkup(ctx: AuthContext, retainerId: string, markupBp: number, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'retainers.write');
+    await this.inTenant(ctx, async (tx) => {
+      await this.agency.mine(tx, ctx.userId);
+      const [done] = await tx.update(rebillings).set({ nextMarkupBp: sql`nullif(${markupBp}::int, markup_bp)` })
+        .where(and(eq(rebillings.retainerId, retainerId), isNull(rebillings.endedAt))).returning({ id: rebillings.retainerId });
+      if (!done) throw notFound('Client billing');
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.updated', meta, { type: 'retainer', id: retainerId, diff: { fields: ['markup'] } });
+    });
+  }
+
+  /** Added up from the invoices themselves, so it always agrees with what clients were charged. */
+  async report(ctx: AuthContext, q: RebillingReportQuery): Promise<RebillingReport> {
+    return this.inTenant(ctx, async (tx) => {
+      await this.agency.mine(tx, ctx.userId);
+      const names = new Map((await this.agency.accounts(tx)).map((a) => [a.id, a.name]));
+      const live = sql`${invoices.deletedAt} is null and ${invoices.status} in ('sent', 'paid')`;
+      const draft = sql`${invoices.deletedAt} is null and ${invoices.status} = 'draft'`;
+      // A refund is of the whole price: the part of it that was GST was never the agency's.
+      const net = sql`case when ${invoices.totalPaise} > 0 then round(${invoices.refundedPaise}::numeric * ${invoices.subtotalPaise} / ${invoices.totalPaise}) else 0 end`;
+      const found = await tx.select({
+        accountId: rebillCharges.accountId,
+        bills: sql<number>`(count(*) filter (where ${live}))::int`, drafts: sql<number>`(count(*) filter (where ${draft}))::int`,
+        charged: sql<string>`coalesce(sum(${invoices.subtotalPaise}) filter (where ${live}), 0)`,
+        refunded: sql<string>`coalesce(sum(${net}) filter (where ${live}), 0)`,
+        // What a voided or deleted bill was for has still been paid for.
+        cost: sql<string>`coalesce(sum(${rebillCharges.costPaise}) filter (where not (${draft})), 0)`,
+        due: sql<string>`coalesce(sum(greatest(${invoices.totalPaise} - ${invoices.paidPaise}, 0)) filter (where ${invoices.deletedAt} is null and ${invoices.status} = 'sent'), 0)`,
+      }).from(rebillCharges).innerJoin(invoices, and(eq(invoices.workspaceId, rebillCharges.workspaceId), eq(invoices.id, rebillCharges.invoiceId)))
+        .where(sql`${rebillCharges.day} between ${q.from}::date and ${q.to}::date`).groupBy(rebillCharges.accountId);
+      return {
+        rows: found.map((r) => {
+          const [chargedPaise, refundedPaise, costPaise] = [Number(r.charged), Number(r.refunded), Number(r.cost)];
+          return {
+            accountId: r.accountId, accountName: names.get(r.accountId) ?? null, bills: r.bills, drafts: r.drafts,
+            chargedPaise, refundedPaise, costPaise, marginPaise: chargedPaise - refundedPaise - costPaise, duePaise: Number(r.due),
+          };
+        }).sort((a, b) => b.chargedPaise - a.chargedPaise || a.accountId.localeCompare(b.accountId)),
+      };
+    });
+  }
+
+  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+  }
+}

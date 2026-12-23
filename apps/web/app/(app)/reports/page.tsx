@@ -12,24 +12,10 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api } from '@/lib/api';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
+import { ranges } from '@/lib/periods';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 
-const pad = (n: number) => String(n).padStart(2, '0');
-const day = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-/** India's financial year starts in April. */
-function ranges(now: Date) {
-  const y = now.getFullYear();
-  const m = now.getMonth();
-  const fy = m >= 3 ? y : y - 1;
-  return {
-    fy: ['This financial year', day(new Date(fy, 3, 1)), day(new Date(fy + 1, 2, 31))],
-    lastFy: ['Last financial year', day(new Date(fy - 1, 3, 1)), day(new Date(fy, 2, 31))],
-    month: ['This month', day(new Date(y, m, 1)), day(new Date(y, m + 1, 0))],
-    lastMonth: ['Last month', day(new Date(y, m - 1, 1)), day(new Date(y, m, 0))],
-    days90: ['Last 90 days', day(new Date(y, m, now.getDate() - 89)), day(now)],
-  } as const;
-}
 const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : '');
 const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
 

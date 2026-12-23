@@ -195,7 +195,7 @@ export class AgencyService {
     return row.content as SetupContent;
   }
 
-  private async accounts(tx: Tx): Promise<AgencyAccount[]> {
+  async accounts(tx: Tx): Promise<AgencyAccount[]> {
     return rows<AccountRow>(await tx.execute(sql`select * from agency_accounts()`)).map((a) => ({
       id: a.id, name: a.name, people: a.people, leads: a.leads, role: a.role,
       createdAt: new Date(a.created_at).toISOString(), lastActiveAt: a.last_active_at && new Date(a.last_active_at).toISOString(),
@@ -203,7 +203,7 @@ export class AgencyService {
   }
 
   /** The caller's place in the agency of the open workspace; clients have none. */
-  private async mine(tx: Tx, userId: string): Promise<{ id: string; role: 'owner' | 'admin' }> {
+  async mine(tx: Tx, userId: string): Promise<{ id: string; role: 'owner' | 'admin' }> {
     const [row] = await tx.select({ id: agencies.id, role: agencyMembers.role }).from(agencies)
       .innerJoin(agencyMembers, and(eq(agencyMembers.agencyId, agencies.id), eq(agencyMembers.userId, userId))).where(sql`${agencies.id} = my_agency()`);
     if (!row) throw forbidden();

@@ -282,6 +282,7 @@ function notice(n: Notification): { title: string; text: string; href: string } 
       title: n.booking.name, href: '/meetings',
       text: `${{ booking_new: 'Booked a meeting', booking_moved: 'Moved the meeting', booking_cancelled: 'Meeting cancelled' }[n.kind]} · ${new Date(n.booking.startsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
     };
+    case 'client_unpaid': return { title: 'A client has not paid', text: 'The bill for their workspace is past its last day.', href: '/agency#billing' };
     case 'google_broken': return { title: 'Your Google account is disconnected', text: 'Your calendar and mail are no longer in step. Connect it again.', href: '/settings/google' };
     case 'whatsapp_alert': return { title: 'WhatsApp needs a look', text: 'Your number, its quality at Meta or a template changed.', href: '/settings/whatsapp' };
     case 'campaign_paused': return { title: 'A campaign is paused', text: 'It could not go on by itself. Open it to see why.', href: '/campaigns' };

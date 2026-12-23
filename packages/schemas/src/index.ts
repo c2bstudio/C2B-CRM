@@ -1286,7 +1286,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
-  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' | 'campaign_paused' });
+  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' | 'campaign_paused' | 'client_unpaid' });
 export interface NotificationList {
   unread: number; items: Notification[];
   /** Open conversations with something I have not read, counted up to 100. */
@@ -2517,6 +2517,34 @@ export interface Agency { role: 'owner' | 'admin'; accounts: AgencyAccount[]; pe
 export interface SnapshotTaken { snapshot: Snapshot; skipped: string[] }
 /** added is null where it could not be added. */
 export interface SnapshotPushed { results: { id: string; name: string; added: StarterResult | null }[] }
+
+// Rebilling: an agency charges its clients ----------------------------------------------
+/** In hundredths of a percent, on top of what the usage costs the agency. */
+const markupBp = z.number({ error: 'Enter a markup' }).check(z.int('Use at most 2 decimals'), z.minimum(0, 'Use 0% or more'), z.maximum(100_000, 'Use at most 1000%'));
+export const startRebillingInput = z.strictObject({
+  accountId: z.uuid({ error: 'Pick a client workspace' }),
+  markupBp,
+  /** The monthly bill, made in the open workspace. */
+  retainer: createRetainerInput,
+}).check(z.refine((v) => v.retainer.currency === 'INR', { message: 'Clients are billed in rupees', path: ['retainer', 'currency'] }),
+  z.refine((v) => v.retainer.items.length < 100, { message: 'Keep it under 100 items', path: ['retainer', 'items'] }));
+export type StartRebillingInput = z.infer<typeof startRebillingInput>;
+export const updateRebillingInput = z.strictObject({ markupBp });
+export type UpdateRebillingInput = z.infer<typeof updateRebillingInput>;
+/** nextMarkupBp takes over after the next bill. The usage is what the next bill will hold so far. */
+export interface Rebilling {
+  retainerId: string; accountId: string; accountName: string; contactName: string; currency: string; pricePaise: number; everyMonths: 1 | 3; nextOn: string;
+  status: 'active' | 'paused' | 'ended'; failing: boolean; markupBp: number; nextMarkupBp: number | null; usage: { costPaise: number; pricePaise: number; about: string };
+}
+export const rebillingReportQuery = z.strictObject({ from: isoDate, to: isoDate }).check(
+  z.refine((v) => v.from <= v.to, { message: 'The last day must not be before the first', path: ['to'] }));
+export type RebillingReportQuery = z.infer<typeof rebillingReportQuery>;
+/** Without GST, except due. Margin is what was charged, less refunds and what the usage cost. Drafts are not charged yet and only counted. */
+export interface RebillingReportRow {
+  accountId: string; accountName: string | null; bills: number; drafts: number;
+  chargedPaise: number; refundedPaise: number; costPaise: number; marginPaise: number; duePaise: number;
+}
+export interface RebillingReport { rows: RebillingReportRow[] }
 
 // Client portal ----------------------------------------------------------------------
 const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
