@@ -49,12 +49,15 @@ async function graph(token: string, method: 'GET' | 'POST' | 'DELETE', path: str
     throw new MetaTrouble('Meta could not be reached', true);
   }
   let said: Json;
-  try { said = JSON.parse(text) as Json; } catch { throw new MetaTrouble(`Meta answered ${res.status}`, res.status >= 500); }
+  try { said = JSON.parse(text) as Json; } catch { throw new MetaTrouble(`Meta answered ${res.status}`, res.ok || res.status >= 500); }
   if (res.ok) return said;
   const e = (said.error ?? {}) as { code?: number; error_subcode?: number; message?: string; error_user_msg?: string; error_data?: { details?: string } };
   const code = Number(e.code) || 0;
   if (code === 190) throw new MetaRefused('Meta no longer takes this token');
-  if (res.status === 429 || LATER.has(code)) throw new MetaTrouble(`Meta answered ${code || res.status}`);
+  if (res.status === 429 || LATER.has(code)) {
+    // 1 and 2 are "something went wrong": with a server error nobody knows how far it got.
+    throw new MetaTrouble(`Meta answered ${code || res.status}`, res.status >= 500 && code <= 2);
+  }
   if (res.status >= 500) throw new MetaTrouble(`Meta answered ${res.status}`, true);
   throw new MetaSaid(code, oneLine(e.error_user_msg ?? e.error_data?.details ?? e.message ?? `It answered ${res.status}`, 250), Number(e.error_subcode) || 0);
 }
@@ -85,7 +88,13 @@ export async function whatsappConnect(setup: MetaSetup, code: string, wabaId: st
   if (!number || !phone) return null;
   await graph(token, 'POST', `${wabaId}/subscribed_apps`, {}, go);
   const pin = String(randomInt(1_000_000)).padStart(6, '0');
-  await graph(token, 'POST', `${numberId}/register`, { messaging_product: 'whatsapp', pin }, go, 30_000);
+  const register = () => graph(token, 'POST', `${numberId}/register`, { messaging_product: 'whatsapp', pin }, go, 30_000);
+  await register().catch(async (err: unknown) => {
+    // It has a PIN already, from an earlier connection or another provider. Its owner may set a new one without the old.
+    if (!(err instanceof MetaSaid && err.code === 133005)) throw err;
+    await graph(token, 'POST', numberId, { pin }, go, 30_000);
+    await register();
+  });
   return { token, pin, phone, name: oneLine(number.verified_name ?? '', 200) || phone };
 }
 /** Stops Meta telling us about this account. Best effort: the token is gone from here either way. */
@@ -140,12 +149,13 @@ export async function whatsappDeleteTemplate(token: string, wabaId: string, meta
 }
 
 const tokenOf = (setup: WhatsappSetup, id: string, secret: Uint8Array): string => (JSON.parse(openCredential(setup.key, whatsappOwner(id), secret)) as { token: string }).token;
-const refused = (db: Db, id: string) => asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_refused(${id}::uuid)`));
+const refused = (db: Db, id: string, secret: Uint8Array) => asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_refused(${id}::uuid, ${secret})`));
 
 /** Reads how the numbers and templates stand at Meta. Answers how many numbers. */
 export async function syncWhatsapp(db: Db, setup: WhatsappSetup): Promise<number> {
   const go = setup.go ?? fetch;
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_sync_claim(5)`))) as unknown as { rows: { id: string; waba_id: string; number_id: string; secret: Uint8Array; lease: number }[] };
+  let fault: unknown;
   for (const a of rows) {
     try {
       const token = tokenOf(setup, a.id, a.secret);
@@ -164,11 +174,12 @@ export async function syncWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
       const templates = new Map(found.map(toTemplate).filter((t) => t !== null).map((t) => [`${t.name}/${t.language}`, t]));
       await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_synced(${a.id}::uuid, ${a.lease}, ${JSON.stringify(said)}::jsonb, ${JSON.stringify([...templates.values()])}::jsonb)`));
     } catch (err) {
-      if (err instanceof MetaRefused) await refused(db, a.id);
-      // Trouble at Meta: it is claimed again in ten minutes. Anything else is a fault of ours, to be seen in the log.
-      else if (!(err instanceof MetaTrouble || err instanceof MetaSaid)) throw err;
+      if (err instanceof MetaRefused) await refused(db, a.id, a.secret);
+      // Trouble at Meta: it is claimed again in ten minutes. Anything else is a fault of ours, to be seen in the log once the others are read.
+      else if (!(err instanceof MetaTrouble || err instanceof MetaSaid)) fault ??= err;
     }
   }
+  if (fault) throw fault;
   return rows.length;
 }
 
@@ -222,21 +233,24 @@ async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m:
   let left: string[] = [];
   if (kind && media?.id && /^\d{1,30}$/.test(media.id)) {
     const { rows: [account] } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_token(${workspaceId}::uuid)`))) as unknown as { rows: { id: string; secret: Uint8Array }[] };
-    if (!account) throw new Error('no number');
-    const token = tokenOf(setup, account.id, account.secret);
-    const type = media.mime_type?.split(';')[0]!.trim() ?? '';
-    let about: { url?: string; file_size?: number } = {};
-    try { about = await graph(token, 'GET', media.id, undefined, go); } catch (err) { if (err instanceof MetaRefused) await refused(db, account.id); if (!(err instanceof MetaSaid)) throw err; }
-    ({ kept, left } = await keepFiles(setup, workspaceId, external, [{
-      name: media.filename ?? `${MEDIA[kind][0]}${ENDING[type] ? `.${ENDING[type]}` : ''}`, size: about.file_size ?? 0, type,
-      read: async () => {
-        const url = about.url && URL.canParse(about.url) ? new URL(about.url) : null;
-        if (!url || !metaHost(url)) return Buffer.alloc(0);
-        const res = await go(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000), redirect: 'error' });
-        if (!res.ok) throw new Error(`Meta answered ${res.status}`);
-        return Buffer.from(await res.arrayBuffer());
-      },
-    }]));
+    // Without a number we may use, the words are kept and the file is named as lost.
+    if (!account) left = [media.filename ?? MEDIA[kind][1]];
+    else {
+      const token = tokenOf(setup, account.id, account.secret);
+      const type = media.mime_type?.split(';')[0]!.trim() ?? '';
+      let about: { url?: string; file_size?: number } = {};
+      try { about = await graph(token, 'GET', media.id, undefined, go); } catch (err) { if (err instanceof MetaRefused) await refused(db, account.id, account.secret); if (!(err instanceof MetaSaid)) throw err; }
+      ({ kept, left } = await keepFiles(setup, workspaceId, external, [{
+        name: media.filename ?? `${MEDIA[kind][0]}${ENDING[type] ? `.${ENDING[type]}` : ''}`, size: about.file_size ?? 0, type,
+        read: async () => {
+          const url = about.url && URL.canParse(about.url) ? new URL(about.url) : null;
+          if (!url || !metaHost(url)) return Buffer.alloc(0);
+          const res = await go(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(60_000), redirect: 'error' });
+          if (!res.ok) throw new Error(`Meta answered ${res.status}`);
+          return Buffer.from(await res.arrayBuffer());
+        },
+      }]));
+    }
   }
   const l = m.location;
   const text = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? m.interactive?.list_reply?.title ?? media?.caption
@@ -334,7 +348,7 @@ export async function sendWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_out_claim(10)`))) as unknown as { rows: Out[] };
   await Promise.all(rows.map(async (m) => {
     const r = await sendOne(setup, m).catch(async (err: unknown): Promise<Sent> => {
-      if (err instanceof MetaRefused) { await refused(db, m.account_id!); return { result: 'retry', error: 'Meta no longer lets us in. Connect the number again in Settings.' }; }
+      if (err instanceof MetaRefused) { await refused(db, m.account_id!, m.secret); return { result: 'retry', error: 'Meta no longer lets us in. Connect the number again in Settings.' }; }
       if (err instanceof MetaSaid) return { result: 'failed', error: why(err.code, err.message) };
       // Never twice: when it may have gone, a person decides. If it did, Meta tells us and it turns to sent by itself.
       if (err instanceof MetaTrouble && err.unsure) return { result: 'failed', error: 'We do not know whether this was sent. Wait a minute before trying again.' };

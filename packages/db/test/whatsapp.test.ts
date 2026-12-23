@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { contacts, whatsappAccounts, whatsappTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { storageSetup } from '../src/storage.js';
 import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
@@ -105,6 +105,17 @@ it('connects a number only with a code and ids that belong together', async () =
   expect(calls.some((c) => c.path.endsWith('/register'))).toBe(false);
   expect(await whatsappConnect(meta, 'good', WABA, NUMBER, go)).toMatchObject({ token: 'tok', phone: '+919876543210', name: 'Alpha Studio', pin: expect.stringMatching(/^\d{6}$/) });
   expect(calls.map((c) => c.path)).toEqual(expect.arrayContaining([`${WABA}/subscribed_apps`, `${NUMBER}/register`]));
+
+  // Connected again: Meta wants the old PIN, so a new one is set first.
+  let pinSet = '';
+  const again = (async (input: string | URL, init: RequestInit = {}) => {
+    const path = new URL(input).pathname.replace('/v27.0/', '');
+    const pin = init.body ? (JSON.parse(init.body as string) as { pin?: string }).pin : undefined;
+    if (path === `${NUMBER}/register` && pin !== pinSet) return no(133005);
+    if (path === NUMBER && pin) pinSet = pin;
+    return go(input, init);
+  }) as typeof fetch;
+  expect((await whatsappConnect(meta, 'good', WABA, NUMBER, again))?.pin).toBe(pinSet);
 
   expect(await connect(a, { actor: viewer })).toBe(false);
   expect(await connect()).toBe(true);
@@ -281,6 +292,10 @@ it('stops when Meta no longer lets us in, and starts over with another number', 
   expect(await send()).toBe(0);
   trouble = null;
   await connect();
+  // A late refusal of the old token does not touch the new one, and another workspace cannot take the account over by its id.
+  await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_refused(${account}::uuid, ${Buffer.alloc(40)})`));
+  expect(await connect(b, { id: account, number: '1000077' })).toBe(false);
+  expect(await all('select broken, number_id from whatsapp_accounts')).toEqual([{ broken: false, number_id: NUMBER }]);
   await send();
   expect((await message(waiting)).delivery).toBe('sent');
   await connect(a, { number: '1000009' });
@@ -288,4 +303,16 @@ it('stops when Meta no longer lets us in, and starts over with another number', 
   expect(await as(a, (tx) => tx.delete(whatsappAccounts).returning({ id: whatsappAccounts.id }), viewer)).toEqual([]);
   expect(await as(a, (tx) => tx.delete(whatsappAccounts).returning({ id: whatsappAccounts.id }))).toHaveLength(1);
   expect(await all('select 1 from whatsapp_templates')).toHaveLength(0);
+});
+
+it('keeps the words of a picture that came while no number could be used, and does not send twice after an unreadable yes', async () => {
+  await connect();
+  await wrote({ text: { body: 'Hi again' } });
+  const garbled = await answer('Once only');
+  await pg.query("update messages set next_at = now() - interval '1 second' where delivery = 'queued'");
+  await sendWhatsapp(db, { ...setup, go: (async () => new Response('<html>')) as unknown as typeof fetch });
+  expect(await message(garbled)).toMatchObject({ delivery: 'failed', error: expect.stringContaining('do not know whether') });
+  await pg.query('update whatsapp_accounts set broken = true');
+  await wrote({ type: 'image', text: undefined, image: { id: '777', mime_type: 'image/jpeg', caption: 'Our shop' } });
+  expect((await conv()).preview).toBe('Our shop [Not kept: Photo]');
 });

@@ -48,7 +48,7 @@ export class WhatsappService {
     const { setup, key } = this.ready();
     // Before Meta's code is spent: it works once.
     const id = (await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id }).from(whatsappAccounts)))[0]?.id ?? newId();
-    const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId), (err) => (err.code === 133005 || err.code === 136025
+    const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId), (err) => (err.code === 133005 || err.code === 133006 || err.code === 136025
       ? 'This number has two-step verification on. Turn it off in WhatsApp Manager, then connect again.' : `Meta did not connect the number: ${err.message}`));
     if (!grant) throw new BadRequestException({ error: { code: 'whatsapp_code', message: 'Meta did not confirm this. Start again.' } });
     const secret = sealCredential(key, whatsappOwner(id), JSON.stringify({ token: grant.token, pin: grant.pin }));
@@ -72,7 +72,9 @@ export class WhatsappService {
       const [gone] = await tx.delete(whatsappAccounts).returning({ id: whatsappAccounts.id });
       if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
     });
-    if (access) await whatsappForget(access.token, access.wabaId);
+    if (!access) return;
+    const [r] = await withoutTenant(this.db, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
+    if (r?.free) await whatsappForget(access.token, access.wabaId);
   }
 
   // Templates -------------------------------------------------------------------------

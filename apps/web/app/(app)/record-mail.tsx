@@ -20,6 +20,7 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
   const { settings, error: noSettings, retry } = useMailSettings();
   const [page, setPage] = useState<ConversationPage | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [noteError, setNoteError] = useState<string | null>(null);
   const [writing, setWriting] = useState<'email' | 'whatsapp' | null>(null);
   const [consents, setConsents] = useState<Consents | null>(null);
   const [busy, setBusy] = useState(false);
@@ -46,8 +47,8 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
   }, [entity, recordId, phone]);
   async function note(state: 'in' | 'out') {
     setBusy(true);
-    setError(null);
-    try { setConsents(await api<Consents>(`/v1/consents/${entity}/${recordId}`, { method: 'PUT', body: { channel: 'whatsapp', state } })); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    setNoteError(null);
+    try { setConsents(await api<Consents>(`/v1/consents/${entity}/${recordId}`, { method: 'PUT', body: { channel: 'whatsapp', state } })); } catch (err) { setNoteError(errorMessage(err)); } finally { setBusy(false); }
   }
   const canSend = canWrite && email !== null && Boolean(settings?.from.mine || settings?.from.team);
   const unknown = canWrite && email !== null && !settings ? noSettings : null; // whether they can write is not known
@@ -68,6 +69,7 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
             <span>WhatsApp messages: {consents.whatsapp ? `${consents.whatsapp.state === 'in' ? 'agreed' : 'does not want them'} (${SAID[consents.whatsapp.source]}, ${new Date(consents.whatsapp.at).toLocaleDateString(undefined, { dateStyle: 'medium' })})` : 'not asked yet'}</span>
             {canWrite && consents.whatsapp?.state !== 'in' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (!consents.whatsapp || confirm('They said they do not want messages. Did they agree again?')) void note('in'); }}>They agreed</Button>}
             {canWrite && consents.whatsapp?.state !== 'out' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void note('out')}>They do not want them</Button>}
+            {noteError && <p role="alert" className="w-full text-destructive">Not noted: {noteError}</p>}
           </div>
         )}
         {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}

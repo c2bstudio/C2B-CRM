@@ -1,6 +1,5 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
 import type { WhatsappSettings } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -16,11 +15,11 @@ declare global { interface Window { FB?: FacebookSdk } }
 
 /**
  * Meta's own sign-up window, on a page of its own: it is the only one whose policy lets Meta's
- * script in (next.config.ts), so it must be opened with a full page load, not a Link.
+ * script in (next.config.ts), so it must be opened and left with a full page load:
+ * otherwise that script would stay on the pages that follow.
  */
 export default function ConnectWhatsappPage() {
   const { me } = useSession();
-  const router = useRouter();
   const [signUp, setSignUp] = useState<WhatsappSettings['signUp']>();
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState<'window' | 'saving' | null>(null);
@@ -31,6 +30,8 @@ export default function ConnectWhatsappPage() {
   useEffect(() => {
     if (!may) return;
     let live = true;
+    let loaded = false;
+    const here = window.location.pathname;
     const hear = (e: MessageEvent) => {
       if (e.origin !== 'https://www.facebook.com' && e.origin !== 'https://web.facebook.com') return;
       try {
@@ -51,11 +52,12 @@ export default function ConnectWhatsappPage() {
         script.onload = () => { if (live) { window.FB!.init({ appId: s.signUp!.appId, version: 'v27.0', xfbml: false }); setReady(true); } };
         script.onerror = () => { if (live) setError('Meta’s window could not be loaded. A blocker in your browser may stop it. Turn it off for this page, and reload.'); };
         document.head.append(script);
+        loaded = true;
       } catch (err) {
         if (live) setError(errorMessage(err));
       }
     })();
-    return () => { live = false; window.removeEventListener('message', hear); };
+    return () => { live = false; window.removeEventListener('message', hear); if (loaded && window.location.pathname !== here) window.location.reload(); };
   }, [may]);
 
   async function finish(code: string | undefined) {
@@ -67,7 +69,7 @@ export default function ConnectWhatsappPage() {
     setBusy('saving');
     try {
       await api<WhatsappSettings>('/v1/whatsapp', { method: 'POST', body: { code, ...chosen.current } });
-      router.replace('/settings/whatsapp');
+      window.location.replace('/settings/whatsapp');
     } catch (err) {
       setError(errorMessage(err));
       setBusy(null);
@@ -93,7 +95,7 @@ export default function ConnectWhatsappPage() {
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap gap-2">
         <Button disabled={!ready || busy !== null} onClick={start}>{busy === 'saving' ? 'Connecting…' : busy === 'window' ? 'Go on in Meta’s window…' : 'Open Meta’s window'}</Button>
-        <Button variant="outline" disabled={busy === 'saving'} onClick={() => router.push('/settings/whatsapp')}>Back</Button>
+        <Button variant="outline" disabled={busy === 'saving'} onClick={() => window.location.assign('/settings/whatsapp')}>Back</Button>
       </div>
     </div>
   );

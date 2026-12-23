@@ -159,9 +159,18 @@ begin
     delete from whatsapp_templates t where t.workspace_id = ws;
   end if;
   insert into whatsapp_accounts (id, workspace_id, waba_id, number_id, phone, name, secret, created_by) values (p_id, ws, p_waba, p_number, p_phone, p_name, p_secret, app_actor_id())
-    on conflict (id) do update set waba_id = excluded.waba_id, number_id = excluded.number_id, phone = excluded.phone, name = excluded.name, secret = excluded.secret, broken = false, quality = null, sync_next_at = now();
-  return true;
+    on conflict (id) do update set waba_id = excluded.waba_id, number_id = excluded.number_id, phone = excluded.phone, name = excluded.name, secret = excluded.secret, broken = false, quality = null, sync_next_at = now(),
+      -- What is being read with the old token no longer counts.
+      sync_lease = whatsapp_accounts.sync_lease + 1
+      where whatsapp_accounts.workspace_id = ws;
+  return found;
 end $$;
+
+/** Whether no other workspace has a number in this account at Meta, so Meta may stop telling us about it. */
+create function whatsapp_waba_free(p_waba text) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select not exists (select from whatsapp_accounts a where a.waba_id = p_waba) $$;
 
 /** The sealed token, for owners and admins of this workspace. */
 create function whatsapp_secret() returns bytea
@@ -215,14 +224,14 @@ create function whatsapp_alert(p_workspace uuid) returns void
         and not exists (select from notifications n where n.workspace_id = m.workspace_id and n.user_id = m.user_id and n.kind = 'whatsapp_alert' and n.read_at is null)
   $$;
 
-/** Meta no longer takes the token. */
-create function whatsapp_refused(p_account uuid) returns void
+/** Meta no longer takes the token. p_secret is the one it refused: another may have come since. */
+create function whatsapp_refused(p_account uuid, p_secret bytea) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare ws uuid;
 begin
-  update whatsapp_accounts a set broken = true where a.id = p_account and not a.broken returning a.workspace_id into ws;
+  update whatsapp_accounts a set broken = true where a.id = p_account and a.secret = p_secret and not a.broken returning a.workspace_id into ws;
   if found then perform whatsapp_alert(ws); end if;
 end $$;
 
@@ -394,7 +403,7 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free'];
   own text[] := array['whatsapp_alert', 'consent_note'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
