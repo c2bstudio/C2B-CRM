@@ -12,7 +12,7 @@ import { STATUS_LABEL } from './status';
 import { CustomInputs, readCustom, useCustomFields } from '../custom-fields';
 
 const SOURCES = ['Website', 'Referral', 'Instagram', 'Facebook', 'LinkedIn', 'Google', 'WhatsApp', 'Walk-in', 'Event', 'Cold outreach'];
-const FIELDS = ['name', 'email', 'phone', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
+const FIELDS = ['name', 'email', 'phone', 'instagram', 'linkedin', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
 
 interface Props {
   /** The lead being edited; absent when adding one. */
@@ -67,6 +67,12 @@ export function LeadForm({ lead, members, defaultOwner, submitLabel, disabled, o
         </Field>
         <Field label="Phone" htmlFor={`${id}-phone`} hint="With country code">
           <Input id={`${id}-phone`} name="phone" type="tel" defaultValue={lead?.phone ?? ''} autoComplete="off" placeholder="+91 98000 00000" />
+        </Field>
+        <Field label="Instagram" htmlFor={`${id}-instagram`} hint="User name or link">
+          <Input id={`${id}-instagram`} name="instagram" defaultValue={lead?.instagram ?? ''} autoComplete="off" placeholder="@studio.name" />
+        </Field>
+        <Field label="LinkedIn" htmlFor={`${id}-linkedin`} hint="Link to their profile">
+          <Input id={`${id}-linkedin`} name="linkedin" defaultValue={lead?.linkedin ?? ''} autoComplete="off" placeholder="linkedin.com/in/name" />
         </Field>
         {!converted && (
           <Field label="Status" htmlFor={`${id}-status`}>

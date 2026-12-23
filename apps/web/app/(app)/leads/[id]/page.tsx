@@ -21,6 +21,7 @@ import { FilesPanel } from '../../files-panel';
 import { RecordAi } from '../../record-ai';
 import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
+import { CHANNEL, firstMessage, FollowUpButton } from '../../follow-up';
 import { TaskPanel } from '../../task-list';
 
 export default function LeadPage() {
@@ -133,7 +134,15 @@ function LeadView({ id }: { id: string }) {
             <Badge variant="outline">{!lead.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || converting || scoring}
+            onFollowUp={(channel) => {
+              setSaving(true);
+              setError(null);
+              void api<Lead>(`/v1/leads/${lead.id}/follow-up`, { method: 'POST', body: { channel } })
+                .then((l) => { if (here.current) { setLead(l); setSaved((n) => n + 1); } }, (err) => { if (here.current) setError(errorMessage(err)); })
+                .finally(() => { if (here.current) setSaving(false); });
+            }} />}
           {lead.email && <Button variant="outline" asChild><a href={`mailto:${lead.email}`}><Mail /> Email</a></Button>}
           {lead.phone && <Button variant="outline" asChild><a href={`tel:${lead.phone}`}><Phone /> Call</a></Button>}
         </div>
@@ -224,6 +233,7 @@ function LeadView({ id }: { id: string }) {
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Added</dt><dd>{new Date(lead.createdAt).toLocaleDateString()}</dd></div>
+                {lead.followedUpAt && <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Last follow-up</dt><dd>{CHANNEL[lead.followedUpVia!].label}, {new Date(lead.followedUpAt).toLocaleDateString()}</dd></div>}
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Last updated</dt><dd>{new Date(lead.updatedAt).toLocaleDateString()}</dd></div>
               </dl>
             </CardContent>

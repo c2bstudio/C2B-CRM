@@ -140,6 +140,17 @@ const optionalEmail = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.n
 const optionalPhone = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(phone))));
 const optionalRef = z.optional(z.nullable(z.uuid({ version: 'v7', error: 'Pick from the list' })));
 
+/** Takes "@name" or a profile's address and keeps the user name. */
+const instagramName = z.optional(z.nullable(z.pipe(z.transform((v) => (typeof v !== 'string' ? v : blankToNull(
+  v.trim().replace(/^(https?:\/\/)?(www\.|m\.)?instagram\.com\//i, '').replace(/^@/, '').replace(/[/?#].*$/, '').toLowerCase()))),
+z.nullable(z.string().check(z.regex(/^(?!(p|reel|reels|stories|explore)$)[a-z0-9._]{1,30}$/, 'Enter their Instagram user name, like @studio.name'))))));
+/** Takes a profile's or company page's address, or the name at its end, and keeps "in/name" or "company/name". */
+const linkedinPath = z.optional(z.nullable(z.pipe(z.transform((v) => {
+  if (typeof v !== 'string' || v.trim() === '') return blankToNull(v);
+  const path = v.trim().replace(/^(https?:\/\/)?([a-z]{2,3}\.)?linkedin\.com\//i, '').replace(/[?#].*$/, '').replace(/\/$/, '');
+  return path.includes('/') ? path.split('/').slice(0, 2).join('/') : `in/${path}`;
+}), z.nullable(z.string().check(z.regex(/^(in|company)\/[A-Za-z0-9%._~-]{1,200}$/, 'Paste the address of their LinkedIn profile'))))));
+
 // Custom fields ------------------------------------------------------------------
 export const CUSTOM_ENTITIES = ['contact', 'company', 'lead'] as const;
 export const CUSTOM_TYPES = ['text', 'number', 'date', 'select', 'checkbox'] as const;
@@ -188,6 +199,8 @@ export const createContactInput = z.object({
   name: contactName,
   email: optionalEmail,
   phone: optionalPhone,
+  instagram: instagramName,
+  linkedin: linkedinPath,
   companyId: optionalRef,
   ownerId: optionalRef,
   source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
@@ -199,6 +212,8 @@ export const updateContactInput = z.object({
   name: z.optional(contactName),
   email: optionalEmail,
   phone: optionalPhone,
+  instagram: instagramName,
+  linkedin: linkedinPath,
   companyId: optionalRef,
   ownerId: optionalRef,
   source: z.optional(z.nullable(z.string().check(z.trim(), z.maxLength(100)))),
@@ -226,6 +241,8 @@ export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 
 export interface Contact {
   id: string; name: string; email: string | null; phone: string | null;
+  /** A user name, and "in/name" or "company/name". */
+  instagram: string | null; linkedin: string | null;
   companyId: string | null; ownerId: string | null; source: string | null;
   custom: Record<string, CustomValue>;
   /** Ids of the record's tags. */
@@ -420,6 +437,8 @@ const leadText = (max: number) => nullable(z.string().check(z.trim(), z.maxLengt
 const leadFields = {
   email: optionalEmail,
   phone: optionalPhone,
+  instagram: instagramName,
+  linkedin: linkedinPath,
   companyName: leadText(200),
   source: leadText(100),
   notes: leadText(5000),
@@ -445,6 +464,11 @@ export const updateLeadInput = z.object({
 });
 export type UpdateLeadInput = z.infer<typeof updateLeadInput>;
 
+export const FOLLOW_UP_CHANNELS = ['whatsapp', 'instagram', 'linkedin', 'email', 'phone'] as const;
+export type FollowUpChannel = (typeof FOLLOW_UP_CHANNELS)[number];
+export const followUpInput = z.strictObject({ channel: z.enum(FOLLOW_UP_CHANNELS) });
+export type FollowUpInput = z.infer<typeof followUpInput>;
+
 export const listLeadsQuery = z.object({
   ...listContactsQuery.shape,
   status: z.optional(leadStatus),
@@ -453,6 +477,10 @@ export type ListLeadsQuery = z.infer<typeof listLeadsQuery>;
 
 export interface Lead {
   id: string; name: string; email: string | null; phone: string | null; companyName: string | null;
+  /** A user name, and "in/name" or "company/name". */
+  instagram: string | null; linkedin: string | null;
+  /** The last time someone on the team wrote to or called them, and how. */
+  followedUpAt: string | null; followedUpVia: FollowUpChannel | null;
   source: string | null; status: LeadStatus; score: number | null; notes: string | null;
   ownerId: string | null;
   /** What the enquiry form asked (service, budget, message, a booked time), for leads sent in. */

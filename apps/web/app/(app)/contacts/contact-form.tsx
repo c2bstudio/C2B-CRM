@@ -41,7 +41,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
   function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
-    const raw: Record<string, unknown> = Object.fromEntries(['name', 'email', 'phone', 'companyId', 'ownerId', 'source'].map((k) => [k, f.get(k)]));
+    const raw: Record<string, unknown> = Object.fromEntries(['name', 'email', 'phone', 'instagram', 'linkedin', 'companyId', 'ownerId', 'source'].map((k) => [k, f.get(k)]));
     // An empty owner means nobody; the schema wants null, not "".
     if (!raw.ownerId) raw.ownerId = null;
     // The picker is not a form field; its choice is in state. An edit sends the
@@ -65,6 +65,12 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
         </Field>
         <Field label="Phone" htmlFor={`${id}-phone`} hint="With country code">
           <Input id={`${id}-phone`} name="phone" type="tel" defaultValue={contact?.phone ?? ''} autoComplete="off" placeholder="+91 98000 00000" />
+        </Field>
+        <Field label="Instagram" htmlFor={`${id}-instagram`} hint="User name or link">
+          <Input id={`${id}-instagram`} name="instagram" defaultValue={contact?.instagram ?? ''} autoComplete="off" placeholder="@studio.name" />
+        </Field>
+        <Field label="LinkedIn" htmlFor={`${id}-linkedin`} hint="Link to their profile">
+          <Input id={`${id}-linkedin`} name="linkedin" defaultValue={contact?.linkedin ?? ''} autoComplete="off" placeholder="linkedin.com/in/name" />
         </Field>
         <Field label="Company" htmlFor={`${id}-company`} hint="Where they work">
           <CompanyPicker id={`${id}-company`} value={company} onChange={setCompany} disabled={disabled || busy} emptyLabel="No company" />

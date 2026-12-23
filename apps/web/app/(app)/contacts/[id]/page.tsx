@@ -18,6 +18,7 @@ import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { FilesPanel } from '../../files-panel';
 import { RecordAi } from '../../record-ai';
+import { FollowUpButton } from '../../follow-up';
 import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
 import { TaskPanel } from '../../task-list';
@@ -120,6 +121,7 @@ function ContactView({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex gap-2">
+          <FollowUpButton who={contact} name={contact.name} message={`Hi ${contact.name.split(/\s+/)[0]}, `} onFollowUp={() => {}} />
           {contact.email && <Button variant="outline" asChild><a href={`mailto:${contact.email}`}><Mail /> Email</a></Button>}
           {contact.phone && <Button variant="outline" asChild><a href={`tel:${contact.phone}`}><Phone /> Call</a></Button>}
         </div>

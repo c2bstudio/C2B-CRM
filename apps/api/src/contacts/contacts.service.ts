@@ -17,6 +17,7 @@ const notFound = () => new NotFoundException({ error: { code: 'not_found', messa
 /** What a contact looks like to the client. */
 const columns = {
   id: contacts.id, name: contacts.name, email: contacts.email, phone: contacts.phone,
+  instagram: contacts.instagram, linkedin: contacts.linkedin,
   companyId: contacts.companyId, ownerId: contacts.ownerId, source: contacts.source,
   createdAt: contacts.createdAt, updatedAt: contacts.updatedAt, custom: contacts.custom,
   tags: tagsColumn('contact'),
@@ -126,6 +127,7 @@ export class ContactsService {
       const custom = customOnCreate(await checkCustom(tx, 'contact', input.custom));
       const [row] = await this.mapErrors(() => tx.insert(contacts).values({
         id, workspaceId: ctx.workspaceId, createHash: hash, custom, name: input.name, email: input.email ?? null, phone: input.phone ?? null,
+        instagram: input.instagram ?? null, linkedin: input.linkedin ?? null,
         companyId: input.companyId ?? null, ownerId: input.ownerId ?? null, source: input.source ?? null,
       }).onConflictDoNothing({ target: contacts.id }).returning(columns));
       if (!row) {

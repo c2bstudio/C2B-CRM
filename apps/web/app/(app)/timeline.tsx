@@ -16,6 +16,7 @@ const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['ca
 const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', invoice: 'invoice', project: 'project' };
 const VERB: Record<string, string> = { created: 'added', updated: 'edited', deleted: 'deleted', converted: 'converted' };
 const FILE_VERB: Record<string, string> = { file_added: 'added a file to', file_deleted: 'deleted a file from', file_shared: 'showed the client a file on', file_hidden: 'hid a file from the client on' };
+const HOW: Record<string, string> = { whatsapp: 'on WhatsApp', instagram: 'on Instagram', linkedin: 'on LinkedIn', email: 'by email', phone: 'by phone' };
 const ago = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto' });
 
 /** "3 hours ago", "yesterday"; past a week, the date. */
@@ -39,6 +40,7 @@ function describe(item: TimelineItem, entity: CustomEntity, recordId: string): s
   const self = type === entity && item.subject?.id === recordId;
   const noun = NOUN[type] ?? type;
   const what = self ? `this ${noun}` : `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
+  if (verb === 'followed_up') return `followed up ${what} ${HOW[item.fields?.[0] ?? ''] ?? ''}`.trim();
   if (verb.startsWith('file_')) return `${FILE_VERB[verb] ?? 'changed a file on'} ${what}`;
   const done = VERB[verb] ?? verb.replace(/_/g, ' ');
   return `${done} ${what}${item.fields?.length ? `: ${item.fields.join(', ')}` : ''}`;
