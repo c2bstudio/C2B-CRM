@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, Receipt, Search } from 'lucide-react';
 import { createInvoiceInput, invoiceStatus, type Contact, type CreateInvoiceInput, type Invoice, type InvoicePage, type InvoiceStatus } from '@c2b/schemas';
@@ -16,16 +16,17 @@ import { api, create } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
-import { useCreateId } from '@/lib/uuid';
+import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, STATUS_LABEL, StatusBadge } from './status';
 
 export default function InvoicesPage() {
   const { me } = useSession();
-  return <Invoices key={me.workspace.id} />;
+  // ?for=<contact>: start one for them, from the progress line on their page.
+  return <Invoices key={me.workspace.id} startFor={useSearchParams().get('for') ?? ''} />;
 }
 
-function Invoices() {
+function Invoices({ startFor }: { startFor: string }) {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
@@ -38,8 +39,10 @@ function Invoices() {
   /** Client names by contact id, fetched for the invoices shown. */
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
-  const [adding, setAdding] = useState<string | null>(null);
   const createId = useCreateId();
+  const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null));
+  const [client, setClient] = useState(startFor);
+  const close = () => { setAdding(null); setClient(''); };
   /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
   const [reload, setReload] = useState(0); // the new invoice's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
@@ -184,13 +187,13 @@ function Invoices() {
         )}
       </Card>
 
-      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) close(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New invoice</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen. It gets its number when you issue it.</DialogDescription>
           </DialogHeader>
-          {adding && <NewInvoice id={adding} createId={createId} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
+          {adding && <NewInvoice id={adding} createId={createId} client={client} onCancel={close} onMadeAfterClose={() => setReload((r) => r + 1)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -198,13 +201,13 @@ function Invoices() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewInvoice({ id, createId, onCancel, onMadeAfterClose }: {
-  id: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
+function NewInvoice({ id, client, createId, onCancel, onMadeAfterClose }: {
+  id: string; client: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
 }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createInvoiceInput);
   const [earlier, setEarlier] = useState<Invoice | null>(null);
-  const [contactId, setContactId] = useState('');
+  const [contactId, setContactId] = useState(client);
   /** False once the dialog closes: a create that finishes later refreshes the list instead of opening the draft. */
   const open = useRef(true);
   useEffect(() => {

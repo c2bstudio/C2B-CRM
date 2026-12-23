@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, ListContactsQuery, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
+import { and, companies, contacts, desc, eq, ilike, inArray, invoices, isNull, leads, newId, or, portalUsers, projects, quotes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, Journey, ListContactsQuery, ProjectStatus, QuoteStatus, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
 import { readContactRow, type ReadyContact } from './record-import.js';
 import { readCells } from '../leads/lead-import.js';
 import { savedRules, segmentWhere } from '../segments/segment-where.js';
@@ -79,6 +79,35 @@ export class ContactsService {
       tx.select(columns).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt))));
     if (!row) throw notFound();
     return toContact(row);
+  }
+
+  /** The newest record of each step from enquiry to payment. */
+  async journey(ctx: AuthContext, id: string): Promise<Journey> {
+    assertCan(ctx.role, 'contacts.read');
+    return this.inTenant(ctx, async (tx) => {
+      const [found] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt)));
+      if (!found) throw notFound();
+      const [lead] = await tx.select({ id: leads.id, createdAt: leads.createdAt }).from(leads)
+        .where(and(eq(leads.contactId, id), isNull(leads.deletedAt))).orderBy(desc(leads.createdAt), desc(leads.id)).limit(1);
+      const [quote] = await tx.select({ id: quotes.id, title: quotes.title, status: quotes.status }).from(quotes)
+        .where(and(eq(quotes.contactId, id), isNull(quotes.deletedAt))).orderBy(desc(quotes.createdAt), desc(quotes.id)).limit(1);
+      const [project] = await tx.select({ id: projects.id, name: projects.name, status: projects.status, progress: projects.progress }).from(projects)
+        .where(and(eq(projects.contactId, id), isNull(projects.deletedAt))).orderBy(desc(projects.createdAt), desc(projects.id)).limit(1);
+      const [login] = await tx.select({ passwordSetAt: portalUsers.passwordSetAt, disabledAt: portalUsers.disabledAt }).from(portalUsers).where(eq(portalUsers.contactId, id));
+      const [bills] = await tx.select({
+        sent: sql<number>`count(*)::int`,
+        paid: sql<number>`(count(*) filter (where ${invoices.status} = 'paid'))::int`,
+        overdue: sql<number>`(count(*) filter (where ${invoices.status} = 'sent' and ${invoices.dueOn} < (now() at time zone (select w.timezone from workspaces w where w.id = app_workspace_id()))::date))::int`,
+        nextId: sql<string | null>`(array_agg(${invoices.id} order by ${invoices.dueOn} nulls last, ${invoices.issuedAt}, ${invoices.id}) filter (where ${invoices.status} = 'sent'))[1]`,
+      }).from(invoices).where(and(eq(invoices.contactId, id), isNull(invoices.deletedAt), inArray(invoices.status, ['sent', 'paid'])));
+      return {
+        lead: lead ? { id: lead.id, createdAt: lead.createdAt.toISOString() } : null,
+        quote: quote ? { ...quote, status: quote.status as QuoteStatus } : null,
+        project: project ? { ...project, status: project.status as ProjectStatus } : null,
+        portal: { invited: !!login && !login.disabledAt, ready: !!login?.passwordSetAt && !login.disabledAt },
+        invoices: bills!,
+      };
+    });
   }
 
   /**

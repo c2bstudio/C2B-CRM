@@ -239,6 +239,18 @@ export const listContactsQuery = z.object({
 });
 export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 
+/**
+ * Where a client stands from first enquiry to payment: the newest record of each step,
+ * null when there is none yet. Invoices are counted without drafts and voided ones.
+ */
+export interface Journey {
+  lead: { id: string; createdAt: string } | null;
+  quote: { id: string; title: string; status: QuoteStatus } | null;
+  project: { id: string; name: string; status: ProjectStatus; progress: number } | null;
+  portal: { invited: boolean; ready: boolean };
+  invoices: { sent: number; paid: number; overdue: number; nextId: string | null };
+}
+
 export interface Contact {
   id: string; name: string; email: string | null; phone: string | null;
   /** A user name, and "in/name" or "company/name". */

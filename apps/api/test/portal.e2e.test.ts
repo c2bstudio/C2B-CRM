@@ -2,7 +2,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
-import type { ClientAnswer, IssuedPortalLink, MfaSetup, PortalHome, TaskPage } from '@c2b/schemas';
+import type { ClientAnswer, IssuedPortalLink, Journey, MfaSetup, PortalHome, TaskPage } from '@c2b/schemas';
 import { currentStep, totpAt } from '../src/mfa/totp.js';
 import { testApp } from './helpers.js';
 
@@ -45,6 +45,8 @@ const sentQuote = async (contactId: string, over: object = {}) => {
   await call('PATCH', `/v1/quotes/${q.id}`, { status: 'sent' }, owner);
   return q as { id: string };
 };
+
+const journey = async (contactId: string, token = owner) => call('GET', `/v1/contacts/${contactId}/journey`, undefined, token);
 
 beforeAll(async () => {
   ({ app, pg } = await testApp());
@@ -388,4 +390,33 @@ it('asks for a code too once the client turned that on', async () => {
   const clear = (token: string) => call('DELETE', `/v1/contacts/${meera.id}/portal/2fa`, undefined, token);
   expect([(await clear(viewer)).statusCode, (await clear(other)).statusCode, (await clear(owner)).statusCode, (await clear(owner)).statusCode]).toEqual([403, 404, 204, 204]);
   expect((await signIn()).statusCode).toBe(200);
+});
+
+it('the progress line shows the newest record of each step, and only to their workspace', async () => {
+  const c = await contact('Farah');
+  const at = async () => (await journey(c.id, viewer)).json() as Journey;
+  expect(await at()).toEqual({ lead: null, quote: null, project: null, portal: { invited: false, ready: false }, invoices: { sent: 0, paid: 0, overdue: 0, nextId: null } });
+
+  const q = await sentQuote(c.id);
+  const p = await made('/v1/projects', { name: 'Shop', contactId: c.id });
+  await invite(c.id);
+  const bill = async () => {
+    const i = await made('/v1/invoices', { title: 'Shop', contactId: c.id, items });
+    await pg.query(`update invoices set status = 'sent', issued_at = now(), fy = 2026, seq = (select coalesce(max(seq), 0) + 1 from invoices where workspace_id = $1), due_on = '2026-01-01' where id = $2`, [ws, i.id]);
+    return i.id as string;
+  };
+  const first = await bill();
+  expect(await at()).toMatchObject({
+    quote: { id: q.id, status: 'sent' }, project: { id: p.id, status: 'planning', progress: 0 },
+    portal: { invited: true, ready: false }, invoices: { sent: 1, paid: 0, overdue: 1, nextId: first },
+  });
+  await made('/v1/invoices', { title: 'A draft does not count', contactId: c.id, items });
+  await join(c.id);
+  await pg.query(`update invoices set status = 'paid', paid_at = now() where id = $1`, [first]);
+  expect(await at()).toMatchObject({ portal: { invited: true, ready: true }, invoices: { sent: 1, paid: 1, overdue: 0, nextId: null } });
+  expect((await call('DELETE', `/v1/quotes/${(await made('/v1/quotes', { title: 'Second', contactId: c.id, items })).id}`, undefined, owner)).statusCode).toBe(204);
+  expect((await at()).quote!.id).toBe(q.id);
+
+  expect((await journey(c.id, other)).statusCode).toBe(404);
+  expect((await journey('nope')).statusCode).toBe(404);
 });

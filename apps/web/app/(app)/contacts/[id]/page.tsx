@@ -23,6 +23,7 @@ import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
 import { TaskPanel } from '../../task-list';
 import { PortalAccessCard } from '../../portal-access';
+import { JourneyCard } from './journey';
 
 export default function ContactPage() {
   const { id } = useParams<{ id: string }>();
@@ -129,6 +130,8 @@ function ContactView({ id }: { id: string }) {
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
+      <JourneyCard contactId={contact.id} canWrite={canWrite} />
+
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <Card>
           <CardHeader>
@@ -160,7 +163,7 @@ function ContactView({ id }: { id: string }) {
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
             </CardContent>
           </Card>
-          <PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} />
+          <div id="portal" className="scroll-mt-20"><PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} /></div>
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

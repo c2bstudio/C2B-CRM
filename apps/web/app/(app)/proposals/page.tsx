@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileSignature, Plus, Search } from 'lucide-react';
 import { createQuoteInput, quoteStatus, type Contact, type CreateQuoteInput, type Quote, type QuotePage, type QuoteStatus } from '@c2b/schemas';
@@ -16,16 +16,17 @@ import { api, create } from '@/lib/api';
 import { formatMoney, proposalNumber } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
-import { useCreateId } from '@/lib/uuid';
+import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
 
 export default function ProposalsPage() {
   const { me } = useSession();
-  return <Proposals key={me.workspace.id} />;
+  // ?for=<contact>: start one for them, from the progress line on their page.
+  return <Proposals key={me.workspace.id} startFor={useSearchParams().get('for') ?? ''} />;
 }
 
-function Proposals() {
+function Proposals({ startFor }: { startFor: string }) {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
@@ -38,8 +39,10 @@ function Proposals() {
   /** Client names by contact id, fetched for the proposals shown. */
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
-  const [adding, setAdding] = useState<string | null>(null);
   const createId = useCreateId();
+  const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null));
+  const [client, setClient] = useState(startFor);
+  const close = () => { setAdding(null); setClient(''); };
   /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
   const [reload, setReload] = useState(0); // the new proposal's id while the dialog is open
   /** Bumped by every new search and filter; older answers are dropped. */
@@ -176,13 +179,13 @@ function Proposals() {
         )}
       </Card>
 
-      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) close(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New proposal</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen.</DialogDescription>
           </DialogHeader>
-          {adding && <NewProposal id={adding} createId={createId} onCancel={() => setAdding(null)} onMadeAfterClose={() => setReload((r) => r + 1)} />}
+          {adding && <NewProposal id={adding} createId={createId} client={client} onCancel={close} onMadeAfterClose={() => setReload((r) => r + 1)} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -190,13 +193,13 @@ function Proposals() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewProposal({ id, createId, onCancel, onMadeAfterClose }: {
-  id: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
+function NewProposal({ id, client, createId, onCancel, onMadeAfterClose }: {
+  id: string; client: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
 }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createQuoteInput);
   const [earlier, setEarlier] = useState<Quote | null>(null);
-  const [contactId, setContactId] = useState('');
+  const [contactId, setContactId] = useState(client);
   /** False once the dialog closes: a create that finishes later refreshes the list instead of opening the draft. */
   const open = useRef(true);
   useEffect(() => {
