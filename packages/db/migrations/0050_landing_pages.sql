@@ -16,6 +16,7 @@ create table landing_pages (
   revision integer not null default 0 check (revision >= 0),
   created_by uuid,
   deleted_at timestamptz,
+  create_hash bytea check (octet_length(create_hash) = 32),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint uq_landing_pages_ws_id unique (workspace_id, id),
@@ -58,12 +59,19 @@ grant select, insert, update on landing_visits to auth_definer;
 create policy auth_definer_landing_pages on landing_pages for select to auth_definer using (true);
 create policy auth_definer_landing_visits on landing_visits for all to auth_definer using (true) with check (true);
 
-/** The published copy of a page; null when unknown, not published or deleted. */
+/**
+ * The published copy of a page; null when unknown, not published or deleted. What leads to a page that is not
+ * there for visitors now is left out: a form then thanks them where they are, and a button would be a dead end.
+ */
 create function public_landing_page(p_id uuid) returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-  select p.live || jsonb_build_object('id', p.id, 'businessName', w.name)
+  select p.live || jsonb_build_object('id', p.id, 'businessName', w.name, 'blocks', (
+    select coalesce(jsonb_agg(case when b.block ->> 'nextPageId' is null or t.id is not null then b.block else b.block || '{"nextPageId": null}' end order by b.n)
+      filter (where b.block ->> 'pageId' is null or t.id is not null), '[]')
+    from jsonb_array_elements(p.live -> 'blocks') with ordinality b(block, n)
+    left join landing_pages t on t.workspace_id = p.workspace_id and t.id = coalesce(b.block ->> 'pageId', b.block ->> 'nextPageId')::uuid and t.live is not null))
   from landing_pages p join workspaces w on w.id = p.workspace_id and w.deleted_at is null
   where p.id = p_id and p.live is not null
   $$;

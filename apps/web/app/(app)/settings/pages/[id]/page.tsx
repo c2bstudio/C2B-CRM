@@ -116,7 +116,7 @@ function Builder({ page, lists, canManage, onSaved }: { page: LandingPage; lists
     setSaved('');
     try {
       if (remove) {
-        await api(`/v1/landing-pages/${page.id}`, { method: 'DELETE' });
+        await api(`/v1/landing-pages/${page.id}?expectedRevision=${page.revision}`, { method: 'DELETE' });
         clean();
         return router.push('/settings/pages');
       }

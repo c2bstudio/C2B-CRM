@@ -11,14 +11,14 @@ import { VisitorForm } from '../f/visitor-form';
 /** A landing page's blocks. In the editor's preview, forms and links stand still. */
 export function Blocks({ blocks, preview }: { blocks: LandingBlock[]; preview?: boolean }) {
   const first = blocks.findIndex((b) => b.kind === 'heading');
-  return <div className="grid gap-6">{blocks.map((b, n) => <Block key={n} b={b} main={n === first && !preview} preview={preview} />)}</div>;
+  return <div className="grid grid-cols-1 gap-6">{blocks.map((b, n) => <Block key={n} b={b} main={n === first && !preview} preview={preview} />)}</div>;
 }
 
 function Block({ b, main, preview }: { b: LandingBlock; main: boolean; preview?: boolean }) {
   switch (b.kind) {
     case 'heading': return main ? <h1 className="text-3xl font-semibold text-balance break-words sm:text-4xl">{b.text}</h1> : <h2 className={`font-semibold text-balance break-words ${preview ? 'text-xl' : 'text-2xl'}`}>{b.text}</h2>;
     case 'text': return <p className="whitespace-pre-line break-words">{b.text}</p>;
-    case 'points': return <ul className="grid gap-2">{b.items.map((t, n) => <li key={n} className="flex gap-2"><Check className="mt-1 size-4 shrink-0 text-brand-strong" aria-hidden /><span className="min-w-0 break-words">{t}</span></li>)}</ul>;
+    case 'points': return <ul className="grid grid-cols-1 gap-2">{b.items.map((t, n) => <li key={n} className="flex gap-2"><Check className="mt-1 size-4 shrink-0 text-brand-strong" aria-hidden /><span className="min-w-0 break-words">{t}</span></li>)}</ul>;
     case 'quote': return <figure className="border-l-2 border-brand pl-4"><blockquote className="whitespace-pre-line break-words">{b.text}</blockquote>{b.by && <figcaption className="mt-2 text-sm text-muted-foreground">{b.by}</figcaption>}</figure>;
     case 'button': return preview ? <Button type="button" size="lg" className="w-fit max-w-full" disabled>{b.label || 'Button'}</Button>
       : <Button asChild size="lg" className="w-full sm:w-fit"><a href={b.pageId ? `/p/${b.pageId}` : b.url!}>{b.label}</a></Button>;

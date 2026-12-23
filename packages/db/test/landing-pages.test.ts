@@ -40,6 +40,16 @@ it('belongs to its workspace and is built by owners and admins', async () => {
   await expect(add(a, { live, publishedAt: new Date(), deletedAt: new Date() })).rejects.toThrow();
 });
 
+it('leads visitors only to pages that are there for them now', async () => {
+  const [draft, out] = [await add(a), await add(a, { live, publishedAt: new Date() })];
+  const [text, form, away] = [{ kind: 'text', text: 'Hi' }, { kind: 'form', formId: newId(), nextPageId: out }, { kind: 'button', label: 'Site', url: 'https://x.test', pageId: null }];
+  const button = (pageId: string) => ({ kind: 'button', label: 'Next', url: null, pageId });
+  const page = await add(a, { live: { ...live, blocks: [button(draft), text, form, button(out), away, { ...form, nextPageId: draft }] }, publishedAt: new Date() });
+  expect(await open(page)).toMatchObject({ blocks: [text, form, button(out), away, { ...form, nextPageId: null }] });
+  await pg.query('update landing_pages set live = null, published_at = null where id = $1', [out]);
+  expect(await open(page)).toMatchObject({ blocks: [text, { ...form, nextPageId: null }, away, { ...form, nextPageId: null }] });
+});
+
 it('shows visitors only a published page, and counts its visits by day', async () => {
   const draft = await add(a);
   const out = await add(a, { live, publishedAt: new Date() });

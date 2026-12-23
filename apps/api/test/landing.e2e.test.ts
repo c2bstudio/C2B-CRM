@@ -33,9 +33,9 @@ it('is built by owners and admins, safely retried, and never by another workspac
   expect((await call('POST', '/v1/landing-pages', body, other)).json().error.code).toBe('id_taken');
   const url = `/v1/landing-pages/${body.id}`;
   expect((await call('GET', url, undefined, member)).json()).toMatchObject({ title: 'Free check', blocks: [{ kind: 'heading', text: 'Free check' }], publishedAt: null, changed: false });
-  for (const [method, b] of [['GET', undefined], ['PATCH', { expectedRevision: 0, title: 'Mine' }], ['DELETE', undefined]] as const) expect((await call(method, url, b, other)).statusCode).toBe(404);
+  for (const [method, b] of [['GET', undefined], ['PATCH', { expectedRevision: 0, title: 'Mine' }], ['DELETE', undefined]] as const) expect((await call(method, method === 'DELETE' ? `${url}?expectedRevision=0` : url, b, other)).statusCode).toBe(404);
   expect((await call('PATCH', url, { expectedRevision: 0, title: 'Mine' }, member)).statusCode).toBe(403);
-  expect((await call('DELETE', url, undefined, member)).statusCode).toBe(403);
+  expect((await call('DELETE', `${url}?expectedRevision=0`, undefined, member)).statusCode).toBe(403);
   expect((await call('GET', '/v1/landing-pages', undefined, other)).json()).toEqual([]);
 });
 
@@ -50,13 +50,26 @@ it('refuses blocks that lead nowhere, to an unsafe address or into another works
   expect(await tried({ kind: 'form', formId: theirs.id, nextPageId: null })).toBe(400);
   expect(await tried({ kind: 'booking', bookingPageId: newId() })).toBe(400);
   expect(await tried({ kind: 'html', text: '<script>' })).toBe(400);
+  expect(await tried({ kind: 'button', label: 'Go', url: 'https:example.com', pageId: null })).toBe(400);
   expect(await tried({ kind: 'button', label: 'Go', url: 'https://example.com', pageId: null })).toBe(200);
   expect((await call('PATCH', `/v1/landing-pages/${page.id}`, { expectedRevision: 0, title: 'Late' })).json().error.code).toBe('stale');
+});
+
+it('is not published with a booking page that is closed', async () => {
+  const page = await make('Closed');
+  const meet = (await call('POST', '/v1/booking-pages', { id: newId(), name: 'Call' })).json();
+  const save = (expectedRevision: number, over: object) => call('PATCH', `/v1/landing-pages/${page.id}`, { expectedRevision, ...over });
+  expect((await save(0, { blocks: [{ kind: 'booking', bookingPageId: meet.id }] })).statusCode).toBe(200);
+  expect((await call('PATCH', `/v1/booking-pages/${meet.id}`, { expectedRevision: 0, archived: true })).statusCode).toBe(200);
+  expect((await save(1, { published: true })).statusCode).toBe(400);
+  expect((await call('PATCH', `/v1/booking-pages/${meet.id}`, { expectedRevision: 1, archived: false })).statusCode).toBe(200);
+  expect((await save(1, { published: true })).statusCode).toBe(200);
 });
 
 it('shows visitors the published copy, and counts visits and the leads a funnel brings', async () => {
   const form = (await call('POST', '/v1/forms', { id: newId(), name: 'Ask us' })).json() as Form;
   const thanks = await make('Thanks');
+  expect((await call('PATCH', `/v1/landing-pages/${thanks.id}`, { expectedRevision: 0, published: true })).statusCode).toBe(200);
   const page = await make('Offer');
   const url = `/v1/landing-pages/${page.id}`;
   const seen = async () => call('GET', `/v1/public-pages/${page.id}`, undefined, '');
@@ -82,9 +95,11 @@ it('shows visitors the published copy, and counts visits and the leads a funnel 
   expect((await seen()).statusCode).toBe(404);
   await call('PATCH', url, { expectedRevision: 3, published: true });
   // A deleted next page must be replaced before the next publish.
-  expect((await call('DELETE', `/v1/landing-pages/${thanks.id}`)).statusCode).toBe(204);
+  expect((await call('DELETE', `/v1/landing-pages/${thanks.id}?expectedRevision=1`)).statusCode).toBe(204);
   expect((await call('PATCH', url, { expectedRevision: 4, published: true })).statusCode).toBe(400);
-  expect((await call('DELETE', url)).statusCode).toBe(204);
+  expect((await call('DELETE', url)).statusCode).toBe(400);
+  expect((await call('DELETE', `${url}?expectedRevision=3`)).json().error.code).toBe('stale');
+  expect((await call('DELETE', `${url}?expectedRevision=4`)).statusCode).toBe(204);
   expect((await seen()).statusCode).toBe(404);
   expect((await call('GET', url)).statusCode).toBe(404);
 });

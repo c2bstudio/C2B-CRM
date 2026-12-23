@@ -4,6 +4,7 @@ import type { CreateLandingPageInput, LandingBlock, LandingPage, LandingPageSumm
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { limitLandingRead, limitVisit } from '../auth/rate-limit.js';
+import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
 
 const MAX_PAGES = 100;
@@ -45,14 +46,15 @@ export class LandingService {
     assertCan(ctx.role, 'landing_pages.manage');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('landing_pages:' || app_workspace_id()::text, 0))`);
-      const [had] = await tx.select({ title: landingPages.title, deletedAt: landingPages.deletedAt }).from(landingPages).where(eq(landingPages.id, input.id));
+      const hash = bodyHash(input);
+      const [had] = await tx.select({ hash: landingPages.createHash, deletedAt: landingPages.deletedAt }).from(landingPages).where(eq(landingPages.id, input.id));
       if (had) {
-        if (had.deletedAt || had.title !== input.title) throw refused('id_taken', 'This id is already used');
+        if (had.deletedAt || !had.hash || !hash.equals(had.hash)) throw refused('id_taken', 'This id is already used');
         return { page: await this.read(tx, input.id), created: false };
       }
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(landingPages).where(isNull(landingPages.deletedAt)) as [{ n: number }];
       if (n >= MAX_PAGES) throw refused('limit', `At most ${MAX_PAGES} landing pages`);
-      const [made] = await tx.insert(landingPages).values({ ...input, blocks: [{ kind: 'heading', text: input.title }], workspaceId: ctx.workspaceId, createdBy: ctx.userId })
+      const [made] = await tx.insert(landingPages).values({ ...input, blocks: [{ kind: 'heading', text: input.title }], workspaceId: ctx.workspaceId, createdBy: ctx.userId, createHash: hash })
         .onConflictDoNothing({ target: landingPages.id }).returning({ id: landingPages.id });
       if (!made) throw refused('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'landing_page.created', meta, { type: 'landing_page', id: input.id });
@@ -67,7 +69,7 @@ export class LandingService {
       const current = await this.lock(tx, id);
       if (current.revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
       const blocks = input.blocks ?? (current.blocks as LandingBlock[]);
-      if (input.blocks || published) await this.checkLinks(tx, blocks);
+      if (input.blocks || published) await this.checkLinks(tx, blocks, published ?? false);
       if (published && !blocks.length) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Add a block before publishing' } });
       const next = { title: input.title ?? current.title, description: input.description ?? current.description, blocks };
       await tx.update(landingPages).set({
@@ -81,10 +83,10 @@ export class LandingService {
     });
   }
 
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'landing_pages.manage');
     await this.inTenant(ctx, async (tx) => {
-      await this.lock(tx, id);
+      if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
       await tx.update(landingPages).set({ deletedAt: new Date(), live: null, publishedAt: null }).where(eq(landingPages.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'landing_page.deleted', meta, { type: 'landing_page', id });
     });
@@ -111,14 +113,14 @@ export class LandingService {
     return new Map(found.map((r) => [r.id, r.n]));
   }
 
-  /** Every form, booking page and page the blocks lead to must be this workspace's. */
-  private async checkLinks(tx: Tx, blocks: LandingBlock[]): Promise<void> {
+  /** Every form, booking page and page the blocks lead to must be this workspace's, and open when visitors get to see it. */
+  private async checkLinks(tx: Tx, blocks: LandingBlock[], open: boolean): Promise<void> {
     const ids = (pick: (b: LandingBlock) => string | null) => [...new Set(blocks.map(pick).filter((v): v is string => !!v).map((v) => v.toLowerCase()))];
-    const missing = (what: string) => new BadRequestException({ error: { code: 'invalid_input', message: `This page uses a ${what} that is no longer there. Pick another.` } });
+    const missing = (what: string) => new BadRequestException({ error: { code: 'invalid_input', message: `This page uses a ${what} that is no longer there or is closed. Pick another.` } });
     const formIds = ids((b) => (b.kind === 'form' ? b.formId : null));
-    if (formIds.length && (await tx.select({ id: forms.id }).from(forms).where(inArray(forms.id, formIds))).length < formIds.length) throw missing('form');
+    if (formIds.length && (await tx.select({ id: forms.id }).from(forms).where(and(inArray(forms.id, formIds), open ? isNull(forms.archivedAt) : undefined))).length < formIds.length) throw missing('form');
     const bookingIds = ids((b) => (b.kind === 'booking' ? b.bookingPageId : null));
-    if (bookingIds.length && (await tx.select({ id: bookingPages.id }).from(bookingPages).where(inArray(bookingPages.id, bookingIds))).length < bookingIds.length) throw missing('booking page');
+    if (bookingIds.length && (await tx.select({ id: bookingPages.id }).from(bookingPages).where(and(inArray(bookingPages.id, bookingIds), open ? isNull(bookingPages.archivedAt) : undefined))).length < bookingIds.length) throw missing('booking page');
     const pageIds = ids((b) => (b.kind === 'button' ? b.pageId : b.kind === 'form' ? b.nextPageId : null));
     if (pageIds.length && (await tx.select({ id: landingPages.id }).from(landingPages).where(and(inArray(landingPages.id, pageIds), isNull(landingPages.deletedAt)))).length < pageIds.length) throw missing('landing page');
   }

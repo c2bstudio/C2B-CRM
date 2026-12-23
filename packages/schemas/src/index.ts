@@ -1375,13 +1375,15 @@ const formFields = z.array(formField).check(
   z.refine((f) => new Set(f.map((x) => x.target)).size === f.length, 'Each field can be on a form once'),
   z.refine((f) => f.some((x) => x.target === 'name' && x.required), 'A form always asks for a name'),
 );
+/** A link visitors follow. The parser also takes `https:shop.in`, which a browser reads as a page of ours, so the slashes are asked for. */
+const webAddress = z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.regex(/^https:\/\//i, 'Enter a full address starting with https://'), z.maxLength(500));
 const formShape = {
   name: z.string().check(z.trim(), z.minLength(1, 'Name the form'), z.maxLength(100)),
   fields: formFields,
   buttonLabel: z.string().check(z.trim(), z.minLength(1, 'Enter the button text'), z.maxLength(40)),
   thankYou: z.string().check(z.trim(), z.minLength(1, 'Enter a thank-you message'), z.maxLength(500)),
   /** Where a visitor goes after sending, instead of the message. */
-  redirectUrl: nullable(z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.maxLength(500))),
+  redirectUrl: nullable(webAddress),
 };
 export const createFormInput = z.strictObject({ id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })), name: formShape.name });
 export type CreateFormInput = z.infer<typeof createFormInput>;
@@ -1903,7 +1905,7 @@ const landingBlock = z.discriminatedUnion('kind', [
   /** Goes to another landing page when `pageId` is set, else to `url`. */
   z.strictObject({
     kind: z.literal('button'), label: blockText(40, 'A button needs a label'), pageId: z.nullable(z.uuid({ error: 'Pick a page' })),
-    url: z.nullable(z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.maxLength(500))),
+    url: z.nullable(webAddress),
   }).check(z.refine((b) => (b.pageId === null) !== (b.url === null), 'Say where the button goes')),
   /** After sending, the visitor goes to `nextPageId`, or sees the form's own thank-you. */
   z.strictObject({ kind: z.literal('form'), formId: z.uuid({ error: 'Pick a form' }), nextPageId: z.nullable(z.uuid({ error: 'Pick a page' })) }),

@@ -91,7 +91,7 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
         <p className="text-sm text-muted-foreground">{page.durationMin} minutes{page.host && ` with ${page.host}`}</p>
         {page.description && <p className="mt-2 whitespace-pre-line break-words">{page.description}</p>}
       </header>
-      <TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={(t) => { setPicked(t); setError(null); if (t) setBegun(true); }} />
+      <fieldset disabled={busy} className="min-w-0"><TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={(t) => { setPicked(t); setError(null); if (t) setBegun(true); }} /></fieldset>
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
       {begun && (
         <form hidden={!picked} onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-4 border-t pt-4">
