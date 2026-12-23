@@ -180,9 +180,9 @@ describe('the queue', () => {
   it('tries again when SES is busy, and gives up on a refusal or after six tries', async () => {
     const busy = await queue();
     await send(429);
-    expect(await state(busy)).toMatchObject({ status: 'pending', last_error: 'ses 429' });
+    expect(await state(busy)).toMatchObject({ status: 'pending', last_error: 'ses 429', attempts: 0 }); // our rate, not a try of this email
     expect(await send()).toEqual([]); // not yet
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       await pg.query('update emails set next_at = now() where id = $1', [busy]);
       await send(503);
     }
