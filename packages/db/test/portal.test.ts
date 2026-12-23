@@ -122,7 +122,9 @@ describe('the portal role', () => {
     const app = async (q: string) => ((await withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)))) as unknown as { rows: Record<string, unknown>[] }).rows;
     let n = 0;
     const start = async (secret: string, step: number | null) => (await app(`select portal_start_session('${user}', 'h', decode(lpad('${++n}', 64, '0'), 'hex'), ${secret}, ${step}) as ok`))[0]!.ok;
+    const signedIn = () => pg.query(`insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (decode($1, 'hex'), $2, $3, now() + interval '1 day')`, [session(user), a.workspaceId, user]);
     await pg.query(`update portal_users set password_hash = 'h', password_set_at = now() where id = $1`, [user]);
+    await signedIn(); // a new password ended the one before
     expect(await start('null', null)).toBe(true);
     expect(await portal(`select portal_mfa_turn(true, ${sealed}, 5) as ok`)).toEqual([{ ok: false }]);
     expect(await portal(`select portal_mfa_start(${sealed}) as ok`)).toEqual([{ ok: true }]);
@@ -141,6 +143,7 @@ describe('the portal role', () => {
     await app(`update portal_users set email = 'someone-else@client.test' where id = '${user}'`);
     expect(await left()).toEqual([{ password_hash: null, code: false }]);
     await app(`update portal_users set mfa_secret = null, mfa_on_at = null, mfa_last_step = null where id = '${user}'`);
+    await signedIn();
     expect(await portal('select on_at from portal_mfa()')).toEqual([{ on_at: null }]);
   });
 });
