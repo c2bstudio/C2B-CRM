@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import Link from 'next/link';
 import { BookOpen, Check, Copy, KeyRound, Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import {
-  API_RESOURCES, createApiKeyInput, createWebhookInput, updateWebhookInput, WEBHOOK_EVENTS,
+  API_RESOURCES, CONNECTOR_SCOPES, createApiKeyInput, createWebhookInput, updateWebhookInput, WEBHOOK_EVENTS,
   type ApiKey, type ApiResource, type ApiScope, type IssuedApiKey, type IssuedWebhook, type Webhook, type WebhookDelivery, type WebhookDeliveryPage, type WebhookEvent,
 } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -15,7 +15,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { api, ApiFailure } from '@/lib/api';
+import { api, API_URL, ApiFailure } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
@@ -88,6 +88,7 @@ const NAMES: Record<ApiResource, string> = {
   leads: 'Leads', contacts: 'Contacts', companies: 'Companies', deals: 'Deals', tasks: 'Tasks', projects: 'Projects', proposals: 'Proposals', invoices: 'Invoices', webhooks: 'Webhooks',
 };
 type Access = '' | 'read' | 'both';
+const FOR_CONNECTORS: Partial<Record<ApiResource, Access>> = Object.fromEntries(API_RESOURCES.map((r) => [r, CONNECTOR_SCOPES.includes(`${r}:write`) ? 'both' : 'read']));
 
 function Keys({ onRevoked }: { onRevoked: () => void }) {
   const list = useList<ApiKey>('/v1/api-keys');
@@ -154,7 +155,11 @@ function Keys({ onRevoked }: { onRevoked: () => void }) {
                 </Field>
               ))}
             </div>
-            <Button type="submit" className="w-fit"><Plus /> {busy ? 'Making…' : 'Make key'}</Button>
+            <div className="flex flex-wrap gap-2">
+              <Button type="submit"><Plus /> {busy ? 'Making…' : 'Make key'}</Button>
+              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CONNECTORS)}>Set access for Zapier and n8n</Button>
+            </div>
+            <p className="text-xs text-muted-foreground">API address: <code className="font-mono break-all select-all">{API_URL}</code></p>
           </fieldset>
           {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
         </form>

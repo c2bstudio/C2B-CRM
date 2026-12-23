@@ -1,0 +1,10 @@
+{
+  "name": "c2b-crm-zapier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "C2B CRM for Zapier: start a Zap when something happens in the CRM, and add or find records from one.",
+  "main": "index.js",
+  "dependencies": {
+    "zapier-platform-core": "19.4.0"
+  }
+}

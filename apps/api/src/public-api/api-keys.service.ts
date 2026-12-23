@@ -1,8 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { and, apiKeys, desc, eq, isNull, memberships, sql, users, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
-import type { ApiKey, ApiScope, CreateApiKeyInput, IssuedApiKey, Role } from '@c2b/schemas';
+import { and, apiKeys, desc, eq, isNull, memberships, sql, users, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
+import type { ApiKey, ApiScope, CreateApiKeyInput, IssuedApiKey, KeyAbout, Role } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { clientIp } from '../client-ip.js';
@@ -32,6 +32,16 @@ export class ApiKeysService {
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
 
   /** Lets a request with a key in: as the key's person, with their role, only where the key's scopes reach. */
+  /** Who and what a key works for: tools show it to say that they are connected. */
+  async about(ctx: AuthContext): Promise<KeyAbout> {
+    if (!ctx.scopes) throw new ForbiddenException({ error: { code: 'not_a_key', message: 'Send an API key' } });
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      const [row] = await tx.select({ workspaceId: workspaces.id, workspaceName: workspaces.name, person: users.name }).from(workspaces)
+        .innerJoin(users, eq(users.id, ctx.userId)).where(eq(workspaces.id, ctx.workspaceId));
+      return { ...row!, scopes: ctx.scopes as ApiScope[] };
+    });
+  }
+
   async enter(secret: string, access: ApiAccess | undefined, req: FastifyRequest, res: FastifyReply): Promise<{ keyId: string; auth: AuthContext }> {
     const ip = clientIp(req) ?? 'unknown';
     // An address that keeps sending unknown keys stops before the database.
@@ -48,7 +58,7 @@ export class ApiKeysService {
       throw new HttpException({ error: { code: 'rate_limited', message: `Too many calls. Try again in ${wait} seconds.` } }, HttpStatus.TOO_MANY_REQUESTS);
     }
     if (!access) throw new ForbiddenException({ error: { code: 'not_in_api', message: 'API keys cannot be used here' } });
-    if (!key.scopes.includes(access.scope)) throw new ForbiddenException({ error: { code: 'missing_scope', message: `This key needs the scope ${access.scope}` } });
+    if (access.scope && !key.scopes.includes(access.scope)) throw new ForbiddenException({ error: { code: 'missing_scope', message: `This key needs the scope ${access.scope}` } });
     return { keyId: key.key_id, auth: { userId: key.user_id, workspaceId: key.workspace_id, role: key.role, sessionId: '', scopes: key.scopes, keyId: key.key_id } };
   }
 

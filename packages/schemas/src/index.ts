@@ -2595,6 +2595,9 @@ export type ApiResource = (typeof API_RESOURCES)[number];
 export type ApiScope = `${ApiResource}:${'read' | 'write'}`;
 export const API_SCOPES = API_RESOURCES.flatMap((r) => [`${r}:read`, `${r}:write`]) as ApiScope[];
 
+/** What the Zapier app and the n8n node use. */
+export const CONNECTOR_SCOPES = API_SCOPES.filter((s) => s.endsWith(':read') || !/^(projects|proposals|invoices):/.test(s));
+
 export const createApiKeyInput = z.strictObject({
   id: v7Id,
   name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Zapier'), z.maxLength(60, 'Keep it under 60 characters')),
@@ -2610,6 +2613,8 @@ export interface ApiKey {
 }
 /** Returned once, when the key is made: the secret is not stored and cannot be shown again. */
 export interface IssuedApiKey { key: ApiKey; secret: string }
+/** What a key says about itself. */
+export interface KeyAbout { workspaceId: string; workspaceName: string; person: string; scopes: ApiScope[] }
 
 /** What a webhook can be told about, and the part of the API it belongs to. */
 export const WEBHOOK_EVENTS = {

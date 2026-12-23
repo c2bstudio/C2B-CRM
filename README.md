@@ -186,6 +186,11 @@ Uptime: point a free checker (Better Stack or UptimeRobot) at `https://<api host
 
 A route takes API keys only when it is marked `@InApi('<scope>', '<summary>')`; that mark also puts it in `/v1/openapi.json` and on the `/developers` page. A key acts as the person who made it, with their role of the moment. Webhook events are queued by database triggers (migration 0044) and sent by the worker to public https addresses only.
 
+`integrations/zapier` is the Zapier app and `integrations/n8n` the n8n community node (an action node and a trigger). Both are plain JavaScript over the public API; `apps/api/test/connectors.e2e.test.ts` runs them against it, and fails when an event is added to one side only. A trigger adds a webhook when it is turned on and removes it when it is turned off. To publish, from an account that belongs to us:
+
+- Zapier: in `integrations/zapier` run `npm install`, `npx zapier-platform-cli login`, `register`, then `push`.
+- n8n: remove `"private": true` in `integrations/n8n/package.json`, choose a licence, then `npm publish`. To try it first, `npm link` it into a local n8n (`~/.n8n/custom`).
+
 ## Help chat and product metrics
 
 One workspace runs the product. People in every other workspace ask it for help under **Help and feedback**, and their

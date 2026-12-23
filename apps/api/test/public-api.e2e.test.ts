@@ -55,6 +55,7 @@ describe('API keys', () => {
     const seen = new Set<string>();
     for (const [path, methods] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(methods)) {
+        if (path === '/v1/key') continue;
         const scope = /scope (\S+)\.$/.exec(op.description)![1] as ApiScope;
         seen.add(scope);
         const url = path.replace(/\{\w+\}/g, newId());
@@ -348,7 +349,7 @@ describe('webhooks', () => {
       expect((await call('PATCH', `/v1/webhooks/${theirs.id}`, { expectedRevision: 0, ...change }, key)).json().error.code).toBe('missing_scope');
     }
     expect((await call('DELETE', `/v1/webhooks/${theirs.id}`, undefined, key)).json().error.code).toBe('missing_scope');
-    for (let i = ((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).length; i < 20; i++) await makeHook();
+    for (let i = ((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).length; i < 100; i++) await makeHook();
     expect((await put({})).json().error.code).toBe('too_many');
   });
 });
