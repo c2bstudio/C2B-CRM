@@ -33,6 +33,7 @@ begin
   new.password_hash := null;
   new.password_set_at := null;
   if new.email is distinct from old.email then
+    new.known_since := now();
     new.mfa_secret := null;
     new.mfa_on_at := null;
     new.mfa_last_step := null;
