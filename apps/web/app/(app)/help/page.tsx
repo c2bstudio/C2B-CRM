@@ -8,7 +8,7 @@ import { Button } from '@c2b/ui/button';
 import { ChatBox, ChatMessages } from '@/app/chat-parts';
 import { api } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 const hours = (n: number) => (n === 1 ? '1 hour' : n % 24 ? `${n} hours` : n === 24 ? '1 day' : `${n / 24} days`);
@@ -19,6 +19,7 @@ export default function HelpPage() {
   const [error, setError] = useState<string | null>(null);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
+  useUnloadWarning(body.trim() !== '');
   const tried = useRef({ text: '', id: '' });
   const gen = useRef(0);
 

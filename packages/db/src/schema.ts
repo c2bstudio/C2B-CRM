@@ -151,7 +151,10 @@ export const auditLogs = pgTable('audit_logs', {
   diff: jsonb('diff'),
   ip: inet('ip'),
   createdAt: created(),
-});
+}, (t) => [
+  index('idx_audit_logs_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_audit_logs_people').on(t.createdAt).where(sql`actor_type = 'user'`),
+]);
 
 const E164 = sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`;
 
