@@ -255,6 +255,8 @@ declare
   spent bigint;
 begin
   if p_paise <= 0 or p_reason <> all (array['whatsapp', 'sms', 'email', 'ai']) then raise exception 'Not a price'; end if;
+  -- Someone signed in spends for the workspace they are in.
+  if p_workspace <> app_workspace_id() then return 'empty'; end if;
   select x.agency_id into agency from workspaces x join agencies g on g.id = x.agency_id where x.id = p_workspace and g.status = 'active';
   if not found then return 'empty'; end if;
   select * into w from wallets x where x.agency_id = agency for update;
