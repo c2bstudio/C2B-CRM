@@ -214,16 +214,16 @@ it('keeps what it reads short', () => {
 it('rests after a failure and gives the money back', async () => {
   const before = await balance();
   stop = 'refusal';
-  expect((await ask()).json().error.code).toBe('ai_no_answer');
+  expect((await ask({}, member)).json().error.code).toBe('ai_no_answer');
   expect((await call('GET', '/v1/ai')).json().answering).toBe(true);
   stop = 'end_turn';
   status = 529;
-  const res = await ask();
+  const res = await ask({}, member);
   expect(res.statusCode).toBe(503);
   expect(res.json().error.code).toBe('ai_down');
   expect(await balance()).toBe(before);
   asked = [];
-  expect((await ask()).json().error.code).toBe('ai_resting');
+  expect((await ask({}, member)).json().error.code).toBe('ai_resting');
   expect(asked).toEqual([]);
   expect((await call('GET', '/v1/ai')).json().answering).toBe(false);
 });

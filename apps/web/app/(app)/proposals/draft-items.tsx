@@ -9,6 +9,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { useAssistant } from '@/lib/ai';
 import { formatMoney } from '@/lib/money';
 import { uuidv7 } from '@/lib/uuid';
+import { AssistantNote } from '../assistant-note';
 import type { Row } from '../line-items';
 
 /** Suggests items from a short description. They land in the form, unsaved, for a person to check. */
@@ -20,7 +21,7 @@ export function DraftItems({ quoteId, disabled, otherCurrency, onAsking, onItems
   const [brief, setBrief] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [check, setCheck] = useState<string[] | null>(null);
-  if (!ai.ready && !check) return null;
+  if (!ai.on && !check) return null;
 
   async function draft() {
     const question = { kind: 'quote' as const, about: 'quote' as const, aboutId: quoteId, brief: brief.trim() };
@@ -41,7 +42,8 @@ export function DraftItems({ quoteId, disabled, otherCurrency, onAsking, onItems
       <Field label="Describe the work, and get the items" htmlFor="q-brief" hint={`Name your prices if you have them. ${formatMoney(ai.pricePaise, 'INR')} from your wallet for each draft.`}>
         <Textarea id="q-brief" rows={3} maxLength={2000} value={brief} onChange={(e) => setBrief(e.target.value)} placeholder="A 5-page website for a bakery with online orders, ₹45,000 in all, and hosting for a year at ₹3,000" />
       </Field>
-      <Button type="button" variant="outline" size="sm" className="w-fit" onClick={() => void draft()}><Sparkles /> {ai.asking ? 'Drafting…' : 'Draft the items'}</Button>
+      <Button type="button" variant="outline" size="sm" className="w-fit" disabled={!ai.ready} onClick={() => void draft()}><Sparkles /> {ai.asking ? 'Drafting…' : 'Draft the items'}</Button>
+      <AssistantNote ready={ai.ready} />
       {said && <p role="alert" className="text-sm text-destructive">{said}</p>}
       <div role="status" className="text-sm">
         {check && (
