@@ -22,6 +22,8 @@ export function DocumentPage({ doc, error, pdf, children }: { doc: PrintDocument
     setFailed(null);
     try { await download(pdf.path, `${name}.pdf`, pdf.body && { method: 'POST', body: pdf.body() }); } catch (err) { setFailed(errorMessage(err)); } finally { setSaving(false); }
   }
+  /** A printed copy cannot be taken back, so the buyer is checked first. */
+  const sure = () => !doc?.buyerAssumed || confirm(`This invoice names ${doc.buyer?.name ?? 'nobody'}${doc.buyer?.gstin ? `, GSTIN ${doc.buyer.gstin},` : ''} as the buyer. Is that who it was issued to?`);
   return (
     <main className="min-h-dvh pb-8 print:bg-white print:pb-0">
       <div className="mx-auto flex max-w-[210mm] flex-wrap items-center justify-between gap-3 px-4 py-4 print:hidden">
