@@ -349,10 +349,10 @@ export async function readWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
 // Answers -----------------------------------------------------------------------------
 interface Out {
   id: string; workspace_id: string; lease: number; body: string; template: { name: string; language: string; params: { name: string; text: string }[] } | null; phone: string; account_id: string | null; number_id: string; secret: Uint8Array;
-  may: 'yes' | 'gone' | 'late' | 'stopped'; wanted: number; files: { id: string; copy: number; name: string; type: string; size: string | number }[];
+  may: 'yes' | 'gone' | 'late' | 'stopped' | 'halted'; wanted: number; files: { id: string; copy: number; name: string; type: string; size: string | number }[];
 }
 interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; error?: string }
-const MAY = { gone: 'The number is no longer connected.', late: WHY[131047]!, stopped: 'They asked not to get messages from you.' };
+const MAY = { gone: 'The number is no longer connected.', late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted.' };
 
 /** 'moved': another number was connected since. */
 type Sends = 'yes' | 'no' | 'moved';

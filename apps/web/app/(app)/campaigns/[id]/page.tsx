@@ -37,20 +37,23 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
   const router = useRouter();
   const [c, setC] = useState<Campaign | null>(null);
   const [error, setError] = useState<{ text: string; gone: boolean } | null>(null);
+  /** Of a button; the numbers refreshing by themselves do not take it away. */
+  const [refused, setRefused] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
+  /** The editor writes to the same campaign. */
+  const [saving, setSaving] = useState(false);
   const gen = useRef(0);
   /** A new editor each time: what is on screen is always what "saved" means. */
   const [version, setVersion] = useState(0);
   const show = useCallback((next: Campaign) => { gen.current++; setC(next); setVersion((v) => v + 1); setError(null); setDirty(false); }, []);
-  const failed = (err: unknown) => setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
   const load = useCallback(async () => {
     const g = ++gen.current;
     try {
       const next = await api<Campaign>(`/v1/campaigns/${id}`);
       if (g === gen.current) show(next);
     } catch (err) {
-      if (g === gen.current) failed(err);
+      if (g === gen.current) setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
     }
   }, [id, show]);
   useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
@@ -76,12 +79,12 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
     if (busy) return;
     gen.current++;
     setBusy(true);
-    setError(null);
+    setRefused(null);
     try {
       const next = await work();
       if (next) show(next);
     } catch (err) {
-      failed(err);
+      setRefused(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -89,7 +92,7 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
   const press = (action: Exclude<CampaignActionInput['action'], 'start'>) => act(() => api<Campaign>(`/v1/campaigns/${id}/status`, { method: 'POST', body: { action, expectedRevision: c.revision } }));
   const start = (startsAt?: string) => act(() => api<Campaign>(`/v1/campaigns/${id}/status`, { method: 'POST', body: { action: 'start', expectedRevision: c.revision, startsAt } }));
   const remove = () => {
-    if (confirm(`Delete the campaign ${c.name}? What was sent stays sent.`)) void act(async () => { await api(`/v1/campaigns/${id}`, { method: 'DELETE' }); router.push('/campaigns'); return null; });
+    if (confirm(`Delete the campaign ${c.name}? What was sent stays sent.`)) void act(async () => { await api(`/v1/campaigns/${id}?expectedRevision=${c.revision}`, { method: 'DELETE' }); router.push('/campaigns'); return null; });
   };
   const why = c.pauseReason && PAUSED[c.pauseReason];
   return (
@@ -105,16 +108,16 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
             {c.status === 'scheduled' && <Button variant="outline" disabled={busy} onClick={() => void press('draft')}>Back to draft</Button>}
             {c.status === 'running' && <Button variant="outline" disabled={busy} onClick={() => void press('pause')}><Pause /> Pause</Button>}
             {c.status === 'paused' && <Button disabled={busy} onClick={() => void press('resume')}><Play /> Go on</Button>}
-            {(c.status === 'running' || c.status === 'paused') && <Button variant="outline" disabled={busy} onClick={() => { if (confirm('Stop this campaign for good? What is already on its way still arrives.')) void press('stop'); }}><Square /> Stop</Button>}
+            {(c.status === 'running' || c.status === 'paused') && <Button variant="outline" disabled={busy} onClick={() => { if (confirm('Stop this campaign for good? Messages that still wait are cancelled. One that is being sent right now still arrives.')) void press('stop'); }}><Square /> Stop</Button>}
           </div>
         )}
       </header>
-      {error && <Alert variant="destructive"><AlertTitle>{error.text}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => void load()}>Load the latest</Button></Alert>}
+      {(refused ?? error) && <Alert variant="destructive"><AlertTitle>{refused ?? error?.text}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => { if (dirty && !confirm('Load the latest without your changes?')) return; setRefused(null); void load(); }}>Load the latest</Button></Alert>}
       {why && <Alert><AlertTitle className="line-clamp-none">{why.text} {why.href && <Link href={why.href} className="underline">{why.link}</Link>}</AlertTitle></Alert>}
       {c.status === 'draft' && canManage
-        ? <><Editor key={version} campaign={c} locked={busy} onDirty={() => setDirty(true)} onSaved={show} /><Start campaign={c} busy={busy} dirty={dirty} onStart={(at) => void start(at)} /></>
+        ? <><Editor key={version} campaign={c} locked={busy} onBusy={setSaving} onDirty={() => setDirty(true)} onSaved={show} /><Start campaign={c} busy={busy} dirty={dirty} onStart={(at) => void start(at)} /></>
         : <Report campaign={c} />}
-      {canManage && ['draft', 'done', 'stopped'].includes(c.status) && <Button variant="ghost" className="w-fit" disabled={busy} onClick={remove}><Trash2 /> Delete campaign</Button>}
+      {canManage && ['draft', 'done', 'stopped'].includes(c.status) && <Button variant="ghost" className="w-fit" disabled={busy || saving} onClick={remove}><Trash2 /> Delete campaign</Button>}
     </div>
   );
 }
@@ -154,6 +157,7 @@ function Start({ campaign: c, busy, dirty, onStart }: { campaign: Campaign; busy
             <label className="flex items-center gap-2"><input type="radio" name="when" className="size-4 accent-primary" checked={later} onChange={() => setLater(true)} /> At a set time</label>
           </fieldset>
           {later && <Field label="Day and time" htmlFor="c-at"><Input id="c-at" type="datetime-local" className="w-fit max-w-full" value={at} disabled={busy} onChange={(e) => setAt(e.target.value)} /></Field>}
+          {c.steps.some((s) => s.channel === 'email') && <p className="text-xs text-muted-foreground">Campaign emails go out at most 500 a day on the free plan and 10,000 on a paid one. The rest follow the next day.</p>}
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <div className="flex flex-wrap items-center gap-3"><Button type="submit" disabled={busy || dirty}><Play /> {later ? 'Schedule' : 'Send now'}</Button>{dirty && <p className="text-xs text-muted-foreground">Save your changes first.</p>}</div>
         </form>

@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { campaignActionInput, createCampaignInput, listCampaignsQuery, updateCampaignInput, type Campaign, type CampaignActionInput, type CampaignPage, type CreateCampaignInput, type ListCampaignsQuery, type UpdateCampaignInput } from '@c2b/schemas';
+import { campaignActionInput, createCampaignInput, listCampaignsQuery, removeCampaignQuery, updateCampaignInput, type Campaign, type CampaignActionInput, type CampaignPage, type CreateCampaignInput, type ListCampaignsQuery, type RemoveCampaignQuery, type UpdateCampaignInput } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
@@ -45,7 +45,7 @@ export class CampaignsController {
 
   @Delete(':id')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.campaigns.remove(auth, id, requestMeta(req));
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(removeCampaignQuery)) query: RemoveCampaignQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.campaigns.remove(auth, id, query.expectedRevision, requestMeta(req));
   }
 }

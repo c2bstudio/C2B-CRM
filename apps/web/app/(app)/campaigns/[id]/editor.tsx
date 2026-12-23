@@ -27,11 +27,12 @@ const toDraft = (s: CampaignStep, key: number): Draft => ({ ...blank(key, String
 const FIELDS = Object.keys(CAMPAIGN_FIELDS).map((k) => `{${k}}`).join(', ');
 
 /** Makes a campaign, or changes a draft. */
-export function Editor({ campaign: c, locked = false, onDirty, onSaved }: { campaign?: Campaign; locked?: boolean; onDirty?: () => void; onSaved: (c: Campaign) => void }) {
+export function Editor({ campaign: c, locked = false, onBusy, onDirty, onSaved }: { campaign?: Campaign; locked?: boolean; onBusy?: (busy: boolean) => void; onDirty?: () => void; onSaved: (c: Campaign) => void }) {
   const [newId] = useState(uuidv7); // the same on every try, so a retry never makes a second one
   const create = useSave(createCampaignInput);
   const update = useSave(updateCampaignInput);
   const { error, busy, done } = c ? update : create;
+  useEffect(() => { onBusy?.(busy); return () => onBusy?.(false); }, [busy, onBusy]);
   const [name, setName] = useState(c?.name ?? '');
   const [segmentId, setSegmentId] = useState(c?.segment.id ?? '');
   const [steps, setSteps] = useState<Draft[]>(() => c?.steps.map(toDraft) ?? [blank(0, '0')]);

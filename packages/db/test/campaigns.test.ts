@@ -176,6 +176,13 @@ it('pauses when the segment, the channel or the person who started it is gone', 
   await all('update campaigns set launched_by = null where id = $1', [four]);
   await run();
   expect(await state(four)).toMatchObject({ status: 'paused', pause_reason: 'sender' });
+  // Told too late: someone has let it go on since.
+  const five = await campaign([mail()]);
+  await all('update campaigns set revision = 2 where id = $1', [five]);
+  await worker(`select campaign_halt('${five}', 'channel', 1)`);
+  expect((await state(five)).status).toBe('scheduled');
+  await worker(`select campaign_halt('${five}', 'channel', 2)`);
+  expect(await state(five)).toMatchObject({ status: 'paused', pause_reason: 'channel' });
 });
 
 it('holds back while hundreds wait to go out, and lets other emails go first', async () => {
@@ -185,10 +192,51 @@ it('holds back while hundreds wait to go out, and lets other emails go first', a
   await run(); await run();
   expect(await sends(id)).toEqual([]);
   await all(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'password_reset', 'me@people.test', 'Reset', '{}')`, [newId(), a.workspaceId]);
+  await all(`insert into emails (id, workspace_id, kind, to_email, subject, content, optional) values ($1, $2, 'campaign', 'late@people.test', 'New', '{}', true)`, [newId(), b.workspaceId]);
   await pg.exec('begin; set local role job_runner');
-  const got = await all<{ kind: string }>('select kind from email_claim(3)');
+  const got = await all<{ kind: string; workspace_id: string }>('select kind, workspace_id from email_claim(3)');
   await pg.exec('commit');
   expect(got.map((r) => r.kind).sort()).toEqual(['campaign', 'campaign', 'password_reset']);
+  expect(got.filter((r) => r.kind === 'campaign' && r.workspace_id === b.workspaceId)).toHaveLength(1); // five hundred of another do not hold it up
+});
+
+it('queues no more emails a day than the agency may, over all its workspaces, and goes on when there is room', async () => {
+  const agency = async (w: typeof a) => (await all<{ id: string }>('select agency_id as id from workspaces where id = $1', [w.workspaceId]))[0]!.id;
+  const [mine, other] = [await agency(a), await agency(b)];
+  const old = (w: typeof a, n: number) => all(`insert into emails (id, workspace_id, kind, to_email, subject, optional, status, sent_at) select gen_random_uuid(), $1, 'campaign', 'o' || n || '@people.test', 'Old', true, 'sent', now() from generate_series(1, $2::int) n`, [w.workspaceId, n]);
+  await all('update workspaces set agency_id = $1 where id = $2', [mine, b.workspaceId]);
+  try {
+    await old(a, 300);
+    await old(b, 195);
+    for (let i = 0; i < 8; i++) await person(`P${i}`);
+    const id = await campaign([mail()]);
+    const waiting = () => all(`select from campaign_people where campaign_id = $1 and state = 'active'`, [id]);
+    await run(); await run();
+    expect(await sends(id)).toHaveLength(5);
+    expect(await waiting()).toHaveLength(3);
+    expect(await state(id)).toMatchObject({ status: 'running', pause_reason: null });
+    // It rests, so that it does not keep the worker from the others.
+    expect(await worker('select id from campaign_claim()')).toEqual([]);
+    const again = () => all('update campaigns set held_until = null where id = $1', [id]);
+    // Trying a bigger plan is not paying for it.
+    await all(`update agencies set trial_plan = 'agency', trial_ends_at = now() + interval '5 days' where id = $1`, [mine]);
+    await again(); await run();
+    expect(await sends(id)).toHaveLength(5);
+    // A day later.
+    await all(`update emails set created_at = created_at - interval '25 hours' where workspace_id = $1 and subject = 'Old'`, [a.workspaceId]);
+    await again(); await run(); await run();
+    expect(await sends(id)).toHaveLength(8);
+    expect((await state(id)).status).toBe('done');
+    await old(a, 400);
+    await person('Paying');
+    await all(`update agencies set plan = 'starter' where id = $1`, [mine]);
+    const next = await campaign([mail()]);
+    await run(); await run();
+    expect(await sends(next)).toHaveLength(9);
+  } finally {
+    await all('update workspaces set agency_id = $1 where id = $2', [other, b.workspaceId]);
+    await all(`update agencies set plan = 'free', trial_plan = null, trial_ends_at = null where id = $1`, [mine]);
+  }
 });
 
 it('gets through a big segment in batches, nobody twice', async () => {
@@ -212,4 +260,81 @@ it('keeps workspaces and roles apart, and the worker functions to the worker', a
   expect(await failsWith(as(a, (tx) => tx.execute(sql`update campaigns set status = 'draft' where id = ${id}`)))).toBe('23514');
   expect(await failsWith(as(a, (tx) => tx.execute(sql`update campaigns set held_until = now() where id = ${id}`)))).toBe('42501');
   expect(await failsWith(withoutTenant(db, (tx) => tx.execute(sql`select * from campaign_claim()`)))).toBe('42501');
+});
+
+const worker = async <T>(q: string) => { await pg.exec('begin; set local role job_runner'); try { return await all<T>(q); } finally { await pg.exec('commit'); } };
+
+it('holds what is queued while paused, and cancels it once stopped', async () => {
+  const mails = () => worker<{ to_email: string }>('select to_email from email_claim(10)');
+  const texts = () => worker<{ id: string; tries: number; may: string }>('select id, tries, may from sms_claim(10)');
+  const chats = () => worker<{ body: string; may: string }>('select body, may from whatsapp_out_claim(10)');
+  const set = (id: string, status: 'paused' | 'running' | 'stopped') =>
+    all(`update campaigns set status = $2, pause_reason = case when $2 = 'paused' then 'person' end, finished_at = case when $2 = 'stopped' then now() end where id = $1`, [id, status]);
+  await pg.exec('delete from whatsapp_templates; delete from whatsapp_accounts');
+  const [account, template] = [newId(), newId()];
+  await all(`insert into whatsapp_accounts (id, workspace_id, waba_id, number_id, phone, name, secret) values ($1, $2, '10001', '20001', '+919811111111', 'Alpha', decode(repeat('00', 40), 'hex'))`, [account, a.workspaceId]);
+  await all(`insert into whatsapp_templates (id, workspace_id, account_id, meta_id, name, language, category, status, body, params, usable) values ($1, $2, $3, '1', 'hello', 'en', 'marketing', 'approved', 'Hello {{1}}', array['1'], true)`, [template, a.workspaceId, account]);
+  await all(`insert into channel_consents (id, workspace_id, channel, phone, state, source) values ($1, $2, 'whatsapp', '+919800000001', 'in', 'person')`, [newId(), a.workspaceId]);
+  await person('Asha', { phone: '+919800000001' });
+  const balance = async () => (await all<{ b: number }>('select balance_paise::int as b from wallets where agency_id = (select agency_id from workspaces where id = $1)', [a.workspaceId]))[0]!.b;
+  const full = await balance();
+  const mine = await campaign([mail(), { waitDays: 0, channel: 'sms', templateId: text, params: ['{name}'] }, { waitDays: 0, channel: 'whatsapp', templateId: template, params: ['{name}'] }, mail({ waitDays: 5 })]);
+  for (let i = 0; i < 4; i++) await run();
+  expect(await sends(mine)).toHaveLength(3);
+  expect(await balance()).toBe(full - 30);
+
+  await set(mine, 'paused');
+  expect([await mails(), await texts(), await chats()]).toEqual([[], [], []]);
+  // A pause of a week loses nothing, and an answer from the inbox does not wait behind it.
+  await pg.exec(`update emails set next_at = now() - interval '7 days'; update messages set next_at = now() - interval '7 days'`);
+  await worker('select email_expire()');
+  expect(await all('select status from emails')).toEqual([{ status: 'pending' }]);
+  await pg.exec(`update conversations set answer_until = now() + interval '1 hour'`);
+  await all(`insert into messages (id, workspace_id, conversation_id, direction, author_id, body, delivery) select $1, workspace_id, id, 'out', $2, 'By hand', 'queued' from conversations`, [newId(), a.ownerId]);
+  expect(await chats()).toEqual([{ body: 'By hand', may: 'yes' }]);
+  await pg.exec(`update messages set delivery = 'sent', sending = false where body = 'By hand'`);
+  expect(await all('select delivery from messages where body = $1', ['Hello Asha'])).toEqual([{ delivery: 'queued' }]);
+
+  await set(mine, 'running');
+  await worker('select email_expire()');
+  expect(await mails()).toEqual([{ to_email: 'asha@people.test' }]);
+  await pg.exec('update emails set next_at = now()');
+  // Asked once more right before Meta is: a file may have taken a while to load.
+  const still = async () => {
+    const [m] = await all<{ id: string; lease: number; account: string }>(`select m.id, m.lease, a.id as account from messages m join whatsapp_accounts a on a.workspace_id = m.workspace_id where m.body = 'Hello Asha'`);
+    return (await worker<{ s: string }>(`select whatsapp_out_still('${m!.id}', ${m!.lease}, '${m!.account}', '20001') as s`))[0]!.s;
+  };
+  expect([await chats(), await still()]).toEqual([[{ body: 'Hello Asha', may: 'yes' }], 'yes']);
+  await set(mine, 'paused');
+  expect(await still()).toBe('no');
+  await set(mine, 'running');
+  expect(await still()).toBe('yes');
+  await set(mine, 'stopped');
+  expect(await still()).toBe('no');
+  await pg.exec(`update messages m set sending = false, next_at = k.finished_at from campaigns k where m.body = 'Hello Asha' and k.id = '${mine}'`);
+  expect(await mails()).toEqual([]);
+  expect(await all('select status from emails')).toEqual([{ status: 'cancelled' }]);
+  const [sms] = await texts();
+  expect(sms!.may).toBe('halted');
+  await worker(`select sms_done('${sms!.id}', ${sms!.tries}, 'failed', null, 'Its campaign was stopped.')`);
+  expect(await balance()).toBe(full);
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
+  // Someone who tries it again in the inbox means it.
+  await pg.exec(`update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)`);
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'yes' }]);
+  await pg.exec(`update messages set next_at = next_at + interval '10 seconds' where body = 'Hello Asha'`);
+  expect(await still()).toBe('yes');
+  // Nobody means someone who was deleted.
+  await pg.exec(`update contacts set deleted_at = now(); update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)`);
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
+});
+
+it('sends no SMS to someone deleted while it waited, also when the campaign is paused', async () => {
+  await person('Asha', { phone: '+919800000001' });
+  await person('Bina', { phone: '+919800000002' });
+  const id = await campaign([{ waitDays: 0, channel: 'sms', templateId: text, params: ['{name}'] }, mail({ waitDays: 5 })]);
+  await run();
+  await all(`update campaigns set status = 'paused', pause_reason = 'person' where id = $1`, [id]);
+  await pg.exec(`update contacts set deleted_at = now() where name = 'Bina'`);
+  expect(await worker('select phone, may from sms_claim(10)')).toEqual([{ phone: '+919800000002', may: 'halted' }]);
 });

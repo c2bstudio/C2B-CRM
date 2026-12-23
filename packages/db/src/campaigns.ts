@@ -11,8 +11,10 @@ import { fillTemplate, queueWhatsapp } from './whatsapp.js';
 // half way leaves the batch as if it had never begun, so nobody gets a message twice.
 
 const BATCH = 100;
-/** No more are queued while this many wait, so that Pause and Stop work on a big campaign. */
+/** No more are queued while this many wait. Those of a paused campaign do not count: they would hold up the others. */
 const BACKLOG = 500;
+/** How long a campaign rests when its agency has used up today's emails. */
+const FULL_MINUTES = 15;
 
 /** campaignSteps in @c2b/schemas checks them before they are saved. */
 export type CampaignStep = { waitDays: number } & (
@@ -55,7 +57,9 @@ async function begin(tx: Tx, c: Campaign): Promise<number> {
 }
 
 /** The next hundred people. Answers how many; 0 when there is nothing to do now. */
-async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId: string, campaignId: string): Promise<{ n: number; halt: CampaignPause | null }> {
+async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId: string, campaignId: string): Promise<{ n: number; halt: CampaignPause | null; full?: boolean }> {
+  // The person before the campaign, as removing them does.
+  await tx.execute(sql`select member_lock(${actorId}::uuid)`);
   const [c] = rows<Campaign>(await tx.execute(sql`select c.id, c.status, c.steps, s.rules, s.deleted_at is not null as segment_gone, w.name as business
     from campaigns c join segments s on s.workspace_id = c.workspace_id and s.id = c.segment_id join workspaces w on w.id = c.workspace_id where c.id = ${campaignId} for update of c`));
   if (!c || (c.status !== 'scheduled' && c.status !== 'running')) return { n: 0, halt: null };
@@ -91,9 +95,12 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
     if (s.channel === 'email' ? !setup.email : !t?.ready || (s.channel === 'sms' ? !setup.sms || t.blanks !== s.params.length : t.params.length !== s.params.length)) throw new Halt('channel');
   }
 
-  const [waiting] = rows<{ n: number }>(await tx.execute(sql`select ((select count(*) from (select from emails where status = 'pending' and (kind = 'campaign') = true limit ${BACKLOG}) x)
-    + (select count(*) from (select from sms_messages where status = 'queued' limit ${BACKLOG}) x) + (select count(*) from (select from messages where delivery = 'queued' limit ${BACKLOG}) x))::int as n`));
+  const [waiting] = rows<{ n: number }>(await tx.execute(sql`select ((select count(*) from (select from emails where status = 'pending' and (kind = 'campaign') = true and campaign_state(workspace_id, id) is distinct from 'paused' limit ${BACKLOG}) x)
+    + (select count(*) from (select from sms_messages where status = 'queued' and campaign_state(workspace_id, id) is distinct from 'paused' limit ${BACKLOG}) x) + (select count(*) from (select from messages where delivery = 'queued' and campaign_state(workspace_id, id) is distinct from 'paused' limit ${BACKLOG}) x))::int as n`));
   if (waiting!.n >= BACKLOG) return { n: 0, halt: null };
+
+  let room = used.some((s) => s.channel === 'email') ? rows<{ n: number }>(await tx.execute(sql`select campaign_mail_room() as n`))[0]!.n : 0;
+  let full = false;
 
   const sends: Sent[] = [];
   const mails: { id: string; to_email: string; subject: string; content: object; about_id: string }[] = [];
@@ -141,11 +148,14 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
   // Always in the order of the numbers: an incoming WhatsApp message takes the same lock.
   for (const p of due.sort((x, y) => ((x.phone ?? '') < (y.phone ?? '') ? -1 : 1))) {
     if (p.gone) { moved.push({ id: p.id, step: p.step, state: 'deleted', days: 0 }); continue; }
+    // They keep their turn, and get it tomorrow.
+    if (c.steps[p.step]!.channel === 'email' && room <= 0) { full = true; continue; }
     const done = await send(p, c.steps[p.step]!);
     if (halt) break;
     if (done === 'out') { moved.push({ id: p.id, step: p.step, state: 'opted_out', days: 0 }); continue; }
     const skipped = typeof done === 'string' ? done : null;
     const what = typeof done === 'string' ? {} : done;
+    if (what.email_id) room--;
     if (what.address) taken.add(`${p.step}:${what.address}`);
     sends.push({ id: newId(), contact_id: p.contact_id, step: p.step, address: null, email_id: null, message_id: null, sms_id: null, ...what, skipped });
     const next = c.steps[p.step + 1];
@@ -158,23 +168,25 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
       from jsonb_to_recordset(${JSON.stringify(sends)}::jsonb) as x(id uuid, contact_id uuid, step int, address text, skipped text, email_id uuid, message_id uuid, sms_id uuid)`);
   if (moved.length) await tx.execute(sql`update campaign_people p set step = x.step, state = x.state, due_at = now() + make_interval(days => x.days)
     from jsonb_to_recordset(${JSON.stringify(moved)}::jsonb) as x(id uuid, step int, state text, days int) where p.id = x.id`);
-  return { n: moved.length, halt };
+  return { n: moved.length, halt, full };
 }
 
 /** Takes one campaign with something to do, and works on it for a while. Answers how many people it dealt with. */
 export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): Promise<number> {
-  const [claim] = rows<{ id: string; workspace_id: string; launched_by: string | null }>(await asJobRunner(db, (tx) => tx.execute(sql`select * from campaign_claim()`)));
+  const [claim] = rows<{ id: string; workspace_id: string; launched_by: string | null; revision: number }>(await asJobRunner(db, (tx) => tx.execute(sql`select * from campaign_claim()`)));
   if (!claim) return 0;
   const { id, workspace_id: workspaceId, launched_by: actorId } = claim;
   const until = Date.now() + ms;
   let total = 0;
   let halt: CampaignPause | null = null;
-  while (Date.now() < until && !halt) {
+  let full = false;
+  while (Date.now() < until && !halt && !full) {
     try {
       if (!actorId) throw new Halt('sender');
       const did = await withTenant(db, { workspaceId, actorId }, (tx) => batch(tx, setup, workspaceId, actorId, id));
       total += did.n;
       halt = did.halt;
+      full = did.full === true;
       if (!did.n) break;
     } catch (err) {
       const code = (err as { cause?: { code?: string } }).cause?.code;
@@ -185,8 +197,8 @@ export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): P
     }
   }
   await asJobRunner(db, async (tx) => {
-    if (halt) await tx.execute(sql`select campaign_halt(${id}::uuid, ${halt})`);
-    await tx.execute(sql`select campaign_release(${id}::uuid)`);
+    if (halt) await tx.execute(sql`select campaign_halt(${id}::uuid, ${halt}, ${claim.revision})`);
+    await tx.execute(sql`select campaign_release(${id}::uuid, ${full ? FULL_MINUTES : 0}::int)`);
   });
   return total;
 }

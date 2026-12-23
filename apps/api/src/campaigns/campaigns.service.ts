@@ -23,7 +23,6 @@ const toSummary = (r: Row): CampaignSummary => ({
   id: r.id, name: r.name, segment: { id: r.segment_id, name: r.segment, deleted: r.segment_gone }, status: r.status, pauseReason: r.pause_reason, length: r.steps.length, people: r.people,
   startsAt: iso(r.starts_at), finishedAt: iso(r.finished_at), createdAt: iso(r.created_at)!,
 });
-const contentOf = (c: { name: string; segmentId: string; steps: unknown }) => bodyHash({ name: c.name, segmentId: c.segmentId, steps: c.steps });
 
 /** Messages to a whole segment, days apart (migration 0062). The worker sends them: packages/db/src/campaigns.ts. */
 @Injectable()
@@ -50,13 +49,14 @@ export class CampaignsService {
     assertCan(ctx.role, 'campaigns.manage');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('campaign:' || ${input.id}, 0))`);
-      const [had] = await this.find(tx, sql`and c.id = ${input.id}`, 1);
+      const hash = bodyHash(input);
+      const [had] = await tx.select({ hash: campaigns.createHash, deletedAt: campaigns.deletedAt }).from(campaigns).where(eq(campaigns.id, input.id));
       if (had) {
-        if (had.deleted || !contentOf({ name: had.name, segmentId: had.segment_id, steps: had.steps }).equals(contentOf(input))) throw refused('id_taken', 'This id is already used');
+        if (had.deletedAt || !had.hash || !hash.equals(had.hash)) throw refused('id_taken', 'This id is already used');
         return { campaign: await this.read(tx, input.id), created: false };
       }
       await this.segment(tx, input.segmentId);
-      const [made] = await tx.insert(campaigns).values({ ...input, workspaceId: ctx.workspaceId, createdBy: ctx.userId }).onConflictDoNothing({ target: campaigns.id }).returning({ id: campaigns.id });
+      const [made] = await tx.insert(campaigns).values({ ...input, workspaceId: ctx.workspaceId, createdBy: ctx.userId, createHash: hash }).onConflictDoNothing({ target: campaigns.id }).returning({ id: campaigns.id });
       if (!made) throw refused('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'campaign.created', meta, { type: 'campaign', id: input.id });
       return { campaign: await this.read(tx, input.id), created: true };
@@ -111,10 +111,10 @@ export class CampaignsService {
     });
   }
 
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'campaigns.manage');
     await this.inTenant(ctx, async (tx) => {
-      const c = await this.lock(tx, id);
+      const c = await this.lock(tx, id, expectedRevision);
       if (!['draft', 'done', 'stopped'].includes(c.status)) throw refused('campaign_state', 'Stop the campaign first.');
       await tx.update(campaigns).set({ deletedAt: new Date() }).where(eq(campaigns.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'campaign.deleted', meta, { type: 'campaign', id });

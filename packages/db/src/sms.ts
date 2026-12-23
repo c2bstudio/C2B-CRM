@@ -117,9 +117,9 @@ export async function queueSms(tx: Tx, setup: SmsSetup, m: NewSms): Promise<'ok'
   return paid;
 }
 
-interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'unsure' | 'stopped' | 'gone' }
+interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'unsure' | 'stopped' | 'gone' | 'halted' }
 const UNSURE = 'We do not know whether this was sent. Wait a few minutes before trying again.';
-const MAY = { unsure: UNSURE, stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.' };
+const MAY = { unsure: UNSURE, stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.', halted: 'Its campaign was stopped, or the contact was deleted.' };
 
 /** Sends what waits. Answers how many it tried. */
 export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch): Promise<number> {

@@ -2273,6 +2273,8 @@ export const createCampaignInput = z.strictObject({ id: v7Id, ...campaignContent
 export type CreateCampaignInput = z.infer<typeof createCampaignInput>;
 export const updateCampaignInput = z.strictObject({ ...campaignContent, expectedRevision: campaignRevision });
 export type UpdateCampaignInput = z.infer<typeof updateCampaignInput>;
+export const removeCampaignQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type RemoveCampaignQuery = z.infer<typeof removeCampaignQuery>;
 /** draft: takes a scheduled one back. */
 export const campaignActionInput = z.discriminatedUnion('action', [
   z.strictObject({ action: z.literal('start'), expectedRevision: campaignRevision, startsAt: z.optional(z.iso.datetime({ error: 'Pick a date and time' })) }),

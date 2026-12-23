@@ -60,13 +60,15 @@ it('saves a draft, once, and only what fits', async () => {
 it('changes a draft, but not over someone else, and not from outside', async () => {
   const c = await make();
   const change = { name: 'New', segmentId, steps: [mail], expectedRevision: 0 };
-  for (const [method, url, body] of [['GET', '', undefined], ['PATCH', '', change], ['DELETE', '', undefined], ['POST', '/status', { action: 'start', expectedRevision: 0 }]] as const) {
+  for (const [method, url, body] of [['GET', '', undefined], ['PATCH', '', change], ['DELETE', '?expectedRevision=0', undefined], ['POST', '/status', { action: 'start', expectedRevision: 0 }]] as const) {
     expect((await call(method, `/v1/campaigns/${c.id}${url}`, body, other)).statusCode).toBe(404);
     if (method !== 'GET') expect((await call(method, `/v1/campaigns/${c.id}${url}`, body, viewer)).statusCode).toBe(403);
   }
   expect((await call('PATCH', `/v1/campaigns/${c.id}`, change)).json()).toMatchObject({ name: 'New', length: 1, revision: 1 });
   expect((await call('PATCH', `/v1/campaigns/${c.id}`, change)).json().error.code).toBe('stale');
-  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).statusCode).toBe(204);
+  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).statusCode).toBe(400);
+  expect((await call('DELETE', `/v1/campaigns/${c.id}?expectedRevision=0`)).json().error.code).toBe('stale');
+  expect((await call('DELETE', `/v1/campaigns/${c.id}?expectedRevision=1`)).statusCode).toBe(204);
   expect((await call('GET', `/v1/campaigns/${c.id}`)).statusCode).toBe(404);
 });
 
@@ -75,7 +77,7 @@ it('schedules, takes back, sends, pauses, resumes and stops', async () => {
   const go = async (action: string, over: object = {}) => { const r = await act(c, action, over); expect(r.statusCode).toBe(200); c = r.json(); };
   await go('start', { startsAt: new Date(Date.now() + 86_400_000).toISOString() });
   expect(c.status).toBe('scheduled');
-  expect((await call('DELETE', `/v1/segments/${segmentId}`)).json().error.code).toBe('segment_in_use');
+  expect((await call('DELETE', `/v1/segments/${segmentId}?expectedRevision=0`)).json().error.code).toBe('segment_in_use');
   expect((await call('PATCH', `/v1/campaigns/${c.id}`, { name: 'X', segmentId, steps: [mail], expectedRevision: c.revision })).json().error.code).toBe('campaign_not_draft');
   await go('draft');
   expect(c).toMatchObject({ status: 'draft', startsAt: null });
@@ -83,7 +85,7 @@ it('schedules, takes back, sends, pauses, resumes and stops', async () => {
   await send();
   c = (await call('GET', `/v1/campaigns/${c.id}`, undefined, viewer)).json();
   expect(c).toMatchObject({ status: 'running', people: 2, now: { active: 2 }, report: [{ waiting: 1, sent: 0, skipped: { no_address: 1 } }, { waiting: 0 }] });
-  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).json().error.code).toBe('campaign_state');
+  expect((await call('DELETE', `/v1/campaigns/${c.id}?expectedRevision=${c.revision}`)).json().error.code).toBe('campaign_state');
   await go('pause');
   expect(c).toMatchObject({ status: 'paused', pauseReason: 'person' });
   expect((await act(c, 'pause')).json().error.code).toBe('campaign_state');
@@ -91,7 +93,7 @@ it('schedules, takes back, sends, pauses, resumes and stops', async () => {
   await go('stop');
   expect(c.status).toBe('stopped');
   expect(await send()).toBe(0);
-  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).statusCode).toBe(204);
+  expect((await call('DELETE', `/v1/campaigns/${c.id}?expectedRevision=${c.revision}`)).statusCode).toBe(204);
 });
 
 it('refuses to start what could not be sent', async () => {
@@ -110,7 +112,7 @@ it('tells the owners in the bell when the worker had to pause', async () => {
   await runCampaigns(db, { email: false, sms: null });
   for (let i = 0; i < 6; i++) await runCampaigns(db, { email: false, sms: null });
   expect((await call('GET', `/v1/campaigns/${c.id}`)).json()).toMatchObject({ status: 'paused', pauseReason: 'channel' });
-  expect((await call('GET', '/v1/notifications')).json().items).toContainEqual(expect.objectContaining({ kind: 'campaign_paused' }));
+  expect((await call('GET', '/v1/notifications?all=1')).json().items).toContainEqual(expect.objectContaining({ kind: 'campaign_paused' }));
 });
 
 it('lists them page by page, and keeps workspaces apart', async () => {
