@@ -1,0 +1,111 @@
+'use client';
+
+import Link from 'next/link';
+import { useEffect, useRef, useState } from 'react';
+import { Copy, Link2, Printer, X } from 'lucide-react';
+import type { DocumentLink, IssuedDocumentLink } from '@c2b/schemas';
+import { Button } from '@c2b/ui/button';
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import { Input } from '@c2b/ui/input';
+import { NativeSelect } from '@c2b/ui/native-select';
+import { api, ApiFailure } from '@/lib/api';
+import { errorMessage } from '@/lib/save';
+
+/** Prints an invoice or proposal, and makes the links a client opens. */
+export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; /** Of a proposal: the sending on screen. */ sentAt?: string | null; draft: boolean; canWrite: boolean }) {
+  const base = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}/links`;
+  const [links, setLinks] = useState<DocumentLink[] | null>(null);
+  /** The list was asked for and answered, even if with an error. */
+  const [settled, setSettled] = useState(false);
+  const [days, setDays] = useState('30');
+  const [made, setMade] = useState<IssuedDocumentLink | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const url = useRef<HTMLInputElement>(null);
+  /** Goes up with each sending, so an answer about an earlier one is not shown as this one's. */
+  const sending = useRef(0);
+
+  useEffect(() => {
+    sending.current++;
+    setLinks(null);
+    setSettled(false);
+    setMade(null); // back in draft, its links ended
+    setError(null);
+    if (draft) return;
+    let live = true;
+    api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); }).finally(() => { if (live) setSettled(true); });
+    return () => { live = false; };
+  }, [base, draft, sentAt]);
+
+  async function act(work: () => Promise<void>) {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  }
+  const share = () => act(async () => {
+    const now = sending.current;
+    const make = (checked?: true) => api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), checked } });
+    const next = await make().catch((err: unknown) => {
+      if (!(err instanceof ApiFailure && err.code === 'check_buyer')) throw err;
+      return confirm(err.message) ? make(true) : null;
+    });
+    if (!next) return;
+    if (now !== sending.current) return; // that link ended when the proposal was opened again
+    setMade(next);
+    setCopied(false);
+    setLinks((had) => [next.link, ...(had ?? [])]);
+  });
+  const turnOff = (link: DocumentLink) => act(async () => {
+    if (!confirm('Turn off this link? Anyone who has it can no longer open the document.')) return;
+    await api(`${base}/${link.id}`, { method: 'DELETE' });
+    setLinks((had) => had && had.filter((l) => l.id !== link.id));
+    setMade((m) => (m?.link.id === link.id ? null : m));
+  });
+  async function copy() {
+    url.current?.select();
+    // Without clipboard access the address stays selected, ready to copy by hand.
+    await navigator.clipboard?.writeText(made!.url).then(() => setCopied(true), () => {});
+  }
+
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="text-base">Print and share</CardTitle>
+        <CardDescription>{draft ? (kind === 'invoices' ? 'Issue it to share it with the client.' : 'Mark it as sent to share it with the client.') : 'A link opens it without signing in, until it ends.'}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-3">
+        <Button asChild variant="outline"><Link href={`/print/${kind}/${id}`} target="_blank"><Printer /> {draft ? 'Preview' : 'Print or PDF'}</Link></Button>
+        {!draft && canWrite && (
+          <div className="flex gap-2">
+            <NativeSelect aria-label="Link works for" value={days} disabled={busy} onChange={(e) => setDays(e.target.value)}>
+              <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
+            </NativeSelect>
+            <Button variant="outline" disabled={busy || !settled} onClick={() => void share()}><Link2 /> Make link</Button>
+          </div>
+        )}
+        {made && (
+          <div className="grid gap-1">
+            <div className="flex gap-2">
+              <Input ref={url} readOnly aria-label="Link for the client" value={made.url} onFocus={(e) => e.target.select()} />
+              <Button variant="outline" size="icon" aria-label="Copy the link" onClick={() => void copy()}><Copy /></Button>
+            </div>
+            <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : 'Copy it now: it is not shown again.'}</p>
+          </div>
+        )}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {!!links?.length && (
+          <ul aria-label="Links that work" className="grid gap-1 text-sm">
+            {links.map((l) => (
+              <li key={l.id} className="flex items-center justify-between gap-2">
+                <span className="text-muted-foreground">Works until {new Date(l.expiresAt).toLocaleDateString()}</span>
+                {canWrite && <Button variant="ghost" size="icon" disabled={busy} aria-label={`Turn off the link that works until ${new Date(l.expiresAt).toLocaleDateString()}`} onClick={() => void turnOff(l)}><X /></Button>}
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
+  );
+}

@@ -31,10 +31,11 @@ const toQuote = (r: Row): Quote => ({
 const CONTENT = ['title', 'contactId', 'currency', 'items', 'validUntil'] as const;
 
 /** The time columns for a move to `to`: each outcome keeps its own time, and sending is remembered. */
-function stepTimes(to: QuoteStatus) {
+function stepTimes(from: string, to: QuoteStatus) {
   const now = sql`now()`;
   return {
-    sentAt: to === 'draft' ? undefined : sql`coalesce(${quotes.sentAt}, now())`,
+    // Each sending has its own time: a reopened proposal can go to someone else.
+    sentAt: to === 'draft' ? undefined : from === 'draft' ? now : sql`coalesce(${quotes.sentAt}, now())`,
     acceptedAt: to === 'accepted' ? now : null,
     declinedAt: to === 'declined' ? now : null,
   };
@@ -150,7 +151,7 @@ export class QuotesService {
       const { items, status: _s, ...rest } = changes;
       const set: Partial<typeof quotes.$inferInsert> & Record<string, unknown> = { ...rest };
       if (items) Object.assign(set, { items }, (({ lines: _l, ...t }) => t)(quoteTotals(items)));
-      if (changes.status && changes.status !== current.status) Object.assign(set, { status: changes.status }, stepTimes(changes.status));
+      if (changes.status && changes.status !== current.status) Object.assign(set, { status: changes.status }, stepTimes(current.status, changes.status));
       for (const k of Object.keys(set)) if (set[k] === undefined) delete set[k];
       // Only the status it already has (a retry after a lost answer): nothing to write or audit.
       if (!Object.keys(set).length) return toQuote(current);

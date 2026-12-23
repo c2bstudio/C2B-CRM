@@ -23,6 +23,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { StatusBadge } from '../status';
+import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
 
 export default function ProposalPage() {
@@ -201,7 +202,7 @@ function ProposalView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={version} quote={quote} disabled={moving || saving} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={`editor-${version}`} quote={quote} disabled={moving || saving} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
             : <Summary quote={quote} />}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
           <Notes quote={quote} canWrite={canWrite} locked={moving || saving} send={send} onDirty={setNotesDirty}
@@ -209,6 +210,7 @@ function ProposalView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
+          <DocumentCard kind="proposals" id={quote.id} sentAt={quote.sentAt} draft={quote.status === 'draft'} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

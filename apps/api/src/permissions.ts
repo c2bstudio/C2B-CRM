@@ -13,6 +13,9 @@ const RULES = {
   'invitations.manage': ['owner', 'admin'],
   'workspace.update': ['owner', 'admin'],
   'intake.manage': ['owner', 'admin'],
+  'reports.read': ['owner', 'admin', 'member', 'viewer'],
+  'forms.read': ['owner', 'admin', 'member', 'viewer'],
+  'forms.manage': ['owner', 'admin'],
   'leads.import': ['owner', 'admin'],
   // Bringing whole lists in or taking them out.
   'records.import': ['owner', 'admin'],

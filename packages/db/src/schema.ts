@@ -246,6 +246,9 @@ export const leads = pgTable('leads', {
   sheetRef: uuid('sheet_ref'),
   /** The status the sheet last had from or gave to the CRM; a different status is written back. */
   sheetStatus: text('sheet_status'),
+  /** The form it was sent through, and the visitor's own id for that send (migration 0037). */
+  formId: uuid('form_id'),
+  formRef: uuid('form_ref'),
   notes: text('notes'),
   ownerId: uuid('owner_id'),
   contactId: uuid('contact_id'),
@@ -271,8 +274,13 @@ export const leads = pgTable('leads', {
   index('idx_leads_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_leads_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
   index('idx_leads_ws_owner').on(t.workspaceId, t.ownerId),
+  // Also includes source and status (migration 0038), which Drizzle cannot express.
+  index('idx_leads_ws_report').on(t.workspaceId, t.createdAt).where(sql`deleted_at is null`),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
   unique('uq_leads_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'fk_leads_form', columns: [t.workspaceId, t.formId], foreignColumns: [forms.workspaceId, forms.id] }).onDelete('restrict'),
+  check('ck_leads_form_ref', sql`(form_id is null) = (form_ref is null)`),
+  uniqueIndex('uq_leads_ws_form_ref').on(t.workspaceId, t.formId, t.formRef).where(sql`form_id is not null`),
   uniqueIndex('uq_leads_ws_intake_ref').on(t.workspaceId, t.intakeKeyId, t.intakeRef).where(sql`intake_ref is not null`),
   uniqueIndex('uq_leads_ws_import_ref').on(t.workspaceId, t.importRef).where(sql`import_ref is not null and deleted_at is null`),
   uniqueIndex('uq_leads_ws_sheet_ref').on(t.workspaceId, t.sheetRef).where(sql`sheet_ref is not null`),
@@ -286,6 +294,34 @@ export const leads = pgTable('leads', {
  * Only the SHA-256 hash is stored. fk_intake_keys_creator clears only created_by on
  * delete (`on delete set null (created_by)`), which Drizzle cannot express.
  */
+/** Forms for any website; what visitors send becomes leads (migration 0037). fk_forms_creator clears only created_by. */
+export const forms = pgTable('forms', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  name: text('name').notNull(),
+  fields: jsonb('fields').notNull(),
+  buttonLabel: text('button_label').notNull().default('Send'),
+  thankYou: text('thank_you').notNull().default('Thank you. We will be in touch soon.'),
+  redirectUrl: text('redirect_url'),
+  revision: integer('revision').notNull().default(0),
+  createdBy: uuid('created_by'),
+  archivedAt: ts('archived_at'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'forms_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_forms_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_forms_ws_id').on(t.workspaceId, t.id),
+  check('forms_name_check', sql`btrim(name) <> '' and char_length(name) <= 100`),
+  check('forms_fields_check', sql`jsonb_typeof(fields) = 'array' and jsonb_array_length(fields) >= 1 and jsonb_array_length(fields) <= 30`),
+  check('forms_button_label_check', sql`btrim(button_label) <> '' and char_length(button_label) <= 40`),
+  check('forms_thank_you_check', sql`btrim(thank_you) <> '' and char_length(thank_you) <= 500`),
+  check('forms_redirect_url_check', sql`redirect_url ~ '^https://' and char_length(redirect_url) <= 500`),
+  check('forms_revision_check', sql`revision >= 0`),
+  index('idx_forms_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_forms_ws_creator').on(t.workspaceId, t.createdBy),
+]);
+
 export const intakeKeys = pgTable('intake_keys', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
@@ -351,6 +387,8 @@ export const quotes = pgTable('quotes', {
   sentAt: ts('sent_at'),
   acceptedAt: ts('accepted_at'),
   declinedAt: ts('declined_at'),
+  /** Who a sent proposal is from and to; set by the database. */
+  parties: jsonb('parties'),
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
@@ -369,9 +407,12 @@ export const quotes = pgTable('quotes', {
   check('quotes_notes_check', sql`char_length(notes) <= 5000`),
   check('ck_quotes_accepted', sql`(status = 'accepted') = (accepted_at is not null)`),
   check('ck_quotes_declined', sql`(status = 'declined') = (declined_at is not null)`),
+  check('ck_quotes_parties', sql`status <> 'draft' or parties is null`),
   check('ck_quotes_sent', sql`status = 'draft' or sent_at is not null`),
   index('idx_quotes_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_quotes_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_quotes_ws_sent').on(t.workspaceId, t.sentAt).where(sql`deleted_at is null and sent_at is not null`),
+  index('idx_quotes_ws_accepted').on(t.workspaceId, t.acceptedAt).where(sql`deleted_at is null and accepted_at is not null`),
   index('idx_quotes_ws_contact').on(t.workspaceId, t.contactId),
 ]);
 
@@ -458,7 +499,12 @@ export const invoices = pgTable('invoices', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  placeOfSupply: text('place_of_supply'),
+  /** Seller, buyer and place of supply as they were when issued; the database fills it (migration 0036). */
+  parties: jsonb('parties'),
 }, (t) => [
+  check('ck_invoices_place', sql`place_of_supply is null or place_of_supply ~ '^(0[1-9]|[12][0-9]|3[0-8]|96|97)$'`),
+  check('ck_invoices_parties', sql`(status = 'draft') = (parties is null)`),
   check('invoices_revision_check', sql`revision >= 0`),
   unique('uq_invoices_ws_id').on(t.workspaceId, t.id),
   unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
@@ -486,6 +532,7 @@ export const invoices = pgTable('invoices', {
   check('ck_invoices_deleted', sql`deleted_at is null or status = 'draft'`),
   index('idx_invoices_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_invoices_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
+  index('idx_invoices_ws_issued').on(t.workspaceId, t.issuedAt).where(sql`status = any (array['sent', 'paid'])`),
   index('idx_invoices_ws_contact').on(t.workspaceId, t.contactId),
   index('idx_invoices_ws_project').on(t.workspaceId, t.projectId).where(sql`project_id is not null`),
   index('idx_invoices_ws_quote').on(t.workspaceId, t.quoteId).where(sql`quote_id is not null`),
@@ -729,6 +776,7 @@ export const deals = pgTable('deals', {
   index('idx_deals_ws_project').on(t.workspaceId, t.projectId),
   index('idx_deals_ws_quote').on(t.workspaceId, t.quoteId),
   index('idx_deals_ws_updated').on(t.workspaceId, t.updatedAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_deals_ws_won').on(t.workspaceId, t.wonAt).where(sql`status = 'won' and deleted_at is null`),
   index('idx_deals_ws_owner').on(t.workspaceId, t.ownerId),
   index('idx_deals_ws_contact').on(t.workspaceId, t.contactId),
   index('idx_deals_ws_company').on(t.workspaceId, t.companyId),
@@ -809,8 +857,35 @@ export const notifications = pgTable('notifications', {
   index('idx_notifications_task').on(t.workspaceId, t.taskId),
 ]);
 
+/** Expiring links to one invoice or proposal, opened without signing in (migration 0036). Only the secret's hash is kept. */
+export const documentLinks = pgTable('document_links', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  invoiceId: uuid('invoice_id'),
+  quoteId: uuid('quote_id'),
+  tokenHash: bytea('token_hash').notNull(),
+  createdBy: uuid('created_by'),
+  expiresAt: ts('expires_at').notNull(),
+  revokedAt: ts('revoked_at'),
+  createdAt: created(),
+}, (t) => [
+  unique('uq_document_links_token').on(t.tokenHash),
+  unique('uq_document_links_ws_id').on(t.workspaceId, t.id),
+  foreignKey({ name: 'document_links_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_document_links_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_document_links_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }).onDelete('cascade'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_document_links_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('document_links_token_hash_check', sql`octet_length(token_hash) = 32`),
+  check('ck_document_links_one', sql`num_nonnulls(invoice_id, quote_id) = 1`),
+  check('ck_document_links_expiry', sql`expires_at > created_at and expires_at <= created_at + '1 year'::interval`),
+  index('idx_document_links_invoice').on(t.workspaceId, t.invoiceId, t.createdAt.desc()).where(sql`invoice_id is not null`),
+  index('idx_document_links_quote').on(t.workspaceId, t.quoteId, t.createdAt.desc()).where(sql`quote_id is not null`),
+  index('idx_document_links_creator').on(t.workspaceId, t.createdBy),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
-  pipelines, stages, deals, tasks, notifications,
+  pipelines, stages, deals, tasks, notifications, documentLinks, forms,
 };

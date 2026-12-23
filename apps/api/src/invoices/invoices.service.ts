@@ -17,7 +17,7 @@ const columns = {
   id: invoices.id, fy: invoices.fy, seq: invoices.seq, title: invoices.title, contactId: invoices.contactId,
   quoteId: invoices.quoteId, projectId: invoices.projectId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
-  notes: invoices.notes, dueOn: invoices.dueOn, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
+  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
   createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
 };
 type Row = Pick<typeof invoices.$inferSelect, keyof typeof columns>;
@@ -33,7 +33,7 @@ const toInvoice = ({ fy, seq, ...r }: Row): Invoice => ({
 });
 
 /** What the invoice says; it changes only while a draft (migration 0018 holds this too). */
-const CONTENT = ['title', 'contactId', 'currency', 'items', 'dueOn'] as const;
+const CONTENT = ['title', 'contactId', 'currency', 'items', 'dueOn', 'placeOfSupply'] as const;
 
 /** The steps an invoice may take, as in the database trigger. */
 const STEPS: Record<InvoiceStatus, readonly InvoiceStatus[]> = {
@@ -128,7 +128,7 @@ export class InvoicesService {
       const [row] = await this.mapErrors(() => tx.insert(invoices).values({
         id, workspaceId: ctx.workspaceId, title, contactId, quoteId: input.quoteId ?? null,
         projectId: input.projectId ?? null, currency, items, subtotalPaise, taxPaise, totalPaise,
-        notes: input.notes ?? null, dueOn: input.dueOn ?? null,
+        notes: input.notes ?? null, dueOn: input.dueOn ?? null, placeOfSupply: input.placeOfSupply ?? null,
       }).onConflictDoNothing({ target: invoices.id }).returning(columns));
       if (!row) {
         // A concurrent retry with this id committed first.

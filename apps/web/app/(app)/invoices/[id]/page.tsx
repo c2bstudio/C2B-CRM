@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowLeft, Ban, Check, RotateCcw, Send, Trash2 } from 'lucide-react';
-import {
+import { GST_PLACES,
   CURRENCIES, updateInvoiceInput,
   type Contact, type Invoice, type InvoiceStatus, type Project, type UpdateInvoiceInput,
 } from '@c2b/schemas';
@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { day, isOverdue, StatusBadge } from '../status';
+import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
 
 export default function InvoicePage() {
@@ -239,7 +240,7 @@ function InvoiceView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={version} invoice={invoice} disabled={busy} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={`editor-${version}`} invoice={invoice} disabled={busy} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
             : (
               <Card>
                 <CardHeader><CardTitle>Items</CardTitle></CardHeader>
@@ -248,7 +249,7 @@ function InvoiceView({ id }: { id: string }) {
                 </CardContent>
               </Card>
             )}
-          <Notes key={notesVersion} invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
+          <Notes key={`notes-${notesVersion}`} invoice={invoice} canWrite={canWrite} locked={busy} send={send} onDirty={setNotesDirty}
             onSaved={(i) => {
               if (!here.current) return;
               // A clean editor shows what Issue will send, so it reloads too; unsaved edits stay.
@@ -257,6 +258,7 @@ function InvoiceView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
+          <DocumentCard kind="invoices" id={invoice.id} draft={invoice.status === 'draft'} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>
@@ -302,6 +304,7 @@ function Editor({ invoice, disabled, send, onDirty, onSaved }: {
   const [contactId, setContactId] = useState(invoice.contactId ?? '');
   const [currency, setCurrency] = useState(invoice.currency);
   const [dueOn, setDueOn] = useState(invoice.dueOn ?? '');
+  const [placeOfSupply, setPlaceOfSupply] = useState(invoice.placeOfSupply ?? '');
   const [rows, setRows] = useState<Row[]>(() => startRows(invoice.items));
   const change = <T,>(set: (v: T) => void) => (v: T) => { set(v); onDirty(); };
 
@@ -309,7 +312,7 @@ function Editor({ invoice, disabled, send, onDirty, onSaved }: {
     const { items, error: bad } = rowsToItems(rows);
     setRowError(bad);
     if (!items) return;
-    const body = { title, contactId: contactId || null, currency, dueOn: dueOn || null, items };
+    const body = { title, contactId: contactId || null, currency, dueOn: dueOn || null, placeOfSupply: placeOfSupply || null, items };
     void run(body, async (data: UpdateInvoiceInput) => {
       onSaved(await send(data));
     });
@@ -340,6 +343,12 @@ function Editor({ invoice, disabled, send, onDirty, onSaved }: {
                 <Input id="i-due" type="date" value={dueOn} onChange={(e) => change(setDueOn)(e.target.value)} />
               </Field>
             </div>
+            <Field label="Place of supply" htmlFor="i-place" hint="Decides CGST and SGST, or IGST. Left automatic, it is where the client's GSTIN or address says.">
+              <NativeSelect id="i-place" value={placeOfSupply} onChange={(e) => change(setPlaceOfSupply)(e.target.value)}>
+                <option value="">Automatic</option>
+                {Object.entries(GST_PLACES).sort((a, b) => a[1].localeCompare(b[1])).map(([code, name]) => <option key={code} value={code}>{name}</option>)}
+              </NativeSelect>
+            </Field>
           </fieldset>
 
           <ItemRows rows={rows} setRows={setRows} currency={currency} disabled={disabled || busy} onDirty={onDirty} />

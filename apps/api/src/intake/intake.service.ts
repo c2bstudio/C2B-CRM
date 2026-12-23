@@ -43,6 +43,17 @@ export function readPhone(typed: string | undefined): { phone: string | null; as
 export const compact = <T extends object>(o: T): Partial<T> =>
   Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined && v !== '')) as Partial<T>;
 
+/** How an enquiry is stored on a lead, whichever way it came in. */
+export function leadParts(input: IntakeLeadInput) {
+  const { phone: number, asTyped } = readPhone(input.phone);
+  const details: LeadDetails = compact({
+    service: input.service, budget: input.budget, timeline: input.timeline, message: input.message,
+    websiteUrl: input.websiteUrl, scheduledSlot: input.scheduledSlot, scheduledStart: input.scheduledStartIso,
+    phoneAsTyped: asTyped, rating: input.leadScore,
+  });
+  return { number, details, utm: compact(input.attribution ?? {}) };
+}
+
 @Injectable()
 export class IntakeService {
   constructor(
@@ -61,13 +72,7 @@ export class IntakeService {
     await checkBadIntake(ip);
     const hash = hashOf(secret);
     await limitIntake(hash.toString('hex'));
-    const { phone: number, asTyped } = readPhone(input.phone);
-    const details: LeadDetails = compact({
-      service: input.service, budget: input.budget, timeline: input.timeline, message: input.message,
-      websiteUrl: input.websiteUrl, scheduledSlot: input.scheduledSlot, scheduledStart: input.scheduledStartIso,
-      phoneAsTyped: asTyped, rating: input.leadScore,
-    });
-    const utm = compact(input.attribution ?? {});
+    const { number, details, utm } = leadParts(input);
     let found: { lead_id: string; created: boolean }[];
     try {
       found = await withoutTenant(this.db, async (tx) => rows<{ lead_id: string; created: boolean }>(await tx.execute(sql`

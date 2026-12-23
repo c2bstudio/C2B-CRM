@@ -7,3 +7,7 @@
 @theme {
   --font-sans: var(--font-montserrat), system-ui, sans-serif;
 }
+
+/* Printed proposals and invoices. */
+@page { size: A4; margin: 14mm; }
+@media print { html, body { background: #fff; } }
