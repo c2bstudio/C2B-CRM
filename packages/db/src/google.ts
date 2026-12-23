@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { readText } from './answer.js';
 import { openCredential } from './razorpay.js';
+import { plainName } from './email.js';
 import { asJobRunner, type Db } from './tenant.js';
 
 /** Someone's Google account: signing in to it, their calendar's busy times, and their meetings in it. */
@@ -41,7 +43,7 @@ async function tokenCall(setup: GoogleSetup, form: Record<string, string>, go: t
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: setup.clientId, client_secret: setup.clientSecret, ...form }).toString(),
     });
-    return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+    return { status: res.status, body: JSON.parse(await readText(res)) as Record<string, unknown> };
   } catch {
     throw new GoogleTrouble('Google could not be reached');
   }
@@ -92,7 +94,7 @@ async function call(setup: GoogleSetup, key: Buffer, account: GoogleAccount, met
       res = await go(`https://www.googleapis.com/calendar/v3/${path}`, {
         method, redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }),
       });
-      text = await res.text();
+      text = await readText(res);
     } catch {
       throw new GoogleTrouble('Google could not be reached');
     }
@@ -125,11 +127,14 @@ export async function googleBusy(setup: GoogleSetup, key: Buffer, account: Googl
 
 interface Due {
   booking_id: string; account_id: string; workspace_id: string; refresh_token: Uint8Array; lease: number; wanted: boolean; there: boolean; meet: boolean; starts_at: string | Date; ends_at: string | Date;
-  title: string; location: string | null; name: string; email: string; phone: string | null; answers: { question: string; answer: string }[];
+  title: string; location: string | null; name: string; email: string;
 }
 interface CalendarEvent { hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[]; createRequest?: { status?: { statusCode?: string } } } }
 
-async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
+/** Nothing is put in later than this after it was taken in hand: another worker may have settled it by then (calendar_claim leaves two minutes). */
+const WRITE_WITHIN = 60_000;
+
+async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch, taken: number): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
   const account = { id: d.account_id, refresh_token: d.refresh_token };
   // Ours to choose (a-v and 0-9), so a lost answer never makes a second event.
   const id = d.booking_id.replaceAll('-', '');
@@ -143,10 +148,12 @@ async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fe
     const gone = await call(setup, key, account, 'DELETE', `${at}?sendUpdates=all`, undefined, go);
     return [200, 204, 404, 410].includes(gone.status) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
   }
+  if (Date.now() - taken > WRITE_WITHIN) return { result: 'retry', there: d.there, meet: null };
+  // Google mails this to an address a visitor typed, which may be anyone's: only the name of what they wrote goes along, and no link in it.
+  const name = plainName(d.name);
   const event = {
-    status: 'confirmed', summary: `${d.title}: ${d.name}`, start: { dateTime: new Date(d.starts_at).toISOString() }, end: { dateTime: new Date(d.ends_at).toISOString() },
-    description: [d.phone && `Phone: ${d.phone}`, ...d.answers.map((a) => `${a.question}\n${a.answer}`)].filter(Boolean).join('\n\n').slice(0, 8000),
-    ...(d.location && { location: d.location }), attendees: [{ email: d.email, displayName: d.name }],
+    status: 'confirmed', summary: `${d.title}: ${name}`, start: { dateTime: new Date(d.starts_at).toISOString() }, end: { dateTime: new Date(d.ends_at).toISOString() },
+    ...(d.location && { location: d.location }), attendees: [{ email: d.email, displayName: name }],
     ...(d.meet && { conferenceData: { createRequest: { requestId: id, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }),
   };
   const query = 'conferenceDataVersion=1&sendUpdates=all';
@@ -165,9 +172,10 @@ async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fe
 
 /** Puts meetings into their people's calendars. Returns how many it went through. */
 export async function runCalendar(db: Db, setup: GoogleSetup, key: Buffer, go: typeof fetch = fetch): Promise<number> {
+  const taken = Date.now();
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(rows.map(async (d) => {
-    const r = await writeEvent(setup, key, d, go).catch(async (err: unknown) => {
+    const r = await writeEvent(setup, key, d, go, taken).catch(async (err: unknown) => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${d.account_id}::uuid, ${d.refresh_token})`));
       return { result: 'retry' as const, there: d.there, meet: null };
     });

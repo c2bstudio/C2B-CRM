@@ -29,6 +29,24 @@ create table google_accounts (
 );
 create trigger trg_google_accounts_updated before update on google_accounts for each row execute function set_updated_at();
 
+/** Whoever may only look has no account here: it ends with the right to it, as it does for someone who leaves. */
+create function google_needs_role() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if tg_table_name = 'memberships' then
+    delete from google_accounts g where g.workspace_id = new.workspace_id and g.user_id = new.user_id;
+    return null;
+  end if;
+  -- Held until the account is saved, so the role cannot change in between.
+  perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.user_id and m.role <> 'viewer' for share;
+  if not found then raise exception 'This role connects no account' using errcode = '42501'; end if;
+  return new;
+end $$;
+create trigger trg_google_accounts_role before insert on google_accounts for each row execute function google_needs_role();
+create trigger trg_memberships_google after update of role on memberships for each row when (new.role = 'viewer' and old.role <> 'viewer') execute function google_needs_role();
+
 create table calendar_busy (
   workspace_id uuid not null references workspaces (id) on delete restrict,
   account_id   uuid not null,
@@ -102,19 +120,22 @@ create or replace function booking_times(p_page uuid, p_from date, p_to date, p_
     where b.id = p_page and b.archived_at is null and b.owner_id is not null
       and (g.id is null or (not g.broken and g.busy_at > now() - interval '15 minutes'))
   ), slots as (
-    -- Distinct: when clocks go forward two wall times can be one moment.
-    select distinct (d.day::date + make_interval(mins => m.at)) at time zone p.zone as at
+    select w.at at time zone p.zone as at
     from p
     cross join lateral generate_series(greatest(p_from, (now() at time zone p.zone)::date)::timestamp,
       least(p_to, p_from + 62, (now() at time zone p.zone)::date + p.days_ahead)::timestamp, interval '1 day') d(day)
     cross join lateral jsonb_array_elements(p.hours -> (extract(isodow from d.day)::int - 1)) h
     cross join lateral generate_series((h ->> 0)::int, (h ->> 1)::int - p.duration_min, least(p.duration_min, 30)) m(at)
+    cross join lateral (select d.day::date + make_interval(mins => m.at)) w(at)
+    -- When clocks go forward an hour is skipped: Postgres would move those times to outside the hours of the day.
+    where (w.at at time zone p.zone) at time zone p.zone = w.at
   )
   select s.at from slots s cross join p
   where s.at >= now() + make_interval(mins => p.notice_min)
     and not exists (
       select from bookings b where b.workspace_id = p.workspace_id and b.owner_id = p.owner_id and b.status = 'booked' and b.id is distinct from p_skip
-        and b.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and b.ends_at + make_interval(mins => p.buffer_min) > s.at)
+        and b.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and b.starts_at > s.at - make_interval(hours => 8, mins => p.buffer_min)
+        and b.ends_at + make_interval(mins => p.buffer_min) > s.at)
     and not exists (
       select from calendar_busy c where c.workspace_id = p.workspace_id and c.account_id = p.calendar
         and c.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and c.ends_at + make_interval(mins => p.buffer_min) > s.at
@@ -127,6 +148,15 @@ create or replace function booking_times(p_page uuid, p_from date, p_to date, p_
         and b.starts_at < ((s.at at time zone p.zone)::date + 1)::timestamp at time zone p.zone))
   order by s.at
   $$;
+
+/** Whether someone has something else in this time, in their calendar too. */
+create or replace function host_busy(p_workspace uuid, p_user uuid, p_from timestamptz, p_to timestamptz) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select exists (select from bookings b where b.workspace_id = p_workspace and b.owner_id = p_user and b.status = 'booked'
+      and b.starts_at < p_to and b.starts_at > p_from - interval '8 hours' and b.ends_at > p_from)
+    or exists (select from google_accounts g join calendar_busy c on c.workspace_id = g.workspace_id and c.account_id = g.id
+      where g.workspace_id = p_workspace and g.user_id = p_user and g.calendar and c.starts_at < p_to and c.ends_at > p_from) $$;
 
 /** Where to meet: the page's own words, or the Meet link. meetSoon: a link is being made; not every account can make one. */
 create or replace function booking_open(p_id uuid) returns jsonb
@@ -181,6 +211,7 @@ create function google_refused(p_account uuid, p_token bytea) returns void
   as $$
     with b as (update google_accounts g set broken = true, checking_at = null where g.id = p_account and g.refresh_token = p_token and not g.broken returning g.workspace_id, g.user_id)
     insert into notifications (id, workspace_id, user_id, kind) select gen_random_uuid(), b.workspace_id, b.user_id, 'google_broken' from b
+      join memberships m on m.workspace_id = b.workspace_id and m.user_id = b.user_id for key share of m skip locked
   $$;
 
 /** A meeting changed: every calendar it is or should be in is looked at again. */
@@ -192,6 +223,9 @@ begin
   if tg_op = 'UPDATE' and new.owner_id is distinct from old.owner_id then
     update bookings b set meet_url = null where b.id = new.id;
   end if;
+  -- The accounts first, as disconnecting one does: it goes, and then its events. One that is going right now is waited for, and left out.
+  perform from google_accounts g where g.workspace_id = new.workspace_id
+    and (g.user_id = new.owner_id or exists (select from calendar_events e where e.account_id = g.id and e.booking_id = new.id)) order by g.id for key share;
   update calendar_events e set due = true, tries = 0, next_at = now() where e.workspace_id = new.workspace_id and e.booking_id = new.id;
   if new.status = 'booked' then
     insert into calendar_events (workspace_id, booking_id, account_id)
@@ -221,18 +255,18 @@ create trigger trg_google_accounts_refill after update of calendar, broken on go
 
 /** Meetings to write to a calendar or take out of it. The same person's come one at a time. */
 create function calendar_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, refresh_token bytea, lease integer, wanted boolean, there boolean, meet boolean,
-    starts_at timestamptz, ends_at timestamptz, title text, location text, name text, email text, phone text, answers jsonb)
+    starts_at timestamptz, ends_at timestamptz, title text, location text, name text, email text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     with due as (
-      select x.booking_id, x.account_id from calendar_events x join google_accounts g on g.id = x.account_id and g.calendar and not g.broken
+      select x.booking_id, x.account_id from calendar_events x join google_accounts g on g.id = x.account_id and g.calendar and not g.broken join workspaces w on w.id = x.workspace_id and w.deleted_at is null
         where x.due and x.next_at <= now() order by x.next_at limit least(p_limit, 50) for update of x skip locked
     ), taken as (
       update calendar_events e set lease = e.lease + 1, next_at = now() + interval '2 minutes' from due where e.booking_id = due.booking_id and e.account_id = due.account_id returning e.*
     )
     select t.booking_id, t.account_id, t.workspace_id, g.refresh_token, t.lease, b.status <> 'cancelled' and b.owner_id is not distinct from g.user_id, t.there, p.location is null and b.meet_url is null,
-        b.starts_at, b.ends_at, p.name, coalesce(p.location, b.meet_url), b.name, b.email::text, b.phone, b.answers
+        b.starts_at, b.ends_at, p.name, coalesce(p.location, b.meet_url), b.name, b.email::text
       from taken t join google_accounts g on g.id = t.account_id
       join bookings b on b.workspace_id = t.workspace_id and b.id = t.booking_id
       join booking_pages p on p.workspace_id = b.workspace_id and p.id = b.page_id
@@ -273,7 +307,7 @@ declare
   f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (array['calendar_due', 'calendar_read', 'google_refused', 'calendar_follow', 'calendar_fill', 'calendar_claim', 'calendar_done']) loop
+    and p.proname = any (array['google_needs_role', 'calendar_due', 'calendar_read', 'google_refused', 'calendar_follow', 'calendar_fill', 'calendar_claim', 'calendar_done']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;

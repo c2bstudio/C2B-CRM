@@ -90,7 +90,7 @@ it('says when Google no longer lets us in, and goes on without it once disconnec
   const times = async () => (await call('GET', `/v1/public-bookings/pages/${page.id}/times?from=${day(1)}&to=${day(12)}`, undefined, '')).json().times as string[];
   expect(await times()).toEqual([]);
   expect((await call('GET', '/v1/google', undefined, other)).json().account.broken).toBe(true);
-  expect(((await call('GET', '/v1/notifications', undefined, other)).json() as NotificationList).items).toMatchObject([{ kind: 'google_broken' }]);
+  expect(((await call('GET', '/v1/notifications?all=1', undefined, other)).json() as NotificationList).items).toMatchObject([{ kind: 'google_broken' }]);
   expect((await call('DELETE', '/v1/google', undefined, other)).statusCode).toBe(204);
   expect((await times()).length).toBeGreaterThan(20);
 });

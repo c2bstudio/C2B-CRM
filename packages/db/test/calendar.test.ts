@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { beforeAll, expect, it } from 'vitest';
+import { beforeAll, expect, it, vi } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { bookingPages, googleAccounts } from '../src/schema.js';
 import { newId } from '../src/ids.js';
@@ -25,7 +25,7 @@ const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().s
 const times = async (d: string, skip: string | null = null) => (await visitor<{ at: string }>(sql`select t.at from booking_times(${page}::uuid, ${d}::date, ${d}::date, ${skip}::uuid) t(at)`)).map((r) => new Date(r.at).toISOString().slice(11, 16));
 const make = async (start: string) => {
   const id = newId();
-  const [r] = await visitor<{ said: string }>(sql`select booking_make(${page}::uuid, ${id}::uuid, ${start}::timestamptz, 'Vera', 'v@x.test'::citext, '+919876543210', '[{"question":"Why?","answer":"Site"}]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null) as said`);
+  const [r] = await visitor<{ said: string }>(sql`select booking_make(${page}::uuid, ${id}::uuid, ${start}::timestamptz, 'Vera', 'v@x.test'::citext, '+919876543210', '[{"question":"Why?","answer":"Site"}]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null, sha256(${id}::text::bytea)) as said`);
   expect(r!.said).toBe('ok');
   return id;
 };
@@ -120,6 +120,14 @@ it('offers no times until a connected calendar was read, then leaves out its bus
   await read([]);
 });
 
+it('counts what is in the calendar when a meeting of someone who left looks for a person', async () => {
+  const { rows: before } = await pg.query<{ s: string; e: string }>('select starts_at::text as s, ends_at::text as e from calendar_busy');
+  await read([[`${day(5)}T10:00:00Z`, `${day(5)}T11:00:00Z`]]);
+  const busy = async (from: string, to: string) => one<{ said: boolean }>(`select host_busy('${a.workspaceId}', '${a.ownerId}', '${day(5)}T${from}Z', '${day(5)}T${to}Z') as said`);
+  expect([await busy('09:30:00', '10:30:00'), await busy('11:00:00', '11:30:00'), await busy('09:00:00', '10:00:00')].map((r) => r.said)).toEqual([true, false, false]);
+  await read(before.map((r) => [r.s, r.e]));
+});
+
 it('keeps a calendar to the person it belongs to', async () => {
   expect(await as(b, (tx) => tx.select({ id: googleAccounts.id }).from(googleAccounts))).toEqual([]);
   await expect(as(a, (tx) => tx.execute(sql`select refresh_token from google_accounts`))).rejects.toThrow();
@@ -135,8 +143,11 @@ it('puts a meeting in the calendar with a link, moves it and takes it out', asyn
   const open = async () => (await visitor<{ b: { location: string | null; meetSoon: boolean } }>(sql`select booking_open(${id}::uuid) as b`))[0]!.b;
   expect(await open()).toMatchObject({ location: null, meetSoon: true });
   pending = true;
+  await pg.query(`update bookings set name = 'Vera https://evil.test' where id = $1`, [id]);
   expect(await run()).toBe(1);
-  expect(events.get(key)).toMatchObject({ summary: 'Call: Vera', description: 'Phone: +919876543210\n\nWhy?\nSite', attendees: [{ email: 'v@x.test' }], start: { dateTime: `${d}T10:00:00.000Z` } });
+  // Google sends this to an address a visitor typed: nothing they wrote but their name, and no link in that.
+  expect(events.get(key)).not.toHaveProperty('description');
+  expect(events.get(key)).toMatchObject({ summary: 'Call: Vera https: evil. test', attendees: [{ email: 'v@x.test', displayName: 'Vera https: evil. test' }], start: { dateTime: `${d}T10:00:00.000Z` } });
   expect((await open()).meetSoon).toBe(true);
   pending = false;
   await due();
@@ -195,6 +206,19 @@ it('looks once more when a slow try ends after a later one', async () => {
   expect(events.get(key)!.status).toBe('cancelled');
 });
 
+it('puts nothing in the calendar once its turn is over', async () => {
+  const key = (await make(`${day(7)}T12:00:00Z`)).replaceAll('-', '');
+  const clock = vi.spyOn(Date, 'now');
+  const start = Date.now();
+  let n = 0;
+  clock.mockImplementation(() => start + n++ * 90_000);
+  try { await run(); } finally { clock.mockRestore(); }
+  expect(events.has(key)).toBe(false);
+  await due();
+  await run();
+  expect(events.get(key)!.status).toBe('confirmed');
+});
+
 it('stops promising a link an account cannot make', async () => {
   const id = await make(`${day(6)}T12:00:00Z`);
   const none = (async (input: string, init: RequestInit) => {
@@ -232,4 +256,28 @@ it('tries again while Google is down, and says so once when it no longer lets us
   account = await connect();
   const { n } = await one<{ n: number }>("select count(*)::int as n from bookings where status = 'booked'");
   expect(await run()).toBe(n);
+});
+
+it('ends with the right to it, and stays quiet once the workspace is gone', async () => {
+  const who = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'demoted@alpha.test', 'D')`, [who]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), a.workspaceId, who]);
+  const add = () => pg.query(`insert into google_accounts (id, workspace_id, user_id, email, refresh_token) values ($1, $2, $3, 'd@g.test', $4)`, [newId(), a.workspaceId, who, Buffer.alloc(40)]);
+  const count = async () => (await one<{ n: number }>(`select count(*)::int as n from google_accounts where user_id = '${who}'`)).n;
+  await add();
+  await pg.query(`update memberships set role = 'admin' where user_id = $1`, [who]);
+  expect(await count()).toBe(1);
+  await pg.query(`update memberships set role = 'viewer' where user_id = $1`, [who]);
+  expect(await count()).toBe(0);
+  await expect(add()).rejects.toThrow(/connects no account/);
+
+  await pg.query('delete from google_accounts');
+  account = await connect();
+  await make((await times(day(5)))[0] ?? `${day(5)}T10:00:00Z`).catch(() => null);
+  await pg.query('update calendar_events set due = true');
+  await due();
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
+  expect(await run()).toBe(0);
+  await pg.query('update workspaces set deleted_at = null where id = $1', [a.workspaceId]);
+  expect(await run()).toBeGreaterThan(0);
 });

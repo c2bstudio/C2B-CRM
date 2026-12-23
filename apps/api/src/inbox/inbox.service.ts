@@ -121,6 +121,11 @@ export class InboxService {
     assertCan(ctx.role, 'inbox.write');
     if (input.snoozedUntil && Date.parse(input.snoozedUntil) <= Date.now()) throw new BadRequestException({ error: { code: 'invalid_input', message: 'snoozedUntil: Pick a time to come' } });
     const saved = await this.inTenant(ctx, async (tx) => {
+      // The person before the conversation, as removing them does. Checked again below: they may have left while this waited.
+      if (input.assigneeId) {
+        await this.checkMembers(tx, [input.assigneeId], true);
+        await tx.execute(sql`select member_lock(${input.assigneeId}::uuid)`);
+      }
       const [now] = await tx.select({ revision: conversations.revision }).from(conversations).where(eq(conversations.id, id)).for('update');
       if (!now) throw notFound();
       if (now.revision !== input.expectedRevision) throw stale('This conversation');
