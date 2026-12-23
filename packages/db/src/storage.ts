@@ -1,5 +1,6 @@
 import { connect } from 'node:net';
 import { sql } from 'drizzle-orm';
+import { readBytes } from './answer.js';
 import { presignAws, signAws, type AwsKey } from './aws.js';
 import { asJobRunner, type Db } from './tenant.js';
 
@@ -118,17 +119,17 @@ async function check(s: StorageSetup, f: Due, scan: VirusScan | null, go: Storag
   const size = Number(f.size_bytes);
   // Storage enforces the signed size; this keeps a store that does not from filling memory.
   if (Number(res.headers.get('content-length') ?? size) !== size) { await res.body?.cancel(); return 'size'; }
-  const body = Buffer.from(await res.arrayBuffer());
-  if (body.length !== size) return 'size';
+  const body = await readBytes(res, size).catch((err: unknown) => { if (err instanceof RangeError) return null; throw err; });
+  if (body?.length !== size) return 'size';
   if (!FILE_KINDS[f.content_type]?.(body)) return 'type';
   if (scan && (await scan(body))) return 'virus';
   const put = await call(s, go, 'PUT', objectUrl(s, 'files', f.workspace_id, f.id), body, f.content_type);
   return put.ok ? 'ready' : 'retry';
 }
 
-/** Checks what was uploaded, one after another so big files do not add up in memory. Answers how many. */
+/** Checks one upload: big files do not add up in memory, and a slow one is done well before another worker may take it. Answers how many. */
 export async function checkFiles(db: Db, s: StorageSetup, scan: VirusScan | null, go: StorageFetch = fetch): Promise<number> {
-  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(3)`))) as unknown as { rows: Due[] };
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(1)`))) as unknown as { rows: Due[] };
   for (const f of due) {
     const result = await check(s, f, scan, go).catch((): Checked => 'retry');
     await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${f.id}::uuid, ${f.workspace_id}::uuid, ${f.attempt}, ${result})`));
@@ -140,11 +141,11 @@ export async function checkFiles(db: Db, s: StorageSetup, scan: VirusScan | null
 
 /** Takes deleted files out of the bucket. Answers how many it tried. */
 export async function removeFiles(db: Db, s: StorageSetup, go: StorageFetch = fetch): Promise<number> {
-  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_removal_claim(20)`))) as unknown as { rows: { file_id: string; workspace_id: string }[] };
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_removal_claim(20)`))) as unknown as { rows: { file_id: string; workspace_id: string; attempt: number }[] };
   await Promise.all(due.map(async (f) => {
     try {
       const answers = await Promise.all((['incoming', 'files'] as const).map((part) => call(s, go, 'DELETE', objectUrl(s, part, f.workspace_id, f.file_id))));
-      if (answers.every((r) => r.ok || r.status === 404)) await asJobRunner(db, (tx) => tx.execute(sql`select file_removed(${f.file_id}::uuid)`));
+      if (answers.every((r) => r.ok || r.status === 404)) await asJobRunner(db, (tx) => tx.execute(sql`select file_removed(${f.file_id}::uuid, ${f.attempt})`));
     } catch { /* it stays queued and is tried again later */ }
   }));
   return due.length;

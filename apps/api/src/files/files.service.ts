@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { and, desc, downloadLink, eq, files, isNull, sql, storageSetup, uploadLink, withTenant, type Db, type StorageSetup, type Tx } from '@c2b/db';
+import { and, desc, downloadLink, eq, files, isNull, or, sql, storageSetup, uploadLink, withTenant, type Db, type StorageSetup, type Tx } from '@c2b/db';
 import { fileType, MAX_RECORD_FILES, type CreatedFile, type CreateFileInput, type FileEntity, type FileLink, type FilesQuery, type StoredFile, type UpdateFileInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -45,8 +45,11 @@ export class FilesService {
     assertCan(ctx.role, RECORD[q.entity].read);
     return this.inTenant(ctx, async (tx) => {
       await this.liveRecord(tx, q.entity, q.id);
-      const found = await tx.select().from(files).where(and(eq(files[RECORD[q.entity].key], q.id), isNull(files.deletedAt)))
-        .orderBy(desc(files.createdAt), desc(files.id)).limit(MAX_RECORD_FILES);
+      // A contact also shows the files of the leads they were, as their notes do. Each lead holds MAX_RECORD_FILES at most.
+      const own = eq(files[RECORD[q.entity].key], q.id);
+      const of = q.entity === 'contact' ? or(own, sql`${files.leadId} in (select l.id from leads l where l.contact_id = ${q.id} and l.deleted_at is null)`) : own;
+      const found = await tx.select().from(files).where(and(of, isNull(files.deletedAt)))
+        .orderBy(desc(files.createdAt), desc(files.id)).limit(5 * MAX_RECORD_FILES);
       return found.map(toFile);
     });
   }
@@ -61,7 +64,8 @@ export class FilesService {
       file: toFile(f), upload: f.status === 'uploading' ? { url: uploadLink(storage, ctx.workspaceId, f.id, f.contentType, f.sizeBytes), contentType: f.contentType } : null,
     });
     return this.inTenant(ctx, async (tx) => {
-      await this.liveRecord(tx, input.entity, input.recordId);
+      // Held, so the record is not deleted while a file is being added to it.
+      await tx.execute(sql`select 1 from ${sql.identifier(RECORD[input.entity].table)} r where r.id = ${input.recordId} for share`);
       // Two uploads at once must not both take the last of the space.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('files:' || app_workspace_id()::text, 0))`);
       const [had] = await tx.select().from(files).where(eq(files.id, input.id));
@@ -71,6 +75,7 @@ export class FilesService {
         if (had.name !== input.name || had.sizeBytes !== input.size) throw this.taken();
         return { made: answer(had), created: false };
       }
+      await this.liveRecord(tx, input.entity, input.recordId);
       const [used] = rows<{ bytes: string | number; here: string | number }>(await tx.execute(sql`select coalesce(sum(size_bytes), 0) as bytes,
         count(*) filter (where ${sql.identifier(`${input.entity}_id`)} = ${input.recordId}) as here from files f where workspace_id = ${ctx.workspaceId} and deleted_at is null
           -- Nobody can delete the files of a deleted record, so they take no space.
@@ -108,7 +113,7 @@ export class FilesService {
       if (on.entity !== 'project') throw new BadRequestException({ error: { code: 'not_shareable', message: 'Only a file on a project can be shown to the client' } });
       if (f.clientVisible === input.clientVisible) return toFile(f);
       const [now] = await tx.update(files).set({ clientVisible: input.clientVisible }).where(eq(files.id, id)).returning();
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, input.clientVisible ? 'project.file_shared' : 'project.file_hidden', meta, { type: 'project', id: on.id });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, input.clientVisible ? 'project.file_shared' : 'project.file_hidden', meta, { type: 'project', id: on.id, diff: { fields: ['clientVisible'] } });
       return toFile(now!);
     });
   }

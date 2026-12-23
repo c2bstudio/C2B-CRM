@@ -23,11 +23,11 @@ export async function openFile(path: string): Promise<void> {
 }
 
 /** The files on a record. Shows nothing while the server has no place to keep files. */
-export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** Told while files are being sent. */ onSending?: (sending: boolean) => void }) {
+export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** Looks again when it changes. */ version?: string | null; /** The record is being saved: its files wait. */ waiting?: boolean; /** Told while files are being sent, shared or deleted. */ onSending?: (sending: boolean) => void }) {
   return useFeatures()?.files ? <Panel {...props} /> : null;
 }
 
-function Panel({ entity, recordId, canWrite, onSending }: Parameters<typeof FilesPanel>[0]) {
+function Panel({ entity, recordId, canWrite, version, waiting = false, onSending }: Parameters<typeof FilesPanel>[0]) {
   const [files, setFiles] = useState<StoredFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -49,14 +49,18 @@ function Panel({ entity, recordId, canWrite, onSending }: Parameters<typeof File
   useEffect(() => {
     void load();
     return () => { gen.current++; };
-  }, [load]);
+  }, [load, version]);
 
   // The check takes a few seconds; look again until every file has been through it.
   const checking = !!files?.some((f) => f.status === 'checking');
   useEffect(() => {
     if (!checking) return;
-    const timer = setInterval(() => void load(), 4000);
-    return () => clearInterval(timer);
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    // Four seconds after the last answer, so a slow one is not overtaken by the next question.
+    const next = () => { timer = setTimeout(() => void load().then(() => { if (live) next(); }), 4000); };
+    next();
+    return () => { live = false; clearTimeout(timer); };
   }, [checking, load]);
 
   useEffect(() => {
@@ -106,8 +110,9 @@ function Panel({ entity, recordId, canWrite, onSending }: Parameters<typeof File
 
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
+    onSending?.(true);
     setError(null);
-    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); onSending?.(false); }
   }
   const remove = (f: StoredFile) => act(async () => {
     if (!confirm(`Delete ${f.name}? It cannot be brought back.`)) return;
@@ -118,7 +123,7 @@ function Panel({ entity, recordId, canWrite, onSending }: Parameters<typeof File
     await api(`/v1/files/${f.id}`, { method: 'PATCH', body: { clientVisible: !f.clientVisible } });
     await load();
   });
-  const locked = busy || sending !== null;
+  const locked = waiting || busy || sending !== null;
   // An upload cut off half way: only the one in progress is worth showing.
   const shown = files?.filter((f) => f.status !== 'uploading') ?? null;
 

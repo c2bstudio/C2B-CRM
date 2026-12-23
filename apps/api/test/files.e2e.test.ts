@@ -116,15 +116,28 @@ it('stops at the space a workspace has, also with two uploads at once', async ()
   await pg.query('delete from files where project_id = $1', [project]);
 });
 
+it('shows the files of a lead on the contact they became', async () => {
+  const lead = (await call('POST', '/v1/leads', { id: newId(), name: 'Dev' })).json().id;
+  const id = await add({ entity: 'lead', recordId: lead, name: 'Wishes.pdf' });
+  const who = (await call('POST', '/v1/contacts', { id: newId(), name: 'Dev' })).json().id;
+  const seen = async () => ((await call('GET', `/v1/files?entity=contact&id=${who}`)).json() as StoredFile[]).map((f) => f.id);
+  expect(await seen()).toEqual([]);
+  await pg.query('update leads set contact_id = $1 where id = $2', [who, lead]);
+  expect(await seen()).toEqual([id]);
+  await call('DELETE', `/v1/leads/${lead}`);
+  expect(await seen()).toEqual([]);
+});
+
 describe('in the client portal', () => {
   it('shows what the team shared, once checked, to that client only', async () => {
-    const enter = async (contactId: string) => {
-      const { url } = (await call('POST', `/v1/contacts/${contactId}/portal`)).json();
+    const enter = async (contactId: string, checkedEmail?: string) => {
+      const { url } = (await call('POST', `/v1/contacts/${contactId}/portal`, checkedEmail ? { checkedEmail } : undefined)).json();
       const res = await call('POST', '/v1/portal/link/use', { token: url.split('#')[1], password: PASSWORD }, '');
       return `${res.cookies[0]!.name}=${res.cookies[0]!.value}`;
     };
     const visit = (url: string, cookie: string) => app.inject({ method: 'GET', url, headers: { cookie }, remoteAddress: `10.54.0.${(++ip % 250) + 1}` });
-    const client = await enter(contact);
+    const { email } = (await call('GET', `/v1/contacts/${contact}`)).json(); // has a project already, so the person is confirmed
+    const client = await enter(contact, email);
     const stranger = await enter((await call('POST', '/v1/contacts', { id: newId(), name: 'Ravi', email: 'ravi@client.test' })).json().id);
     const id = await add({ entity: 'project', recordId: project, name: 'Design.pdf' });
     const seen = async () => ((await visit('/v1/portal', client)).json() as PortalHome).projects[0]!.files.map((f) => f.name);
@@ -140,6 +153,13 @@ describe('in the client portal', () => {
     await call('PATCH', `/v1/files/${id}`, { clientVisible: false });
     expect([await seen(), await open(client)]).toEqual([[], 404]);
     expect((await call('PATCH', `/v1/files/${await add()}`, { clientVisible: true })).json().error.code).toBe('not_shareable');
+    // The project goes to the other client: what the first one was shown stays between them and the team.
+    await call('PATCH', `/v1/files/${id}`, { clientVisible: true });
+    const ravi = ((await call('GET', '/v1/contacts?q=Ravi')).json().items as { id: string }[])[0]!.id;
+    expect((await call('PATCH', `/v1/projects/${project}`, { contactId: ravi })).statusCode).toBe(200);
+    expect([await open(client), await open(stranger)]).toEqual([404, 404]);
+    await call('PATCH', `/v1/files/${id}`, { clientVisible: true });
+    expect([await open(client), await open(stranger)]).toEqual([404, 200]);
   });
 });
 

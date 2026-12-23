@@ -108,7 +108,7 @@ describe('the table', () => {
   it('takes files from the team only, on their own records', async () => {
     await refused(insert(viewer), /row-level security/);
     await refused(insert(a.ownerId, { by: viewer }), /row-level security/);
-    await refused(insert(a.ownerId, { ws: b.workspaceId, contact: null }), /row-level security|ck_files_record/);
+    await refused(insert(a.ownerId, { ws: b.workspaceId }), /row-level security/);
     await refused(as(b.ownerId, (tx) => tx.execute(sql`insert into files (id, workspace_id, contact_id, name, content_type, size_bytes, uploaded_by) values (${newId()}, ${b.workspaceId}, ${contact}, 'a.png', 'image/png', 5, ${b.ownerId})`), b), /fk_files_contact/);
     await refused(insert(a.ownerId, { project }).then(() => insert(a.ownerId, { contact, project })), /ck_files_record/);
     await refused(insert(a.ownerId, { visible: true }), /ck_files_client/);
@@ -177,6 +177,13 @@ it('refuses a packed upload unread, and removes a copy made after the file was d
     return init!.method === 'GET' ? new Response(await res.arrayBuffer() as ArrayBuffer, { headers: { 'content-encoding': 'gzip' } }) : res;
   }) as typeof fetch);
   expect(await state(packed)).toMatchObject({ status: 'blocked', blocked_for: 'type' });
+  // More than was announced, by a store that does not say how much.
+  const long = await upload(PNG);
+  let sent = 0;
+  await checkFiles(db, storage, null, (async (url: URL, init: Parameters<typeof go>[1]) => (init!.method === 'GET'
+    ? new Response(new ReadableStream({ pull: (c) => { sent += 1; c.enqueue(new Uint8Array(1000)); } })) : go(url, init))) as typeof fetch);
+  expect(await state(long)).toMatchObject({ status: 'blocked', blocked_for: 'size' });
+  expect(sent).toBeLessThan(5);
   const id = await upload(PNG);
   await checkFiles(db, storage, async () => {
     await pg.query('update files set deleted_at = now(), name = null where id = $1', [id]);
@@ -186,6 +193,30 @@ it('refuses a packed upload unread, and removes a copy made after the file was d
   expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${id}`]);
   await removeFiles(db, storage, go);
   expect(bucket.size).toBe(0);
+});
+
+it('keeps a removal that was queued while an earlier one was under way', async () => {
+  bucket.clear();
+  await pg.query('delete from file_removals');
+  const id = await upload(PNG);
+  await pg.query('update files set deleted_at = now(), name = null where id = $1', [id]);
+  const copy = `files/${a.workspaceId}/${id}`;
+  let late = 'ready';
+  // The copy arrives after storage deleted the file and before we hear of it.
+  const slow = (async (url: URL, init: Parameters<typeof go>[1]) => {
+    const res = await go(url, init);
+    if (late && url.pathname.endsWith(copy)) {
+      bucket.set(copy, PNG);
+      await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${id}::uuid, ${a.workspaceId}::uuid, 1, ${late})`));
+      late = late === 'ready' ? 'retry' : '';
+    }
+    return res;
+  }) as typeof fetch;
+  for (const left of [1, 1, 0]) {
+    await removeFiles(db, storage, slow);
+    expect(bucket.size).toBe(left);
+  }
+  expect((await pg.query('select 1 from file_removals')).rows).toEqual([]);
 });
 
 it('speaks with ClamAV', async () => {
