@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, MailPlus, Search, ShieldCheck, ShieldOff, UserPlus } from 'lucide-react';
 import { createInvitationInput, type CreatedInvitation, type Invitation, type Member, type Role } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -36,14 +36,19 @@ export default function MembersPage() {
   const [query, setQuery] = useState('');
   const now = useNow(); // "last active" and invitation expiry are relative
 
+  /** Bumped by every load; older answers are dropped. */
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     try {
-      setMembers(await api<Member[]>('/v1/members'));
-      if (manage) setInvites(await api<Invitation[]>('/v1/invitations'));
+      const [people, invited] = await Promise.all([api<Member[]>('/v1/members'), manage ? api<Invitation[]>('/v1/invitations') : null]);
+      if (g !== gen.current) return;
+      setMembers(people);
+      if (invited) setInvites(invited);
     } catch (err) {
-      setError(message(err));
+      if (g === gen.current) setError(message(err));
     } finally {
-      setLoaded(true);
+      if (g === gen.current) setLoaded(true);
     }
   }, [manage]);
   useEffect(() => { void load(); }, [load]);
