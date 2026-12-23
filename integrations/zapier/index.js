@@ -3,7 +3,6 @@
 const { randomBytes } = require('node:crypto');
 
 const address = (bundle) => String(bundle.authData.apiUrl || '').trim().replace(/\/+$/, '');
-/** Made here, so a request Zapier sends twice adds one record. */
 function newId() {
   const b = randomBytes(16);
   b.writeUIntBE(Date.now(), 0, 6);
@@ -47,7 +46,9 @@ const triggers = Object.fromEntries(Object.entries(EVENTS).map(([event, [noun, l
   key: keyOf(event), noun, display: { label, description },
   operation: {
     type: 'hook',
-    performSubscribe: (z, bundle) => call(z, bundle, 'POST', '/v1/webhooks', { body: { id: newId(), url: bundle.targetUrl, events: [event] } }),
+    // An answer that got lost leaves a webhook with this address, which is Zapier's own for this Zap: use it.
+    performSubscribe: async (z, bundle) => (await call(z, bundle, 'GET', '/v1/webhooks')).find((w) => w.active && w.url === bundle.targetUrl && w.events.join() === event)
+      || call(z, bundle, 'POST', '/v1/webhooks', { body: { id: newId(), url: bundle.targetUrl, events: [event] } }),
     performUnsubscribe: async (z, bundle) => {
       // Removed by hand in the CRM already: just as good.
       const res = await z.request({ method: 'DELETE', url: `${address(bundle)}/v1/webhooks/${bundle.subscribeData.id}`, headers: { 'x-ok-if-gone': '1' } });

@@ -40,6 +40,9 @@ class C2bCrmTrigger {
           return (await request(this, 'GET', '/v1/webhooks')).some((w) => w.id === saved.webhookId && w.active && w.url === url && [...w.events].sort().join() === events);
         },
         async create() {
+          const had = this.getWorkflowStaticData('node').webhookId;
+          // One that was switched off, or heard something else: it makes room for the new one.
+          if (had) await request(this, 'DELETE', `/v1/webhooks/${had}`).catch((err) => { if (Number(err.httpCode) !== 404) throw err; });
           const { id, secret } = await request(this, 'POST', '/v1/webhooks', { body: { id: newId(), url: this.getNodeWebhookUrl('default'), events: this.getNodeParameter('events') } });
           Object.assign(this.getWorkflowStaticData('node'), { webhookId: id, secret });
           return true;

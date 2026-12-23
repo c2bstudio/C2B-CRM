@@ -103,6 +103,7 @@ describe('Zapier', () => {
     const { performSubscribe, performUnsubscribe, perform, sample } = zapier.triggers.lead_created.operation;
     const targetUrl = 'https://hooks.zapier.example/abc';
     const subscribeData = await run(performSubscribe, { targetUrl });
+    expect((await run(performSubscribe, { targetUrl })).id).toBe(subscribeData.id);
     await run(zapier.creates.create_lead.operation.perform, { inputData: { name: 'Heard' } });
     const [event] = await delivered(targetUrl);
     const [record] = perform(null, { cleanedRequest: JSON.parse(event!.body) });
@@ -117,7 +118,9 @@ describe('Zapier', () => {
 describe('n8n', () => {
   const saved: Record<string, any> = {};
   const URL = 'https://n8n.example/webhook/1';
+  const node: Record<string, any> = {};
   const context = (params: Record<string, any>, more: object = {}): any => ({
+    getContext: () => node,
     getInputData: () => [{ json: {} }],
     getNodeParameter: (name: string, _i?: number, fallback?: unknown) => params[name] ?? fallback,
     getCredentials: async () => ({ apiUrl: `${API}/`, apiKey: key }),
@@ -128,7 +131,7 @@ describe('n8n', () => {
       httpRequestWithAuthentication: async (_name: string, o: any) => {
         const res = await inject(o.method, o.url, { authorization: `Bearer ${key}` }, o.body, o.qs);
         const data = res.body ? res.json() : '';
-        if (res.statusCode >= 400) throw Object.assign(new Error(`Request failed with ${res.statusCode}`), { response: { status: res.statusCode, data } });
+        if (res.statusCode >= 400) throw Object.assign(new Error(`Request failed with ${res.statusCode}`), { httpCode: String(res.statusCode), context: { data } });
         return data;
       },
     },
@@ -152,6 +155,23 @@ describe('n8n', () => {
     expect((await run({ resource: 'task', operation: 'create', title: 'Ring back', fields: { priority: 'high' } }))[0]).toMatchObject({ title: 'Ring back', priority: 'high' });
   });
 
+  it('adds a record once when the node is run again after a failure, and again in the next round of a loop', async () => {
+    const twice = { getInputData: () => [{ json: {} }, { json: {} }] };
+    let fail = true;
+    const params = { resource: 'company', operation: 'create', name: 'Once', fields: { phone: '' } };
+    const c = context(params, twice);
+    const real = c.helpers.httpRequestWithAuthentication;
+    let calls = 0;
+    c.helpers.httpRequestWithAuthentication = (name: string, o: any) => { if (++calls === 2 && fail) throw new Error('cut off'); return real(name, o); };
+    await expect(new C2bCrm().execute.call(c)).rejects.toThrow('cut off');
+    fail = false;
+    const count = async () => (await run({ resource: 'company', operation: 'getAll', q: 'Once', limit: 50 })).length;
+    await new C2bCrm().execute.call(c);
+    expect(await count()).toBe(2);
+    await run(params);
+    expect(await count()).toBe(3);
+  });
+
   it('reads past the first page', async () => {
     for (let i = 0; i < 3; i++) await run({ resource: 'company', operation: 'create', name: `Paged ${i}` });
     const page = (limit: number) => run({ resource: 'company', operation: 'getAll', q: 'Paged', limit });
@@ -172,6 +192,10 @@ describe('n8n', () => {
     expect(await create.call(at())).toBe(true);
     expect(await checkExists.call(at())).toBe(true);
     expect(await checkExists.call(context({ events: ['lead.created'] }))).toBe(false);
+    const first = saved.webhookId;
+    expect(await create.call(at())).toBe(true);
+    expect(((await mine('/v1/webhooks')) as Webhook[]).filter((w) => w.url === URL).map((w) => w.id)).toEqual([saved.webhookId]);
+    expect(saved.webhookId).not.toBe(first);
 
     await run({ resource: 'lead', operation: 'create', name: 'Signed for' });
     const [event] = await delivered(URL);

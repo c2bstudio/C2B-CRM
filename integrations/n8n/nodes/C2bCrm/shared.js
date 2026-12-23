@@ -2,7 +2,7 @@
 
 const { randomBytes } = require('node:crypto');
 
-/** Made here, so a request sent twice adds one record. */
+/** Made here and kept until the node is done, so a request sent twice adds one record. */
 function newId() {
   const b = randomBytes(16);
   b.writeUIntBE(Date.now(), 0, 6);
@@ -17,9 +17,10 @@ async function request(context, method, path, { body, qs } = {}) {
   try {
     return await context.helpers.httpRequestWithAuthentication.call(context, 'c2bCrmApi', { method, url: `${apiUrl.trim().replace(/\/+$/, '')}${path}`, body, qs, json: true });
   } catch (err) {
-    const answer = (err.response && (err.response.data || err.response.body)) || {};
+    // n8n wraps what came back in an error of its own.
+    const answer = (err.context && err.context.data) || (err.response && (err.response.data || err.response.body)) || {};
     const wrapped = new Error((answer.error && answer.error.message) || err.message);
-    wrapped.httpCode = (err.response && (err.response.status || err.response.statusCode)) || err.httpCode;
+    wrapped.httpCode = err.httpCode || (err.response && (err.response.status || err.response.statusCode));
     throw wrapped;
   }
 }

@@ -71,6 +71,7 @@ class C2bCrm {
         out.push({ json: { error: err.message }, pairedItem: { item: i } });
       }
     }
+    delete this.getContext('node').ids; // done: in a loop, the next round adds new records
     return [out];
   }
 }
@@ -100,15 +101,19 @@ async function one(context, i) {
     return { deleted: true };
   }
   const { value, ...fields } = get('fields', {});
-  // An id left empty means none.
-  for (const key of Object.keys(fields)) if (fields[key] === '') fields[key] = null;
+  // Left empty means none: taken out when changing, not sent when adding.
+  for (const key of Object.keys(fields)) if (fields[key] === '') { if (operation === 'update') fields[key] = null; else delete fields[key]; }
   if (operation === 'update') return request(context, 'PATCH', record(), { body: fields });
   if (resource === 'deal') {
     const [pipelineId, stageId] = String(get('stage')).split('/');
     Object.assign(fields, { pipelineId, stageId, ...(value !== undefined && { valuePaise: Math.round(Number(value) * 100) }) });
   }
   const called = CHANGEABLE.includes(resource) ? { name: get('name') } : { title: get('title') };
-  return request(context, 'POST', path, { body: { id: newId(), ...called, ...fields } });
+  // "Retry on fail" runs the whole node again: the same item keeps its id, so it is not added twice.
+  const kept = context.getContext('node');
+  kept.ids = kept.ids || {};
+  kept.ids[i] = kept.ids[i] || newId();
+  return request(context, 'POST', path, { body: { id: kept.ids[i], ...called, ...fields } });
 }
 
 module.exports = { C2bCrm };
