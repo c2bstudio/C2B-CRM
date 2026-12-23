@@ -95,15 +95,33 @@ grant select, update on portal_users to auth_definer;
 grant select, insert, update, delete on portal_sessions to auth_definer;
 grant select, insert on client_answers to auth_definer;
 grant select on projects, milestones to auth_definer;
+grant update (updated_at) on projects to auth_definer; -- only to lock a row
 grant update (status, accepted_at, declined_at, updated_at) on quotes to auth_definer;
 grant insert on tasks to auth_definer;
 create policy auth_definer_portal on portal_users for all to auth_definer using (true) with check (true);
 create policy auth_definer_portal on portal_sessions for all to auth_definer using (true) with check (true);
 create policy auth_definer_portal on client_answers for all to auth_definer using (true) with check (true);
 create policy auth_definer_portal_read on projects for select to auth_definer using (true);
+create policy auth_definer_portal_lock on projects for update to auth_definer using (true) with check (true);
 create policy auth_definer_portal_read on milestones for select to auth_definer using (true);
 create policy auth_definer_portal_answer on quotes for update to auth_definer using (true) with check (true);
 create policy auth_definer_portal_task on tasks for insert to auth_definer with check (true);
+
+/**
+ * A password belongs to the person who chose it. Taking access away or giving the login another address
+ * forgets it, so being let in again takes the new link, and not the old password.
+ */
+create function forget_portal_password() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$
+begin
+  new.password_hash := null;
+  new.password_set_at := null;
+  return new;
+end $$;
+create trigger trg_portal_users_forget before update on portal_users for each row
+  when (new.email is distinct from old.email or (new.disabled_at is not null and old.disabled_at is null)) execute function forget_portal_password();
 
 /** Taking access away, or a new password, ends every session. */
 create function end_portal_sessions() returns trigger
@@ -114,7 +132,7 @@ begin
   delete from portal_sessions s where s.workspace_id = new.workspace_id and s.portal_user_id = new.id;
   return null;
 end $$;
-create trigger trg_portal_users_disabled after update of disabled_at, password_hash on portal_users for each row
+create trigger trg_portal_users_disabled after update on portal_users for each row
   when (new.disabled_at is distinct from old.disabled_at or new.password_hash is distinct from old.password_hash) execute function end_portal_sessions();
 
 /** For sign-in: one row when this person may sign in here. */
@@ -136,7 +154,8 @@ create function portal_start_session(p_user uuid, p_password_hash text, p_token 
 declare
   u portal_users;
 begin
-  select * into u from portal_users t where t.id = p_user and t.password_hash = p_password_hash and t.disabled_at is null for update;
+  select * into u from portal_users t where t.id = p_user and t.password_hash = p_password_hash and t.disabled_at is null
+    and exists (select from contacts c where c.workspace_id = t.workspace_id and c.id = t.contact_id and c.deleted_at is null) for update;
   if not found then return false; end if;
   delete from portal_sessions s where s.workspace_id = u.workspace_id and s.portal_user_id = u.id and s.expires_at < now();
   insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (p_token, u.workspace_id, u.id, now() + interval '30 days');
@@ -166,6 +185,8 @@ begin
   select t.* into u from portal_users t where t.link_hash = p_link and t.link_expires_at > now() and t.disabled_at is null for update;
   if not found or not exists (select from portal_open_link(p_link)) then return null; end if;
   update portal_users set password_hash = p_password_hash, password_set_at = now(), link_hash = null, link_expires_at = null where id = u.id;
+  insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, diff)
+    values (gen_random_uuid(), u.workspace_id, 'portal_user', u.id, 'contact.portal_password_set', 'contact', u.contact_id, '{"fields": ["password"]}');
   if not portal_start_session(u.id, p_password_hash, p_token) then return null; end if;
   return u.workspace_id;
 end $$;
@@ -231,11 +252,11 @@ create function portal_document(p_invoice uuid, p_quote uuid) returns jsonb
           (select q.contact_id from quotes q where q.workspace_id = app_workspace_id() and q.id = p_quote))
   $$;
 
-/** Names what a proposal offers: any change to it, and only that, gives another name. */
-create function quote_version(p_title text, p_currency text, p_items jsonb, p_valid_until date) returns text
+/** Names what a proposal offers, to whom and in which sending: a page left open for one client never answers for the next. */
+create function quote_version(p_title text, p_currency text, p_items jsonb, p_valid_until date, p_contact uuid, p_sent timestamptz) returns text
   language sql stable
   set search_path = public, pg_temp
-  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_title, p_currency, p_items, p_valid_until)::text, 'UTF8')), 'hex'), 40) $$;
+  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_title, p_currency, p_items, p_valid_until, p_contact, extract(epoch from p_sent))::text, 'UTF8')), 'hex'), 40) $$;
 
 /**
  * Records a client's answer and gives the team a task about it, which their
@@ -257,6 +278,9 @@ declare
   assignee uuid;
 begin
   if num_nonnulls(p_quote, p_milestone) <> 1 then return 'not_found'; end if;
+  -- Held to the end: once the team is told that access has ended, no answer can still come in.
+  perform from portal_users u where u.workspace_id = ws and u.id = me and u.disabled_at is null for share;
+  if not found then return 'not_found'; end if;
   select c.* into client from contacts c where c.workspace_id = ws and c.id = app_portal_contact();
   if not found then return 'not_found'; end if;
   perform pg_advisory_xact_lock(hashtextextended('client_answers:' || me, 0));
@@ -269,13 +293,15 @@ begin
   if p_quote is not null then
     select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.deleted_at is null for update;
     if not found then return 'not_found'; end if;
-    if quote_version(q.title, q.currency, q.items, q.valid_until) <> p_version then return 'stale'; end if;
+    if quote_version(q.title, q.currency, q.items, q.valid_until, q.contact_id, q.sent_at) <> p_version then return 'stale'; end if;
     if q.status <> 'sent' then return 'answered'; end if;
     if p_answer = 'accepted' and q.valid_until < (select (now() at time zone known_time_zone(w.timezone))::date from workspaces w where w.id = ws) then return 'expired'; end if;
     update quotes t set status = p_answer, accepted_at = case when p_answer = 'accepted' then now() end, declined_at = case when p_answer = 'declined' then now() end
       where t.id = q.id;
     about := q.title;
   else
+    -- The team changes milestones under this lock, so what is read next stays true until the answer is in.
+    perform from projects p where p.workspace_id = ws and p.id = (select t.project_id from milestones t where t.workspace_id = ws and t.id = p_milestone) for share;
     select t.* into m from milestones t join projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
       where t.workspace_id = ws and t.id = p_milestone and t.client_visible and p.contact_id = client.id and p.deleted_at is null;
     if not found then return 'not_found'; end if;
@@ -317,13 +343,13 @@ create policy client_answers_portal on client_answers for select to portal_user
   using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null);
 
 grant execute on function known_time_zone(text) to auth_definer;
-revoke all on function end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date),
+revoke all on function forget_portal_password(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
+  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, uuid, timestamptz),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
-grant execute on function quote_version(text, text, jsonb, date) to portal_user, auth_definer;
+grant execute on function quote_version(text, text, jsonb, date, uuid, timestamptz) to portal_user, auth_definer;
 alter function end_portal_sessions() owner to auth_definer;
 alter function portal_find_user(uuid, citext) owner to auth_definer;
 alter function portal_start_session(uuid, text, bytea) owner to auth_definer;

@@ -11,7 +11,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 import { AuthForm, AuthShell } from '../../auth-form';
 
@@ -132,7 +132,7 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
           <div className="h-full bg-brand" style={{ width: `${p.progress}%` }} />
         </div>
       </CardHeader>
-      {p.milestones.length > 0 && <CardContent><ol className="grid gap-4">{p.milestones.map((m) => <Milestone key={`${m.id}/${m.version}/${m.answer?.at ?? ''}`} milestone={m} onAnswered={onAnswered} />)}</ol></CardContent>}
+      {p.milestones.length > 0 && <CardContent><ol className="grid gap-4">{p.milestones.map((m) => <Milestone key={`${m.id}/${m.answer?.at ?? ''}`} milestone={m} onAnswered={onAnswered} />)}</ol></CardContent>}
     </Card>
   );
 }
@@ -140,12 +140,13 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
 function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; onAnswered: () => Promise<void> }) {
   const [asking, setAsking] = useState(false);
   const [comment, setComment] = useState('');
+  useUnloadWarning(asking && comment.trim() !== '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The same answer keeps its id, so sending it again after a lost reply does not count twice. */
   const sent = useRef<{ id: string; what: string } | null>(null);
   async function say(answer: 'approved' | 'changes') {
-    const what = `${answer}/${comment}`;
+    const what = `${m.version}/${answer}/${comment}`;
     if (sent.current?.what !== what) sent.current = { id: uuidv7(), what };
     setBusy(true);
     setError(null);

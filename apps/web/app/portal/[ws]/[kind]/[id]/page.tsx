@@ -39,7 +39,7 @@ function PortalDocument({ ws, back, kind, id }: { ws: string; back: string; kind
       if (home.workspaceId !== ws) { if (live) router.replace(back); return; }
       const found = kind === 'quotes' ? home.quotes.find((q) => q.id === id) ?? null : null;
       const next = await api<PrintDocument>(`/v1/portal/${kind}/${id}`);
-      if (live) { setQuote(found); setDoc(next); }
+      if (live) { setQuote(found); setDoc(next); setError(null); }
     })().catch(fail);
     return () => { live = false; };
   }, [ws, kind, id, back, router, attempt]);
@@ -68,7 +68,7 @@ function PortalDocument({ ws, back, kind, id }: { ws: string; back: string; kind
           <Button variant="outline" disabled={busy} onClick={() => void answer('declined')}>Decline</Button>
         </div>
       )}
-      {(quote?.status === 'accepted' || quote?.status === 'declined') && <p role="status" className="mt-2 font-medium text-foreground">You {quote.status} this proposal.</p>}
+      {(quote?.status === 'accepted' || quote?.status === 'declined') && <p role="status" className="mt-2 font-medium text-foreground">This proposal is {quote.status}.</p>}
       {failed && <p role="alert" className="mt-2 text-destructive">{failed}</p>}
     </DocumentPage>
   );

@@ -96,7 +96,7 @@ export class PortalService {
           where x.project_id = m.project_id and x.milestone_id = m.id order by x.created_at desc limit 1) a on true
         where m.project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by m.project_id, m.position, m.id limit 2000`)) : [];
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
-        select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until) as version from quotes
+        select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, contact_id, sent_at) as version from quotes
         order by sent_at desc, id desc limit ${LIST}`));
       const bills = rows<{ id: string; fy: number; seq: number; title: string; status: PortalInvoice['status']; currency: string; total: string | number; dueOn: string | null }>(await tx.execute(sql`
         select id, fy, seq, title, status, currency, total_paise as total, due_on::text as "dueOn" from invoices order by issued_at desc, id desc limit ${LIST}`));
@@ -159,7 +159,7 @@ export class PortalService {
       if (!c) throw notFound('Contact');
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId));
-      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt ? 1 : 7 * 24})` };
+      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && had.email.toLowerCase() === c.email.toLowerCase() ? 1 : 7 * 24})` };
       let row;
       try {
         [row] = had

@@ -98,6 +98,23 @@ describe('client sign-in', () => {
     expect((await client('POST', '/link/open', '', { token: old })).statusCode).toBe(404);
   });
 
+  it('takes a new link, not the old password, after access was taken away or moved to another address', async () => {
+    const c = await contact('Moved');
+    const signIn = (email: string, password: string) => client('POST', '/sign-in', '', { workspaceId: ws, email, password });
+    await join(c.id, 'first password 1');
+    expect((await call('DELETE', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(204);
+    await invite(c.id);
+    expect((await signIn(c.email, 'first password 1')).statusCode).toBe(401);
+    const cookie = await join(c.id, 'second password 2');
+    const email = `${newId()}@client.test`;
+    expect((await call('PATCH', `/v1/contacts/${c.id}`, { email }, owner)).statusCode).toBe(200);
+    const { access } = (await made(`/v1/contacts/${c.id}/portal`, {})) as IssuedPortalLink;
+    expect(access).toMatchObject({ email, ready: false });
+    expect(new Date(access.linkExpiresAt!).getTime()).toBeGreaterThan(Date.now() + 86_400_000);
+    expect((await client('GET', '', cookie)).statusCode).toBe(401);
+    expect((await signIn(email, 'second password 2')).statusCode).toBe(401);
+  });
+
   it('slows guessing', async () => {
     const codes = [];
     for (let n = 0; n < 11; n++) codes.push((await client('POST', '/sign-in', '', { workspaceId: ws, email: 'guess@portal.test', password: 'x' }, '10.99.0.1')).statusCode);
@@ -139,6 +156,13 @@ describe('what a client sees', () => {
     for (const [url, cookie] of [[`/quotes/${draft.id}`, a], [`/invoices/${inv.id}`, a], [`/quotes/${q.id}`, b], [`/invoices/${q.id}`, a]] as const) {
       expect((await client('GET', url, cookie)).statusCode, url).toBe(404);
     }
+    await call('PATCH', `/v1/invoices/${inv.id}`, { status: 'sent' }, owner);
+    expect((await home(a)).invoices).toMatchObject([{ id: inv.id, status: 'sent' }]);
+    expect((await client('GET', `/invoices/${inv.id}`, a)).json()).toMatchObject({ kind: 'invoice', title: 'Advance' });
+    const away = (await call('POST', '/v1/contacts', { name: 'Away', email: 'away@client.test' }, other)).json();
+    const link = tokenIn((await call('POST', `/v1/contacts/${away.id}/portal`, {}, other)).json());
+    const abroad = cookieOf(await client('POST', '/link/use', '', { token: link, password: PASSWORD }));
+    for (const url of [`/quotes/${q.id}`, `/invoices/${inv.id}`]) expect((await client('GET', url, abroad)).statusCode, url).toBe(404);
     const none = await home(b);
     expect([none.projects, none.quotes, none.invoices]).toEqual([[], [], []]);
     // Moved to another client: gone for one, there for the other.
@@ -176,6 +200,21 @@ describe('answers', () => {
     const late = await sentQuote(mine.id, { validUntil: '2020-01-01' });
     const lateVersion = (await home(a)).quotes.find((x) => x.id === late.id)!.version;
     expect((await answer(a, { kind: 'quote', recordId: late.id, version: lateVersion, answer: 'accepted' })).json().error.code).toBe('expired');
+  });
+
+  it('counts one of two answers at once, and none from a page opened for whoever had it before', async () => {
+    const [mine, next] = [await contact('First'), await contact('Next')];
+    const [a, b] = [await join(mine.id), await join(next.id)];
+    const q = await sentQuote(mine.id);
+    const { version } = (await home(a)).quotes[0]!;
+    const say = { kind: 'quote', recordId: q.id, answer: 'accepted' };
+    for (const change of [{ status: 'draft' }, { contactId: next.id }, { status: 'sent' }]) expect((await call('PATCH', `/v1/quotes/${q.id}`, change, owner)).statusCode).toBe(200);
+    const late = await answer(b, { ...say, version });
+    expect([late.statusCode, late.json().error.code]).toEqual([409, 'stale']);
+    const now = (await home(b)).quotes[0]!.version;
+    const both = await Promise.all(['accepted', 'declined'].map((x) => answer(b, { ...say, answer: x, version: now })));
+    expect(both.map((r) => r.statusCode).sort()).toEqual([204, 409]);
+    expect((await call('GET', `/v1/quotes/${q.id}/answers`, undefined, owner)).json()).toHaveLength(1);
   });
 
   it('approves a milestone or asks for changes, and an edit asks again', async () => {
