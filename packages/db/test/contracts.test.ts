@@ -139,7 +139,7 @@ describe('the client', () => {
 
   it('outlives a contact who is removed', async () => {
     const [contact, id] = [newId(), newId()];
-    await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Gone', 'gone@x.test')`, [contact, a.workspaceId]);
+    await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Gone', $3)`, [contact, a.workspaceId, `${contact}@x.test`]);
     await join(contact, a.workspaceId);
     await as(a.ownerId, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, body, create_hash) values (${id}, ${a.workspaceId}, ${++n}, 'Site', ${contact}, 'Text', sha256('x'))`));
     await send(id);
