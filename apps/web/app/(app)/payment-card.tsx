@@ -51,11 +51,16 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
   const waiting = state === 'making' || state === 'cancelling';
   useEffect(() => {
     if (!waiting) return;
-    const timer = setInterval(() => void load(), 3000);
-    return () => clearInterval(timer);
+    // The next look starts after the last one ended: a slow answer would otherwise always be too late.
+    let live = true;
+    let timer: ReturnType<typeof setTimeout>;
+    const again = () => { timer = setTimeout(() => void load().then(() => { if (live) again(); }), 3000); };
+    again();
+    return () => { live = false; clearTimeout(timer); };
   }, [waiting, load]);
   const paidPaise = data?.payments.reduce((n, p) => n + p.amountPaise, 0);
-  useEffect(() => { if (paidPaise !== undefined && paidPaise !== invoice.paidPaise) onChanged(); }, [paidPaise]); // eslint-disable-line react-hooks/exhaustive-deps
+  const refundedPaise = data?.payments.reduce((n, p) => n + p.refundedPaise, 0);
+  useEffect(() => { if (data && (paidPaise !== invoice.paidPaise || refundedPaise !== invoice.refundedPaise)) onChanged(); }, [paidPaise, refundedPaise]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function act(work: () => Promise<unknown>) {
     if (busy) return;

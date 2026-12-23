@@ -45,7 +45,7 @@ const go = (async (input: string, init: RequestInit) => {
     if (trouble === 'lost') { trouble = 'none'; throw new TypeError('socket hang up'); }
     return say(200, link);
   }
-  if (!id) return say(200, { payment_links: [...kept.values()].filter((l) => l.reference_id === url.searchParams.get('reference_id')) });
+  if (!id) return say(200, { payment_links: [...kept.values()].filter((l) => l.reference_id === url.searchParams.get('reference_id')).map((l) => ({ ...l, payments: [] })) });
   const link = [...kept.values()].find((l) => l.id === id);
   if (!link) return say(400, { error: { description: 'The id provided does not exist' } });
   if (verb === 'cancel') {
@@ -200,7 +200,28 @@ it('says why when a link cannot be made, and tries again when Razorpay is away',
   const second = await issue();
   trouble = 'down';
   for (let i = 0; i < 9; i++) await run();
-  expect(await link(second)).toMatchObject({ state: 'failed', error: 'Razorpay could not be reached' });
+  // Nobody knows whether one was made, so it is not forgotten: once there is an answer it is closed.
+  for (let i = 0; i < 9; i++) await run();
+  expect((await link(second)).state).toBe('cancelling');
+  trouble = 'none';
+  await run();
+  expect((await link(second)).state).toBe('closed');
+});
+
+it('counts a payment on a link whose making was never answered', async () => {
+  const invoice = await issue();
+  trouble = 'lost';
+  await run();
+  Object.assign(kept.get((await link(invoice)).id)!, { status: 'paid', payments: [{ payment_id: 'pay_lost', amount: '10000', method: 'upi', status: 'captured', created_at: 1_797_000_000 }] });
+  await run();
+  expect(await invoiceNow(invoice)).toMatchObject({ status: 'paid', paid: 10_000 });
+});
+
+it('takes no word on payments from a person signed in', async () => {
+  const invoice = await issue();
+  const { id } = await link(invoice);
+  await as(a.ownerId, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${account}::uuid, ${id}::uuid, 'plink_x', 'pay_x', 10000, 'INR', 'upi', now()), payment_link_closed(${account}::uuid, ${id}::uuid)`));
+  expect([await invoiceNow(invoice), (await link(invoice)).state]).toEqual([{ status: 'sent', paid: 0, back: 0 }, 'making']);
 });
 
 it('forgets the keys only after the open links are cancelled', async () => {
@@ -208,7 +229,7 @@ it('forgets the keys only after the open links are cancelled', async () => {
   await run();
   await as(a.ownerId, (tx) => tx.execute(sql`update payment_accounts set closing = true`));
   trouble = 'down';
-  await run();
+  for (let i = 0; i < 10; i++) await run();
   expect((await pg.query('select 1 from payment_accounts')).rows).toHaveLength(1);
   trouble = 'none';
   await run();

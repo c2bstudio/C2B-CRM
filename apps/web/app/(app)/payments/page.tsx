@@ -57,6 +57,7 @@ function Payments() {
     if (!next) return;
     const g = gen.current;
     setMore(true);
+    setError(null);
     try {
       const page = await api<PaymentPage>(`/v1/payments?${query}&cursor=${encodeURIComponent(next)}`);
       if (g === gen.current) { setItems((had) => [...(had ?? []), ...page.items]); setNext(page.nextCursor); }

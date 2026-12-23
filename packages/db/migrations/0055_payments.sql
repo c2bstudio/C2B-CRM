@@ -315,10 +315,13 @@ begin
   elsif p_result = 'failed' then
     update payment_links x set state = case when x.state = 'making' then 'failed' else 'closed' end,
         error = case when x.state = 'making' then left(coalesce(nullif(btrim(p_error), ''), 'Razorpay refused this link'), 300) end where x.id = p_id;
-  elsif l.tries >= cardinality(waits) and l.state <> 'open' then
+  elsif l.tries >= cardinality(waits) and l.state <> 'open' and p_result = 'refused' then
+    -- These keys open nothing any more, so there is nothing left to ask with.
     update payment_links x set state = case when x.state = 'making' then 'failed' else 'closed' end,
-        error = case when x.state = 'making' then case when p_result = 'refused' then 'Razorpay refused the keys' else 'Razorpay could not be reached' end end where x.id = p_id;
+        error = case when x.state = 'making' then 'Razorpay refused the keys' end where x.id = p_id;
   else
+    -- No answer does not mean no link: one we stop making is looked for and cancelled, however long that takes.
+    update payment_links x set state = case when x.state = 'making' and x.tries >= cardinality(waits) then 'cancelling' else x.state end where x.id = p_id;
     update payment_links x set tries = x.tries + 1, next_at = now() + waits[least(x.tries + 1, cardinality(waits))] where x.id = p_id;
   end if;
 end $$;
@@ -327,6 +330,7 @@ end $$;
  * A payment on one of our links, told by Razorpay or found by the worker. The
  * same payment twice counts once. False when it is not for a link of this
  * account. p_id names the payment when it is new.
+ * This and the two below are for Razorpay's signed calls and the worker, never for a person.
  */
 create function payment_received(p_id uuid, p_account uuid, p_link uuid, p_provider text, p_payment text, p_amount bigint, p_currency text, p_channel text, p_at timestamptz) returns boolean
   language plpgsql volatile security definer
@@ -335,6 +339,7 @@ create function payment_received(p_id uuid, p_account uuid, p_link uuid, p_provi
 declare
   l payment_links;
 begin
+  if app_actor_id() is not null then return false; end if;
   select x.* into l from payment_links x join payment_accounts a on a.workspace_id = x.workspace_id and a.id = p_account where x.id = p_link;
   if not found or l.currency <> p_currency or p_amount <= 0 or p_payment is null then return false; end if;
   perform from invoices i where i.workspace_id = l.workspace_id and i.id = l.invoice_id for update;
@@ -356,6 +361,7 @@ create function payment_refunded(p_account uuid, p_payment text, p_refund text, 
 declare
   p payments;
 begin
+  if app_actor_id() is not null then return false; end if;
   select x.* into p from payments x join payment_accounts a on a.workspace_id = x.workspace_id and a.id = p_account where x.provider_id = p_payment;
   if not found or p_amount <= 0 or p_refund is null then return false; end if;
   perform from invoices i where i.workspace_id = p.workspace_id and i.id = p.invoice_id for update;
@@ -376,7 +382,7 @@ create function payment_link_closed(p_account uuid, p_link uuid) returns void
   set search_path = public, pg_temp
   as $$
     update payment_links x set state = 'closed' from payment_accounts a
-      where x.id = p_link and a.workspace_id = x.workspace_id and a.id = p_account and x.state = any (array['making', 'open', 'cancelling'])
+      where x.id = p_link and a.workspace_id = x.workspace_id and a.id = p_account and x.state = any (array['making', 'open', 'cancelling']) and app_actor_id() is null
   $$;
 
 /** Forgets the keys of accounts being disconnected, once none of their links needs them. */

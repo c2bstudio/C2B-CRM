@@ -14,6 +14,7 @@ let [owner, member, viewer, other] = ['', '', '', ''];
 let contactId = '';
 let account: PaymentAccount;
 let razorpaySays = 200;
+let linkSays = 200;
 const PASSWORD = 'long enough pass';
 const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.55.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -35,7 +36,7 @@ const keys = (over: object = {}) => ({ keyId: 'rzp_test_abcdef123', keySecret: '
 
 beforeAll(async () => {
   ({ app, pg } = await testApp());
-  app.get(PaymentsService).fetcher = (async () => new Response('{}', { status: razorpaySays })) as typeof fetch;
+  app.get(PaymentsService).fetcher = (async (url: string) => new Response('{}', { status: url.includes('/plink_') ? linkSays : razorpaySays })) as unknown as typeof fetch;
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@pay.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token;
   owner = await signUp('mira');
   other = await signUp('other');
@@ -140,6 +141,15 @@ it('believes only what Razorpay signed', async () => {
     expect((await razorpay(odd)).statusCode, JSON.stringify(odd)).toBe(204);
   }
   expect((await call('GET', '/v1/payments?method=razorpay')).json().items).toHaveLength(1);
+});
+
+it('changes keys within one Razorpay account, not to another while links are open', async () => {
+  const { revision } = (await call('GET', '/v1/payment-account')).json().account;
+  await call('POST', `/v1/invoices/${await issue()}/payment-link`, { id: newId(), amountPaise: 10_000 });
+  linkSays = 400;
+  expect(await code(call('PUT', '/v1/payment-account', keys({ keyId: 'rzp_test_another99', expectedRevision: revision })))).toBe('409 links_open');
+  linkSays = 200;
+  expect((await call('PUT', '/v1/payment-account', keys({ keyId: 'rzp_test_rotated99', expectedRevision: revision }))).json()).toMatchObject({ keyId: 'rzp_test_rotated99', revision: revision + 1 });
 });
 
 it('disconnects', async () => {

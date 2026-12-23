@@ -66,13 +66,20 @@ export class PaymentsService {
     const key = this.key;
     if (!key) throw off();
     const stale = () => refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
-    const had = await this.inTenant(ctx, (tx) => this.readAccount(tx, ctx));
+    const { had, known } = await this.inTenant(ctx, async (tx) => ({
+      had: await this.readAccount(tx, ctx),
+      known: (await tx.select({ id: paymentLinks.providerId }).from(paymentLinks).where(sql`${paymentLinks.providerId} is not null`).orderBy(desc(paymentLinks.createdAt)).limit(1))[0]?.id,
+    }));
     if ((had?.revision ?? null) !== input.expectedRevision) throw stale();
     if (!input.keySecret && had?.keyId !== input.keyId) throw new BadRequestException({ error: { code: 'invalid_input', message: 'keySecret: Enter the key secret that belongs to this key id' } });
+    let sameAccount = had?.keyId === input.keyId;
     if (input.keySecret) {
-      const said = await razorpayCall(input.keyId, input.keySecret, 'GET', 'payment_links/?count=1', undefined, this.fetcher).catch(() => null);
+      const ask = (path: string) => razorpayCall(input.keyId, input.keySecret!, 'GET', path, undefined, this.fetcher).catch(() => null);
+      const said = await ask('payment_links/?count=1');
       if (said?.status === 401) throw new BadRequestException({ error: { code: 'keys_refused', message: 'Razorpay does not accept these keys. Check both and try again.' } });
       if (said?.status !== 200) throw new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
+      // New keys of the same Razorpay account see the links made with the old ones.
+      if (!sameAccount && known) sameAccount = (await ask(`payment_links/${encodeURIComponent(known)}`))?.status === 200;
     }
     const sealed = input.keySecret ? sealCredential(key, ctx.workspaceId, input.keySecret) : null;
     return this.inTenant(ctx, async (tx) => {
@@ -86,6 +93,10 @@ export class PaymentsService {
           keyId: input.keyId, autoLink: input.autoLink, closing: false, revision: had.revision + 1, ...(sealed && { keySecret: sealed, refused: false }),
         }).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.revision, had.revision))).returning({ id: paymentAccounts.id });
         if (!saved) throw stale();
+        if (!sameAccount) {
+          const [active] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(sql`${paymentLinks.state} = any (array['making', 'open', 'cancelling'])`).limit(1);
+          if (active) throw refuse('links_open', 'Payment links made with the old keys are still open, and only those keys can cancel them. Disconnect Razorpay first, then connect the new account in a few minutes.');
+        }
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'payment_account.updated' : 'payment_account.connected', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['keyId', ...(sealed ? ['keySecret'] : []), 'autoLink'] } });
       return (await this.readAccount(tx, ctx))!;

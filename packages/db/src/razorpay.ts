@@ -73,7 +73,11 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
   const lookUp = async (): Promise<Link | Result | null> => {
     const a = await call('GET', `payment_links/?reference_id=${due.id}`);
     if (a.status !== 200) return trouble(a) ?? { result: 'retry' };
-    return (a.body.payment_links as Link[] | undefined)?.[0] ?? null;
+    const found = (a.body.payment_links as Link[] | undefined)?.[0];
+    if (!found) return null;
+    // A list leaves out the payments; the link itself has them.
+    const whole = await call('GET', `payment_links/${encodeURIComponent(found.id)}`);
+    return whole.status === 200 ? (whole.body as unknown as Link) : trouble(whole) ?? { result: 'retry' };
   };
 
   let link: Link | null = null;
