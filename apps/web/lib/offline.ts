@@ -18,8 +18,9 @@ export function sendWaiting(): void {
 }
 if (typeof window !== 'undefined') window.addEventListener('online', sendWaiting);
 
+/** Waits only where a screen says so: a public page has no such notice and shows its error at once. */
 export function online(): Promise<void> {
-  if (navigator.onLine) return Promise.resolve();
+  if (navigator.onLine || watchers.size === 0) return Promise.resolve();
   return new Promise((go) => { waiting.push(go); told(); });
 }
 
