@@ -49,11 +49,17 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   }
   const share = (email: boolean) => act(async () => {
     const now = sending.current;
-    const make = (checked?: true) => api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), email, checked } });
-    const next = await make().catch((err: unknown) => {
-      if (!(err instanceof ApiFailure && err.code === 'check_buyer')) throw err;
-      return confirm(err.message) ? make(true) : null;
-    });
+    // Each question the server asks is about one thing, and the answer names it.
+    const make = async (agreed: { checked?: true; emailTo?: unknown }): Promise<IssuedDocumentLink | null> => {
+      try {
+        return await api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), email, ...agreed } });
+      } catch (err) {
+        if (!(err instanceof ApiFailure && ['check_buyer', 'check_address'].includes(err.code))) throw err;
+        if (!confirm(err.message)) return null;
+        return make({ ...agreed, ...(err.code === 'check_buyer' ? { checked: true } : { emailTo: err.details.address }) });
+      }
+    };
+    const next = await make({});
     if (!next) return;
     if (now !== sending.current) return; // that link ended when the proposal was opened again
     setMade(next);

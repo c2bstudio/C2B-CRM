@@ -199,7 +199,7 @@ export class BookingsService {
     await limitBookingSend(meta.ip ?? 'unknown');
     this.check(id, token);
     const said = await withoutTenant(this.db, async (tx) => {
-      const [r] = rows<{ said: string }>(await tx.execute(sql`select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet, ${hash}, ${page.revision}) as said`));
+      const [r] = rows<{ said: string }>(await tx.execute(sql`select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet) as said`));
       if (r!.said === 'ok') await this.tell(tx, id);
       return r!.said;
     });
@@ -225,7 +225,8 @@ export class BookingsService {
     const content: EmailContent = off
       ? { heading: 'Your meeting is cancelled', lines, note: 'You can book another time whenever it suits you.', button: { label: 'Book another time', url: `${this.config.WEB_ORIGIN}/f/meet/${b.pageId}` } }
       : { heading: 'Your meeting is booked', lines, button };
-    const reminder: EmailContent = { heading: 'Your meeting is tomorrow', lines, button };
+    // Written now and sent the day before: the place may be another one by then, so it is read from the page.
+    const reminder: EmailContent = { heading: 'Your meeting is tomorrow', lines: [...lines.slice(0, 2), 'Open your meeting to see where it is, or to move or cancel it.'], button: { ...button, label: 'Open your meeting' } };
     await tx.execute(sql`select booking_email(${id}::uuid, ${subjectOf(subject)}, ${JSON.stringify(content)}::jsonb, ${subjectOf(`Reminder: ${b.pageName}, ${when}`)}, ${off ? null : JSON.stringify(reminder)}::jsonb)`);
   }
 

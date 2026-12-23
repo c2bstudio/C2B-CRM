@@ -1647,6 +1647,7 @@ export const emails = pgTable('emails', {
   check('ck_emails_content', sql`(status = 'pending') = (content is not null)`),
   index('idx_emails_due').on(t.nextAt).where(sql`status = 'pending'`),
   index('idx_emails_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
+  index('idx_emails_booking_to').on(t.workspaceId, t.toEmail, t.createdAt).where(sql`kind = 'booking'`),
   index('idx_emails_about').on(t.workspaceId, t.aboutId, t.createdAt.desc()).where(sql`about_id is not null`),
   index('idx_emails_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
   uniqueIndex('uq_emails_provider').on(t.providerId).where(sql`provider_id is not null`),

@@ -15,6 +15,7 @@ export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';
 export { newId } from './ids.js';
+export { readText } from './answer.js';
 export { assertSafeConnection, connectionProblems, inspectConnection, type ConnectionReport } from './safety.js';
 // Query operators re-exported so every app uses this package's single copy of
 // drizzle-orm (two copies make column types incompatible).

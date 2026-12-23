@@ -11,7 +11,7 @@ create table emails (
   to_email     citext not null check (to_email::text ~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' and char_length(to_email::text) <= 254),
   subject      text not null check (btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\r\n]'),
   content      jsonb check (jsonb_typeof(content) = 'object'),
-  -- What it is about: a booking, invitation, contact, invoice, proposal or workflow run.
+  -- What it is about: a booking, invitation, contact, document link or workflow run.
   about_id     uuid,
   -- Someone may stop these: they carry a link to do so.
   optional     boolean not null default false,
@@ -31,6 +31,7 @@ create table emails (
 create index idx_emails_due on emails (next_at) where status = 'pending';
 create index idx_emails_ws_created on emails (workspace_id, created_at desc, id desc);
 create index idx_emails_about on emails (workspace_id, about_id, created_at desc) where about_id is not null;
+create index idx_emails_booking_to on emails (workspace_id, to_email, created_at) where kind = 'booking';
 create index idx_emails_creator on emails (workspace_id, created_by) where created_by is not null;
 create unique index uq_emails_provider on emails (provider_id) where provider_id is not null;
 
@@ -91,7 +92,7 @@ create function email_stopped(p_workspace uuid, p_email citext, p_optional boole
     select exists (select from email_suppressions s where s.workspace_id = p_workspace and s.email = p_email and (p_optional or s.reason <> 'unsubscribe'))
   $$;
 
-/** Gives up what nobody should get any more: a spent password link, email of a closed workspace, and what waited three days while email was off. */
+/** Gives up what nobody should get any more: a spent password link, an invitation that was cancelled, a document whose link was turned off, a client's link that was replaced or used, a workflow's email to someone who was deleted, a reminder of a meeting that began, email of a closed workspace, and what waited three days while email was off. */
 create function email_expire() returns void
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -99,6 +100,17 @@ create function email_expire() returns void
     update emails e set status = 'cancelled', content = null
       where e.status = 'pending' and e.next_at <= now()
         and (e.next_at < now() - interval '3 days' or (e.kind = 'password_reset' and e.created_at <= now() - interval '30 minutes')
+          or (e.kind = 'booking_reminder' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now()))
+          or (e.kind = 'invitation' and e.about_id is not null
+            and not exists (select from invitations i where i.workspace_id = e.workspace_id and i.id = e.about_id and i.accepted_at is null and i.expires_at > now()))
+          or (e.kind = 'document' and exists (select from document_links l
+            left join invoices i on i.workspace_id = l.workspace_id and i.id = l.invoice_id left join quotes q on q.workspace_id = l.workspace_id and q.id = l.quote_id
+            where l.workspace_id = e.workspace_id and l.id = e.about_id and (l.revoked_at is not null or l.expires_at <= now() or i.deleted_at is not null or q.deleted_at is not null)))
+          or (e.kind = 'portal_link' and e.about_id is not null
+            and (not exists (select from portal_users u where u.workspace_id = e.workspace_id and u.contact_id = e.about_id and u.email = e.to_email and u.disabled_at is null and u.link_expires_at > now())
+              or exists (select from emails n where n.workspace_id = e.workspace_id and n.about_id = e.about_id and n.kind = 'portal_link' and n.created_at > e.created_at)))
+          or (e.kind = 'workflow' and (exists (select from leads l where l.workspace_id = e.workspace_id and l.id = e.about_id and l.deleted_at is not null)
+            or exists (select from contacts c where c.workspace_id = e.workspace_id and c.id = e.about_id and c.deleted_at is not null)))
           or exists (select from workspaces w where w.id = e.workspace_id and w.deleted_at is not null))
   $$;
 
@@ -181,6 +193,8 @@ create or replace function booking_open(p_id uuid) returns jsonb
 /**
  * Queues the email about a booking as it is now, to the address it was made
  * with, and its reminder. Once a revision: a request sent twice is one email.
+ * Ten a day to one address: anyone can type someone else's and then move the
+ * meeting to and fro.
  */
 create function booking_email(p_booking uuid, p_subject text, p_content jsonb, p_reminder_subject text, p_reminder jsonb) returns void
   language plpgsql volatile security definer
@@ -189,15 +203,20 @@ create function booking_email(p_booking uuid, p_subject text, p_content jsonb, p
 declare
   b bookings;
 begin
-  select * into b from bookings x where x.id = p_booking for update;
+  -- A visitor has no workspace; whoever has one reaches only its own.
+  select * into b from bookings x where x.id = p_booking and (app_workspace_id() is null or x.workspace_id = app_workspace_id()) for update;
   if not found then return; end if;
-  insert into emails (id, workspace_id, kind, to_email, subject, content, about_id)
-    values (md5(b.id::text || '.' || b.revision)::uuid, b.workspace_id, 'booking', b.email, p_subject, p_content, b.id) on conflict (id) do nothing;
-  if not found then return; end if;
+  if exists (select from emails e where e.id = md5(b.id::text || '.' || b.revision)::uuid) then return; end if;
+  -- Counted one at a time, also when several meetings are booked with the address at once.
+  perform pg_advisory_xact_lock(hashtextextended('booking-email:' || b.workspace_id::text || ':' || lower(b.email::text), 0));
+  if (select count(*) from emails e where e.workspace_id = b.workspace_id and e.to_email = b.email and e.kind = 'booking' and e.created_at > now() - interval '1 day') < 10 then
+    insert into emails (id, workspace_id, kind, to_email, subject, content, about_id)
+      values (md5(b.id::text || '.' || b.revision)::uuid, b.workspace_id, 'booking', b.email, p_subject, p_content, b.id);
+  end if;
   -- A meeting within a day was confirmed just now; a reminder would say the same again.
   if p_reminder is not null and b.status = 'booked' and b.starts_at > now() + interval '25 hours' then
     insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, next_at)
-      values (md5(b.id::text || '.' || b.revision || '.reminder')::uuid, b.workspace_id, 'booking_reminder', b.email, p_reminder_subject, p_reminder, b.id, b.starts_at - interval '24 hours');
+      values (md5(b.id::text || '.' || b.revision || '.reminder')::uuid, b.workspace_id, 'booking_reminder', b.email, p_reminder_subject, p_reminder, b.id, b.starts_at - interval '24 hours') on conflict (id) do nothing;
   end if;
 end $$;
 

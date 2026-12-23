@@ -5,7 +5,7 @@ import { emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type 
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { runWorkflows } from '../src/workflow-engine.js';
-import { leads, passwordResets, workflows, workflowVersions } from '../src/schema.js';
+import { leads, passwordResets, quotes, workflows, workflowVersions } from '../src/schema.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0052: who may queue email, sending it once, and never again to who said no.
@@ -65,6 +65,49 @@ it('signs as the AWS documentation does', () => {
   const headers = signAws({ id: 'AKIDEXAMPLE', secret: 'wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY' }, 'us-east-1', 'iam', 'GET', new URL('https://iam.amazonaws.com/?Action=ListUsers&Version=2010-05-08'),
     { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' }, '', new Date('2015-08-30T12:36:00Z'));
   expect(headers.authorization).toContain('Signature=5d672d79c15b13162d9279b0855cfba6789a8edb4c82c400e06b5924a6f2b5d7');
+});
+
+it('gives up an invitation that was cancelled, a document that was deleted or whose link was turned off, and a workflow to someone who was deleted, before it went out', async () => {
+  const waiting = async (kind: string, about: string) => {
+    const id = await queue(a.ownerId, { kind });
+    await pg.query('update emails set about_id = $2 where id = $1', [id, about]);
+    return id;
+  };
+  const invited = newId();
+  await pg.query(`insert into invitations (id, workspace_id, email, role, token_hash, expires_at) values ($1, $2, 'new@alpha.test', 'member', $3, now() + interval '1 day')`, [invited, a.workspaceId, 'f'.repeat(64)]);
+  const contact = newId();
+  await pg.query(`insert into contacts (id, workspace_id, name) values ($1, $2, 'Asha')`, [contact, a.workspaceId]);
+  const quote = newId();
+  await as(a.ownerId, (tx) => tx.insert(quotes).values({ id: quote, workspaceId: a.workspaceId, contactId: contact, number: 1, title: 'Site' }));
+  const [link, off] = [newId(), newId()];
+  for (const [i, l] of [link, off].entries()) await pg.query(`insert into document_links (id, workspace_id, quote_id, token_hash, expires_at) values ($1, $2, $3, sha256(convert_to($4, 'UTF8')), now() + interval '1 day')`, [l, a.workspaceId, quote, `link ${i}`]);
+  const [invitation, paper, step, turnedOff] = [await waiting('invitation', invited), await waiting('document', link), await waiting('workflow', contact), await waiting('document', off)];
+  await pg.query('update document_links set revoked_at = now() where id = $1', [off]);
+  await pg.query('select email_expire()');
+  expect([(await state(invitation)).status, (await state(paper)).status, (await state(step)).status]).toEqual(['pending', 'pending', 'pending']);
+  expect((await state(turnedOff)).status).toBe('cancelled');
+  await pg.query('delete from invitations where id = $1', [invited]);
+  await pg.query('update quotes set deleted_at = now() where id = $1', [quote]);
+  await pg.query('update contacts set deleted_at = now() where id = $1', [contact]);
+  await pg.query('select email_expire()');
+  expect([(await state(invitation)).status, (await state(paper)).status, (await state(step)).status]).toEqual(['cancelled', 'cancelled', 'cancelled']);
+});
+
+it('gives up a client link that was replaced, used or ended before it went out', async () => {
+  const contact = newId();
+  await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Asha', 'asha@client.test')`, [contact, a.workspaceId]);
+  await pg.query(`insert into portal_users (id, workspace_id, contact_id, email, link_hash, link_expires_at) values ($1, $2, $3, 'asha@client.test', decode($4, 'hex'), now() + interval '7 days')`, [newId(), a.workspaceId, contact, 'e'.repeat(64)]);
+  const waiting = async (minutes: number, to = 'asha@client.test') => {
+    const id = await queue(a.ownerId, { kind: 'portal_link', to });
+    await pg.query('update emails set about_id = $2, created_at = now() - make_interval(mins => $3) where id = $1', [id, contact, minutes]);
+    return id;
+  };
+  const [elsewhere, older, newest] = [await waiting(30, 'old@client.test'), await waiting(20), await waiting(10)];
+  await pg.query('select email_expire()');
+  expect([(await state(elsewhere)).status, (await state(older)).status, (await state(newest)).status]).toEqual(['cancelled', 'cancelled', 'pending']);
+  await pg.query('update portal_users set link_hash = null, link_expires_at = null where contact_id = $1', [contact]);
+  await pg.query('select email_expire()');
+  expect((await state(newest)).status).toBe('cancelled');
 });
 
 it('is off without a sender and refuses half a setup', () => {
@@ -128,8 +171,11 @@ describe('the queue', () => {
     await send(400, undefined, 'SendingPausedException');
     expect(await state(bad)).toMatchObject({ status: 'pending', attempts: 1 });
     await pg.query('update emails set next_at = now() where id = $1', [bad]);
+    await send(400, () => '{"message":"Email address is not verified."}', 'MessageRejected'); // our sender, not this email
+    expect(await state(bad)).toMatchObject({ status: 'pending', attempts: 2 });
+    await pg.query('update emails set next_at = now() where id = $1', [bad]);
     await send(400, undefined, 'MessageRejected');
-    expect(await state(bad)).toMatchObject({ status: 'failed', attempts: 2, content: null });
+    expect(await state(bad)).toMatchObject({ status: 'failed', attempts: 3, content: null });
   });
 
   it('gives up what waited too long while email was off', async () => {
@@ -169,6 +215,12 @@ it('stops everything after a bounce, and only optional email after an unsubscrib
   const after = await queue(a.ownerId, { to: 'no@client.test' });
   expect(await send()).toEqual([]);
   expect((await state(after)).status).toBe('suppressed');
+  // One workspace's list is not another's.
+  expect(rows(await as(b.ownerId, (tx) => tx.execute(sql`select id from email_suppressions`), b))).toEqual([]);
+  const other = newId();
+  await as(b.ownerId, (tx) => tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) values (${other}, ${b.workspaceId}, 'document', 'no@client.test', 'Hi', '{"heading":"Hi","lines":[]}'::jsonb, ${b.ownerId})`), b);
+  await send();
+  expect((await state(other)).status).toBe('sent');
 });
 
 it('holds what it takes, so two workers do not send the same', async () => {

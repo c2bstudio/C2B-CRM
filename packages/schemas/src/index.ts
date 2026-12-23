@@ -1363,6 +1363,8 @@ export const createDocumentLinkInput = z.strictObject({
   checked: z.optional(z.boolean()),
   /** Also sends it to the contact it is for. */
   email: z.optional(z.boolean()),
+  /** The person has agreed to send it here, where the contact has another address now than the one it was made out to. */
+  emailTo: z.optional(email),
 });
 export type CreateDocumentLinkInput = z.infer<typeof createDocumentLinkInput>;
 export interface DocumentLink { id: string; createdAt: string; expiresAt: string }

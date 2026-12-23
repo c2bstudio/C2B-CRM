@@ -1,6 +1,6 @@
 import { timingSafeEqual } from 'node:crypto';
-import { ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { newId, sql, unsubscribeToken, webhookKey, withoutTenant, type Db, type EmailContent, type Tx } from '@c2b/db';
+import { ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { newId, readText, sql, unsubscribeToken, webhookKey, withoutTenant, type Db, type EmailContent, type Tx } from '@c2b/db';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { rows, type AuthContext } from '../auth/auth.service.js';
@@ -53,20 +53,26 @@ export class EmailService {
       await this.fetchText(m.SubscribeURL!);
       return;
     }
-    let event: { eventType?: string; notificationType?: string; mail?: { messageId?: string }; bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] }; complaint?: { complainedRecipients?: { emailAddress?: string }[] } };
+    let event: { eventType?: string; notificationType?: string; mail?: { messageId?: string; timestamp?: string }; bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] }; complaint?: { complainedRecipients?: { emailAddress?: string }[] } };
     try { event = JSON.parse(m.Message); } catch { return; }
     const kind = event.eventType ?? event.notificationType;
     const provider = event.mail?.messageId;
     // A full mailbox passes; only a bounce for good stops us writing again.
     const people = kind === 'Bounce' && event.bounce?.bounceType === 'Permanent' ? event.bounce.bouncedRecipients : kind === 'Complaint' ? event.complaint?.complainedRecipients : null;
     if (!provider || !people) return;
-    await withoutTenant(this.db, async (tx) => {
+    const known = await withoutTenant(this.db, async (tx) => {
+      let all = true;
       for (const { emailAddress } of people.slice(0, 50)) {
         // "Name <address>" in some reports.
         const address = emailAddress?.match(/<([^<>]+)>\s*$/)?.[1] ?? emailAddress;
-        if (address) await tx.execute(sql`select email_feedback(${provider}, ${address}::citext, ${kind === 'Bounce' ? 'bounce' : 'complaint'})`);
+        if (!address) continue;
+        const [r] = rows<{ known: boolean }>(await tx.execute(sql`select email_feedback(${provider}, ${address}::citext, ${kind === 'Bounce' ? 'bounce' : 'complaint'}) as known`));
+        all &&= r!.known;
       }
+      return all;
     });
+    // It can come before the worker has saved the email's id; Amazon says it again after an error.
+    if (!known && Date.now() - Date.parse(event.mail!.timestamp ?? '') < 10 * 60_000) throw new ServiceUnavailableException({ error: { code: 'not_known_yet', message: 'Try again later' } });
   }
 
   private async cert(url: string): Promise<string> {
@@ -82,6 +88,6 @@ export class EmailService {
   fetchText = async (url: string): Promise<string> => {
     const res = await fetch(url, { signal: AbortSignal.timeout(10_000), redirect: 'error' });
     if (!res.ok) throw new Error(`sns ${res.status}`);
-    return res.text();
+    return readText(res, 100_000);
   };
 }

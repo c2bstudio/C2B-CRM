@@ -20,12 +20,15 @@ export default function UnsubscribePage() {
   }, []);
 
   async function stop() {
+    // Another link may be opened meanwhile: this answer is not about that one.
+    const mine = () => window.location.hash.slice(1) === token;
     setBusy(true);
     setError(null);
     try {
-      setBusiness((await api<{ business: string }>('/v1/email/unsubscribe', { method: 'POST', body: { token } })).business);
+      const { business } = await api<{ business: string }>('/v1/email/unsubscribe', { method: 'POST', body: { token } });
+      if (mine()) setBusiness(business);
     } catch (err) {
-      setError(errorMessage(err));
+      if (mine()) setError(errorMessage(err));
     } finally {
       setBusy(false);
     }

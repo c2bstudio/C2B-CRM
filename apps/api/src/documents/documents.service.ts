@@ -57,7 +57,7 @@ export class DocumentsService {
     });
   }
 
-  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked, email }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
+  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked, email, emailTo }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
@@ -88,22 +88,28 @@ export class DocumentsService {
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days, ...(doc.assumed && { checked: true }) } });
       // In the fragment, which browsers never send to a server or put in a referrer.
       const url = `${this.config.WEB_ORIGIN}/share#${token}`;
-      return { link: toLink(made!), url, emailed: email === true && await this.send(tx, ctx, kind, id, toDocument(doc), url, made!.expiresAt) };
+      return { link: toLink(made!), url, emailed: email === true && await this.send(tx, ctx, kind, id, toDocument(doc), url, made!, emailTo) };
     });
   }
 
   /** To the contact it is for; the address never comes from the request. */
-  private async send(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string, doc: PrintDocument, url: string, until: Date): Promise<boolean> {
+  private async send(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string, doc: PrintDocument, url: string, link: { id: string; expiresAt: Date }, agreed?: string): Promise<boolean> {
     if (!this.email.on) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up yet. Copy the link and send it yourself.' } });
     const [to] = rows<{ name: string; email: string | null }>(await tx.execute(sql`select c.name, c.email::text as email from ${sql.identifier(kind === 'invoice' ? 'invoices' : 'quotes')} d
       join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id and c.deleted_at is null where d.id = ${id}`));
     if (!to?.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to the contact first' } });
     const what = kind === 'invoice' ? 'invoice' : 'proposal';
+    const [now, then] = [to.email.toLowerCase(), doc.buyer?.email?.toLowerCase()];
+    // It may be someone else's address by now, who should not see what the one before was sent.
+    if (now !== then && now !== agreed) {
+      throw new ConflictException({ error: { code: 'check_address', address: to.email,
+        message: `This ${what} was made out to ${doc.buyer?.name ?? 'nobody'}${then ? ` at ${then}` : ', without an email address'}. The contact's address is ${to.email} now. Send it there?` } });
+    }
     return this.email.queue(tx, ctx, {
-      kind: 'document', to: to.email, aboutId: id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
+      kind: 'document', to: to.email, aboutId: link.id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
       content: {
         heading: doc.title, lines: [`Hi ${to.name},`, `Here is your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}. You can read, print or save it from the link below.`],
-        button: { label: `Open the ${what}`, url }, note: `The link works until ${until.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
+        button: { label: `Open the ${what}`, url }, note: `The link works until ${link.expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
       },
     });
   }

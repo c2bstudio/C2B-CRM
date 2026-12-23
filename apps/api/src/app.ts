@@ -1,6 +1,7 @@
 import 'reflect-metadata';
 import fastifyCookie from '@fastify/cookie';
 import fastifyHelmet from '@fastify/helmet';
+import { UnsupportedMediaTypeException } from '@nestjs/common';
 import { NestFactory } from '@nestjs/core';
 import { FastifyAdapter, type NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { Db } from '@c2b/db';
@@ -27,6 +28,10 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
     { logger: new NestJsonLogger(logger) },
   );
   registerRequestLogging(app.getHttpAdapter().getInstance(), logger);
+  // A mail app's "Unsubscribe" may come as a multipart form (RFC 8058). The address says it all, so the form is not read, and no other route takes one.
+  app.getHttpAdapter().getInstance().addContentTypeParser('multipart/form-data', { parseAs: 'string', bodyLimit: 10_000 }, (req, _body, done) => {
+    done(req.url.startsWith('/v1/email/unsubscribe/') ? null : new UnsupportedMediaTypeException(), undefined);
+  });
   await app.register(fastifyCookie);
   // JSON API: lock everything down. HSTS only off for local http.
   await app.register(fastifyHelmet, {

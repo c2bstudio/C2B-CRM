@@ -36,7 +36,8 @@ export default function ResetPasswordPage() {
         ]}
         submit={async (body) => {
           await api('/v1/auth/reset-password', { method: 'POST', body });
-          setDone(true);
+          // Another link may have been opened meanwhile: that one is not used yet.
+          if (window.location.hash.slice(1) === token) setDone(true);
         }}
         footer={{ text: 'Link too old?', href: '/forgot-password', link: 'Get a new one' }}
       />

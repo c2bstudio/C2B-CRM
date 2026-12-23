@@ -1,5 +1,6 @@
 import { createHmac } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
 import { asJobRunner, type Db } from './tenant.js';
 
@@ -61,13 +62,23 @@ ${c.note ? p('font-size:13px;color:#57534e', c.note) : ''}</td></tr></table>
 /** A visitor can type any name and any address, so a name must not turn into a link in the email they cause. */
 export const plainName = (name: string): string => name.replace(/:\/\//g, ': ').replace(/\.(?=\p{L}{2})/gu, '. ');
 
+/** As much of a name as fits. An encoded word may be 75 characters at most. */
+function headerName(name: string): string {
+  let kept = '';
+  for (const c of name) {
+    if (Buffer.byteLength(kept + c) > 45) break;
+    kept += c;
+  }
+  return kept;
+}
+
 /** How SES answered. `final`: this email can never go, so it is not tried again. */
 export interface EmailResult { id: string | null; error: string | null; final: boolean }
 export type EmailPost = (url: string, headers: Record<string, string>, body: string) => Promise<{ status: number; body: string; type?: string }>;
 
 const postAws: EmailPost = async (url, headers, body) => {
   const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(15_000), redirect: 'error' });
-  return { status: res.status, body: await res.text(), type: res.headers.get('x-amzn-errortype') ?? undefined };
+  return { status: res.status, body: await readText(res), type: res.headers.get('x-amzn-errortype') ?? undefined };
 };
 
 interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null }
@@ -78,8 +89,8 @@ const OURS = new Set(['invitation', 'password_reset']);
 export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = postAws): Promise<EmailResult> {
   const unsubscribe = e.optional ? `${e.id}.${unsubscribeToken(setup.linkKey, e.id)}` : null;
   const { html, text } = renderEmail(OURS.has(e.kind) ? 'C2B CRM' : e.business, e.content, unsubscribe && `${setup.webOrigin}/unsubscribe#${unsubscribe}`);
-  // An encoded word, so a name in any script or with odd marks is safe in the header; a word may be 75 characters at most.
-  const name = [...(OURS.has(e.kind) ? 'C2B CRM' : e.business)].reduce((had, c) => (Buffer.byteLength(had + c) <= 45 ? had + c : had), '');
+  // An encoded word, so a name in any script or with odd marks is safe in the header.
+  const name = headerName(OURS.has(e.kind) ? 'C2B CRM' : e.business);
   const url = `https://email.${setup.region}.amazonaws.com/v2/email/outbound-emails`;
   const body = JSON.stringify({
     FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${setup.from}>`,
@@ -97,8 +108,10 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
     const res = await post(url, signAws(setup.key, setup.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
     if (res.status === 200) return { id: String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '') || null, error: null, final: false };
     // These two are this email (a bad address); a paused account or a limit answers 400 as well, and passes.
-    return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') };
+    // So does a sender not verified yet, which is our setup and not this email.
+    return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') && !/not verified/i.test(res.body) };
   } catch {
+    // It may have gone and only the answer was lost. It is sent again all the same: a second copy does less harm than an invitation or password link that never comes.
     return { id: null, error: 'connection', final: false };
   }
 }
