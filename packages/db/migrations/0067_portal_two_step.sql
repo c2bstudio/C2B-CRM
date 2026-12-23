@@ -24,7 +24,7 @@ begin
 end $$;
 create trigger trg_portal_users_mfa before update of mfa_secret, mfa_on_at, mfa_last_step on portal_users for each row execute function guard_portal_mfa();
 
-/** As in 0043, and another address means another person, so the code app of the one before goes too. */
+/** As in 0043; another address surely means another person, so the code app of the one before goes too. */
 create or replace function forget_portal_password() returns trigger
   language plpgsql
   set search_path = public, pg_temp
@@ -32,8 +32,8 @@ create or replace function forget_portal_password() returns trigger
 begin
   new.password_hash := null;
   new.password_set_at := null;
+  new.known_since := now();
   if new.email is distinct from old.email then
-    new.known_since := now();
     new.mfa_secret := null;
     new.mfa_on_at := null;
     new.mfa_last_step := null;
