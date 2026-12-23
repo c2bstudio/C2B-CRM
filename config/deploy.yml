@@ -89,8 +89,6 @@ env:
     AI_PRICE_PAISE: "<%= ENV.fetch("AI_PRICE_PAISE", "500") %>"
     # What one part of an SMS takes from a wallet.
     SMS_PRICE_PAISE: "<%= ENV.fetch("SMS_PRICE_PAISE", "30") %>"
-    # What one answer of the assistant takes from a wallet.
-    AI_PRICE_PAISE: "<%= ENV.fetch("AI_PRICE_PAISE", "500") %>"
     # Customers' own domains are off while CUSTOM_DOMAIN_TARGET is empty.
     CUSTOM_DOMAIN_TARGET: "<%= ENV.fetch("CUSTOM_DOMAIN_TARGET", "") %>"
     CLOUDFLARE_ZONE_ID: "<%= ENV.fetch("CLOUDFLARE_ZONE_ID", "") %>"
