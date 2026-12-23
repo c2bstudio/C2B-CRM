@@ -21,8 +21,8 @@ let shownWorkspace: string | null = null;
 export const setShownWorkspace = (id: string | null) => { shownWorkspace = id; };
 
 /** Calls the API with the session cookie. Throws ApiFailure with the server's message. */
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const headers: Record<string, string> = {};
+export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
+  const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
   const res = await fetch(`${BASE}${path}`, {
@@ -41,4 +41,22 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     throw new ApiFailure(res.status, code, message, details);
   }
   return data as T;
+}
+
+/**
+ * Follows a live stream until it ends or `signal` stops it, calling onEvent for
+ * each event. Read with fetch, as EventSource cannot send our headers.
+ */
+export async function follow(path: string, onEvent: () => void, signal: AbortSignal, headers: Record<string, string> = {}): Promise<void> {
+  const res = await fetch(`${BASE}${path}`, { credentials: 'include', signal, headers: { ...headers, ...(shownWorkspace && { 'x-workspace-id': shownWorkspace }) } });
+  if (!res.ok || !res.body) throw new ApiFailure(res.status, 'stream', 'Live updates are off');
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return;
+    const events = (text + value).split('\n\n');
+    text = events.pop()!;
+    for (const e of events) if (e.includes('data: {')) onEvent();
+  }
 }

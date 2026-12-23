@@ -36,6 +36,10 @@ const RULES = {
   // Migration 0040 enforces the same in row-level security.
   'workflows.read': ['owner', 'admin', 'member', 'viewer'],
   'workflows.manage': ['owner', 'admin'],
+  // Migration 0041 enforces the same in row-level security.
+  'inbox.read': ['owner', 'admin', 'member', 'viewer'],
+  'inbox.write': ['owner', 'admin', 'member'],
+  'chat_widget.manage': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
   'pipelines.manage': ['owner', 'admin'],

@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Workflow
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow
 } from 'lucide-react';
 import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -32,6 +32,7 @@ const SECTIONS: NavSection[] = [
   {
     label: 'Sales',
     items: [
+      { href: '/inbox', label: 'Inbox', icon: MessagesSquare, ready: true },
       { href: '/leads', label: 'Leads', icon: Target, ready: true },
       { href: '/deals', label: 'Deals', icon: SquareKanban, ready: true },
       { href: '/contacts', label: 'Contacts', icon: UsersRound, ready: true },
@@ -62,10 +63,12 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
       { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
+      { href: '/settings/setup', label: 'Starter sets', icon: Blocks, ready: true },
       { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
+      { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
       { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },

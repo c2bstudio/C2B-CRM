@@ -1682,3 +1682,122 @@ export interface WorkflowRun {
 export interface WorkflowRunPage { items: WorkflowRun[]; nextCursor: string | null }
 export interface WorkflowRunStep { n: number; stepId: string; kind: string; outcome: 'done' | 'failed'; detail: string | null; at: string }
 export interface WorkflowTest { recordName: string; steps: { stepId: string; kind: string; detail: string }[] }
+
+// Inbox and web chat --------------------------------------------------------------
+export const CONVERSATION_STATUSES = ['open', 'pending', 'snoozed', 'closed'] as const;
+export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
+const messageBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(5000, 'Keep the message under 5000 characters'));
+const v7Id = z.uuid({ version: 'v7', error: 'Invalid id' });
+
+export const saveChatWidgetInput = z.strictObject({
+  enabled: z.boolean(),
+  greeting: z.string().check(z.trim(), z.minLength(1, 'Write a greeting'), z.maxLength(300, 'Keep the greeting under 300 characters')),
+  assign: z.enum(['nobody', 'in_turn']),
+  /** Null the first time, when there is none yet. */
+  expectedRevision: z.nullable(expectedRevision),
+});
+export type SaveChatWidgetInput = z.infer<typeof saveChatWidgetInput>;
+export interface ChatWidget { id: string; enabled: boolean; greeting: string; assign: 'nobody' | 'in_turn'; revision: number }
+
+export const listConversationsQuery = z.strictObject({
+  ...pageQuery,
+  status: z._default(z.enum([...CONVERSATION_STATUSES, 'all']), 'open'),
+  who: z._default(z.enum(['all', 'me', 'nobody', 'mentions']), 'all'),
+});
+export type ListConversationsQuery = z.infer<typeof listConversationsQuery>;
+export const updateConversationInput = z.strictObject({
+  status: z.optional(z.enum(CONVERSATION_STATUSES)),
+  /** When it comes back; only with the status snoozed. */
+  snoozedUntil: z.optional(z.iso.datetime({ error: 'Pick when it should come back' })),
+  assigneeId: z.optional(z.nullable(v7Id)),
+  expectedRevision,
+}).check(z.refine((v) => (v.status === 'snoozed') === (v.snoozedUntil !== undefined), 'Pick when it should come back'),
+  z.refine((v) => v.status !== undefined || v.assigneeId !== undefined, 'Nothing to change'));
+export type UpdateConversationInput = z.infer<typeof updateConversationInput>;
+export const sendMessageInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried send is saved once. */
+  id: v7Id,
+  kind: z.enum(['reply', 'note']),
+  body: messageBody,
+  /** The people a note is for. */
+  mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
+}).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'));
+export type SendMessageInput = z.infer<typeof sendMessageInput>;
+export const readConversationInput = z.strictObject({ messageId: v7Id });
+export type ReadConversationInput = z.infer<typeof readConversationInput>;
+
+export interface Conversation {
+  id: string; channel: 'chat'; name: string | null; email: string | null;
+  status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
+  preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
+}
+export interface ConversationPage { items: Conversation[]; nextCursor: string | null }
+export interface Message { id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string }
+/** Newest first. */
+export interface MessagePage { items: Message[]; nextCursor: string | null }
+
+/** What a visitor sends. The first message starts the conversation. */
+export const visitorMessageInput = z.strictObject({
+  id: v7Id,
+  /** Known to this browser only: it makes the token, so a message's id, which the team sees, opens nothing. */
+  key: v7Id,
+  body: messageBody,
+  name: z.optional(z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(100, 'Keep your name under 100 characters'))),
+  email: z.optional(z.email('Enter an email address like name@example.com').check(z.maxLength(254))),
+  /** Hidden from people; a bot fills it in. */
+  homepage: z.optional(z.string().check(z.maxLength(200))),
+});
+export type VisitorMessageInput = z.infer<typeof visitorMessageInput>;
+export interface VisitorMessage { id: string; mine: boolean; author: string | null; body: string; at: string }
+export interface PublicChat {
+  id: string; businessName: string; greeting: string;
+  /** Someone of the team has the inbox open. */
+  online: boolean;
+  /** The conversation this browser already has. */
+  started: boolean; hasEmail: boolean; messages: VisitorMessage[];
+}
+/** The token opens the conversation where the browser keeps no cookie for a framed page. */
+export interface VisitorReceipt { token: string }
+
+// Setting up a new workspace ---------------------------------------------------------
+type StarterField = Pick<CreateCustomFieldInput, 'entity' | 'key' | 'label' | 'type' | 'options'>;
+export interface Starter {
+  name: string; about: string;
+  pipeline: { name: string; stages: [name: string, probability: number][] };
+  fields: StarterField[]; tags: [name: string, colour: TagColour][];
+  /** Keys of WORKFLOW_TEMPLATES, added switched off. */
+  workflows: string[];
+}
+/** Ready-made sets for an industry. Adding one never changes what is already there. */
+export const STARTERS = {
+  agency: {
+    name: 'Agency', about: 'Websites, marketing and design work sold as projects and retainers.',
+    pipeline: { name: 'New business', stages: [['Enquiry', 10], ['Discovery call', 30], ['Proposal sent', 60], ['Negotiation', 80]] },
+    fields: [{ entity: 'lead', key: 'service', label: 'Service', type: 'select', options: ['Website', 'SEO', 'Ads', 'Branding', 'Other'] }, { entity: 'lead', key: 'budget_range', label: 'Budget', type: 'select', options: ['Under ₹50,000', '₹50,000 to ₹2 lakh', 'Over ₹2 lakh'] }, { entity: 'company', key: 'current_website', label: 'Current website', type: 'text' }],
+    tags: [['Retainer client', 'green'], ['Referral', 'violet'], ['Hot', 'red']], workflows: ['speed-to-lead', 'proposal-follow-up', 'invoice-overdue', 'won-kickoff', 'review-request'],
+  },
+  clinic: {
+    name: 'Clinic', about: 'Patients, enquiries for treatments and follow-up visits.',
+    pipeline: { name: 'Treatments', stages: [['Enquiry', 10], ['Consultation booked', 40], ['Consulted', 60], ['Treatment planned', 80]] },
+    fields: [{ entity: 'lead', key: 'treatment', label: 'Treatment asked about', type: 'text' }, { entity: 'contact', key: 'next_visit', label: 'Next visit', type: 'date' }, { entity: 'contact', key: 'preferred_time', label: 'Preferred time', type: 'select', options: ['Morning', 'Afternoon', 'Evening'] }],
+    tags: [['New patient', 'blue'], ['Follow-up due', 'amber'], ['Referral', 'violet']], workflows: ['speed-to-lead', 'invoice-overdue'],
+  },
+  real_estate: {
+    name: 'Real estate', about: 'Buyers and tenants, site visits and bookings.',
+    pipeline: { name: 'Property sales', stages: [['Enquiry', 5], ['Site visit planned', 25], ['Site visit done', 45], ['Negotiation', 70], ['Booking', 90]] },
+    fields: [{ entity: 'lead', key: 'property_type', label: 'Looking for', type: 'select', options: ['Flat', 'Villa', 'Plot', 'Office', 'Shop'] }, { entity: 'lead', key: 'preferred_area', label: 'Area', type: 'text' }, { entity: 'lead', key: 'move_in', label: 'Wants to move by', type: 'date' }, { entity: 'lead', key: 'home_loan', label: 'Needs a home loan', type: 'checkbox' }],
+    tags: [['Buyer', 'green'], ['Tenant', 'blue'], ['Investor', 'violet'], ['Site visit done', 'teal']], workflows: ['speed-to-lead', 'proposal-follow-up', 'invoice-overdue'],
+  },
+  coaching: {
+    name: 'Coaching', about: 'Courses and coaching: enquiries, demo classes and enrolments.',
+    pipeline: { name: 'Enrolments', stages: [['Enquiry', 10], ['Demo booked', 35], ['Demo done', 55], ['Fee discussed', 75]] },
+    fields: [{ entity: 'lead', key: 'course', label: 'Course', type: 'text' }, { entity: 'lead', key: 'learning_mode', label: 'Mode', type: 'select', options: ['Online', 'In person'] }, { entity: 'contact', key: 'batch', label: 'Batch', type: 'text' }],
+    tags: [['Student', 'green'], ['Parent', 'blue'], ['Alumni', 'gray']], workflows: ['speed-to-lead', 'invoice-overdue', 'review-request'],
+  },
+} as const satisfies Record<string, Starter>;
+export type Industry = keyof typeof STARTERS;
+export const applyStarterInput = z.strictObject({ industry: z.enum(Object.keys(STARTERS) as [Industry, ...Industry[]]) });
+export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
+/** How much was new; what was there already is not counted. */
+export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
+export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
