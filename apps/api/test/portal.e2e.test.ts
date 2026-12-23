@@ -395,7 +395,7 @@ it('asks for a code too once the client turned that on', async () => {
 it('the progress line shows the newest record of each step, and only to their workspace', async () => {
   const c = await contact('Farah');
   const at = async () => (await journey(c.id, viewer)).json() as Journey;
-  expect(await at()).toEqual({ lead: null, quote: null, project: null, portal: { invited: false, ready: false }, invoices: { sent: 0, paid: 0, overdue: 0, nextId: null } });
+  expect(await at()).toEqual({ lead: null, quote: null, contract: null, project: null, portal: { invited: false, ready: false }, invoices: { sent: 0, paid: 0, overdue: 0, nextId: null } });
 
   const q = await sentQuote(c.id);
   const p = await made('/v1/projects', { name: 'Shop', contactId: c.id });

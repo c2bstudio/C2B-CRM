@@ -489,6 +489,62 @@ export const quotes = pgTable('quotes', {
 ]);
 
 /** Delivery work for a contact (migration 0017). Progress is stored, worked out from milestones by the API. */
+/** Contracts a client signs in the portal (migration 0069). fk_contracts_contact and fk_contracts_quote clear only their own column on delete. */
+export const contracts = pgTable('contracts', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  number: integer('number').notNull(),
+  title: text('title').notNull(),
+  contactId: uuid('contact_id'),
+  quoteId: uuid('quote_id'),
+  body: text('body').notNull().default(''),
+  status: text('status', { enum: ['draft', 'sent', 'signed', 'declined'] }).notNull().default('draft'),
+  /** Both sides, kept by the database when it is sent. */
+  parties: jsonb('parties'),
+  senderName: text('sender_name'),
+  sentAt: ts('sent_at'),
+  signedAt: ts('signed_at'),
+  signedName: text('signed_name'),
+  signedEmail: text('signed_email'),
+  signedDigest: text('signed_digest'),
+  signedIp: inet('signed_ip'),
+  signedAgent: text('signed_agent'),
+  declinedAt: ts('declined_at'),
+  declineReason: text('decline_reason'),
+  revision: integer('revision').notNull().default(0),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  unique('uq_contracts_ws_id').on(t.workspaceId, t.id),
+  unique('uq_contracts_ws_number').on(t.workspaceId, t.number),
+  foreignKey({ name: 'contracts_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_contracts_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
+  foreignKey({ name: 'fk_contracts_quote', columns: [t.workspaceId, t.quoteId], foreignColumns: [quotes.workspaceId, quotes.id] }),
+  check('contracts_number_check', sql`number > 0`),
+  check('contracts_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
+  check('contracts_body_check', sql`char_length(body) <= 30000`),
+  check('contracts_status_check', sql`status = any (array['draft', 'sent', 'signed', 'declined'])`),
+  check('contracts_sender_name_check', sql`btrim(sender_name) <> '' and char_length(sender_name) <= 200`),
+  check('contracts_signed_name_check', sql`btrim(signed_name) <> '' and char_length(signed_name) <= 200`),
+  check('contracts_signed_email_check', sql`char_length(signed_email) <= 254`),
+  check('contracts_signed_digest_check', sql`signed_digest ~ '^[0-9a-f]{64}$'`),
+  check('contracts_signed_agent_check', sql`char_length(signed_agent) <= 500`),
+  check('contracts_decline_reason_check', sql`btrim(decline_reason) <> '' and char_length(decline_reason) <= 2000`),
+  check('contracts_revision_check', sql`revision >= 0`),
+  check('ck_contracts_sent', sql`(status = 'draft') = (sent_at is null) and (sent_at is null) = (parties is null) and (sent_at is null) = (sender_name is null)`),
+  check('ck_contracts_text', sql`status = 'draft' or btrim(body) <> ''`),
+  check('ck_contracts_signed', sql`(status = 'signed') = (signed_at is not null) and (signed_at is null) = (signed_name is null)
+    and (signed_at is null) = (signed_email is null) and (signed_at is null) = (signed_digest is null)
+    and (signed_at is not null or (signed_ip is null and signed_agent is null))`),
+  check('ck_contracts_declined', sql`(status = 'declined') = (declined_at is not null) and (declined_at is not null or decline_reason is null)`),
+  check('ck_contracts_kept', sql`status <> 'signed' or deleted_at is null`),
+  index('idx_contracts_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_contracts_ws_status').on(t.workspaceId, t.status, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_contracts_ws_contact').on(t.workspaceId, t.contactId, t.createdAt.desc()),
+  index('idx_contracts_ws_quote').on(t.workspaceId, t.quoteId),
+]);
+
 export const projects = pgTable('projects', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
@@ -1903,6 +1959,7 @@ export const documentSettings = pgTable('document_settings', {
   invoiceTerms: text('invoice_terms'),
   proposalTerms: text('proposal_terms'),
   bankDetails: text('bank_details'),
+  contractText: text('contract_text'),
   revision: integer('revision').notNull().default(1),
   createdAt: created(),
   updatedAt: updated(),
@@ -1913,6 +1970,7 @@ export const documentSettings = pgTable('document_settings', {
   check('document_settings_logo_check', sql`logo ~ '^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$' and char_length(logo) <= 100000`),
   check('document_settings_invoice_terms_check', sql`btrim(invoice_terms) <> '' and char_length(invoice_terms) <= 5000`),
   check('document_settings_proposal_terms_check', sql`btrim(proposal_terms) <> '' and char_length(proposal_terms) <= 5000`),
+  check('document_settings_contract_text_check', sql`btrim(contract_text) <> '' and char_length(contract_text) <= 30000`),
   check('document_settings_bank_details_check', sql`btrim(bank_details) <> '' and char_length(bank_details) <= 1000`),
 ]);
 
@@ -3018,6 +3076,7 @@ export const domains = pgTable('domains', {
 ]);
 
 export const tables = {
+  contracts,
   brands, domains,
   aiSettings, aiUses,
   campaigns, campaignPeople, campaignSends,

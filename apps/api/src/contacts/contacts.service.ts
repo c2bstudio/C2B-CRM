@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, companies, contacts, desc, eq, ilike, inArray, invoices, isNull, leads, newId, or, portalUsers, projects, quotes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, companies, contacts, contracts, desc, eq, ilike, inArray, invoices, isNull, leads, newId, or, portalUsers, projects, quotes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, Journey, ListContactsQuery, ProjectStatus, QuoteStatus, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
 import { readContactRow, type ReadyContact } from './record-import.js';
 import { readCells } from '../leads/lead-import.js';
@@ -91,6 +91,8 @@ export class ContactsService {
         .where(and(eq(leads.contactId, id), isNull(leads.deletedAt))).orderBy(desc(leads.createdAt), desc(leads.id)).limit(1);
       const [quote] = await tx.select({ id: quotes.id, title: quotes.title, status: quotes.status }).from(quotes)
         .where(and(eq(quotes.contactId, id), isNull(quotes.deletedAt))).orderBy(desc(quotes.createdAt), desc(quotes.id)).limit(1);
+      const [contract] = await tx.select({ id: contracts.id, title: contracts.title, status: contracts.status }).from(contracts)
+        .where(and(eq(contracts.contactId, id), isNull(contracts.deletedAt))).orderBy(desc(contracts.createdAt), desc(contracts.id)).limit(1);
       const [project] = await tx.select({ id: projects.id, name: projects.name, status: projects.status, progress: projects.progress }).from(projects)
         .where(and(eq(projects.contactId, id), isNull(projects.deletedAt))).orderBy(desc(projects.createdAt), desc(projects.id)).limit(1);
       const [login] = await tx.select({ passwordSetAt: portalUsers.passwordSetAt, disabledAt: portalUsers.disabledAt }).from(portalUsers).where(eq(portalUsers.contactId, id));
@@ -103,6 +105,7 @@ export class ContactsService {
       return {
         lead: lead ? { id: lead.id, createdAt: lead.createdAt.toISOString() } : null,
         quote: quote ? { ...quote, status: quote.status as QuoteStatus } : null,
+        contract: contract ?? null,
         project: project ? { ...project, status: project.status as ProjectStatus } : null,
         portal: { invited: !!login && !login.disabledAt, ready: !!login?.passwordSetAt && !login.disabledAt },
         invoices: bills!,

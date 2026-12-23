@@ -4,13 +4,14 @@ import { hash, verify } from '@node-rs/argon2';
 import QRCode from 'qrcode';
 import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
-  type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
+  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalContract, type PortalContractView, type PortalHome, type PortalInvoice, type PortalLinkPreview,
+  type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument, type SharedContract, type SignContractInput,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
+import { contractNumber } from '../contracts/contracts.service.js';
 import { EmailService } from '../email/email.service.js';
 import { FilesService } from '../files/files.service.js';
 import { base32Encode, matchTotp, newTotpSecret, openSecret, otpauthUrl, sealSecret } from '../mfa/totp.js';
@@ -144,6 +145,8 @@ export class PortalService {
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
         select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, app_portal_who(), sent_at) as version from quotes
         order by sent_at desc, id desc limit ${LIST}`));
+      const papers = rows<Omit<PortalContract, 'number' | 'sentAt'> & { number: number; sentAt: string | Date }>(await tx.execute(sql`
+        select id, number, title, status, sent_at as "sentAt" from contracts order by sent_at desc, id desc limit ${LIST}`));
       const bills = rows<{ id: string; fy: number; seq: number; title: string; status: PortalInvoice['status']; currency: string; total: string | number; dueOn: string | null }>(await tx.execute(sql`
         select id, fy, seq, title, status, currency, total_paise as total, due_on::text as "dueOn" from invoices order by issued_at desc, id desc limit ${LIST}`));
       return {
@@ -157,6 +160,7 @@ export class PortalService {
           })),
         })),
         quotes: offers.map(({ total, number, ...q }) => ({ ...q, number: proposalNumber(number), totalPaise: Number(total) })),
+        contracts: papers.map((k) => ({ ...k, number: contractNumber(k.number), sentAt: iso(k.sentAt)! })),
         invoices: bills.map(({ total, fy, seq, ...i }) => ({ ...i, number: invoiceNumber(fy, seq), totalPaise: Number(total) })),
       };
     });
@@ -174,6 +178,29 @@ export class PortalService {
     const [f] = await this.asClient(ctx, async (tx) => rows<{ id: string; attempts: number; name: string; contentType: string }>(await tx.execute(sql`select id, attempts, name, content_type as "contentType" from files where id = ${id}::uuid`)));
     if (!f) throw notFound('File');
     return this.files.open(ctx.workspaceId, f);
+  }
+
+  async contract(ctx: PortalContext, id: string): Promise<PortalContractView> {
+    const [k] = await this.asClient(ctx, async (tx) => rows<{ number: number; title: string; body: string; status: SharedContract['status']; parties: SharedContract['parties']; senderName: string; sentAt: string | Date;
+      signedAt: string | Date | null; name: string; email: string; digest: string; declinedAt: string | Date | null; version: string }>(await tx.execute(sql`
+      select number, title, body, status, parties, sender_name as "senderName", sent_at as "sentAt", signed_at as "signedAt", signed_name as name, signed_email as email, signed_digest as digest, declined_at as "declinedAt",
+        contract_version(contract_digest(number, title, body, parties, sender_name, sent_at), app_portal_who()) as version
+      from contracts where id = ${id}::uuid`)));
+    if (!k) throw notFound('Contract');
+    const { signedAt, name, email, digest, version, ...rest } = k;
+    return { version, contract: { ...rest, id, number: contractNumber(k.number), sentAt: iso(k.sentAt), declinedAt: iso(k.declinedAt), signed: signedAt ? { name, email, digest, at: iso(signedAt)! } : null } };
+  }
+
+  /** Signs or declines; row locks and the version decide, so of two answers only the first counts. */
+  async sign(ctx: PortalContext, id: string, input: SignContractInput, meta: RequestMeta): Promise<void> {
+    const [r] = await this.asClient(ctx, async (tx) => rows<{ said: string }>(await tx.execute(sql`
+      select portal_sign(${id}::uuid, ${input.version}, ${input.sign}, ${input.sign ? input.name! : null}, ${input.sign ? null : input.reason ?? null}, ${meta.ip ?? null}::inet, ${meta.userAgent?.slice(0, 500) ?? null}) as said`)));
+    switch (r?.said) {
+      case 'ok': return;
+      case 'stale': throw new ConflictException({ error: { code: 'stale', message: 'This contract changed since you opened it. Read the latest one before you sign.' } });
+      case 'answered': throw new ConflictException({ error: { code: 'answered', message: 'This contract was already answered' } });
+      default: throw notFound('Contract');
+    }
   }
 
   async answer(ctx: PortalContext, input: PortalAnswerInput, meta: RequestMeta): Promise<void> {

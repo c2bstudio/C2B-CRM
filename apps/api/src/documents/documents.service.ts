@@ -30,9 +30,9 @@ const live = and(isNull(documentLinks.revokedAt), gt(documentLinks.expiresAt, sq
 const linkColumns = { id: documentLinks.id, createdAt: documentLinks.createdAt, expiresAt: documentLinks.expiresAt };
 const settingsColumns = {
   template: documentSettings.template, color: documentSettings.color, logo: documentSettings.logo, invoiceTerms: documentSettings.invoiceTerms,
-  proposalTerms: documentSettings.proposalTerms, bankDetails: documentSettings.bankDetails, revision: documentSettings.revision,
+  proposalTerms: documentSettings.proposalTerms, bankDetails: documentSettings.bankDetails, contractText: documentSettings.contractText, revision: documentSettings.revision,
 };
-const UNSET: DocumentSettings = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null, revision: 0 };
+const UNSET: DocumentSettings = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null, contractText: null, revision: 0 };
 const toLink = (l: { id: string; createdAt: Date; expiresAt: Date }): DocumentLink =>
   ({ id: l.id, createdAt: l.createdAt.toISOString(), expiresAt: l.expiresAt.toISOString() });
 

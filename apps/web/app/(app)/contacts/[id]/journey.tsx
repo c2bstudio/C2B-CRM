@@ -7,6 +7,7 @@ import type { Journey } from '@c2b/schemas';
 import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
+import { STATUS_LABEL as CONTRACT } from '../../contracts/status';
 import { STATUS_LABEL as PROJECT } from '../../projects/status';
 import { STATUS_LABEL as QUOTE } from '../../proposals/status';
 
@@ -20,6 +21,9 @@ function steps(id: string, j: Journey): Step[] {
     j.quote
       ? { name: 'Quote', state: j.quote.status === 'accepted' ? 'done' : 'doing', text: QUOTE[j.quote.status], href: `/proposals/${j.quote.id}` }
       : { name: 'Quote', state: 'todo', text: 'None yet', start: { href: `/proposals?for=${id}`, label: 'Write a quote' } },
+    j.contract
+      ? { name: 'Contract', state: j.contract.status === 'signed' ? 'done' : 'doing', text: CONTRACT[j.contract.status], href: `/contracts/${j.contract.id}` }
+      : { name: 'Contract', state: 'todo', text: 'None yet', start: j.quote?.status === 'accepted' ? { href: `/proposals/${j.quote.id}`, label: 'Make it from the quote' } : { href: `/contracts?for=${id}`, label: 'Write a contract' } },
     j.project
       ? { name: 'Project', state: j.project.status === 'done' ? 'done' : 'doing', text: j.project.status === 'done' ? PROJECT.done : `${PROJECT[j.project.status]}, ${j.project.progress}%`, href: `/projects/${j.project.id}` }
       : { name: 'Project', state: 'todo', text: 'None yet', start: { href: `/projects?for=${id}`, label: 'Start a project' } },

@@ -1,0 +1,124 @@
+import { beforeAll, describe, expect, it } from 'vitest';
+import { eq, sql } from 'drizzle-orm';
+import { newId } from '../src/ids.js';
+import { contracts } from '../src/schema.js';
+import { withTenant, type Db, type Tx } from '../src/tenant.js';
+import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+
+let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
+let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let b: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
+let viewer: string;
+let mine: string;
+let theirs: string;
+let far: string;
+const clients: Record<string, string> = {};
+let n = 0;
+
+const as = <T,>(actorId: string, fn: (tx: Tx) => Promise<T>, workspaceId = a.workspaceId) => withTenant(db, { workspaceId, actorId }, fn);
+const asClient = async (contact: string, query: ReturnType<typeof sql>, workspaceId = a.workspaceId) =>
+  withTenant(db, { workspaceId, actorId: clients[contact]!, role: 'portal' }, async (tx) => ((await tx.execute(query)) as unknown as { rows: Record<string, unknown>[] }).rows);
+const draft = async (contact: string | null = mine, body = 'We do the work.') => {
+  const id = newId();
+  await as(a.ownerId, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, body) values (${id}, ${a.workspaceId}, ${++n}, 'Site', ${contact}, ${body})`));
+  return id;
+};
+const send = (id: string) => as(a.ownerId, (tx) => tx.update(contracts).set({ status: 'sent', senderName: 'Kiran' }).where(eq(contracts.id, id)));
+const version = async (id: string, contact = mine) => (await asClient(contact, sql`select contract_version(contract_digest(number, title, body, parties, sender_name, sent_at), app_portal_who()) as v from contracts where id = ${id}`))[0]?.v as string;
+const sign = async (id: string, v: string, contact = mine, name = 'Asha Rao') =>
+  (await asClient(contact, sql`select portal_sign(${id}::uuid, ${v}, true, ${name}, null, '10.0.0.1'::inet, 'Browser') as said`))[0]!.said;
+const row = async (id: string) => (await pg.query<Record<string, unknown>>('select * from contracts where id = $1', [id])).rows[0]!;
+/** The database's own words for a refusal. */
+const refused = async (work: Promise<unknown>) => { try { await work; } catch (e) { const err = (e as { cause?: Error }).cause ?? (e as Error); return err.message; } return 'allowed'; };
+
+beforeAll(async () => {
+  ({ db, pg } = await testDb());
+  a = await seedWorkspaceWithOwner(db, 'Alpha');
+  b = await seedWorkspaceWithOwner(db, 'Beta');
+  viewer = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'v@x.test', 'V')`, [viewer]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer]);
+  [mine, theirs, far] = [newId(), newId(), newId()];
+  for (const [contact, w] of [[mine, a], [theirs, a], [far, b]] as const) {
+    await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Asha', $3)`, [contact, w.workspaceId, `${contact}@x.test`]);
+    clients[contact] = newId();
+    await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, $4)`, [clients[contact], w.workspaceId, contact, `${contact}@x.test`]);
+  }
+});
+
+describe('the team', () => {
+  it('keeps contracts in their workspace, and from viewers\' hands', async () => {
+    const id = await draft();
+    expect((await as(viewer, (tx) => tx.select().from(contracts).where(eq(contracts.id, id)))).length).toBe(1);
+    expect((await as(b.ownerId, (tx) => tx.select().from(contracts), b.workspaceId)).length).toBe(0);
+    expect((await as(viewer, (tx) => tx.update(contracts).set({ title: 'X' }).where(eq(contracts.id, id)).returning({ id: contracts.id }))).length).toBe(0);
+    expect(await refused(as(viewer, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title) values (${newId()}, ${a.workspaceId}, 900, 'X')`)))).toMatch(/row-level security/);
+    expect(await refused(draft(far))).toMatch(/fk_contracts_contact/);
+  });
+
+  it('cannot sign or answer for a client', async () => {
+    const id = await draft();
+    await send(id);
+    for (const set of [sql`signed_at = now()`, sql`signed_name = 'Asha'`, sql`declined_at = now()`, sql`parties = '{}'`, sql`sent_at = now()`]) {
+      expect(await refused(as(a.ownerId, (tx) => tx.execute(sql`update contracts set ${set} where id = ${id}`)))).toMatch(/permission denied/);
+    }
+    for (const status of ['signed', 'declined']) expect(await refused(as(a.ownerId, (tx) => tx.execute(sql`update contracts set status = ${status} where id = ${id}`)))).toMatch(/ck_contracts/);
+  });
+
+  it('sends a written contract to someone, and holds the text until it is a draft again', async () => {
+    expect(await refused(send(await draft(null)))).toMatch(/sent to someone/);
+    expect(await refused(send(await draft(mine, '  ')))).toMatch(/ck_contracts_text/);
+    const id = await draft();
+    expect(await refused(as(a.ownerId, (tx) => tx.update(contracts).set({ status: 'sent' }).where(eq(contracts.id, id))))).toMatch(/ck_contracts_sent/);
+    await send(id);
+    expect(await row(id)).toMatchObject({ sender_name: 'Kiran', parties: { seller: { name: 'Alpha' }, buyer: { name: 'Asha' } } });
+    for (const change of [{ body: 'Other' }, { title: 'Other' }, { contactId: theirs }, { senderName: 'Other' }]) {
+      expect(await refused(as(a.ownerId, (tx) => tx.update(contracts).set(change).where(eq(contracts.id, id))))).toMatch(/back to draft/);
+    }
+    await as(a.ownerId, (tx) => tx.update(contracts).set({ status: 'draft', body: 'Other' }).where(eq(contracts.id, id)));
+    expect(await row(id)).toMatchObject({ body: 'Other', parties: null, sent_at: null, sender_name: null });
+  });
+});
+
+describe('the client', () => {
+  it('sees only what was sent to them, without the team\'s record of a signature', async () => {
+    const id = await draft();
+    expect(await asClient(mine, sql`select id from contracts where id = ${id}`)).toEqual([]);
+    await send(id);
+    expect(await asClient(mine, sql`select id from contracts where id = ${id}`)).toEqual([{ id }]);
+    expect(await asClient(theirs, sql`select id from contracts`)).toEqual([]);
+    expect(await asClient(far, sql`select id from contracts`, b.workspaceId)).toEqual([]);
+    for (const q of [sql`select signed_ip from contracts`, sql`select quote_id from contracts`, sql`update contracts set status = 'signed'`]) expect(await refused(asClient(mine, q))).toMatch(/permission denied/);
+  });
+
+  it('signs once, and then nothing changes any more', async () => {
+    const id = await draft();
+    await send(id);
+    const v = await version(id);
+    expect([await sign(id, 'x'.repeat(40)), await sign(id, v, theirs)]).toEqual(['stale', 'not_found']);
+    expect([await sign(id, v), await sign(id, v), await sign(id, v, mine, 'Someone Else')]).toEqual(['ok', 'ok', 'answered']);
+    const k = await row(id);
+    expect(k).toMatchObject({ status: 'signed', signed_name: 'Asha Rao', signed_email: `${mine}@x.test`, signed_ip: '10.0.0.1', signed_agent: 'Browser' });
+    expect(k.signed_digest).toMatch(/^[0-9a-f]{64}$/);
+    expect((await pg.query(`select 1 from tasks where contact_id = $1 and title = 'Asha signed: Site'`, [mine])).rows.length).toBe(1);
+
+    for (const change of [{ status: 'draft' as const }, { body: 'Other' }, { deletedAt: new Date() }, { contactId: theirs }]) {
+      expect(await refused(as(a.ownerId, (tx) => tx.update(contracts).set(change).where(eq(contracts.id, id))))).toMatch(/does not change/);
+    }
+    // Even with every right in the database.
+    expect(await refused(pg.query(`update contracts set signed_name = 'X' where id = $1`, [id]))).toMatch(/does not change/);
+  });
+
+  it('outlives a contact who is removed', async () => {
+    const [contact, id] = [newId(), newId()];
+    await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Gone', 'gone@x.test')`, [contact, a.workspaceId]);
+    clients[contact] = newId();
+    await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, 'gone@x.test')`, [clients[contact], a.workspaceId, contact]);
+    await as(a.ownerId, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, body) values (${id}, ${a.workspaceId}, ${++n}, 'Site', ${contact}, 'Text')`));
+    await send(id);
+    expect(await sign(id, await version(id, contact), contact, 'Gone')).toBe('ok');
+    await pg.query('delete from contacts where id = $1', [contact]);
+    expect(await row(id)).toMatchObject({ status: 'signed', contact_id: null, signed_name: 'Gone' });
+  });
+});

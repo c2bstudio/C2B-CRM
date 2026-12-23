@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ImagePlus, X } from 'lucide-react';
-import { DOCUMENT_TEMPLATES, documentSettingsInput, quoteTotals, type BusinessProfile, type DocumentSettings, type DocumentTemplate, type PrintDocument } from '@c2b/schemas';
+import { CONTRACT_STARTER, MAX_CONTRACT, DOCUMENT_TEMPLATES, documentSettingsInput, quoteTotals, type BusinessProfile, type DocumentSettings, type DocumentTemplate, type PrintDocument } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Field } from '@c2b/ui/field';
@@ -67,7 +67,7 @@ const ITEMS = [
 
 function Editor({ settings, business, canManage, reload, onSaved }: { settings: DocumentSettings; business: BusinessProfile; canManage: boolean; reload: () => void; onSaved: (s: DocumentSettings) => void }) {
   const { error, busy, done, run } = useSave(documentSettingsInput);
-  const start = { template: settings.template, color: settings.color, logo: settings.logo, invoiceTerms: settings.invoiceTerms ?? '', proposalTerms: settings.proposalTerms ?? '', bankDetails: settings.bankDetails ?? '' };
+  const start = { template: settings.template, color: settings.color, logo: settings.logo, invoiceTerms: settings.invoiceTerms ?? '', proposalTerms: settings.proposalTerms ?? '', bankDetails: settings.bankDetails ?? '', contractText: settings.contractText ?? CONTRACT_STARTER };
   const [v, setV] = useState(start);
   const [logoError, setLogoError] = useState<string | null>(null);
   const [kind, setKind] = useState<PrintDocument['kind']>('invoice');
@@ -89,9 +89,10 @@ function Editor({ settings, business, canManage, reload, onSaved }: { settings: 
   }
   function save(e: FormEvent) {
     e.preventDefault();
-    void run({ ...v, expectedRevision: settings.revision }, async (data) => {
+    // Our own wording is not stored, so a later improvement reaches those who kept it.
+    void run({ ...v, contractText: v.contractText.trim() === CONTRACT_STARTER ? null : v.contractText, expectedRevision: settings.revision }, async (data) => {
       const saved = await api<DocumentSettings>('/v1/document-settings', { method: 'PUT', body: data });
-      setV({ template: saved.template, color: saved.color, logo: saved.logo, invoiceTerms: saved.invoiceTerms ?? '', proposalTerms: saved.proposalTerms ?? '', bankDetails: saved.bankDetails ?? '' });
+      setV({ template: saved.template, color: saved.color, logo: saved.logo, invoiceTerms: saved.invoiceTerms ?? '', proposalTerms: saved.proposalTerms ?? '', bankDetails: saved.bankDetails ?? '', contractText: saved.contractText ?? CONTRACT_STARTER });
       onSaved(saved);
     });
   }
@@ -142,6 +143,9 @@ function Editor({ settings, business, canManage, reload, onSaved }: { settings: 
             <Field label="Bank details, on invoices" htmlFor="doc-bank"><Textarea id="doc-bank" rows={4} maxLength={1000} value={v.bankDetails} disabled={off} onChange={(e) => set({ bankDetails: e.target.value })} /></Field>
             <Field label="Terms, on invoices" htmlFor="doc-invoice-terms"><Textarea id="doc-invoice-terms" rows={4} maxLength={5000} value={v.invoiceTerms} disabled={off} onChange={(e) => set({ invoiceTerms: e.target.value })} /></Field>
             <Field label="Terms, on proposals" htmlFor="doc-proposal-terms"><Textarea id="doc-proposal-terms" rows={4} maxLength={5000} value={v.proposalTerms} disabled={off} onChange={(e) => set({ proposalTerms: e.target.value })} /></Field>
+            <Field label="Starting text, for contracts" htmlFor="doc-contract" hint="Each new contract fills in {{business}}, {{client}}, {{title}}, {{work}}, {{total}} and {{date}}."><Textarea id="doc-contract" rows={12} maxLength={MAX_CONTRACT} value={v.contractText} disabled={off} onChange={(e) => set({ contractText: e.target.value })} /></Field>
+            <p className="text-sm text-muted-foreground">Our starting text is a plain example, not legal advice. Ask a lawyer to check your wording before you use it.</p>
+            {canManage && v.contractText !== CONTRACT_STARTER && <Button type="button" variant="outline" size="sm" className="w-fit" disabled={off} onClick={() => { if (confirm('Replace your contract text with the example?')) set({ contractText: CONTRACT_STARTER }); }}>Use the example text</Button>}
           </CardContent>
         </Card>
         {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{error.includes('Reload') && <Button type="button" size="sm" variant="outline" className="w-fit" onClick={reload}>Load the latest</Button>}</div>}

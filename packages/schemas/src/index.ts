@@ -246,6 +246,7 @@ export type ListContactsQuery = z.infer<typeof listContactsQuery>;
 export interface Journey {
   lead: { id: string; createdAt: string } | null;
   quote: { id: string; title: string; status: QuoteStatus } | null;
+  contract: { id: string; title: string; status: ContractStatus } | null;
   project: { id: string; name: string; status: ProjectStatus; progress: number } | null;
   portal: { invited: boolean; ready: boolean };
   invoices: { sent: number; paid: number; overdue: number; nextId: string | null };
@@ -775,6 +776,107 @@ export interface Quote {
   revision: number; createdAt: string; updatedAt: string;
 }
 export interface QuotePage { items: Quote[]; nextCursor: string | null }
+
+// Contracts ----------------------------------------------------------------------
+export const MAX_CONTRACT = 30_000;
+export const contractStatus = z.enum(['draft', 'sent', 'signed', 'declined']);
+export type ContractStatus = z.infer<typeof contractStatus>;
+const contractTitle = z.string().check(z.trim(), z.minLength(1, 'Give the contract a title'), z.maxLength(200, 'Keep the title under 200 characters'));
+const contractBody = z.string().check(z.trim(), z.maxLength(MAX_CONTRACT, `Keep it under ${MAX_CONTRACT.toLocaleString('en')} characters`));
+const signature = z.string().check(z.trim(), z.minLength(1, 'Type your full name'), z.maxLength(200, 'Keep it under 200 characters'));
+
+export const createContractInput = z.strictObject({
+  /** Made by the client, so a retried create returns the same contract. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  /** Left out, it is the quote's title. */
+  title: z.optional(contractTitle), contactId: optionalRef,
+  /** The quote whose client, items and total fill the starting text. */
+  quoteId: optionalRef,
+}).check(z.refine((c) => !!c.title || !!c.quoteId, { message: 'Give the contract a title', path: ['title'] }));
+export type CreateContractInput = z.infer<typeof createContractInput>;
+export const updateContractInput = z.strictObject({
+  expectedRevision: z.int().check(z.minimum(0)), title: z.optional(contractTitle), contactId: optionalRef, body: z.optional(contractBody),
+});
+export type UpdateContractInput = z.infer<typeof updateContractInput>;
+/** Sending fixes the text; the name is whoever signs for the business. */
+export const sendContractInput = z.strictObject({ expectedRevision: z.int().check(z.minimum(0)), senderName: signature });
+export type SendContractInput = z.infer<typeof sendContractInput>;
+export const reopenContractInput = z.strictObject({ expectedRevision: z.int().check(z.minimum(0)) });
+export type ReopenContractInput = z.infer<typeof reopenContractInput>;
+export const listContractsQuery = z.object({ ...listContactsQuery.shape, status: z.optional(contractStatus) });
+export type ListContractsQuery = z.infer<typeof listContractsQuery>;
+
+export interface ContractParty { name: string; contact: string | null; gstin: string | null; address: Record<string, string>; email: string | null; phone: string | null }
+/** What both sides see. */
+export interface SharedContract {
+  id: string; number: string; title: string; body: string; status: ContractStatus;
+  parties: { seller: ContractParty; buyer: ContractParty } | null;
+  senderName: string | null; sentAt: string | null;
+  signed: { name: string; email: string; at: string; /** SHA-256 of the text and both sides as sent. */ digest: string } | null;
+  declinedAt: string | null;
+}
+export interface Contract extends SharedContract {
+  contactId: string | null; contactName: string | null; quoteId: string | null; declineReason: string | null;
+  /** Kept with the signature, for the team only. */
+  signedFrom: { ip: string | null; browser: string | null } | null;
+  revision: number; createdAt: string; updatedAt: string;
+}
+export type ContractRow = Pick<Contract, 'id' | 'number' | 'title' | 'status' | 'contactId' | 'contactName' | 'createdAt'>;
+export interface ContractPage { items: ContractRow[]; nextCursor: string | null }
+/** `portal`: whether the client can sign in to sign it. */
+export interface SentContract { contract: Contract; portal: boolean; emailed: boolean }
+
+export const signContractInput = z.strictObject({
+  version: z.string().check(z.length(40)), sign: z.boolean(),
+  name: z.optional(signature), agreed: z.optional(z.literal(true)),
+  reason: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1, 'Write a reason'), z.maxLength(2000, 'Keep it under 2,000 characters')))),
+}).check(
+  z.refine((s) => !s.sign || !!s.name, { message: 'Type your full name', path: ['name'] }),
+  z.refine((s) => !s.sign || s.agreed === true, { message: 'Tick the box to agree', path: ['agreed'] }),
+);
+export type SignContractInput = z.infer<typeof signContractInput>;
+
+/** Filled in when a contract is made. */
+export const CONTRACT_FIELDS = ['business', 'client', 'title', 'work', 'total', 'date'] as const;
+export const fillContract = (text: string, values: Record<(typeof CONTRACT_FIELDS)[number], string>): string =>
+  text.replace(/\{\{(business|client|title|work|total|date)\}\}/g, (_, k: (typeof CONTRACT_FIELDS)[number]) => values[k]);
+/** A place still to be filled in, such as [how many days]. */
+export const contractGaps = (text: string): string[] => [...new Set(text.match(/\[[^\]\n]{1,80}\]/g) ?? [])];
+
+/** A plain starting point, not legal advice: the settings page says to have it checked. */
+export const CONTRACT_STARTER = `This agreement is between {{business}} ("we", "us") and {{client}} ("you"). It starts on the day you sign it.
+
+# 1. The work
+We will do the following for you:
+{{work}}
+Anything not listed here is extra work. We will agree its price with you in writing before we start on it.
+
+# 2. Price and payment
+The price is {{total}}. You pay it as follows: [for example, half before we start and half on delivery]. Each invoice is due within [number] days. If a payment is late, we may pause the work until it arrives.
+
+# 3. Time
+We expect to finish by [date]. This depends on you giving us what we need, such as text, pictures, access and answers, when we ask for it.
+
+# 4. Changes and approval
+The price includes [number] rounds of changes. Tell us within [number] days of a delivery if something is not as agreed. After that we take it as approved.
+
+# 5. Who owns the work
+Once you have paid in full, the finished work is yours. Tools, code libraries, fonts and pictures from others keep their own licences. We may show the finished work as an example of what we do, unless you tell us in writing not to.
+
+# 6. Private information
+Each of us keeps the other's private information private, and uses it only for this work.
+
+# 7. Ending early
+Either of us may end this agreement with [number] days' notice in writing. You pay for the work done until then.
+
+# 8. If something goes wrong
+We fix mistakes in our work that you report within [number] days of delivery, at no cost. The most either of us owes the other under this agreement is the price above, except where the law does not allow such a limit.
+
+# 9. The law
+This agreement follows the laws of India. The courts of [city] decide any dispute.
+
+# 10. Signing
+We both agree to sign this electronically. This text is the whole agreement, and changes to it are made in writing.`;
 
 // Projects ----------------------------------------------------------------------
 export const projectStatus = z.enum(['planning', 'active', 'on_hold', 'done']);
@@ -1409,9 +1511,11 @@ export const documentSettingsInput = z.strictObject({
   color: z.string().check(z.regex(/^#[0-9a-f]{6}$/, 'Pick a colour')),
   logo,
   invoiceTerms: blank(5000), proposalTerms: blank(5000), bankDetails: blank(1000),
+  /** What new contracts start with; null for the wording that comes with the app. */
+  contractText: z.optional(blank(MAX_CONTRACT)),
 });
 export type DocumentSettingsInput = z.infer<typeof documentSettingsInput>;
-export type DocumentSettings = Omit<DocumentSettingsInput, 'expectedRevision'> & { revision: number };
+export type DocumentSettings = Omit<DocumentSettingsInput, 'expectedRevision' | 'contractText'> & { contractText: string | null; revision: number };
 /** Null goes back to the workspace's own choice. */
 export const documentLookInput = z.strictObject({ template: z.nullable(z.enum(DOCUMENT_TEMPLATES)) });
 export type DocumentLookInput = z.infer<typeof documentLookInput>;
@@ -2635,7 +2739,10 @@ export interface PortalFile { id: string; name: string; size: number; createdAt:
 export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[]; files: PortalFile[] }
 export interface PortalQuote { id: string; number: string; title: string; status: QuoteStatus; currency: string; totalPaise: number; validUntil: string | null; version: string }
 export interface PortalInvoice { id: string; number: string; title: string; status: 'sent' | 'paid' | 'void'; currency: string; totalPaise: number; dueOn: string | null }
-export interface PortalHome { workspaceId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
+export interface PortalContract { id: string; number: string; title: string; status: Exclude<ContractStatus, 'draft'>; sentAt: string }
+/** `version` goes back with the signature, so nobody signs a text they did not see. */
+export interface PortalContractView { contract: SharedContract; version: string }
+export interface PortalHome { contracts: PortalContract[]; workspaceId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
 
 /** Seen by the team: a contact's portal access, or null when never invited. */
 export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null; mfa: boolean }

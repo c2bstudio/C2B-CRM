@@ -13,7 +13,7 @@ import { errorMessage } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
-const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', invoice: 'invoice', project: 'project' };
+const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', contract: 'contract', invoice: 'invoice', project: 'project' };
 const VERB: Record<string, string> = { created: 'added', updated: 'edited', deleted: 'deleted', converted: 'converted' };
 const FILE_VERB: Record<string, string> = { file_added: 'added a file to', file_deleted: 'deleted a file from', file_shared: 'showed the client a file on', file_hidden: 'hid a file from the client on' };
 const HOW: Record<string, string> = { whatsapp: 'on WhatsApp', instagram: 'on Instagram', linkedin: 'on LinkedIn', email: 'by email', phone: 'by phone' };
