@@ -71,6 +71,10 @@ alter table messages
   add column error       text check (btrim(error) <> '' and char_length(error) <= 300),
   -- Files of this workspace that came or go with it.
   add column file_ids    uuid[] not null default '{}' check (cardinality(file_ids) <= 10),
+  -- Who it goes to, as it was when written: the conversation can turn to someone else before it is sent.
+  add column to_email    citext check (char_length(to_email::text) <= 254),
+  -- A worker has it in hand. One that never said how it went may have sent it.
+  add column sending     boolean not null default false,
   add column lease       integer not null default 0 check (lease >= 0),
   add column tries       integer not null default 0 check (tries >= 0),
   add column next_at     timestamptz not null default now(),
@@ -174,7 +178,7 @@ drop policy auth_definer_messages_insert on messages;
 create policy auth_definer_messages on messages for all to auth_definer using (true) with check (true);
 
 /** Mailboxes to read next, held for five minutes. */
-create function mail_claim(p_limit integer) returns table (id uuid, workspace_id uuid, user_id uuid, email text, refresh_token bytea, history text, page text, all_mail boolean, lease integer)
+create function mail_claim(p_limit integer) returns table (id uuid, workspace_id uuid, user_id uuid, email text, refresh_token bytea, history text, page text, all_mail boolean, lease integer, tries integer)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -182,7 +186,7 @@ create function mail_claim(p_limit integer) returns table (id uuid, workspace_id
       select g.id from google_accounts g where g.mail and not g.broken and g.mail_next_at <= now() order by g.mail_next_at limit least(p_limit, 20) for update skip locked
     )
     update google_accounts g set mail_lease = g.mail_lease + 1, mail_next_at = now() + interval '5 minutes'
-      from due where g.id = due.id returning g.id, g.workspace_id, g.user_id, g.email::text, g.refresh_token, g.mail_history, g.mail_page, g.mail_all, g.mail_lease
+      from due where g.id = due.id returning g.id, g.workspace_id, g.user_id, g.email::text, g.refresh_token, g.mail_history, g.mail_page, g.mail_all, g.mail_lease, g.mail_tries
   $$;
 
 /** Where the reading got to; p_history null leaves it as it was, after trouble. */
@@ -202,7 +206,7 @@ create function mail_wanted(p_account uuid, p_messages jsonb) returns table (id 
   set search_path = public, pg_temp
   as $$
     select m ->> 'id' from google_accounts g cross join jsonb_array_elements(p_messages) m
-    where g.id = p_account and not exists (select from messages x where x.workspace_id = g.workspace_id and x.external_id = g.id::text || ':' || (m ->> 'id') and x.rfc_id is not null)
+    where g.id = p_account and not exists (select from messages x where x.workspace_id = g.workspace_id and x.external_id = lower(g.email::text) || ':' || (m ->> 'id') and x.rfc_id is not null)
       and (g.mail_all or (m ->> 'ours')::boolean
         or exists (select from conversations c where c.workspace_id = g.workspace_id and c.account_id = g.id and c.thread_key = m ->> 'thread')
         or exists (select from contacts c where c.workspace_id = g.workspace_id and c.deleted_at is null and c.email in (select p::citext from jsonb_array_elements_text(m -> 'people') p))
@@ -216,6 +220,25 @@ create function new_id() returns uuid
     select encode(set_bit(set_bit(overlay(uuid_send(gen_random_uuid())
       placing substring(int8send((extract(epoch from clock_timestamp()) * 1000)::bigint) from 3) from 1 for 6), 52, 1), 53, 1), 'hex')::uuid
   $$;
+
+/** What an email is about, without the Re: and Fwd: in front. */
+create function mail_topic(p_subject text) returns text
+  language sql immutable
+  as $$ select btrim(regexp_replace(lower(coalesce(p_subject, '')), '^(\s*(re|fw|fwd)\s*:)+', '')) $$;
+
+/** A mailbox that is connected again goes on in the conversations it had. */
+create function mail_again() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update conversations c set account_id = new.id
+    from (select distinct on (x.thread_key) x.id from conversations x where x.workspace_id = new.workspace_id and x.channel = 'email' and x.account_id is null
+        and x.mailbox = new.email and x.thread_key is not null order by x.thread_key, x.last_message_at desc) had
+    where c.id = had.id;
+  return null;
+end $$;
+create trigger trg_google_accounts_again after insert on google_accounts for each row execute function mail_again();
 
 /**
  * Saves one email that came in, or that its owner sent from Gmail itself: 'saved',
@@ -251,7 +274,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('mail:' || p_workspace::text || coalesce(p_account::text, ''), 0));
   -- One we sent ourselves comes back from Gmail with our mark on it.
   if p_mail ->> 'marker' is not null and p_account is not null then
-    update messages m set delivery = 'sent', error = null, external_id = p_mail ->> 'external', rfc_id = p_mail ->> 'rfc'
+    update messages m set delivery = 'sent', sending = false, error = null, external_id = p_mail ->> 'external', rfc_id = p_mail ->> 'rfc'
       from conversations c where m.workspace_id = p_workspace and m.id = (p_mail ->> 'marker')::uuid and m.direction = 'out' and (m.external_id is null or m.external_id = p_mail ->> 'external')
         and c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.account_id = p_account
       returning c.* into conv;
@@ -265,13 +288,13 @@ begin
   if p_account is not null then
     select c.* into conv from conversations c where c.workspace_id = p_workspace and c.account_id = p_account and c.thread_key = p_mail ->> 'thread' for update;
   else
-    select c.* into conv from conversations c where c.workspace_id = p_workspace and c.channel = 'email' and c.account_id is null
+    select c.* into conv from conversations c where c.workspace_id = p_workspace and c.channel = 'email' and c.account_id is null and c.mailbox = box
         and c.id in (select m.conversation_id from messages m where m.workspace_id = p_workspace and m.rfc_id in (select jsonb_array_elements_text(p_mail -> 'refs')))
       order by c.last_message_at desc limit 1 for update;
     if not found then
       -- Some mail programs name nothing: the same person about the same thing.
-      select c.* into conv from conversations c where c.workspace_id = p_workspace and c.channel = 'email' and c.account_id is null and c.email = with_email
-          and c.last_message_at > now() - interval '30 days' and lower(c.subject) = lower(p_mail ->> 'subject') and p_mail ->> 'subject' <> ''
+      select c.* into conv from conversations c where c.workspace_id = p_workspace and c.channel = 'email' and c.account_id is null and c.mailbox = box and c.email = with_email
+          and c.last_message_at > now() - interval '30 days' and mail_topic(c.subject) = mail_topic(p_mail ->> 'subject') and mail_topic(p_mail ->> 'subject') <> ''
         order by c.last_message_at desc limit 1 for update;
     end if;
   end if;
@@ -316,23 +339,28 @@ begin
   return 'saved';
 end $$;
 
-/** Emails to send, held for five minutes: long enough for the slowest try. */
+/** Emails to send, held for longer than the slowest try. Never twice: one whose worker was lost may have gone, so a person decides. */
 create function mail_out_claim(p_limit integer) returns table (id uuid, workspace_id uuid, conversation_id uuid, lease integer, body text, author text, business text, account_id uuid, refresh_token bytea,
     mailbox text, thread text, subject text, to_email text, to_name text, refs text[], stopped boolean, wanted integer, files jsonb)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with due as (
+    with lost as (
+      update messages m set delivery = 'failed', sending = false, error = case when not m.sending then 'Google no longer lets us in. Connect it again in Settings.'
+          when g.id is null then 'We do not know whether this was sent. Ask before sending it again.' else 'We do not know whether this was sent. Look in your sent mail before trying again.' end
+        from conversations c left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
+        where c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'email' and m.delivery = 'queued' and m.next_at <= now() and (m.sending or not g.mail or g.broken)
+    ), due as (
       select m.id from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'email'
         left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
-        where m.delivery = 'queued' and m.next_at <= now() and (g.id is null or (g.mail and not g.broken))
+        where m.delivery = 'queued' and not m.sending and m.next_at <= now() and (g.id is null or (g.mail and not g.broken))
         order by m.next_at limit least(p_limit, 50) for update of m skip locked
     ), taken as (
-      update messages m set lease = m.lease + 1, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*
+      update messages m set lease = m.lease + 1, sending = true, next_at = now() + interval '15 minutes' from due where m.id = due.id returning m.*
     )
-    select t.id, t.workspace_id, t.conversation_id, t.lease, t.body, u.name, w.name, g.id, g.refresh_token, c.mailbox::text, c.thread_key, coalesce(c.subject, ''), c.email::text, c.name,
+    select t.id, t.workspace_id, t.conversation_id, t.lease, t.body, u.name, w.name, g.id, g.refresh_token, c.mailbox::text, c.thread_key, coalesce(c.subject, ''), t.to_email::text, case when c.email = t.to_email then c.name end,
         array(select x.rfc_id from messages x where x.workspace_id = t.workspace_id and x.conversation_id = t.conversation_id and x.rfc_id is not null order by x.created_at desc, x.id desc limit 10),
-        c.account_id is null and email_stopped(t.workspace_id, c.email, false), cardinality(t.file_ids),
+        c.account_id is null and email_stopped(t.workspace_id, t.to_email, false), cardinality(t.file_ids),
         coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'type', f.content_type, 'size', f.size_bytes)) from files f
           where f.workspace_id = t.workspace_id and f.id = any (t.file_ids) and f.status = 'ready' and f.deleted_at is null), '[]'::jsonb)
       from taken t join conversations c on c.workspace_id = t.workspace_id and c.id = t.conversation_id
@@ -354,16 +382,16 @@ begin
   -- Our own mail can come back from Gmail before we hear that it went.
   if not found or m.lease <> p_lease or m.delivery <> 'queued' then return; end if;
   if p_result = 'sent' then
-    update messages x set delivery = 'sent', external_id = p_external, rfc_id = p_rfc where x.id = p_id;
+    update messages x set delivery = 'sent', sending = false, external_id = p_external, rfc_id = p_rfc where x.id = p_id;
     update conversations c set thread_key = p_thread where c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.thread_key is null and p_thread is not null;
   elsif p_result = 'failed' or m.tries >= cardinality(waits) then
-    update messages x set delivery = 'failed', error = left(coalesce(nullif(btrim(p_error), ''), 'It could not be sent.'), 300) where x.id = p_id;
+    update messages x set delivery = 'failed', sending = false, error = left(coalesce(nullif(btrim(p_error), ''), 'It could not be sent.'), 300) where x.id = p_id;
   else
-    update messages x set tries = x.tries + 1, next_at = now() + waits[x.tries + 1] where x.id = p_id;
+    update messages x set sending = false, tries = x.tries + 1, next_at = now() + waits[x.tries + 1] where x.id = p_id;
   end if;
 end $$;
 
-/** Mail from the workspace's own address goes out in our name, so an owner has to be known first. */
+/** Mail from the workspace's own address goes out in our name, so an owner has to be known first. Also notes who it goes to. */
 create function mail_needs_owner() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -374,6 +402,7 @@ begin
   ) then
     raise exception using errcode = 'CP002', message = 'Confirm your own email address first. The link is in the email we sent you when you signed up.';
   end if;
+  select c.email into new.to_email from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
   return new;
 end $$;
 create trigger trg_messages_need_owner before insert on messages for each row when (new.delivery = 'queued') execute function mail_needs_owner();
@@ -391,7 +420,7 @@ begin
     select e.workspace_id from emails e where (e.provider_id = p_provider or e.id = p_id) and e.to_email = p_email
     union
     select c.workspace_id from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
-      where m.direction = 'out' and m.external_id like 'ses:%' and m.external_id = 'ses:' || p_provider and c.email = p_email
+      where m.direction = 'out' and m.external_id like 'ses:%' and m.external_id = 'ses:' || p_provider and m.to_email = p_email
   ), stopped as (
     insert into email_suppressions (id, workspace_id, email, reason) select gen_random_uuid(), a.workspace_id, p_email, p_reason from about a on conflict do nothing
   )
@@ -445,10 +474,10 @@ do $$
 declare f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (array['mail_claim', 'mail_read', 'mail_wanted', 'mail_in', 'mail_out_claim', 'message_out_done', 'ses_received', 'channel_event_claim', 'channel_event_done', 'channel_event_sweep', 'mail_needs_owner']) loop
+    and p.proname = any (array['mail_claim', 'mail_read', 'mail_wanted', 'mail_in', 'mail_out_claim', 'message_out_done', 'ses_received', 'channel_event_claim', 'channel_event_done', 'channel_event_sweep', 'mail_needs_owner', 'mail_again']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
-    continue when f::text like 'mail_needs_owner%';
+    continue when f::text like 'mail_needs_owner%' or f::text like 'mail_again%';
     execute format('grant execute on function %s to %I', f, case when f::text like 'ses_received%' then 'app_user' else 'job_runner' end);
   end loop;
 end $$;

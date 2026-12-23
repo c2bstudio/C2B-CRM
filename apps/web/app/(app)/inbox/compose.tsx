@@ -17,13 +17,15 @@ import { uuidv7 } from '@/lib/uuid';
 export interface Draft { to?: string; subject?: string; body?: string; files?: MessageFile[] }
 
 /** What the workspace and this person can send from; null until known. */
-export function useMailSettings(): MailSettings | null {
+export function useMailSettings(again = 0): MailSettings | null {
   const [settings, setSettings] = useState<MailSettings | null>(null);
+  const known = settings !== null;
   useEffect(() => {
+    if (known) return;
     let live = true;
-    api<MailSettings>('/v1/mail').then((s) => { if (live) setSettings(s); }, () => {}); // writing an email is then not offered
+    api<MailSettings>('/v1/mail').then((s) => { if (live) setSettings(s); }, () => {}); // asked again when the inbox next looks for mail
     return () => { live = false; };
-  }, []);
+  }, [known, again]);
   return settings;
 }
 

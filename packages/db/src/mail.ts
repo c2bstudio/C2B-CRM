@@ -14,6 +14,8 @@ const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me';
 const MARK = 'X-C2B-Message';
 const MAX_FILE = 25 * 1024 * 1024;
 const MAX_FILES = 10;
+/** After this many readings in a row that failed, the email that stops them comes in without its files, or not at all. */
+const GIVE_UP_AFTER = 6;
 /** How far back the first reading goes. */
 const FIRST_DAYS = 90;
 
@@ -59,11 +61,14 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const markOf = (value: string | undefined) => (value && UUID.test(value.trim()) ? value.trim() : null);
 
 // Gmail -----------------------------------------------------------------------------
-interface Mailbox { id: string; workspace_id: string; user_id: string; email: string; refresh_token: Uint8Array; history: string | null; page: string | null; all_mail: boolean; lease: number }
+interface Mailbox { id: string; workspace_id: string; user_id: string; email: string; refresh_token: Uint8Array; history: string | null; page: string | null; all_mail: boolean; lease: number; tries: number }
 interface GmailPart { mimeType?: string; filename?: string; headers?: { name: string; value: string }[]; body?: { data?: string; attachmentId?: string; size?: number }; parts?: GmailPart[] }
 interface GmailMessage { id: string; threadId: string; labelIds?: string[]; internalDate?: string; payload?: GmailPart }
 
 const headersOf = (m: GmailMessage) => new Map((m.payload?.headers ?? []).toReversed().map((h) => [h.name.toLowerCase(), h.value]));
+
+/** Only then is our mark ours: anyone can put it on what they send to us. */
+const isSent = (m: GmailMessage) => m.labelIds?.includes('SENT') ?? false;
 
 /** Runs over a list a few at a time. */
 async function each<T, R>(list: T[], at: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -88,7 +93,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
       if (a.status === 404 || m.labelIds?.some((l) => ['DRAFT', 'SPAM', 'TRASH', 'CHAT'].includes(l))) return [];
       const h = headersOf(m);
       const people = ['from', 'to', 'cc', 'reply-to'].flatMap((n) => readAddresses(h.get(n))).map((p) => p.email).filter((e) => e.toLowerCase() !== box.email.toLowerCase());
-      return [{ id: m.id, thread: m.threadId, people: [...new Set(people)].slice(0, 100), ours: markOf(h.get(MARK.toLowerCase())) !== null }];
+      return [{ id: m.id, thread: m.threadId, people: [...new Set(people)].slice(0, 100), ours: isSent(m) && markOf(h.get(MARK.toLowerCase())) !== null }];
     })).flat();
     if (!heads.length) return;
     const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from mail_wanted(${box.id}::uuid, ${JSON.stringify(heads)}::jsonb)`))) as unknown as { rows: { id: string }[] };
@@ -96,10 +101,18 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
     const wanted = new Set(rows.map((r) => r.id));
     for (const { id } of heads.toReversed().filter((h) => wanted.has(h.id))) {
       const a = await ask(`messages/${id}?format=full`, 30_000);
-      if (a.status === 200) await bringOne(a.body as unknown as GmailMessage);
+      if (a.status !== 200) continue;
+      const m = a.body as unknown as GmailMessage;
+      try {
+        await bringOne(m);
+      } catch (err) {
+        if (box.tries < GIVE_UP_AFTER || err instanceof GoogleRefused) throw err;
+        // It is still in Gmail; the ones after it matter more.
+        await bringOne(m, true).catch(() => {});
+      }
     }
   };
-  const bringOne = async (m: GmailMessage) => {
+  const bringOne = async (m: GmailMessage, bare = false) => {
     const h = headersOf(m);
     const plain: string[] = [];
     const html: string[] = [];
@@ -117,15 +130,16 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
       p.parts?.forEach(walk);
     };
     if (m.payload) walk(m.payload);
-    const mine = m.labelIds?.includes('SENT') ?? false;
+    const mine = isSent(m);
     const from = readAddresses(h.get('from'))[0] ?? null;
     const other = mine ? readAddresses(h.get('to'))[0] ?? null : readAddresses(h.get('reply-to'))[0] ?? from;
-    const external = `${box.id}:${m.id}`;
-    const { kept, left } = await keepFiles(setup, box.workspace_id, external, files);
+    // The mailbox, not the connection: connected again, it is not all new.
+    const external = `${box.email.toLowerCase()}:${m.id}`;
+    const { kept, left } = bare ? { kept: [], left: files.map((f) => f.name) } : await keepFiles(setup, box.workspace_id, external, files);
     await save(db, box.workspace_id, box.id, {
       external, thread: m.threadId, rfc: readIds(h.get('message-id'))[0] ?? null, refs: [], mine, name: other && (other.name ?? (from?.email === other.email ? from.name : null)), email: other?.email ?? null,
       sender: from && (from.name ?? from.email), subject: oneLine(decodeWords(h.get('subject') ?? ''), 300), body: leftOut(tidyText(plain.join('\n').trim() ? plain.join('\n') : htmlToText(html.join('\n'))), left),
-      at: new Date(Number(m.internalDate) || Date.now()).toISOString(), marker: markOf(h.get(MARK.toLowerCase())), files: kept,
+      at: new Date(Number(m.internalDate) || Date.now()).toISOString(), marker: mine ? markOf(h.get(MARK.toLowerCase())) : null, files: kept,
     });
   };
 
@@ -229,8 +243,13 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
   if (m.account_id && m.refresh_token && setup.google && setup.key) {
     const account: GoogleAccount = { id: m.account_id, refresh_token: m.refresh_token };
     const raw = writeMail({ ...common, from: { name: m.author, email: m.mailbox }, messageId: `<${m.id}@${m.mailbox.split('@')[1]}>` });
-    const a = await googleCall(setup.google, setup.key, account, 'POST', `${GMAIL}/messages/send`, { raw: raw.toString('base64url'), ...(m.thread && { threadId: m.thread }) }, setup.go ?? fetch, 90_000);
-    if (a.status === 200) return { result: 'sent', external: `${m.account_id}:${String(a.body.id)}`, thread: String(a.body.threadId), rfc: undefined };
+    const thread = m.thread ? { threadId: m.thread } : {};
+    // Files go by the way that takes 35 MB; the plain one takes far less.
+    const a = await googleCall(setup.google, setup.key, account, 'POST', files.length ? `${GMAIL.replace('/gmail/', '/upload/gmail/')}/messages/send?uploadType=multipart` : `${GMAIL}/messages/send`,
+      files.length ? { type: `multipart/related; boundary=${m.id}`, bytes: Buffer.concat([
+        Buffer.from(`--${m.id}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(thread)}\r\n--${m.id}\r\nContent-Type: message/rfc822\r\n\r\n`), raw, Buffer.from(`\r\n--${m.id}--\r\n`),
+      ]) } : { raw: raw.toString('base64url'), ...thread }, setup.go ?? fetch, 90_000);
+    if (a.status === 200) return { result: 'sent', external: `${m.mailbox.toLowerCase()}:${String(a.body.id)}`, thread: String(a.body.threadId), rfc: undefined };
     const said = a.body.error as { message?: unknown; errors?: { reason?: string }[] } | undefined;
     if (a.status === 403 && said?.errors?.some((e) => /rateLimitExceeded/i.test(e.reason ?? ''))) return { result: 'retry', error: 'Gmail takes no more mail right now.' };
     return { result: 'failed', error: `Gmail did not take it: ${oneLine(String(said?.message ?? a.status), 200)}` };

@@ -120,7 +120,8 @@ const SILENT = new Set(['script', 'style', 'head', 'title', 'noscript', 'templat
 export function htmlToText(html: string): string {
   let out = '';
   let link: { url: string; from: number } | null = null;
-  const lower = html.toLowerCase();
+  // Only these letters: others can change the length, and every place after them.
+  const lower = html.replace(/[A-Z]+/g, (t) => t.toLowerCase());
   for (let at = 0; at < html.length;) {
     const open = html.indexOf('<', at);
     if (open < 0) { out += decodeEntities(html.slice(at).replace(/\s+/g, ' ')); break; }

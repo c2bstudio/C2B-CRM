@@ -49,7 +49,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const gen = useRef(0);
   const box = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
-  useUnloadWarning(body.trim() !== '' || sending !== null);
+  useUnloadWarning(body.trim() !== '' || sending !== null || attached.length > 0);
   useEffect(() => {
     let live = true;
     api<SavedReply[]>('/v1/saved-replies').then((r) => { if (live) setSaved(r); }, () => {}); // answering works without
@@ -109,8 +109,10 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   useEffect(() => {
     if (!checking) return;
     let live = true;
+    let asked = 0;
     const timer = setInterval(() => {
-      api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {});
+      const n = ++asked;
+      api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live && n === asked) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {});
     }, 3000);
     return () => { live = false; clearInterval(timer); };
   }, [checking, id]);
@@ -141,7 +143,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   async function send(e: FormEvent) {
     e.preventDefault();
     const text = body.trim();
-    if (!text || busy || sending) return;
+    // Ctrl + Enter comes here also while the button is off.
+    if (!text || busy || sending || (kind === 'reply' && (conversation?.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))) return;
     const named = kind === 'note' ? mentions.filter((m) => text.includes(`@${members.find((x) => x.userId === m)?.name}`)) : [];
     const fileIds = kind === 'reply' ? attached.map((f) => f.id) : [];
     const key = `${kind}:${text}:${named.join()}:${fileIds.join()}`;
@@ -289,7 +292,10 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {kind === 'reply' && saved.length > 0 && (
               <NativeSelect aria-label="Use a saved answer" value="" disabled={busy || c.reply !== 'yes'} onChange={(e) => {
                 const r = saved.find((x) => x.id === e.target.value);
-                if (r) setBody((b) => (b.trim() ? `${b.trimEnd()}\n\n${r.body}` : r.body));
+                if (!r) return;
+                const text = body.trim() ? `${body.trimEnd()}\n\n${r.body}` : r.body;
+                if (text.length > 20_000) setError({ text: 'With that saved answer the text gets too long.' });
+                else setBody(text);
               }}>
                 <option value="" disabled>Use a saved answer…</option>
                 {saved.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}

@@ -92,18 +92,21 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
   return body.access_token;
 }
 
+/** What is sent as it is, not as JSON. */
+export interface RawBody { type: string; bytes: Buffer }
 interface Answer { status: number; body: Record<string, unknown> }
 const call = (setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, path: string, body: object | undefined, go: typeof fetch): Promise<Answer> =>
   googleCall(setup, key, account, method, `https://www.googleapis.com/calendar/v3/${path}`, body, go);
 /** One call as this person. */
-export async function googleCall(setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, url: string, body: object | undefined, go: typeof fetch, ms = 15_000): Promise<Answer> {
+export async function googleCall(setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, url: string, body: object | RawBody | undefined, go: typeof fetch, ms = 15_000): Promise<Answer> {
+  const raw = body && 'bytes' in body ? body as RawBody : null;
   for (let again = false; ; again = true) {
     const token = await accessToken(setup, key, account, go);
     let res: Response;
     let text: string;
     try {
       res = await go(url, {
-        method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': 'application/json' }) }, ...(body && { body: JSON.stringify(body) }),
+        method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': raw?.type ?? 'application/json' }) }, ...(body && { body: raw ? new Uint8Array(raw.bytes) : JSON.stringify(body) }),
       });
       text = await readText(res);
     } catch {
@@ -115,7 +118,7 @@ export async function googleCall(setup: GoogleSetup, key: Buffer, account: Googl
       continue;
     }
     if (res.status === 429 || res.status >= 500) throw new GoogleTrouble(`Google answered ${res.status}`, res.status >= 500);
-    try { return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} }; } catch { throw new GoogleTrouble('Google answered something else'); }
+    try { return { status: res.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} }; } catch { throw new GoogleTrouble('Google answered something else', res.ok); }
   }
 }
 

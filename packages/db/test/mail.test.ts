@@ -64,10 +64,21 @@ const go = (async (input: string | URL, init: RequestInit = {}) => {
     const news = [...box.values()].filter((m) => m.at > since);
     return json(200, { historyId: String(clock), ...(news.length && { history: news.map((m) => ({ id: String(m.at), messagesAdded: [{ message: { id: m.id, threadId: m.threadId } }] })) }) });
   }
-  if (path === 'messages/send') {
+  if (path === '/uploadmessages/send' || path === 'messages/send') {
     if (trouble === 'busy') return json(403, { error: { message: 'slow down', errors: [{ reason: 'userRateLimitExceeded' }] } });
-    const { raw, threadId } = JSON.parse(init.body as string) as { raw: string; threadId?: string };
-    const bytes = Buffer.from(raw, 'base64url');
+    let bytes: Buffer;
+    let threadId: string | undefined;
+    if (path === 'messages/send') {
+      const j = JSON.parse(init.body as string) as { raw: string; threadId?: string };
+      bytes = Buffer.from(j.raw, 'base64url');
+      threadId = j.threadId;
+    } else {
+      expect(url.searchParams.get('uploadType')).toBe('multipart');
+      const mark = /boundary=(\S+)$/.exec((init.headers as Record<string, string>)['content-type']!)![1]!;
+      const [, meta, mail] = Buffer.from(init.body as Uint8Array).toString('latin1').split(new RegExp(`(?:^|\\r\\n)--${mark}(?:--)?\\r\\n`));
+      threadId = (JSON.parse(meta!.split('\r\n\r\n')[1]!) as { threadId?: string }).threadId;
+      bytes = Buffer.from(mail!.slice(mail!.indexOf('\r\n\r\n') + 4), 'latin1');
+    }
     sent.push({ raw: bytes, threadId });
     const mail = readMail(bytes);
     const id = `s${sent.length}`;
@@ -174,7 +185,7 @@ it('answers from the person’s own mailbox in the same thread, and never twice'
   expect(mail).toMatchObject({ from: { name: 'Alpha Owner', email: 'me@g.test' }, subject: 'Re: Quote', text: 'Dear Asha,\nyes ₹5' });
   expect(mail.refs.at(-1)).toBe('<m7@mail.test>');
   expect(mail.files.map((f) => f.name)).toEqual(['plan.pdf']);
-  expect(await message(one)).toMatchObject({ delivery: 'sent', external_id: `${account}:s1`, rfc_id: null });
+  expect(await message(one)).toMatchObject({ delivery: 'sent', external_id: 'me@g.test:s1', rfc_id: null });
   // Gmail tells of it; it is known, and its Message-ID is learnt.
   await sync(2);
   expect(await message(one)).toMatchObject({ delivery: 'sent', rfc_id: '<s1@mail.test>' });
@@ -189,7 +200,7 @@ it('answers from the person’s own mailbox in the same thread, and never twice'
   trouble = null;
   expect(await send()).toBe(0);
   await sync(2); // it did go
-  expect(await message(two)).toMatchObject({ delivery: 'sent', error: null, external_id: `${account}:s2` });
+  expect(await message(two)).toMatchObject({ delivery: 'sent', error: null, external_id: 'me@g.test:s2' });
   expect(sent).toHaveLength(2);
 
   await pg.query('update files set deleted_at = now(), name = null');
@@ -199,6 +210,56 @@ it('answers from the person’s own mailbox in the same thread, and never twice'
   // Only a failed one may be tried again, by hand.
   await as(a, (tx) => tx.execute(sql`update messages set delivery = 'queued', error = null, tries = 0 where id = ${one}`)).then(() => null, () => null);
   expect(await message(one)).toMatchObject({ delivery: 'sent' });
+});
+
+it('sends to who it was written to, and never again when a worker was lost', async () => {
+  const [{ id }] = await all<{ id: string }>("select id from conversations where subject = 'Quote'") as [{ id: string }];
+  const before = sent.length;
+  const one = await answer(id, 'For Asha only');
+  await pg.query("update conversations set email = 'other@client.test' where id = $1", [id]);
+  await send();
+  expect(readMail(sent[before]!.raw).to.map((t) => t.email)).toEqual(['asha@client.test']);
+  await pg.query("update conversations set email = 'asha@client.test' where id = $1", [id]);
+  expect(await message(one)).toMatchObject({ delivery: 'sent' });
+
+  const two = await answer(id, 'Cut off');
+  await pg.query('update messages set sending = true where id = $1', [two]);
+  expect(await send()).toBe(0);
+  expect(await message(two)).toMatchObject({ delivery: 'failed', error: expect.stringMatching(/do not know/) });
+  // Tried again by hand it is a new try.
+  await as(a, (tx) => tx.execute(sql`update messages set delivery = 'queued', error = null, tries = 0 where id = ${two}`));
+  expect(await send()).toBe(1);
+
+  await pg.query('update google_accounts set broken = true');
+  const three = await answer(id, 'Shut out');
+  await send();
+  expect(await message(three)).toMatchObject({ delivery: 'failed', error: expect.stringMatching(/Connect it again/) });
+  await pg.query('update google_accounts set broken = false');
+  await sync(2);
+});
+
+it('does not trust our mark on mail from outside, and goes on past an email that cannot be kept', async () => {
+  put('x1', { from: 'spy@else.test', subject: 'Forged', extra: [['X-C2B-Message', newId()]] });
+  put('x2', { from: 'asha@client.test', subject: 'Stuck', file: 'broken.pdf' });
+  put('x3', { from: 'asha@client.test', subject: 'After it' });
+  const own = setup.go!;
+  setup.go = (async (input: string | URL, init?: RequestInit) => (String(input).includes('/messages/x2/attachments/') ? json(500, {}) : own(input, init))) as typeof fetch;
+  await sync(1);
+  expect(await all("select 1 as x from conversations where subject in ('Forged', 'After it')")).toEqual([]);
+  await sync(7);
+  setup.go = own;
+  expect(await all("select c.subject, m.body from conversations c join messages m on m.conversation_id = c.id where c.subject in ('Forged', 'Stuck', 'After it') order by 1")).toEqual([
+    { subject: 'After it', body: 'Text of x3' }, { subject: 'Stuck', body: 'Text of x2\n\n[Not kept: broken.pdf]' }]);
+});
+
+it('does not bring everything in twice when a mailbox is connected again', async () => {
+  const count = async () => all('select (select count(*)::int from conversations) as c, (select count(*)::int from messages) as m, (select count(*)::int from conversations where account_id is null) as loose');
+  const before = await count();
+  await as(a, (tx) => tx.execute(sql`delete from google_accounts where id = ${account}`));
+  account = newId();
+  await as(a, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${account}, ${a.workspaceId}, ${a.ownerId}, 'me@g.test', ${sealCredential(KEY, googleOwner(account), 'refresh-1')}, false, true)`));
+  await sync();
+  expect(await count()).toEqual(before);
 });
 
 it('tells the person when Google shuts us out, and waits', async () => {
@@ -239,6 +300,11 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   await arrive('o2', ['From: vic@new.test', 'Subject: Sv: other', 'Message-ID: <v2@new.test>', 'In-Reply-To: <ses-1@ap-south-1.amazonses.com>'], 'OK');
   await readInbound(db, setup);
   expect(await all('select direction, body from messages where conversation_id = $1 order by created_at', [conversation!.id])).toEqual([{ direction: 'in', body: 'How much?' }, { direction: 'out', body: 'Ten' }, { direction: 'in', body: 'OK' }]);
+
+  // No names at all, but the same person about the same thing.
+  await arrive('o4', ['From: vic@new.test', 'Subject: RE: Fwd: price?', 'Message-ID: <v4@new.test>'], 'And now?');
+  await readInbound(db, setup);
+  expect(await all('select 1 as x from messages where conversation_id = $1', [conversation!.id])).toHaveLength(4);
 
   // One that is not in the bucket yet waits.
   bucket.delete('raw/o3');

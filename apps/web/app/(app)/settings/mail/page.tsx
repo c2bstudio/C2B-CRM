@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Trash2 } from 'lucide-react';
 import { createSavedReplyInput, savedReplyInput, type CreateSavedReplyInput, type MailSettings, type SavedReply, type SavedReplyInput } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
@@ -28,14 +28,19 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
   const [replies, setReplies] = useState<SavedReply[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Goes up with each answer added, which empties the form for the next. */
+  const [added, setAdded] = useState(0);
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     setError(null);
     try {
       const [s, r] = await Promise.all([api<MailSettings>('/v1/mail'), api<SavedReply[]>('/v1/saved-replies')]);
+      if (g !== gen.current) return;
       setSettings(s);
       setReplies(r);
     } catch (err) {
-      setError(errorMessage(err));
+      if (g === gen.current) setError(errorMessage(err));
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
@@ -84,7 +89,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
           <CardContent className="grid gap-6">
             {replies.length === 0 && <p className="text-sm text-muted-foreground">None yet.</p>}
             {replies.map((r) => <Reply key={`${r.id}:${r.name}:${r.body}`} reply={r} canWrite={canWrite} onChanged={load} />)}
-            {canWrite && <NewReply key={replies.length} onAdded={load} />}
+            {canWrite && <NewReply key={added} onAdded={async () => { await load(); setAdded((n) => n + 1); }} />}
           </CardContent>
         </Card>
       )}
@@ -125,6 +130,7 @@ function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: bo
       await onChanged();
     } catch (err) {
       setNote(errorMessage(err));
+    } finally {
       setDeleting(false);
     }
   }

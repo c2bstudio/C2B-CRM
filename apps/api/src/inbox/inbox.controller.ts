@@ -69,7 +69,8 @@ export class InboxController {
 
   @Post(':id/messages/:messageId/retry')
   @HttpCode(200)
-  retry(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('messageId', uuid) messageId: string, @Req() req: FastifyRequest): Promise<Message> {
+  async retry(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('messageId', uuid) messageId: string, @Req() req: FastifyRequest): Promise<Message> {
+    await limitMail(auth.userId);
     return this.inbox.retry(auth, id, messageId, requestMeta(req));
   }
 

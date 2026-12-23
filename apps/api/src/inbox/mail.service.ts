@@ -57,10 +57,11 @@ export class MailService {
     const created = await this.inTenant(ctx, async (tx) => {
       // The same email sent again, also at the same moment, is one email.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('compose:' || ${input.id.toLowerCase()}, 0))`);
-      const [had] = await tx.select({ subject: conversations.subject, body: messages.body, authorId: messages.authorId }).from(conversations)
+      const [had] = await tx.select({ subject: conversations.subject, account: conversations.accountId, to: messages.toEmail, fileIds: messages.fileIds, body: messages.body, authorId: messages.authorId }).from(conversations)
         .leftJoin(messages, and(eq(messages.conversationId, conversations.id), eq(messages.id, input.messageId))).where(eq(conversations.id, input.id));
       if (had) {
-        if (had.subject !== subject || had.body !== body || had.authorId !== ctx.userId) throw idTaken();
+        if (had.subject !== subject || had.body !== body || had.authorId !== ctx.userId || had.to?.toLowerCase() !== input.to.toLowerCase()
+          || (had.account !== null) !== (input.from === 'mine') || had.fileIds?.join() !== input.fileIds.join()) throw idTaken();
         return false;
       }
       const account = input.from === 'mine' ? await this.mailbox(tx) : null;
@@ -127,6 +128,7 @@ export class MailService {
   async updateReply(ctx: AuthContext, id: string, input: SavedReplyInput, meta: RequestMeta): Promise<SavedReply> {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
       const [saved] = await this.unique(() => tx.transaction((sp) => sp.update(savedReplies).set(input).where(eq(savedReplies.id, id)).returning(replyColumns)));
       if (!saved) throw notFound();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.updated', meta, { type: 'saved_reply', id, diff: { fields: Object.keys(input) } });

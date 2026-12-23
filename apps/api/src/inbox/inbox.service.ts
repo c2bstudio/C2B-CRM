@@ -141,7 +141,8 @@ export class InboxService {
       if (mentions.length) await this.checkMembers(tx, mentions);
       const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
       if (had) {
-        if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
+        if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.fileIds.join() !== input.fileIds.join()
+          || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
         return { message: (await toMessages(tx, [had]))[0]!, created: false };
       }
       if (mail) {
