@@ -25,6 +25,7 @@ import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../li
 import { StatusBadge } from '../status';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
+import { ClientAnswers } from '../../portal-access';
 
 export default function ProposalPage() {
   const { id } = useParams<{ id: string }>();
@@ -112,8 +113,9 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to } }));
+      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to, expectedRevision: quote.revision } }));
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (here.current) setError(errorMessage(err));
     } finally {
       if (here.current) setMoving(false);
@@ -142,9 +144,11 @@ function ProposalView({ id }: { id: string }) {
     if (!quote || !confirm(`Delete ${proposalNumber(quote.number)}? You can't undo this from here.`)) return;
     setDeleting(true);
     try {
-      await api(`/v1/quotes/${quote.id}`, { method: 'DELETE' });
+      await api(`/v1/quotes/${quote.id}?expectedRevision=${quote.revision}`, { method: 'DELETE' });
       if (here.current) router.push('/proposals');
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
+      if (!here.current) return;
       setError(errorMessage(err));
       setDeleting(false);
     }
@@ -240,6 +244,7 @@ function ProposalView({ id }: { id: string }) {
         </div>
       </div>
 
+      <ClientAnswers key={`answers/${quote.id}/${quote.status}`} kind="quotes" id={quote.id} />
       <TaskPanel key={quote.id} entity="quote" recordId={quote.id} canWrite={canWrite} />
     </div>
   );
@@ -325,8 +330,14 @@ function Notes({ quote, canWrite, locked, send, onDirty, onSaved }: {
   onDirty: (dirty: boolean) => void; onSaved: (q: Quote) => void;
 }) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
-  const [notes, setNotes] = useState(quote.notes ?? '');
-  const changed = notes !== (quote.notes ?? '');
+  const stored = quote.notes ?? '';
+  const [notes, setNotes] = useState(stored);
+  const [base, setBase] = useState(stored);
+  if (stored !== base) { // someone else's change shows, unless this person has typed
+    setBase(stored);
+    if (notes === base) setNotes(stored);
+  }
+  const changed = notes !== stored;
   useEffect(() => { onDirty(changed); }, [changed, onDirty]);
   const disabled = !canWrite;
   return (

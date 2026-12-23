@@ -1,6 +1,6 @@
 import { ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
-import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, type QuoteItem, type QuotePage, type QuoteStatus, type UpdateQuoteInput } from '@c2b/schemas';
+import { and, clientAnswers, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, type QuoteItem, type QuotePage, type QuoteStatus, type RemoveQuoteQuery, type UpdateQuoteInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -14,7 +14,7 @@ const columns = {
   currency: quotes.currency, items: quotes.items, subtotalPaise: quotes.subtotalPaise, taxPaise: quotes.taxPaise,
   totalPaise: quotes.totalPaise, notes: quotes.notes, validUntil: quotes.validUntil,
   sentAt: quotes.sentAt, acceptedAt: quotes.acceptedAt, declinedAt: quotes.declinedAt,
-  createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
+  revision: quotes.revision, createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
 };
 type Row = Pick<typeof quotes.$inferSelect, keyof typeof columns>;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
@@ -29,6 +29,8 @@ const toQuote = (r: Row): Quote => ({
 
 /** Fields that make up the offer itself; they change only while the quote is a draft. */
 const CONTENT = ['title', 'contactId', 'currency', 'items', 'validUntil'] as const;
+
+const stale = () => new ConflictException({ error: { code: 'stale', message: 'This proposal changed since you opened it, maybe by the client. Look at the latest and try again.' } });
 
 /** The time columns for a move to `to`: each outcome keeps its own time, and sending is remembered. */
 function stepTimes(from: string, to: QuoteStatus) {
@@ -138,7 +140,8 @@ export class QuotesService {
    */
   async update(ctx: AuthContext, id: string, input: UpdateQuoteInput, meta: RequestMeta): Promise<Quote> {
     assertCan(ctx.role, 'contacts.write');
-    const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
+    const { expectedRevision, ...asked } = input;
+    const changes = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
     return this.inTenant(ctx, async (tx) => {
       if (changes.contactId) await lockContact(tx, changes.contactId);
@@ -146,6 +149,13 @@ export class QuotesService {
         .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
       if (!current) throw notFound();
       const status = changes.status ?? (current.status as QuoteStatus);
+      // A status it already has is a retry, not a stale page.
+      const moves = changes.status !== undefined && changes.status !== current.status;
+      const unseen = expectedRevision !== undefined ? expectedRevision !== current.revision && (moves || changes.status === undefined || Object.keys(changes).length > 1)
+        // What a client decided is only replaced by someone who shows they saw it.
+        : moves && await this.answered(tx, id);
+      if (unseen) throw stale();
+      if (moves) await this.seen(tx, id);
       if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
 
       const { items, status: _s, ...rest } = changes;
@@ -164,9 +174,12 @@ export class QuotesService {
   }
 
   /** Soft delete; deleting a deleted quote succeeds, so a retry is not an error. Its number is not reused. */
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, { expectedRevision }: RemoveQuoteQuery, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
+      const [current] = await tx.select({ revision: quotes.revision }).from(quotes).where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
+      if (current && (expectedRevision !== undefined ? expectedRevision !== current.revision : await this.answered(tx, id))) throw stale();
+      await this.seen(tx, id);
       const deleted = await tx.update(quotes).set({ deletedAt: sql`now()` })
         .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).returning({ id: quotes.id });
       if (deleted.length) {
@@ -176,6 +189,15 @@ export class QuotesService {
       const [exists] = await tx.select({ id: quotes.id }).from(quotes).where(eq(quotes.id, id));
       if (!exists) throw notFound();
     });
+  }
+
+  private async answered(tx: Tx, id: string): Promise<boolean> {
+    return (await tx.select({ id: clientAnswers.id }).from(clientAnswers).where(eq(clientAnswers.quoteId, id)).limit(1)).length > 0;
+  }
+
+  /** Tells the database that whoever asks knows what the client said; without it a decision cannot be replaced. */
+  private async seen(tx: Tx, id: string): Promise<void> {
+    await tx.execute(sql`select set_config('app.seen_quote', ${id}, true)`);
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {

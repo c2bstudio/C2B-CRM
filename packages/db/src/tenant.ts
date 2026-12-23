@@ -13,6 +13,8 @@ export interface TenantContext {
   actorId?: string | null;
   /** Staff requests and jobs use 'app'; the client portal uses 'portal'. */
   role?: 'app' | 'portal';
+  /** The client's session, as the hex of its token's hash: a request reads nothing more once it has ended. */
+  portalSession?: string;
 }
 
 const ROLE = { app: 'app_user', portal: 'portal_user' } as const;
@@ -43,7 +45,8 @@ export async function withTenant<T>(db: Db, ctx: TenantContext, fn: (tx: Tx) => 
     await tx.execute(
       sql`select set_config('role', ${role}, true),
                  set_config('app.workspace_id', ${ctx.workspaceId}, true),
-                 set_config('app.actor_id', ${ctx.actorId ?? ''}, true)${traceTag()}`,
+                 set_config('app.actor_id', ${ctx.actorId ?? ''}, true),
+                 set_config('app.portal_session', ${ctx.portalSession ?? ''}, true)${traceTag()}`,
     );
     return fn(tx);
   });

@@ -17,6 +17,7 @@ import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { TaskPanel } from '../../task-list';
+import { PortalAccessCard } from '../../portal-access';
 
 export default function ContactPage() {
   const { id } = useParams<{ id: string }>();
@@ -153,6 +154,7 @@ function ContactView({ id }: { id: string }) {
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
             </CardContent>
           </Card>
+          <PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

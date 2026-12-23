@@ -82,6 +82,21 @@ export const limitChatSend = (ip: string) => guard(() => perIpChatSends.consume(
 export const limitChat = (tokenHash: string) => guard(() => perChat.consume(tokenHash));
 export const limitChatStart = (widgetId: string) => guard(() => perWidgetStarts.consume(widgetId));
 
+/** The client portal: its own budgets, so a client's typos never lock the team out. */
+const perIpPortal = new RateLimiterMemory({ keyPrefix: 'portal_ip', points: 30, duration: 15 * 60 });
+const perPortalAccount = new RateLimiterMemory({ keyPrefix: 'portal_acct', points: 10, duration: 15 * 60 });
+/** From any address: far above a client's own tries, far below guessing a password. */
+const perPortalAccountAnywhere = new RateLimiterMemory({ keyPrefix: 'portal_acct_all', points: 100, duration: 60 * 60 });
+const perIpPortalLinks = new RateLimiterMemory({ keyPrefix: 'portal_link_ip', points: 30, duration: 15 * 60 });
+const perPortalAnswers = new RateLimiterMemory({ keyPrefix: 'portal_answer', points: 30, duration: 60 * 60 });
+export const limitPortalSignIn = (ip: string, account: string) => guard(async () => {
+  await perIpPortal.consume(ip);
+  await perPortalAccount.consume(`${ip}:${account}`);
+  await perPortalAccountAnywhere.consume(account);
+});
+export const limitPortalLinks = (ip: string) => guard(() => perIpPortalLinks.consume(ip));
+export const limitPortalAnswers = (portalUserId: string) => guard(() => perPortalAnswers.consume(portalUserId));
+
 async function guard(work: () => Promise<unknown>): Promise<void> {
   try {
     await work();
