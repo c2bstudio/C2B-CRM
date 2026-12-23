@@ -133,6 +133,13 @@ describe('the portal role', () => {
     await pg.query(`update portal_users set link_hash = decode(repeat('0a', 32), 'hex'), link_expires_at = now() + interval '1 hour' where id = $1`, [user]);
     expect(await app(`select signed_in from portal_use_link(decode(repeat('0a', 32), 'hex'), 'h2', decode(repeat('0b', 32), 'hex'))`)).toEqual([{ signed_in: false }]);
     expect((await pg.query('select 1 from portal_sessions where portal_user_id = $1', [user])).rows).toEqual([]);
+    const left = async () => (await pg.query('select password_hash, mfa_on_at is not null as code from portal_users where id = $1', [user])).rows;
+    expect(await left()).toEqual([{ password_hash: 'h2', code: true }]);
+    await app(`update portal_users set disabled_at = now() where id = '${user}'`);
+    await app(`update portal_users set disabled_at = null where id = '${user}'`);
+    expect(await left()).toEqual([{ password_hash: null, code: true }]); // the same person, so the code app stays
+    await app(`update portal_users set email = 'someone-else@client.test' where id = '${user}'`);
+    expect(await left()).toEqual([{ password_hash: null, code: false }]);
     await app(`update portal_users set mfa_secret = null, mfa_on_at = null, mfa_last_step = null where id = '${user}'`);
     expect(await portal('select on_at from portal_mfa()')).toEqual([{ on_at: null }]);
   });
