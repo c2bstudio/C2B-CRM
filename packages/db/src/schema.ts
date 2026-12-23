@@ -2995,7 +2995,7 @@ export const aiUses = pgTable('ai_uses', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   userId: uuid('user_id'),
-  kind: text('kind', { enum: ['draft', 'summary', 'score'] }).notNull(),
+  kind: text('kind', { enum: ['draft', 'summary', 'score', 'quote'] }).notNull(),
   aboutId: uuid('about_id').notNull(),
   asked: bytea('asked'),
   status: text('status', { enum: ['started', 'done', 'failed'] }).notNull().default('started'),
@@ -3009,7 +3009,7 @@ export const aiUses = pgTable('ai_uses', {
   // "on delete set null (user_id)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_ai_uses_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_ai_uses_ws_id').on(t.workspaceId, t.id),
-  check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score'])`),
+  check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score', 'quote'])`),
   check('ai_uses_asked_check', sql`octet_length(asked) = 32`),
   check('ai_uses_status_check', sql`status = any (array['started', 'done', 'failed'])`),
   check('ai_uses_tries_check', sql`tries >= 1 and tries <= 3`),

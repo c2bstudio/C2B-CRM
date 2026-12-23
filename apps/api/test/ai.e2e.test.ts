@@ -118,6 +118,35 @@ it('scores a lead with reasons, and saves nothing', async () => {
   expect(await balance()).toBe(before);
 });
 
+it('drafts the items of a proposal from a description, and leaves unknown prices open', async () => {
+  const quote = async (title: string, price: number, token = owner) => (await call('POST', '/v1/quotes', { title, contactId: token === owner ? contact : null, items: [{ description: `${title} work`, qty: 1, unitPaise: price, taxRateBp: 1800 }] }, token)).json().id as string;
+  const old = await quote('Earlier', 1_250_050);
+  await quote('Never sent', 77_700);
+  expect((await app.inject({ method: 'PATCH', url: `/v1/quotes/${old}`, payload: { status: 'sent' }, headers: { authorization: `Bearer ${owner}` } })).statusCode).toBe(200);
+  const id = await quote('Shop', 0);
+  const draft = (over: object = {}, token = owner) => ask({ kind: 'quote', about: 'quote', aboutId: id, brief: 'An online shop with 20 products', ...over }, token);
+  text = JSON.stringify({ items: [{ description: 'Shop design', qty: 1, price: 12500.5, taxPercent: 18 }, { description: 'Adding products', qty: 20, price: null, taxPercent: 18 }], check: ['Set a price for adding products'] });
+  const before = await balance();
+  expect((await draft({}, member)).json()).toEqual({
+    items: [{ description: 'Shop design', qty: 1, unitPaise: 1_250_050, taxRateBp: 1800 }, { description: 'Adding products', qty: 20, unitPaise: null, taxRateBp: 1800 }],
+    check: ['Set a price for adding products'],
+  });
+  expect(await balance()).toBe(before - 500);
+  const data = JSON.parse(asked[0]!.messages[0]!.content) as { brief: string; client: string; earlierItems: { description: string; price: number }[] };
+  expect(data).toMatchObject({ brief: 'An online shop with 20 products', title: 'Shop', client: 'Ravi', currency: 'INR' });
+  expect(data.earlierItems).toMatchObject([{ description: 'Earlier work', price: 12500.5 }]); // sent ones only
+  expect((await call('GET', `/v1/quotes/${id}`)).json().items).toHaveLength(1); // nothing is saved
+
+  for (const bad of [{ brief: 'Shop' }, { brief: undefined }, { about: 'lead', aboutId: lead }, { brief: 'x'.repeat(2001) }]) expect((await draft(bad)).statusCode).toBe(400);
+  expect((await draft({}, viewer)).statusCode).toBe(403);
+  await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50 }, other);
+  expect((await draft({}, other)).statusCode).toBe(404);
+  expect((await draft({ aboutId: old })).json().error.code).toBe('quote_sent');
+  text = JSON.stringify({ items: [{ description: 'Shop', qty: 1, price: -5, taxPercent: 18 }], check: [] });
+  expect((await draft()).json().error.code).toBe('ai_no_answer');
+  expect(await balance()).toBe(before - 500);
+});
+
 it('refuses viewers, strangers and what does not fit', async () => {
   expect((await ask({}, viewer)).statusCode).toBe(403);
   expect((await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50, was: { enabled: false, monthlyLimit: 200 } }, other)).statusCode).toBe(200);

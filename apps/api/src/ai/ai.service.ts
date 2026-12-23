@@ -1,6 +1,6 @@
-import { ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { aiSettings, aiSetup, AiTrouble, askAi, sql, withTenant, type AiQuestion, type Db, type Tx } from '@c2b/db';
-import { aiScore, type AiAnswer, type AiSettings, type AskAiInput, type ChangeAiInput } from '@c2b/schemas';
+import { aiQuote, aiScore, type AiAnswer, type AiSettings, type AskAiInput, type ChangeAiInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash } from '../paging.js';
@@ -29,13 +29,26 @@ const TASK = {
   draft: `You draft an answer for a small business to its customer. Someone on the team reads, changes and sends it. ${CARE} Answer the customer's latest message, in the language they wrote it in, politely and briefly. Where the team has to fill something in, write it in [square brackets]. "hint" is from the team and says what the answer should do; follow it. Give only the text of the answer: no subject, no remarks around it, no formatting marks.`,
   summary: `You sum up a record or a conversation for someone on the team of a small business who has one minute. ${CARE} Say who it is about, what they want, where it stands and what is open, in at most six short lines of plain English, each starting with "- ". Give only the summary.`,
   score: `You judge how likely a lead is to become a paying customer of a small business. ${CARE} Give a score from 0 (hopeless) to 100 (ready to buy) and two to four short reasons in plain English, each naming what in the data it rests on. Judge need, budget, timing, answers and how complete the details are. Never judge by name, gender, religion, caste, nationality or anything like them. With little data, stay near 50 and say so.`,
+  quote: `You draft the items of a priced proposal for a small business. Someone on the team checks and changes them before the client sees anything. ${CARE} "brief" is from the team and says what the work is; follow it. Split the work into one to twelve clear items, each with a short description a client understands, a quantity and a price for one unit, before tax, in the given currency. A price comes only from the brief, or from "earlierItems", which are this business's own past prices for the same kind of work. Where neither gives one, the price is null: never estimate or guess it. When the brief names one price for all the work, divide it so that the items add up to exactly that. "taxPercent" is what the brief or the same earlier item says, otherwise 18. In "check", name in short plain sentences what the team should look at before sending, such as prices that are missing, prices taken from earlier work, and things the brief leaves open. Write in the language of the brief.`,
+};
+const QUOTE = {
+  type: 'object', additionalProperties: false, required: ['items', 'check'],
+  properties: {
+    items: {
+      type: 'array', items: {
+        type: 'object', additionalProperties: false, required: ['description', 'qty', 'price', 'taxPercent'],
+        properties: { description: { type: 'string' }, qty: { type: 'number' }, price: { type: ['number', 'null'], description: 'For one unit, before tax. Null when no price was given.' }, taxPercent: { type: 'number' } },
+      },
+    },
+    check: { type: 'array', items: { type: 'string' } },
+  },
 };
 const SCORE = {
   type: 'object', additionalProperties: false, required: ['score', 'reasons'],
   properties: { score: { type: 'integer', description: '0 to 100' }, reasons: { type: 'array', items: { type: 'string' } } },
 };
 
-/** Drafts, summaries and lead scores (migration 0063). Nothing it says is sent or saved by itself. */
+/** Drafts, summaries, lead scores and proposal items (migrations 0063 and 0070). Nothing it says is sent or saved by itself. */
 @Injectable()
 export class AiService {
   private readonly setup = aiSetup();
@@ -79,11 +92,12 @@ export class AiService {
     if (!setup) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
     if (Date.now() < this.restUntil) throw resting();
     const { attempt, charge, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number; charge: string }> => {
-      const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary') : await this.record(tx, input.about, input.aboutId);
+      const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary')
+        : input.kind === 'quote' ? { brief: input.brief, ...await this.quote(tx, input.aboutId) } : await this.record(tx, input.about, input.aboutId);
       const [r] = rows<{ said: string; attempt: number; charge: string }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
       const why = WHY[r!.said];
       if (why) throw refuse(...why);
-      return { attempt: r!.attempt, charge: r!.charge, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
+      return { attempt: r!.attempt, charge: r!.charge, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }), ...(input.kind === 'quote' && { schema: QUOTE }) };
     });
     // Outside the transaction: an answer takes seconds.
     let answer: AiAnswer | null = null;
@@ -93,6 +107,9 @@ export class AiService {
       if (input.kind === 'score') {
         const { score, reasons } = aiScore.parse(JSON.parse(text));
         answer = { score, reasons };
+      } else if (input.kind === 'quote') {
+        const { items, check } = aiQuote.parse(JSON.parse(text));
+        answer = { check, items: items.map((i) => ({ description: i.description, qty: i.qty, unitPaise: i.price === null ? null : Math.round(i.price * 100), taxRateBp: Math.round(i.taxPercent * 100) })) };
       } else answer = { text: text.slice(0, 10_000) };
     } catch (err) {
       this.log.warn(err instanceof AiTrouble ? err.message : 'The answer did not have the right form');
@@ -115,6 +132,19 @@ export class AiService {
       from conversations c join workspaces w on w.id = c.workspace_id where c.id = ${id}`));
     if (!c) throw new NotFoundException({ error: { code: 'not_found', message: 'Conversation not found' } });
     return fit({ ...c }, { messages: await this.messages(tx, sql`m.conversation_id = ${id} ${notes ? sql`` : sql`and m.direction <> 'note'`}`, 40) });
+  }
+
+  /** A draft proposal's title and client, and what this business charged before in the same currency. */
+  private async quote(tx: Tx, id: string): Promise<object> {
+    const [q] = rows<{ title: string; currency: string; status: string; client: string | null; business: string }>(await tx.execute(sql`select q.title, q.currency, q.status, c.name as client, w.name as business
+      from quotes q join workspaces w on w.id = q.workspace_id left join contacts c on c.workspace_id = q.workspace_id and c.id = q.contact_id and c.deleted_at is null where q.id = ${id} and q.deleted_at is null`));
+    if (!q) throw new NotFoundException({ error: { code: 'not_found', message: 'Proposal not found' } });
+    const { status, ...head } = q;
+    if (status !== 'draft') throw new BadRequestException({ error: { code: 'quote_sent', message: 'Move the proposal back to draft first' } });
+    const earlierItems = rows<object>(await tx.execute(sql`select q.sent_at::date as date, left(i ->> 'description', 300) as description, (i ->> 'qty')::numeric::float8 as qty, (i ->> 'unitPaise')::numeric::float8 / 100 as price, (i ->> 'taxRateBp')::numeric::float8 / 100 as "taxPercent"
+      from (select x.sent_at, x.items from quotes x where x.id <> ${id} and x.currency = ${q.currency} and x.sent_at is not null and x.deleted_at is null order by x.sent_at desc limit 20) q
+        cross join lateral jsonb_array_elements(q.items) i order by q.sent_at desc limit 60`));
+    return fit(head, { earlierItems });
   }
 
   private async record(tx: Tx, about: 'lead' | 'contact', id: string): Promise<object> {

@@ -2422,7 +2422,7 @@ export interface Segment { id: string; name: string; rules: SegmentRules; revisi
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
 
 // AI assistant ---------------------------------------------------------------------------
-export const AI_KINDS = ['draft', 'summary', 'score'] as const;
+export const AI_KINDS = ['draft', 'summary', 'score', 'quote'] as const;
 export type AiKind = (typeof AI_KINDS)[number];
 export const saveAiInput = z.strictObject({ enabled: z.boolean(), monthlyLimit: z.number('Enter a number').check(z.int('Use a whole number'), z.minimum(1, 'Allow at least 1 answer'), z.maximum(100_000, 'At most 100,000 answers')) });
 /** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
@@ -2443,11 +2443,21 @@ export const askAiInput = z.discriminatedUnion('kind', [
   z.strictObject({ ...aiAbout, kind: z.literal('draft'), about: z.literal('conversation'), hint: z.optional(z.string().check(z.trim(), z.maxLength(300, 'Keep it under 300 characters'))) }),
   z.strictObject({ ...aiAbout, kind: z.literal('summary'), about: z.enum(['conversation', 'lead', 'contact']) }),
   z.strictObject({ ...aiAbout, kind: z.literal('score'), about: z.literal('lead') }),
+  z.strictObject({ ...aiAbout, kind: z.literal('quote'), about: z.literal('quote'), brief: z.string().check(z.trim(), z.minLength(10, 'Say in a sentence what the work is'), z.maxLength(2000, 'Keep it under 2,000 characters')) }),
 ]);
 export type AskAiInput = z.infer<typeof askAiInput>;
 /** What a score has to look like when it comes back. */
 export const aiScore = z.object({ score: z.number().check(z.int(), z.minimum(0), z.maximum(100)), reasons: z.array(z.string().check(z.minLength(1), z.maxLength(500))).check(z.minLength(1), z.maxLength(8)) });
-export type AiAnswer = { text: string } | { score: number; reasons: string[] };
+/** What the items of a proposal have to look like: prices in whole currency, null where the assistant was given none. */
+export const aiQuote = z.object({
+  items: z.array(z.object({
+    description: quoteItem.shape.description, qty: quoteItem.shape.qty, taxPercent: z.number().check(z.minimum(0), z.maximum(100)),
+    price: z.nullable(z.number().check(z.minimum(0), z.maximum(1_000_000_000))),
+  })).check(z.minLength(1), z.maxLength(30)),
+  check: z.array(z.string().check(z.minLength(1), z.maxLength(500))).check(z.maxLength(8)),
+});
+export interface AiQuoteItem { description: string; qty: number; unitPaise: number | null; taxRateBp: number }
+export type AiAnswer = { text: string } | { score: number; reasons: string[] } | { items: AiQuoteItem[]; /** What the team should look at before sending. */ check: string[] };
 
 // Campaigns ------------------------------------------------------------------------------
 /** What stands for the person in a campaign. `packages/db/src/campaigns.ts` fills the same ones. */

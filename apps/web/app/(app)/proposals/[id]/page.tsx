@@ -21,7 +21,8 @@ import { errorMessage, SavedNote, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
-import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
+import { isBlank, ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
+import { DraftItems } from '../draft-items';
 import { StatusBadge } from '../status';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
@@ -299,6 +300,8 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
   const [currency, setCurrency] = useState(quote.currency);
   const [validUntil, setValidUntil] = useState(quote.validUntil ?? '');
   const [rows, setRows] = useState<Row[]>(() => startRows(quote.items));
+  /** Saving starts this form again, which would lose an answer still on its way. */
+  const [drafting, setDrafting] = useState(false);
   const change = <T,>(set: (v: T) => void) => (v: T) => { set(v); onDirty(); };
 
   function save() {
@@ -318,7 +321,7 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
         <CardDescription>A draft: change anything, then mark it as sent.</CardDescription>
       </CardHeader>
       <CardContent>
-        <form method="post" onSubmit={(e) => { e.preventDefault(); save(); }} noValidate className="grid gap-5">
+        <form method="post" onSubmit={(e) => { e.preventDefault(); if (!drafting) save(); }} noValidate className="grid gap-5">
           <fieldset disabled={disabled || busy} className="@container grid gap-4">
             <Field label="Title" htmlFor="q-title">
               <Input id="q-title" value={title} onChange={(e) => change(setTitle)(e.target.value)} autoComplete="off" />
@@ -338,11 +341,13 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
             </div>
           </fieldset>
 
+          <DraftItems quoteId={quote.id} disabled={disabled || busy} otherCurrency={currency !== quote.currency} onAsking={setDrafting}
+            onItems={(items) => { setRows((rs) => [...rs.filter((r) => !isBlank(r)), ...items]); onDirty(); }} />
           <ItemRows rows={rows} setRows={setRows} currency={currency} disabled={disabled || busy} onDirty={onDirty} />
           {(rowError ?? error) && <p role="alert" className="text-sm text-destructive">{rowError ?? error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <SavedNote show={done} />
-            <Button type="submit" disabled={disabled || busy}>{busy ? 'Saving…' : 'Save draft'}</Button>
+            <Button type="submit" disabled={disabled || busy || drafting}>{busy ? 'Saving…' : 'Save draft'}</Button>
           </div>
         </form>
       </CardContent>
