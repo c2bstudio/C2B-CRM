@@ -107,6 +107,9 @@ describe('a run', () => {
     const record = await as(a, (tx) => loadWorkflowRecord(tx, 'lead', high));
     const before = (await tasksFor(high)).length;
     expect(previewWorkflow(version!.steps as WorkflowStep[], record!).map((p) => p.detail)).toEqual(['Yes', 'Would add the task “High”', 'Yes', 'Would add the task “Web”', 'Would add the task “Both”']);
+    const after = step({ kind: 'if', field: 'status', op: 'is', value: 'contacted', then: [task('Next')], else: [] });
+    expect(previewWorkflow([step({ kind: 'set_status', status: 'contacted' }), after], record!).map((p) => p.detail)).toEqual(['Would set the status to contacted', 'Yes', 'Would add the task “Next”']);
+    expect(previewWorkflow([after], record!).map((p) => p.detail)).toEqual(['No']);
     expect(await tasksFor(high)).toHaveLength(before);
   });
 
@@ -242,7 +245,7 @@ describe('triggers', () => {
     const [won, sent, done] = [await publish('deal_won', null, [task('Kick off {name}')]), await publish('quote_sent', null, [task('Follow up {name}')]), await publish('project_done', null, [task('Review {name}')])];
     const [deal, quote, project] = [newId(), newId(), newId()];
     await as(a, async (tx) => {
-      const [open] = await tx.select().from(stages).where(eq(stages.kind, 'open')).limit(1);
+      const [open] = await tx.select().from(stages).where(sql`${stages.kind} = 'open' and exists (select from stages w where w.pipeline_id = ${stages.pipelineId} and w.kind = 'won')`).limit(1);
       const [win] = await tx.select().from(stages).where(sql`${stages.pipelineId} = ${open!.pipelineId} and ${stages.kind} = 'won'`);
       await tx.insert(deals).values({ id: deal, workspaceId: a.workspaceId, pipelineId: open!.pipelineId, stageId: open!.id, title: 'Shop' });
       await tx.insert(quotes).values({ id: quote, workspaceId: a.workspaceId, number: 900, title: 'Offer' });

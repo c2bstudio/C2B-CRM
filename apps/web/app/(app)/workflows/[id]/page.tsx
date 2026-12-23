@@ -241,6 +241,8 @@ function TryIt({ workflow: w, dirty }: { workflow: Workflow; dirty: boolean }) {
   const [result, setResult] = useState<WorkflowTest | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** Goes up with each saved draft: an answer about an earlier one is not shown. */
+  const draft = useRef(0);
   useEffect(() => {
     let live = true;
     setRecords(null);
@@ -251,14 +253,17 @@ function TryIt({ workflow: w, dirty }: { workflow: Workflow; dirty: boolean }) {
       (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
   }, [subject.list]);
-  useEffect(() => { setResult(null); }, [w.revision]);
+  useEffect(() => { draft.current++; setResult(null); }, [w.revision]);
 
   async function run() {
+    const asked = draft.current;
     setBusy(true);
     setError(null);
     try {
-      setResult(await api<WorkflowTest>(`/v1/workflows/${w.id}/test`, { method: 'POST', body: { recordId } }));
+      const next = await api<WorkflowTest>(`/v1/workflows/${w.id}/test`, { method: 'POST', body: { recordId } });
+      if (asked === draft.current) setResult(next);
     } catch (err) {
+      if (asked !== draft.current) return;
       setResult(null);
       setError(errorMessage(err));
     } finally {

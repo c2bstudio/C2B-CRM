@@ -81,7 +81,9 @@ const span = (minutes: number) => {
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
 /** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
-export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
+export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] => preview(steps, { ...record, fields: { ...record.fields } });
+/** `record` is a copy that takes on each new status, as later conditions would find it. */
+function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
   return steps.flatMap((s): WorkflowPreview[] => {
     const line = (detail: string) => ({ stepId: s.id, kind: s.kind, detail });
     switch (s.kind) {
@@ -89,10 +91,12 @@ export function previewWorkflow(steps: WorkflowStep[], record: WorkflowRecord): 
       case 'wait_until': return [line(`Would wait until ${s.on}`)];
       case 'if': {
         const yes = matches(record, s);
-        return [line(yes ? 'Yes' : 'No'), ...previewWorkflow(yes ? s.then : s.else, record)];
+        return [line(yes ? 'Yes' : 'No'), ...preview(yes ? s.then : s.else, record)];
       }
       case 'create_task': return [line(`Would add the task “${taskTitle(s.title, record)}”`)];
-      case 'set_status': return [line(`Would set the status to ${s.status}`)];
+      case 'set_status':
+        record.fields.status = s.status;
+        return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
     }

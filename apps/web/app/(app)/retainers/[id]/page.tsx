@@ -135,7 +135,7 @@ function Existing({ id, canWrite }: { id: string; canWrite: boolean }) {
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{error.text}</AlertTitle>
-          <Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => void load()}>Load the latest</Button>
+          <Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => void act(async () => { await load(); return null; })}>Load the latest</Button>
         </Alert>
       )}
       <Made retainerId={id} />

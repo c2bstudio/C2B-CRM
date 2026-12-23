@@ -48,6 +48,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
     const g = ++gen.current;
     setError(null);
     setMore(false);
+    setNext(null); // its place in the list may be gone
     try {
       const page = await api<ExpensePage>(`/v1/expenses?${query}`);
       if (g === gen.current) { setItems(page.items); setTotals(page.totals); setNext(page.nextCursor); }
