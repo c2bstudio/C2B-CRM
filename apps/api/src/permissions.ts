@@ -56,6 +56,9 @@ const RULES = {
   'whatsapp.manage': ['owner', 'admin'],
   // Migration 0061 enforces the same in row-level security.
   'sms.manage': ['owner', 'admin'],
+  // Migration 0062 enforces the same in row-level security.
+  'campaigns.read': ['owner', 'admin', 'member', 'viewer'],
+  'campaigns.manage': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.
   'payments.read': ['owner', 'admin', 'member', 'viewer'],
   'payments.write': ['owner', 'admin', 'member'],

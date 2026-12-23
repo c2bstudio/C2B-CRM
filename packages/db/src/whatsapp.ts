@@ -6,7 +6,8 @@ import { keepFiles, type KeptFile } from './mail.js';
 import { oneLine, tidyText } from './mime.js';
 import { openCredential } from './razorpay.js';
 import { readStored, type StorageSetup } from './storage.js';
-import { asJobRunner, type Db } from './tenant.js';
+import { messages } from './schema.js';
+import { asJobRunner, type Db, type Tx } from './tenant.js';
 
 /** WhatsApp through Meta's Cloud API: connecting a number, its templates, and messages both ways. */
 
@@ -383,6 +384,26 @@ async function sendOne(setup: WhatsappSetup, m: Out, still: Still): Promise<Sent
   const id = (a.messages as { id?: string }[] | undefined)?.[0]?.id;
   if (!id) throw new MetaTrouble('Meta answered something else', true);
   return { result: 'sent', external: `wa:${id}` };
+}
+
+export interface NewWhatsapp {
+  /** The conversation with this number, if there is one; else `id` is for a new one, with `status` and `assigneeId`. */
+  found: string | null; id: string; status: 'pending' | 'closed'; assigneeId: string | null;
+  messageId: string; workspaceId: string; authorId: string; phone: string; name: string | null; contactId: string | null; leadId: string | null;
+  template: { name: string; language: string; params: { name: string; text: string }[] }; body: string;
+  /** What was asked for, when it was made by a request. */
+  createHash?: Buffer;
+}
+/** Writes down a message from a template; `sendWhatsapp` sends it. The caller holds the lock on the number. */
+export async function queueWhatsapp(tx: Tx, m: NewWhatsapp): Promise<string> {
+  const id = m.found ?? m.id;
+  const preview = Array.from(m.body.replace(/\s+/g, ' ')).slice(0, 200).join('');
+  // Named columns only: the role may not write the rest, not even as defaults.
+  if (!m.found) await tx.execute(sql`insert into conversations (id, workspace_id, channel, phone, name, contact_id, lead_id, assignee_id, assigned_at, status, preview)
+    values (${id}, ${m.workspaceId}, 'whatsapp', ${m.phone}, ${m.name ? m.name.slice(0, 100) : null}, ${m.contactId}, ${m.leadId}, ${m.assigneeId}, ${m.assigneeId ? sql`now()` : sql`null`}, ${m.status}, ${preview})`);
+  await tx.insert(messages).values({ id: m.messageId, workspaceId: m.workspaceId, conversationId: id, direction: 'out', authorId: m.authorId, body: m.body, delivery: 'queued', template: m.template, createHash: m.createHash, createdAt: sql`clock_timestamp()` });
+  if (m.found) await tx.execute(sql`update conversations set last_message_at = clock_timestamp(), preview = ${preview} where id = ${id}`);
+  return id;
 }
 
 /** Sends the messages that wait. Answers how many it tried. */

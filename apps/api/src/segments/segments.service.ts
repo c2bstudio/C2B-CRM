@@ -1,5 +1,5 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, contacts, desc, eq, isNull, segments, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, asc, campaigns, contacts, desc, eq, isNull, segments, sql, withTenant, type Db, type Tx } from '@c2b/db';
 import type { CreateSegmentInput, Segment, SegmentPreview, SegmentRules, UpdateSegmentInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -75,6 +75,8 @@ export class SegmentsService {
     assertCan(ctx.role, 'segments.write');
     await this.inTenant(ctx, async (tx) => {
       if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this segment. Look at it again first.');
+      const [used] = await tx.select({ name: campaigns.name }).from(campaigns).where(and(eq(campaigns.segmentId, id), eq(campaigns.status, 'scheduled'))).limit(1);
+      if (used) throw refused('segment_in_use', `The campaign ${used.name} is about to go to this segment. Take it back to a draft first.`);
       await tx.update(segments).set({ deletedAt: new Date() }).where(eq(segments.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'segment.deleted', meta, { type: 'segment', id });
     });

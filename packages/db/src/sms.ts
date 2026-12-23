@@ -2,7 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { readText } from './answer.js';
 import { oneLine } from './mime.js';
-import { asJobRunner, type Db } from './tenant.js';
+import { asJobRunner, type Db, type Tx } from './tenant.js';
 
 /** SMS in India through MSG91, with texts registered on DLT. One account at MSG91 sends for every workspace. */
 
@@ -103,6 +103,18 @@ export async function smsRegister(setup: SmsSetup, t: SmsRegistration, go: typeo
   const id = ((await ask(setup, 'sms/addTemplate', form, go)).data as { template_id?: unknown } | undefined)?.template_id;
   if (typeof id !== 'string' || !id || id.length > 100) throw new SmsTrouble('MSG91 answered something else', true);
   return id;
+}
+
+export interface NewSms { id: string; workspaceId: string; templateId: string; kind: string; contactId: string | null; leadId: string | null; authorId: string; phone: string; body: string; params: string[] }
+/** Pays for a message and writes it down; `sendSms` sends it. Nothing is written when the wallet says no. */
+export async function queueSms(tx: Tx, setup: SmsSetup, m: NewSms): Promise<'ok' | 'empty' | 'capped'> {
+  const parts = smsParts(m.body);
+  const cost = parts * setup.pricePaise;
+  const paid = ((await tx.execute(sql`select wallet_spend(${m.workspaceId}::uuid, 'sms', ${parts}, ${cost}, ${`sms:${m.id}`}) as r`)) as unknown as { rows: { r: 'ok' | 'empty' | 'capped' }[] }).rows[0]!.r;
+  // Named columns only: the role may not write the rest, not even as defaults.
+  if (paid === 'ok') await tx.execute(sql`insert into sms_messages (id, workspace_id, template_id, contact_id, lead_id, author_id, phone, body, params, parts, cost_paise, next_at)
+    values (${m.id}, ${m.workspaceId}, ${m.templateId}, ${m.contactId}, ${m.leadId}, ${m.authorId}, ${m.phone}, ${m.body}, array(select jsonb_array_elements_text(${JSON.stringify(m.params)}::jsonb)), ${parts}, ${cost}, sms_time(${m.kind}))`);
+  return paid;
 }
 
 interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'unsure' | 'stopped' | 'gone' }

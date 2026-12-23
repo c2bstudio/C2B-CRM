@@ -1,0 +1,124 @@
+import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import type { PGlite } from '@electric-sql/pglite';
+import { afterAll, beforeAll, expect, it } from 'vitest';
+import { newId, runCampaigns, type Db } from '@c2b/db';
+import type { Campaign, CampaignPage } from '@c2b/schemas';
+import { testApp } from './helpers.js';
+
+// Campaigns over HTTP. How the worker sends is tested in packages/db/test/campaigns.test.ts.
+
+let app: NestFastifyApplication;
+let pg: PGlite;
+let db: Db;
+let ip = 0;
+let owner = '';
+let member = '';
+let viewer = '';
+let other = '';
+let segmentId = '';
+const PASSWORD = 'long enough pass';
+const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
+  app.inject({ method, url, payload: body, remoteAddress: `10.62.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
+const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@camp.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token as string;
+const mail = { channel: 'email', waitDays: 0, subject: 'Hello {first_name}', body: 'News' };
+const input = (over: object = {}) => ({ id: newId(), name: 'October news', segmentId, steps: [mail, { ...mail, waitDays: 3 }], ...over });
+const make = async (over: object = {}) => (await call('POST', '/v1/campaigns', input(over))).json() as Campaign;
+const act = (c: Campaign, action: string, over: object = {}, token = owner) => call('POST', `/v1/campaigns/${c.id}/status`, { action, expectedRevision: c.revision, ...over }, token);
+const send = () => runCampaigns(db, { email: true, sms: null });
+
+beforeAll(async () => {
+  ({ app, pg, db } = await testApp({ config: { EMAIL_FROM: 'crm@camp.test' } }));
+  owner = await signUp('host');
+  other = await signUp('elsewhere');
+  await pg.query('update users set email_verified_at = now()');
+  const join = async (role: string) => {
+    const { inviteUrl } = (await call('POST', '/v1/invitations', { email: `${role}@camp.test`, role })).json();
+    return (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: role, password: PASSWORD }, '')).json().token as string;
+  };
+  member = await join('member');
+  viewer = await join('viewer');
+  await call('POST', '/v1/contacts', { name: 'Asha Rao', email: 'asha@people.test', source: 'expo' });
+  await call('POST', '/v1/contacts', { name: 'Bina', phone: '+919800000002', source: 'expo' });
+  segmentId = (await call('POST', '/v1/segments', { id: newId(), name: 'Expo', rules: { match: 'all', conditions: [{ kind: 'source', op: 'is', value: 'expo' }] } })).json().id;
+});
+afterAll(async () => { await app?.close(); });
+
+it('saves a draft, once, and only what fits', async () => {
+  const body = input();
+  expect((await call('POST', '/v1/campaigns', body, '')).statusCode).toBe(401);
+  expect((await call('POST', '/v1/campaigns', body, member)).statusCode).toBe(403);
+  for (const bad of [{ steps: [] }, { steps: [{ ...mail, waitDays: 1 }] }, { steps: [{ ...mail, subject: 'a\nb' }] }, { steps: Array(11).fill(mail) }, { name: ' ' }, { status: 'running' }, { segmentId: newId() }]) expect((await call('POST', '/v1/campaigns', input(bad))).statusCode).toBe(400);
+  // Another workspace's segment is not there.
+  expect((await call('POST', '/v1/campaigns', body, other)).statusCode).toBe(400);
+  const made = await call('POST', '/v1/campaigns', body);
+  expect(made.statusCode).toBe(201);
+  expect(made.json()).toMatchObject({ status: 'draft', length: 2, people: 0, startsAt: null, segment: { name: 'Expo', deleted: false }, now: { active: 0 }, report: [{ sent: 0 }, { sent: 0 }] });
+  expect((await call('POST', '/v1/campaigns', body)).statusCode).toBe(200);
+  expect((await call('POST', '/v1/campaigns', { ...body, name: 'Else' })).json().error.code).toBe('id_taken');
+});
+
+it('changes a draft, but not over someone else, and not from outside', async () => {
+  const c = await make();
+  const change = { name: 'New', segmentId, steps: [mail], expectedRevision: 0 };
+  for (const [method, url, body] of [['GET', '', undefined], ['PATCH', '', change], ['DELETE', '', undefined], ['POST', '/status', { action: 'start', expectedRevision: 0 }]] as const) {
+    expect((await call(method, `/v1/campaigns/${c.id}${url}`, body, other)).statusCode).toBe(404);
+    if (method !== 'GET') expect((await call(method, `/v1/campaigns/${c.id}${url}`, body, viewer)).statusCode).toBe(403);
+  }
+  expect((await call('PATCH', `/v1/campaigns/${c.id}`, change)).json()).toMatchObject({ name: 'New', length: 1, revision: 1 });
+  expect((await call('PATCH', `/v1/campaigns/${c.id}`, change)).json().error.code).toBe('stale');
+  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).statusCode).toBe(204);
+  expect((await call('GET', `/v1/campaigns/${c.id}`)).statusCode).toBe(404);
+});
+
+it('schedules, takes back, sends, pauses, resumes and stops', async () => {
+  let c = await make();
+  const go = async (action: string, over: object = {}) => { const r = await act(c, action, over); expect(r.statusCode).toBe(200); c = r.json(); };
+  await go('start', { startsAt: new Date(Date.now() + 86_400_000).toISOString() });
+  expect(c.status).toBe('scheduled');
+  expect((await call('DELETE', `/v1/segments/${segmentId}`)).json().error.code).toBe('segment_in_use');
+  expect((await call('PATCH', `/v1/campaigns/${c.id}`, { name: 'X', segmentId, steps: [mail], expectedRevision: c.revision })).json().error.code).toBe('campaign_not_draft');
+  await go('draft');
+  expect(c).toMatchObject({ status: 'draft', startsAt: null });
+  await go('start');
+  await send();
+  c = (await call('GET', `/v1/campaigns/${c.id}`, undefined, viewer)).json();
+  expect(c).toMatchObject({ status: 'running', people: 2, now: { active: 2 }, report: [{ waiting: 1, sent: 0, skipped: { no_address: 1 } }, { waiting: 0 }] });
+  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).json().error.code).toBe('campaign_state');
+  await go('pause');
+  expect(c).toMatchObject({ status: 'paused', pauseReason: 'person' });
+  expect((await act(c, 'pause')).json().error.code).toBe('campaign_state');
+  await go('resume');
+  await go('stop');
+  expect(c.status).toBe('stopped');
+  expect(await send()).toBe(0);
+  expect((await call('DELETE', `/v1/campaigns/${c.id}`)).statusCode).toBe(204);
+});
+
+it('refuses to start what could not be sent', async () => {
+  const start = async (steps: object[]) => (await act(await make({ steps }), 'start')).json().error?.code;
+  expect(await start([{ channel: 'sms', waitDays: 0, templateId: newId(), params: [] }])).toBe('sms_off');
+  expect(await start([{ channel: 'whatsapp', waitDays: 0, templateId: newId(), params: [] }])).toBe('template_gone');
+  expect((await act(await make(), 'start', { startsAt: '2099-01-01T00:00:00Z' })).statusCode).toBe(400);
+  // Two people press Start at the same moment.
+  const c = await make();
+  expect((await Promise.all([act(c, 'start'), act(c, 'start')])).map((r) => r.statusCode).sort()).toEqual([200, 409]);
+});
+
+it('tells the owners in the bell when the worker had to pause', async () => {
+  const c = await make();
+  await act(c, 'start');
+  await runCampaigns(db, { email: false, sms: null });
+  for (let i = 0; i < 6; i++) await runCampaigns(db, { email: false, sms: null });
+  expect((await call('GET', `/v1/campaigns/${c.id}`)).json()).toMatchObject({ status: 'paused', pauseReason: 'channel' });
+  expect((await call('GET', '/v1/notifications')).json().items).toContainEqual(expect.objectContaining({ kind: 'campaign_paused' }));
+});
+
+it('lists them page by page, and keeps workspaces apart', async () => {
+  const first = (await call('GET', '/v1/campaigns?limit=2', undefined, viewer)).json() as CampaignPage;
+  expect(first.items).toHaveLength(2);
+  const second = (await call('GET', `/v1/campaigns?limit=2&cursor=${encodeURIComponent(first.nextCursor!)}`)).json() as CampaignPage;
+  expect(second.items.length).toBeGreaterThan(0);
+  expect(new Set([...first.items, ...second.items].map((c) => c.id)).size).toBe(first.items.length + second.items.length);
+  expect((await call('GET', '/v1/campaigns', undefined, other)).json()).toEqual({ items: [], nextCursor: null });
+  expect((await call('GET', '/v1/campaigns?limit=101')).statusCode).toBe(400);
+});

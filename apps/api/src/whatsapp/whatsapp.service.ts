@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
+  and, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
   whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
@@ -175,16 +175,9 @@ export class WhatsappService {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'consent.given', meta, { type, id, diff: { fields: ['whatsapp'] } });
       }
       const body = fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '');
-      const preview = Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('');
-      const id = found?.id ?? input.id;
+      let id: string;
       try {
-        await tx.transaction(async (sp) => {
-          // Named columns only: the role may not write the rest, not even as defaults.
-          if (!found) await sp.execute(sql`insert into conversations (id, workspace_id, channel, phone, name, contact_id, lead_id, assignee_id, assigned_at, status, preview)
-            values (${id}, ${ctx.workspaceId}, 'whatsapp', ${who.phone}, ${who.name ? who.name.slice(0, 100) : null}, ${who.contactId}, ${who.leadId}, ${ctx.userId}, now(), 'pending', ${preview})`);
-          await sp.insert(messages).values({ id: input.messageId, workspaceId: ctx.workspaceId, conversationId: id, direction: 'out', authorId: ctx.userId, body, delivery: 'queued', template, createHash: hash, createdAt: sql`clock_timestamp()` });
-          if (found) await sp.update(conversations).set({ lastMessageAt: sql`clock_timestamp()`, preview }).where(eq(conversations.id, id));
-        });
+        id = await tx.transaction((sp) => queueWhatsapp(sp, { ...who, found: found?.id ?? null, id: input.id, status: 'pending', assigneeId: ctx.userId, messageId: input.messageId, workspaceId: ctx.workspaceId, authorId: ctx.userId, template, body, createHash: hash }));
       } catch (err) {
         if (pgCode(err) === '23505') throw refuse('id_taken', 'This id is already used');
         throw err;

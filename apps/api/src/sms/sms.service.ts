@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, channelConsents, contacts, eq, isNull, leads, newId, readSmsReport, smsBlanks, smsFill, smsMessages, smsParts, SmsRefused, smsRegister, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
+  and, channelConsents, contacts, eq, isNull, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -165,21 +165,16 @@ export class SmsService {
         const [noted] = await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: 'sms', phone: person.phone, state: 'in', source: 'team', notedBy: ctx.userId }).onConflictDoNothing().returning({ id: channelConsents.id });
         if (noted) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'consent.given', meta, { type: contact ? 'contact' : 'lead', id: recordId, diff: { fields: ['sms'] } });
       }
-      const body = smsFill(t.body, params);
-      const parts = smsParts(body);
-      const costPaise = parts * setup.pricePaise;
+      const { phone } = person;
+      let paid: 'ok' | 'empty' | 'capped';
       try {
-        // Named columns only: the role may not write the rest, not even as defaults.
-        await tx.transaction((sp) => sp.execute(sql`insert into sms_messages (id, workspace_id, template_id, contact_id, lead_id, author_id, phone, body, params, parts, cost_paise, next_at)
-          values (${input.id}, ${ctx.workspaceId}, ${t.id}, ${contact ? recordId : null}, ${contact ? null : recordId}, ${ctx.userId}, ${person.phone}, ${body},
-            array(select jsonb_array_elements_text(${JSON.stringify(params)}::jsonb)), ${parts}, ${costPaise}, sms_time(${t.kind}))`));
+        paid = await tx.transaction((sp) => queueSms(sp, setup, { id: input.id, workspaceId: ctx.workspaceId, templateId: t.id, kind: t.kind, contactId: contact ? recordId : null, leadId: contact ? null : recordId, authorId: ctx.userId, phone, body: smsFill(t.body, params), params }));
       } catch (err) {
         if (pgCode(err) === '23505') throw refuse('id_taken', 'This id is already used');
         throw err;
       }
-      const [paid] = rows<{ r: string }>(await tx.execute(sql`select wallet_spend(${ctx.workspaceId}::uuid, 'sms', ${parts}, ${costPaise}, ${`sms:${input.id}`}) as r`));
-      if (paid?.r === 'capped') throw refuse('wallet_capped', 'This month’s limit on the wallet is reached. An owner can raise it under Plan and billing.');
-      if (paid?.r !== 'ok') throw refuse('wallet_empty', 'There is not enough in the wallet for this SMS. An owner can top it up under Plan and billing.');
+      if (paid === 'capped') throw refuse('wallet_capped', 'This month’s limit on the wallet is reached. An owner can raise it under Plan and billing.');
+      if (paid !== 'ok') throw refuse('wallet_empty', 'There is not enough in the wallet for this SMS. An owner can top it up under Plan and billing.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sms.sent', meta, { type: contact ? 'contact' : 'lead', id: recordId });
       return { message: await this.one(tx, input.id), created: true };
     });

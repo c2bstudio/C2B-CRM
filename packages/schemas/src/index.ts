@@ -1284,7 +1284,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
-  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' });
+  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' | 'campaign_paused' });
 export interface NotificationList {
   unread: number; items: Notification[];
   /** Open conversations with something I have not read, counted up to 100. */
@@ -2253,6 +2253,54 @@ export type DeleteSeenQuery = z.infer<typeof deleteSeenQuery>;
 export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
 /** Who the rules match now: how many, and the newest few. */
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
+
+// Campaigns ------------------------------------------------------------------------------
+/** What stands for the person in a campaign. `packages/db/src/campaigns.ts` fills the same ones. */
+export const CAMPAIGN_FIELDS = { name: 'Full name', first_name: 'First name', company: 'Company', business: 'Your business' } as const;
+const campaignWait = z.number('Enter a number of days').check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(90, 'At most 90 days between messages'));
+const campaignFillText = (what: string, max: number) => z.string().check(z.trim(), z.minLength(1, `Write the ${what}`), z.maxLength(max, `Keep the ${what} under ${max.toLocaleString('en')} characters`));
+const campaignParams = z.array(blankText).check(z.maxLength(20));
+export const campaignStep = z.discriminatedUnion('channel', [
+  z.strictObject({ channel: z.literal('email'), waitDays: campaignWait, subject: campaignFillText('subject', 200).check(z.refine((v) => !/[\r\n]/.test(v), 'Keep the subject on one line')), body: campaignFillText('message', 5000) }),
+  z.strictObject({ channel: z.literal('whatsapp'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a template' }), params: campaignParams }),
+  z.strictObject({ channel: z.literal('sms'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a text' }), params: campaignParams }),
+]);
+export type CampaignStep = z.infer<typeof campaignStep>;
+const campaignSteps = z.array(campaignStep).check(z.minLength(1, 'Add a message'), z.maxLength(10, 'At most 10 messages'), z.refine((s) => !s[0] || s[0].waitDays === 0, 'The first message goes out when the campaign starts'));
+const campaignContent = { name: z.string().check(z.trim(), z.minLength(1, 'Name the campaign'), z.maxLength(100)), segmentId: z.uuid({ error: 'Pick a segment' }), steps: campaignSteps };
+const campaignRevision = z.number().check(z.int(), z.minimum(0));
+export const createCampaignInput = z.strictObject({ id: v7Id, ...campaignContent });
+export type CreateCampaignInput = z.infer<typeof createCampaignInput>;
+export const updateCampaignInput = z.strictObject({ ...campaignContent, expectedRevision: campaignRevision });
+export type UpdateCampaignInput = z.infer<typeof updateCampaignInput>;
+/** draft: takes a scheduled one back. */
+export const campaignActionInput = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('start'), expectedRevision: campaignRevision, startsAt: z.optional(z.iso.datetime({ error: 'Pick a date and time' })) }),
+  z.strictObject({ action: z.enum(['draft', 'pause', 'resume', 'stop']), expectedRevision: campaignRevision }),
+]);
+export type CampaignActionInput = z.infer<typeof campaignActionInput>;
+export const listCampaignsQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))), limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30) });
+export type ListCampaignsQuery = z.infer<typeof listCampaignsQuery>;
+export type CampaignStatus = 'draft' | 'scheduled' | 'running' | 'paused' | 'done' | 'stopped';
+export type CampaignPauseReason = 'person' | 'wallet_empty' | 'wallet_capped' | 'segment' | 'channel' | 'sender' | 'confirm_email';
+export type CampaignSkip = 'no_address' | 'no_consent' | 'same_address' | 'blank' | 'bounced';
+export interface CampaignSummary {
+  id: string; name: string; segment: { id: string; name: string; deleted: boolean }; status: CampaignStatus; pauseReason: CampaignPauseReason | null;
+  /** How many messages it has. */
+  length: number;
+  /** Who was in the segment when it started; 0 before. */
+  people: number;
+  startsAt: string | null; finishedAt: string | null; createdAt: string;
+}
+export interface CampaignPage { items: CampaignSummary[]; nextCursor: string | null }
+export interface CampaignStepReport { waiting: number; sent: number; failed: number; skipped: Partial<Record<CampaignSkip, number>> }
+export interface Campaign extends CampaignSummary {
+  steps: CampaignStep[]; revision: number;
+  /** One for each message. */
+  report: CampaignStepReport[];
+  /** Where the people are. */
+  now: { active: number; done: number; optedOut: number; deleted: number };
+}
 
 // Landing pages ------------------------------------------------------------------------
 const blockText = (max: number, message: string) => z.string().check(z.trim(), z.minLength(1, message), z.maxLength(max));

@@ -11,8 +11,10 @@ export {
 } from './webhooks.js';
 export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
 export { inboundSetup, proveInbound, readInbound, readMailboxes, sendAnswers, type InboundSetup, type MailSetup } from './mail.js';
-export { readSmsReport, sendSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
-export { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
+export { campaignFill, runCampaigns, type CampaignPause, type CampaignSetup, type CampaignStep } from './campaigns.js';
+export { customFilter, FilterError, hasAnyTag, isDay, likeLiteral, LINK_SQL, matchOption, segmentWhere, type SegmentWhereRules } from './filters.js';
+export { queueSms, readSmsReport, sendSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
+export { fillTemplate, queueWhatsapp, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,

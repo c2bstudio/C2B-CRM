@@ -113,6 +113,10 @@ Indian rules (TRAI) want every business registered with a telecom operator's DLT
 
 Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
 
+### Campaigns
+
+The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign, waits while 500 messages of that workspace are still to go out, and lets every other email go first. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
+
 ### Files
 
 Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.

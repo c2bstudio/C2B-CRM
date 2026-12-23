@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
-  Download, Webhook, Gauge, LifeBuoy, Network
+  Download, Webhook, Gauge, LifeBuoy, Network, Megaphone
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -63,7 +63,7 @@ const SECTIONS: NavSection[] = [
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
     ],
   },
-  { items: [{ href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
+  { items: [{ href: '/campaigns', label: 'Campaigns', icon: Megaphone, ready: true }, { href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
   {
     label: 'Settings',
     items: [
@@ -277,6 +277,7 @@ function notice(n: Notification): { title: string; text: string; href: string } 
     };
     case 'google_broken': return { title: 'Your Google account is disconnected', text: 'Your calendar and mail are no longer in step. Connect it again.', href: '/settings/google' };
     case 'whatsapp_alert': return { title: 'WhatsApp needs a look', text: 'Your number, its quality at Meta or a template changed.', href: '/settings/whatsapp' };
+    case 'campaign_paused': return { title: 'A campaign is paused', text: 'It could not go on by itself. Open it to see why.', href: '/campaigns' };
     case 'support_reply': return { title: 'Your question was answered', text: 'Help and feedback', href: '/help' };
     case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
   }
