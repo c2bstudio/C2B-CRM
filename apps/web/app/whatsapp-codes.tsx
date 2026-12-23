@@ -45,7 +45,7 @@ export function WhatsappCodes({ onDone }: { onDone: (recoveryCodes: string[]) =>
 
   if (sentTo) {
     return (
-      <form method="post" onSubmit={(e) => void turnOn(e)} noValidate className="flex flex-wrap items-end gap-2">
+      <form method="post" onSubmit={(e) => void turnOn(e)} noValidate className="flex flex-wrap items-start gap-2 [&>button]:mt-5.5">
         <Field label={`Code sent on WhatsApp to ${sentTo}`} htmlFor="whatsapp-code" error={error}>
           <Input id="whatsapp-code" value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus className="w-32 font-mono tracking-widest" />
         </Field>
@@ -55,7 +55,7 @@ export function WhatsappCodes({ onDone }: { onDone: (recoveryCodes: string[]) =>
     );
   }
   return (
-    <form method="post" onSubmit={(e) => void send(e)} noValidate className="flex flex-wrap items-end gap-2">
+    <form method="post" onSubmit={(e) => void send(e)} noValidate className="flex flex-wrap items-start gap-2 [&>button]:mt-5.5">
       <Field label="Or get the codes on WhatsApp" htmlFor="whatsapp-number" error={error} hint="Your number with its country code">
         <Input id="whatsapp-number" type="tel" value={number} onChange={(e) => setNumber(e.target.value)} autoComplete="tel" maxLength={25} placeholder="+91 98000 00000" className="w-56" />
       </Field>
