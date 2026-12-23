@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy } from 'lucide-react';
 import type { ChatWidget } from '@c2b/schemas';
 import { saveChatWidgetInput } from '@c2b/schemas';
@@ -24,16 +24,20 @@ function ChatSettings({ canManage }: { canManage: boolean }) {
   const [widget, setWidget] = useState<ChatWidget | null>();
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     setError(null);
     try {
-      setWidget((await api<{ widget: ChatWidget | null }>('/v1/inbox/chat-widget')).widget);
+      const { widget: now } = await api<{ widget: ChatWidget | null }>('/v1/inbox/chat-widget');
+      if (g !== gen.current) return;
+      setWidget(now);
       setVersion((v) => v + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      if (g === gen.current) setError(errorMessage(err));
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
   return (
     <div className="grid grid-cols-1 gap-6">
       <header>
@@ -51,10 +55,12 @@ function ChatSettings({ canManage }: { canManage: boolean }) {
 function WidgetForm({ widget, canManage, onSaved }: { widget: ChatWidget | null; canManage: boolean; onSaved: (w: ChatWidget) => void }) {
   const { error, busy, done, run } = useSave(saveChatWidgetInput);
   const [enabled, setEnabled] = useState(widget?.enabled ?? true);
-  const [greeting, setGreeting] = useState(widget?.greeting ?? 'Hi! How can we help?');
-  const [assign, setAssign] = useState(widget?.assign ?? 'nobody');
-  const dirty = !widget || enabled !== widget.enabled || greeting !== widget.greeting || assign !== widget.assign;
-  useUnloadWarning(widget !== null && dirty);
+  const was = widget ?? { enabled: true, greeting: 'Hi! How can we help?', assign: 'nobody' as const };
+  const [greeting, setGreeting] = useState(was.greeting);
+  const [assign, setAssign] = useState<ChatWidget['assign']>(was.assign);
+  const changed = enabled !== was.enabled || greeting !== was.greeting || assign !== was.assign;
+  const dirty = !widget || changed;
+  useUnloadWarning(changed);
   const off = busy || !canManage;
   function save(e: FormEvent) {
     e.preventDefault();

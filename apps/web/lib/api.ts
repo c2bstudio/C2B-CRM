@@ -57,6 +57,6 @@ export async function follow(path: string, onEvent: () => void, signal: AbortSig
     if (done) return;
     const events = (text + value).split('\n\n');
     text = events.pop()!;
-    if (events.some((e) => e.includes('data: {'))) onEvent();
+    for (const e of events) if (e.includes('data: {')) onEvent();
   }
 }

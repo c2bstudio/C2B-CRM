@@ -87,7 +87,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     const text = body.trim();
     if (!text || busy) return;
     const named = kind === 'note' ? mentions.filter((m) => text.includes(`@${members.find((x) => x.userId === m)?.name}`)) : [];
-    const key = `${kind}:${text}`;
+    const key = `${kind}:${text}:${named.join()}`;
     if (tried.current.key !== key) tried.current = { key, id: uuidv7() };
     setBusy(true);
     setError(null);

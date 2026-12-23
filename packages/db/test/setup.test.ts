@@ -30,5 +30,9 @@ describe('sample records', () => {
     await expect(mark(member)).rejects.toThrow();
     expect(await as(member, (tx) => tx.delete(sampleRecords).returning())).toEqual([]);
     expect(await as(member, (tx) => tx.select().from(sampleRecords))).toHaveLength(1);
+    await pg.query(`update memberships set role = 'viewer' where user_id = $1`, [member.ownerId]);
+    await expect(mark(member)).rejects.toThrow();
+    expect(await as(member, (tx) => tx.delete(sampleRecords).returning())).toEqual([]);
+    expect(await as(member, (tx) => tx.select().from(sampleRecords))).toHaveLength(1);
   });
 });

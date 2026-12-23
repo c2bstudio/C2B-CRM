@@ -53,11 +53,12 @@ export class SetupService {
         added.pipelines = 1;
       }
 
-      const counts = new Map((await tx.select({ entity: customFields.entity, n: sql<number>`count(*)::int` }).from(customFields).groupBy(customFields.entity)).map((r) => [r.entity as string, r.n]));
+      const keys = await tx.select({ entity: customFields.entity, key: customFields.key }).from(customFields);
       const fields = set.fields.flatMap((f) => {
-        const position = counts.get(f.entity) ?? 0;
-        if (position >= MAX_FIELDS) return [];
-        counts.set(f.entity, position + 1);
+        const same = keys.filter((k) => k.entity === f.entity);
+        const position = same.length;
+        if (position >= MAX_FIELDS || same.some((k) => k.key === f.key)) return [];
+        keys.push({ entity: f.entity, key: f.key });
         return [{ ...f, options: f.options ?? [], id: newId(), workspaceId, position }];
       });
       if (fields.length) added.fields = (await tx.insert(customFields).values(fields).onConflictDoNothing().returning({ id: customFields.id })).length;
@@ -81,7 +82,7 @@ export class SetupService {
   async addSample(ctx: AuthContext, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'workspace.update');
     await this.inTenant(ctx, async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('setup:' || app_workspace_id()::text, 0))`);
+      for (const what of ['setup', 'pipelines']) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`${what}:`} || app_workspace_id()::text, 0))`);
       if ((await tx.select({ id: sampleRecords.recordId }).from(sampleRecords).limit(1)).length) return;
       const [workspaceId, ownerId] = [ctx.workspaceId, ctx.userId];
       const base = () => ({ id: newId(), workspaceId, ownerId });

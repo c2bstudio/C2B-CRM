@@ -105,7 +105,7 @@ export class InboxService {
       }).onConflictDoNothing().returning(messageColumns);
       if (!made) {
         const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
-        if (!had || had.direction !== direction || had.body !== body || had.authorId !== ctx.userId) throw idTaken();
+        if (!had || had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
         return { message: toMessage(had), created: false };
       }
       await tx.update(conversations).set({ lastMessageAt: made.createdAt, ...(direction === 'out' && { preview: Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('') }) }).where(eq(conversations.id, id));
@@ -204,10 +204,13 @@ export class InboxService {
     if (!body) throw new BadRequestException({ error: { code: 'invalid_input', message: 'body: Write a message' } });
     if (known) await limitChat(sha(known).toString('hex'));
     else await limitChatStart(widgetId.toLowerCase());
-    const [saved] = await withoutTenant(this.db, async (tx) => rows<{ conversation_id: string; workspace_id: string; saved: boolean }>(await tx.execute(sql`
-      select * from chat_send(${widgetId}::uuid, ${sha(own)}, ${newId()}::uuid, ${input.id}::uuid, ${body}, ${(input.name && clean(input.name)) || null}, ${input.email ?? null})`)));
-    if (!saved) throw chatOff();
-    if (!saved.saved) throw idTaken();
+    const saved = await withoutTenant(this.db, async (tx) => {
+      const [made] = rows<{ conversation_id: string; workspace_id: string; saved: boolean }>(await tx.execute(sql`
+      select * from chat_send(${widgetId}::uuid, ${sha(own)}, ${newId()}::uuid, ${input.id}::uuid, ${body}, ${(input.name && clean(input.name)) || null}, ${input.email ?? null})`));
+      if (!made) throw chatOff();
+      if (!made.saved) throw idTaken(); // in here, so a conversation made for it goes again
+      return made;
+    });
     this.live.tell(team(saved.workspace_id), { id: saved.conversation_id });
     this.live.tell(visitor(saved.conversation_id));
     return { token: own };

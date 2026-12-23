@@ -109,6 +109,19 @@ describe('the team', () => {
     await refused(as(b, (tx) => tx.insert(messages).values({ id: newId(), workspaceId: b.workspaceId, conversationId, direction: 'out', authorId: b.ownerId, body: 'x' })), /fk_messages_conversation/);
   });
 
+  it('keeps what is stored within its limits', async () => {
+    const { conversation_id: conversationId } = (await send('limits'))!;
+    const bad: [string, string, unknown][] = [
+      ['chat_widgets', 'greeting', ' '], ['chat_widgets', 'greeting', 'x'.repeat(301)], ['chat_widgets', 'assign', 'someone'], ['chat_widgets', 'revision', -1],
+      ['conversations', 'name', ' '], ['conversations', 'name', 'x'.repeat(101)], ['conversations', 'email', 'x'.repeat(255)], ['conversations', 'preview', 'x'.repeat(201)],
+      ['conversations', 'status', 'gone'], ['conversations', 'revision', -1],
+    ];
+    for (const [table, column, value] of bad) {
+      await refused(pg.query(`update ${table} set ${column} = $1 where workspace_id = $2`, [value, a.workspaceId]), new RegExp(`${table}_${column}_check`));
+    }
+    await pg.query('update conversations set name = $1, preview = $2 where id = $3', ['x'.repeat(100), 'x'.repeat(200), conversationId]);
+  });
+
   it('keeps each person\'s reading to themselves', async () => {
     const { conversation_id: conversationId } = (await send('read'))!;
     const read = (w: typeof a, userId = w.ownerId) => as(w, (tx) => tx.insert(conversationReads).values({ workspaceId: a.workspaceId, conversationId, userId, readAt: new Date() }));

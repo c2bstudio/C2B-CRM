@@ -10,7 +10,7 @@ import { Input } from '@c2b/ui/input';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { useLive } from '@/lib/live';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 /** /f/chat/:id, a visitor's chat with a workspace, in the frame chat.js opens on its website. */
@@ -53,8 +53,14 @@ function Chat({ id }: { id: string }) {
   }, [path, headers]);
   useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
   useLive(chat?.started ? `${path}/events` : null, () => void load(), headers);
-  const count = chat?.messages.length ?? 0;
-  useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [count]);
+  useEffect(() => {
+    const back = () => { if (document.visibilityState === 'visible') void load(); };
+    document.addEventListener('visibilitychange', back);
+    return () => document.removeEventListener('visibilitychange', back);
+  }, [load]);
+  useUnloadWarning(body.trim() !== '');
+  const newest = chat?.messages.at(-1)?.id;
+  useLayoutEffect(() => { if (box.current) box.current.scrollTop = box.current.scrollHeight; }, [newest]);
 
   async function send(e: FormEvent) {
     e.preventDefault();
@@ -73,7 +79,8 @@ function Chat({ id }: { id: string }) {
       setBody('');
       await load();
     } catch (err) {
-      setError(errorMessage(err));
+      if (err instanceof ApiFailure && err.code === 'chat_off') { setOff(true); setChat(null); }
+      else setError(errorMessage(err));
     } finally {
       setBusy(false);
     }

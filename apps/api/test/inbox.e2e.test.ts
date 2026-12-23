@@ -99,7 +99,10 @@ describe('the chat bubble', () => {
     expect(first.headers['set-cookie']).toMatch(/^chat_[0-9a-f]{32}=.*HttpOnly/);
     // The answer was lost, so the page sends the same again without a token.
     // Someone who knows the message but not the browser's own key gets no way in.
+    const count = async () => ((await call('GET', '/v1/inbox?status=all', undefined, owner)).json() as ConversationPage).items.length;
+    const before = await count();
     expect((await say('I need a site', undefined, { id })).json().error.code).toBe('id_taken');
+    expect(await count()).toBe(before); // and leaves no empty conversation behind
     expect((await say('I need a site', undefined, { id, key })).json()).toEqual({ token });
     expect((await say('Changed', undefined, { id, key })).json().error.code).toBe('id_taken');
     await say('By next month', token);
@@ -146,7 +149,9 @@ describe('the inbox', () => {
     expect([(await ids('status=snoozed')).includes(c.id), (await ids('status=open')).includes(c.id)]).toEqual([true, false]);
     await new Promise((r) => setTimeout(r, 1300));
     expect([(await ids('status=snoozed')).includes(c.id), (await ids('status=open')).includes(c.id), (await get(c.id)).status]).toEqual([false, true, 'open']);
-    now = (await patch({ status: 'closed', expectedRevision: now.revision })).json();
+    const both = await Promise.all([patch({ status: 'closed', expectedRevision: now.revision }), patch({ status: 'closed', expectedRevision: now.revision }, member)]);
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    now = both.find((r) => r.statusCode === 200)!.json();
     await say('One more thing', token);
     expect(await get(c.id)).toMatchObject({ status: 'open', assigneeId: memberId });
     expect((await patch({ status: 'closed', expectedRevision: now.revision })).json().error.code).toBe('stale'); // they have not seen the new message
@@ -179,6 +184,11 @@ describe('the inbox', () => {
     const id = newId();
     const codes = [(await reply(c.id, 'Hi', { id })).statusCode, (await reply(c.id, 'Hi', { id })).statusCode, (await reply(c.id, 'Else', { id })).statusCode, (await reply(c.id, 'Hi', { id }, member)).statusCode];
     expect(codes).toEqual([201, 200, 409, 409]);
+    const { conversation: d } = await start();
+    const noted = { id: newId(), kind: 'note' };
+    expect((await reply(d.id, 'See this', { ...noted, mentions: [memberId] })).statusCode).toBe(201);
+    expect((await reply(d.id, 'See this', { ...noted, mentions: [] })).json().error.code).toBe('id_taken');
+    expect((await reply(d.id, 'See this', { ...noted, mentions: [memberId] })).statusCode).toBe(200);
     const page = (await call('GET', `/v1/inbox/${c.id}/messages?limit=1`, undefined, owner)).json() as MessagePage;
     const rest = (await call('GET', `/v1/inbox/${c.id}/messages?limit=1&cursor=${encodeURIComponent(page.nextCursor!)}`, undefined, owner)).json() as MessagePage;
     expect([page.items[0]!.body, rest.items[0]!.body, rest.nextCursor]).toEqual(['Hi', 'Hello', null]);

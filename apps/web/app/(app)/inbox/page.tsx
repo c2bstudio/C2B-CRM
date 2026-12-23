@@ -39,17 +39,29 @@ function Inbox() {
   /** Goes up when another list is shown: a page being added outlives a refresh, but not that. */
   const view = useRef(0);
   const shown = useRef(30);
+  /** Goes up when a page is added: a refresh that began before it is too short. */
+  const pages = useRef(0);
 
-  const load = useCallback(async (cursor?: string) => {
+  const load = useCallback(async (cursor?: string): Promise<void> => {
     const of = view.current;
+    const p = pages.current;
     const g = cursor ? gen.current : ++gen.current;
     const old = () => (cursor ? of !== view.current : g !== gen.current);
     try {
+      const get = (limit: number, from?: string) => api<ConversationPage>(`/v1/inbox?status=${status}&who=${who}&limit=${limit}${from ? `&cursor=${encodeURIComponent(from)}` : ''}`);
+      const add = (had: Conversation[], more: Conversation[]) => [...had, ...more.filter((x) => !had.some((h) => h.id === x.id))];
+      let page = await get(cursor ? 30 : Math.min(shown.current, 100), cursor);
+      let fresh = page.items;
       // A refresh fetches as many as are on screen, so the list does not shrink under the reader.
-      const page = await api<ConversationPage>(`/v1/inbox?status=${status}&who=${who}&limit=${cursor ? 30 : Math.min(shown.current, 100)}${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`);
+      while (!cursor && !old() && page.nextCursor && fresh.length < shown.current) {
+        page = await get(100, page.nextCursor);
+        fresh = add(fresh, page.items);
+      }
       if (old()) return;
+      if (cursor) pages.current++;
+      else if (p !== pages.current) return await load();
       setItems((had) => {
-        const list = cursor ? [...(had ?? []), ...page.items.filter((x) => !had?.some((h) => h.id === x.id))] : page.items;
+        const list = cursor ? add(had ?? [], fresh) : fresh;
         shown.current = Math.max(30, list.length);
         return list;
       });
@@ -72,7 +84,15 @@ function Inbox() {
   }, []);
   const changed = useCallback(() => { void load(); setTick((t) => t + 1); }, [load]);
   useLive('/v1/inbox/events', changed);
-  const read = useCallback(() => setItems((had) => had?.map((c) => (c.id === openId ? { ...c, unread: false, mentioned: false } : c)) ?? null), [openId]);
+  // A snooze that runs out tells nobody: look now and then.
+  useEffect(() => {
+    const timer = setInterval(() => { if (document.visibilityState === 'visible') changed(); }, 30_000);
+    return () => clearInterval(timer);
+  }, [changed]);
+  const read = useCallback(() => {
+    setItems((had) => had?.map((c) => (c.id === openId ? { ...c, unread: false, mentioned: false } : c)) ?? null);
+    void load(); // a list asked for before this would show it unread again
+  }, [openId, load]);
 
   return (
     <div className="grid grid-cols-1 gap-4">
