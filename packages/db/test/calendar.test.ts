@@ -29,7 +29,11 @@ const make = async (start: string) => {
   expect(r!.said).toBe('ok');
   return id;
 };
-const read = (busy: [string, string][]) => visitor(sql`select calendar_read(${account}::uuid, ${JSON.stringify(busy)}::jsonb)`);
+const read = async (busy: [string, string][], claim?: string) => {
+  if (!claim) await pg.query('update google_accounts set checking_at = now()');
+  const now = claim ?? (await pg.query<{ at: string }>('select checking_at::text as at from google_accounts')).rows[0]!.at;
+  await visitor(sql`select calendar_read(${account}::uuid, ${now}, ${JSON.stringify(busy)}::jsonb)`);
+};
 const connect = async (w = a) => {
   const id = newId();
   await as(w, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token) values (${id}, ${w.workspaceId}, ${w.ownerId}, 'me@g.test', ${sealCredential(KEY, googleOwner(id), 'refresh-1')})`));
@@ -95,7 +99,7 @@ it('offers no times until a connected calendar was read, then leaves out its bus
   expect(await times(d)).toHaveLength(6);
   account = await connect();
   expect(await times(d)).toEqual([]);
-  const dues = () => visitor<{ id: string; refresh_token: Uint8Array; until: string }>(sql`select * from calendar_due(${page}::uuid, 60)`);
+  const dues = () => visitor<{ id: string; refresh_token: Uint8Array; until: string; claim: string }>(sql`select * from calendar_due(${page}::uuid, 60)`);
   const [found] = await dues();
   expect(found!.id).toBe(account);
   expect(await dues()).toEqual([]); // being read already
@@ -106,7 +110,13 @@ it('offers no times until a connected calendar was read, then leaves out its bus
   expect(await times(day(4))).toHaveLength(6);
   await pg.query("update google_accounts set busy_at = now() - interval '16 minutes'");
   expect(await times(d)).toEqual([]);
-  expect(await dues()).toHaveLength(1);
+  const [slow] = await dues();
+  // The first reading takes long, so another begins and ends before it.
+  await pg.query("update google_accounts set checking_at = now() - interval '11 seconds'");
+  const [quick] = await dues();
+  await read([[`${d}T10:00:00Z`, `${d}T13:00:00Z`]], quick!.claim);
+  await read([], slow!.claim);
+  expect(await times(d)).toEqual([]);
   await read([]);
 });
 
@@ -169,6 +179,33 @@ it('looks again when the meeting changed while it was being written', async () =
   expect(events.get(id.replaceAll('-', ''))!.status).toBe('cancelled');
 });
 
+it('looks once more when a slow try ends after a later one', async () => {
+  const id = await make(`${day(7)}T11:00:00Z`);
+  const key = id.replaceAll('-', '');
+  const slow = (async (input: string, init: RequestInit) => {
+    if (init.method === 'POST' && input.includes('/events')) {
+      await visitor(sql`select booking_change(${id}::uuid, null, null)`);
+      await run(); // finds nothing to take out
+    }
+    return google(input, init);
+  }) as typeof fetch;
+  await runCalendar(db, setup, KEY, slow);
+  expect(events.get(key)!.status).toBe('confirmed');
+  expect(await run()).toBe(1);
+  expect(events.get(key)!.status).toBe('cancelled');
+});
+
+it('stops promising a link an account cannot make', async () => {
+  const id = await make(`${day(6)}T12:00:00Z`);
+  const none = (async (input: string, init: RequestInit) => {
+    const res = await google(input, init);
+    if (!input.includes('/events')) return res;
+    return json(200, { ...(await res.json() as object), conferenceData: { createRequest: { status: { statusCode: 'failure' } } } });
+  }) as typeof fetch;
+  await runCalendar(db, setup, KEY, none);
+  expect((await visitor<{ b: object }>(sql`select booking_open(${id}::uuid) as b`))[0]!.b).toMatchObject({ location: null, meetSoon: false });
+});
+
 it('tries again while Google is down, and says so once when it no longer lets us in', async () => {
   await make(`${day(8)}T10:00:00Z`);
   trouble = 'down';
@@ -179,8 +216,10 @@ it('tries again while Google is down, and says so once when it no longer lets us
   const again = newId();
   const sealed = { id: again, refresh_token: sealCredential(KEY, googleOwner(again), 'refresh-1') };
   await expect(googleBusy(setup, KEY, sealed, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
-  await visitor(sql`select google_refused(${account}::uuid)`);
-  await visitor(sql`select google_refused(${account}::uuid)`);
+  await visitor(sql`select google_refused(${account}::uuid, ${Buffer.alloc(40)})`); // a token from before
+  expect(await one('select broken from google_accounts')).toEqual({ broken: false });
+  const { refresh_token: token } = await one<{ refresh_token: Uint8Array }>('select refresh_token from google_accounts');
+  for (let i = 0; i < 2; i++) await visitor(sql`select google_refused(${account}::uuid, ${Buffer.from(token)})`);
   expect(await one("select count(*)::int as n from notifications where kind = 'google_broken'")).toEqual({ n: 1 });
   expect(await times(day(9))).toEqual([]);
   trouble = null;

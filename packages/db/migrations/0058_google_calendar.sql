@@ -119,7 +119,8 @@ create or replace function booking_times(p_page uuid, p_from date, p_to date, p_
       select from calendar_busy c where c.workspace_id = p.workspace_id and c.account_id = p.calendar
         and c.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and c.ends_at + make_interval(mins => p.buffer_min) > s.at
         -- The meeting being moved is in the calendar as well. shortcut: only when nothing touches it there, as Google joins those up.
-        and not exists (select from bookings k where k.id = p_skip and k.starts_at = c.starts_at and k.ends_at = c.ends_at))
+        and not exists (select from bookings k join calendar_events e on e.workspace_id = k.workspace_id and e.booking_id = k.id and e.account_id = c.account_id and e.there
+          where k.id = p_skip and k.starts_at = c.starts_at and k.ends_at = c.ends_at))
     and (p.max_per_day is null or p.max_per_day > (
       select count(*) from bookings b where b.workspace_id = p.workspace_id and b.page_id = p.id and b.status = 'booked' and b.id is distinct from p_skip
         and b.starts_at >= (s.at at time zone p.zone)::date::timestamp at time zone p.zone
@@ -127,13 +128,14 @@ create or replace function booking_times(p_page uuid, p_from date, p_to date, p_
   order by s.at
   $$;
 
-/** Where to meet: the page's own words, or the Meet link. meetSoon: a link is being made. */
+/** Where to meet: the page's own words, or the Meet link. meetSoon: a link is being made; not every account can make one. */
 create or replace function booking_open(p_id uuid) returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
   select jsonb_build_object('id', b.id, 'startsAt', b.starts_at, 'endsAt', b.ends_at, 'status', b.status, 'name', b.name, 'location', coalesce(p.location, b.meet_url),
-    'meetSoon', p.location is null and b.meet_url is null and b.status = 'booked' and exists (select from google_accounts g where g.workspace_id = b.workspace_id and g.user_id = b.owner_id and g.calendar and not g.broken),
+    'meetSoon', p.location is null and b.meet_url is null and b.status = 'booked' and exists (select from google_accounts g join calendar_events e on e.workspace_id = g.workspace_id and e.account_id = g.id and e.booking_id = b.id and e.due
+      where g.workspace_id = b.workspace_id and g.user_id = b.owner_id and g.calendar and not g.broken),
     'pageId', p.id, 'pageName', p.name, 'businessName', w.name, 'host', u.name, 'timeZone', b.time_zone)
   from bookings b join booking_pages p on p.workspace_id = b.workspace_id and p.id = b.page_id
     join workspaces w on w.id = b.workspace_id and w.deleted_at is null left join users u on u.id = b.owner_id
@@ -141,7 +143,7 @@ create or replace function booking_open(p_id uuid) returns jsonb
   $$;
 
 /** The calendar behind a page, when what we know of it is older than p_seconds and nobody else is reading it now. */
-create function calendar_due(p_page uuid, p_seconds integer) returns table (id uuid, workspace_id uuid, refresh_token bytea, until timestamptz)
+create function calendar_due(p_page uuid, p_seconds integer) returns table (id uuid, workspace_id uuid, refresh_token bytea, until timestamptz, claim text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -151,18 +153,19 @@ create function calendar_due(p_page uuid, p_seconds integer) returns table (id u
         and (g.busy_at is null or g.busy_at < now() - make_interval(secs => greatest(p_seconds, 5)))
         and (g.checking_at is null or g.checking_at < now() - interval '10 seconds')
       returning g.id, g.workspace_id, g.refresh_token,
-        now() + make_interval(days => (select max(x.days_ahead) + 2 from booking_pages x where x.workspace_id = g.workspace_id and x.owner_id = g.user_id and x.archived_at is null))
+        now() + make_interval(days => (select max(x.days_ahead) + 2 from booking_pages x where x.workspace_id = g.workspace_id and x.owner_id = g.user_id and x.archived_at is null)),
+        g.checking_at::text
   $$;
 
-/** Keeps what Google said is taken: [[from, to], …]. */
-create function calendar_read(p_account uuid, p_busy jsonb) returns void
+/** Keeps what Google said is taken: [[from, to], …]. Not when someone else began reading since: theirs is newer. */
+create function calendar_read(p_account uuid, p_claim text, p_busy jsonb) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   g google_accounts;
 begin
-  select * into g from google_accounts x where x.id = p_account for update;
+  select * into g from google_accounts x where x.id = p_account and x.checking_at = p_claim::timestamptz for update;
   if not found then return; end if;
   delete from calendar_busy c where c.workspace_id = g.workspace_id and c.account_id = g.id;
   insert into calendar_busy (workspace_id, account_id, starts_at, ends_at)
@@ -171,12 +174,12 @@ begin
   update google_accounts x set busy_at = now(), checking_at = null where x.id = g.id;
 end $$;
 
-/** Google refused the token: say so once, and stop using it. */
-create function google_refused(p_account uuid) returns void
+/** Google refused this token: say so once, and stop using it. One from before the account was connected again says nothing. */
+create function google_refused(p_account uuid, p_token bytea) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with b as (update google_accounts g set broken = true, checking_at = null where g.id = p_account and not g.broken returning g.workspace_id, g.user_id)
+    with b as (update google_accounts g set broken = true, checking_at = null where g.id = p_account and g.refresh_token = p_token and not g.broken returning g.workspace_id, g.user_id)
     insert into notifications (id, workspace_id, user_id, kind) select gen_random_uuid(), b.workspace_id, b.user_id, 'google_broken' from b
   $$;
 
@@ -253,7 +256,12 @@ begin
     update bookings b set meet_url = p_meet from google_accounts g where b.id = p_booking and b.status = 'booked' and g.id = p_account and g.user_id = b.owner_id and b.meet_url is null;
   end if;
   -- calendar_follow() sets next_at to now, so a claim's two minutes tell whether something came in between.
-  if e.lease <> p_lease or e.next_at <= now() then return; end if;
+  if e.lease <> p_lease then
+    -- Someone else had it meanwhile, and this may have undone their work: look once more.
+    update calendar_events x set due = true, next_at = now() where x.booking_id = p_booking and x.account_id = p_account;
+    return;
+  end if;
+  if e.next_at <= now() then return; end if;
   update calendar_events x set due = p_result = 'retry' and e.tries < cardinality(waits), tries = case when p_result = 'retry' then e.tries + 1 else 0 end,
       next_at = now() + coalesce(waits[e.tries + 1], interval '0')
     where x.booking_id = p_booking and x.account_id = p_account;
@@ -270,5 +278,5 @@ begin
     execute format('alter function %s owner to auth_definer', f);
   end loop;
 end $$;
-grant execute on function calendar_due(uuid, integer), calendar_read(uuid, jsonb), google_refused(uuid) to app_user;
-grant execute on function calendar_claim(integer), calendar_done(uuid, uuid, integer, text, boolean, text), google_refused(uuid) to job_runner;
+grant execute on function calendar_due(uuid, integer), calendar_read(uuid, text, jsonb), google_refused(uuid, bytea) to app_user;
+grant execute on function calendar_claim(integer), calendar_done(uuid, uuid, integer, text, boolean, text), google_refused(uuid, bytea) to job_runner;

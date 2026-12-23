@@ -168,7 +168,7 @@ export async function runCalendar(db: Db, setup: GoogleSetup, key: Buffer, go: t
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(rows.map(async (d) => {
     const r = await writeEvent(setup, key, d, go).catch(async (err: unknown) => {
-      if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${d.account_id}::uuid)`));
+      if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${d.account_id}::uuid, ${d.refresh_token})`));
       return { result: 'retry' as const, there: d.there, meet: null };
     });
     await asJobRunner(db, (tx) => tx.execute(sql`select calendar_done(${d.booking_id}::uuid, ${d.account_id}::uuid, ${d.lease}, ${r.result}, ${r.there}, ${r.meet})`));

@@ -69,14 +69,14 @@ export class GoogleService {
       // The same account keeps its place, and with it what is linked to it.
       if (had && had.email.toLowerCase() === grant.email.toLowerCase()) {
         await tx.update(googleAccounts).set({ refreshToken: sealCredential(key, googleOwner(had.id), grant.refreshToken), broken: false }).where(eq(googleAccounts.id, had.id));
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta);
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id: had.id, diff: { fields: ['refreshToken'] } });
         return;
       }
       if (had) await tx.delete(googleAccounts).where(eq(googleAccounts.id, had.id));
       const id = newId();
       // In plain SQL: only these columns may be set.
       await tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token) values (${id}, ${ctx.workspaceId}, ${ctx.userId}, ${grant.email}, ${sealCredential(key, googleOwner(id), grant.refreshToken)})`);
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta);
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id });
     });
     return this.mine(ctx);
   }
@@ -85,20 +85,20 @@ export class GoogleService {
     assertCan(ctx.role, 'google.connect');
     await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       const gone = await tx.delete(googleAccounts).where(and(eq(googleAccounts.workspaceId, ctx.workspaceId), eq(googleAccounts.userId, ctx.userId))).returning({ id: googleAccounts.id });
-      if (gone.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.disconnected', meta);
+      if (gone.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.disconnected', meta, { type: 'google_account', id: gone[0]!.id });
     });
   }
 
   /** Reads the calendar behind a page again when what we know is older than this. A failure is not the visitor's: old knowledge counts for a while, then there are no times. */
   async refreshBusy(pageId: string, seconds: number): Promise<void> {
     if (!this.setup || !this.key) return;
-    const [due] = await withoutTenant(this.db, async (tx) => rows<{ id: string; refresh_token: Uint8Array; until: string | Date }>(await tx.execute(sql`select * from calendar_due(${pageId}::uuid, ${seconds})`)));
+    const [due] = await withoutTenant(this.db, async (tx) => rows<{ id: string; refresh_token: Uint8Array; until: string | Date; claim: string }>(await tx.execute(sql`select * from calendar_due(${pageId}::uuid, ${seconds})`)));
     if (!due) return;
     try {
       const busy = await googleBusy(this.setup, this.key, due, new Date(due.until));
-      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${JSON.stringify(busy)}::jsonb)`));
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${due.claim}, ${JSON.stringify(busy)}::jsonb)`));
     } catch (err) {
-      if (err instanceof GoogleRefused) await withoutTenant(this.db, (tx) => tx.execute(sql`select google_refused(${due.id}::uuid)`));
+      if (err instanceof GoogleRefused) await withoutTenant(this.db, (tx) => tx.execute(sql`select google_refused(${due.id}::uuid, ${due.refresh_token})`));
       this.log.warn(`calendar not read: ${err instanceof Error ? err.message.split('\n')[0] : 'unknown'}`);
     }
   }
