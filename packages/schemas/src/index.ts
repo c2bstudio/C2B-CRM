@@ -1825,6 +1825,10 @@ export const portalAnswerInput = z.strictObject({
 export type PortalAnswerInput = z.infer<typeof portalAnswerInput>;
 export type ClientAnswerKind = PortalAnswerInput['answer'];
 
+/** `checked`: the login moves to the contact's new address, and that is the same client. */
+export const portalInviteInput = z.nullish(z.strictObject({ checked: z.optional(z.boolean()) }));
+export type PortalInviteInput = z.infer<typeof portalInviteInput>;
+
 export interface PortalLinkPreview { email: string; business: string }
 /** Where to go after signing in with a link. */
 export interface PortalEntry { workspaceId: string }

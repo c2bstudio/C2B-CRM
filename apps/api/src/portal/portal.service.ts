@@ -90,13 +90,13 @@ export class PortalService {
         select id, name, status, progress, start_on::text as "startOn", due_on::text as "dueOn" from projects
         order by (status = 'done'), created_at desc, id desc limit ${LIST}`));
       const steps = list.length ? rows<{ id: string; projectId: string; name: string; dueOn: string | null; doneAt: string | Date | null; version: string; answer: ClientAnswerKind | null; comment: string | null; at: string | Date | null; answered: string | null }>(await tx.execute(sql`
-        select m.id, m.project_id as "projectId", m.name, m.due_on::text as "dueOn", m.done_at as "doneAt", milestone_version(m.revision, p.contact_id, m.created_at) as version,
+        select m.id, m.project_id as "projectId", m.name, m.due_on::text as "dueOn", m.done_at as "doneAt", milestone_version(m.revision, app_portal_who(), m.created_at) as version,
           a.answer, a.comment, a.created_at as at, a.version as answered
-        from milestones m join projects p on p.id = m.project_id left join lateral (select x.answer, x.comment, x.created_at, x.version from client_answers x
+        from milestones m left join lateral (select x.answer, x.comment, x.created_at, x.version from client_answers x
           where x.project_id = m.project_id and x.milestone_id = m.id order by x.created_at desc limit 1) a on true
         where m.project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by m.project_id, m.position, m.id limit 2000`)) : [];
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
-        select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, contact_id, sent_at) as version from quotes
+        select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, app_portal_who(), sent_at) as version from quotes
         order by sent_at desc, id desc limit ${LIST}`));
       const bills = rows<{ id: string; fy: number; seq: number; title: string; status: PortalInvoice['status']; currency: string; total: string | number; dueOn: string | null }>(await tx.execute(sql`
         select id, fy, seq, title, status, currency, total_paise as total, due_on::text as "dueOn" from invoices order by issued_at desc, id desc limit ${LIST}`));
@@ -151,7 +151,7 @@ export class PortalService {
    * A link for the client to choose a password: 7 days for a first one, an hour
    * for a reset. It replaces any earlier link and turns access back on.
    */
-  async invite(ctx: AuthContext, contactId: string, meta: RequestMeta): Promise<IssuedPortalLink> {
+  async invite(ctx: AuthContext, contactId: string, checked: boolean, meta: RequestMeta): Promise<IssuedPortalLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = newToken();
     return this.inTenant(ctx, async (tx) => {
@@ -159,7 +159,11 @@ export class PortalService {
       if (!c) throw notFound('Contact');
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId));
-      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && had.email.toLowerCase() === c.email.toLowerCase() ? 1 : 7 * 24})` };
+      const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
+      if (moved && !checked) {
+        throw new ConflictException({ error: { code: 'check_person', message: `This contact's portal login was for ${had.email}. With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
+      }
+      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
       let row;
       try {
         [row] = had
@@ -174,7 +178,7 @@ export class PortalService {
         }
         throw err;
       }
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(moved && { diff: { checked: true } }) });
       return { access: toAccess(row!), url: `${this.config.WEB_ORIGIN}/portal/link#${token}` };
     });
   }

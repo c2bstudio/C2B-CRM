@@ -16,6 +16,8 @@ create table portal_users (
   link_hash       bytea constraint uq_portal_users_link unique check (octet_length(link_hash) = 32),
   link_expires_at timestamptz,
   disabled_at     timestamptz,
+  -- Since when the login has this address. What was said before then was someone else's.
+  known_since     timestamptz not null default now(),
   last_sign_in_at timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),
@@ -118,10 +120,28 @@ create function forget_portal_password() returns trigger
 begin
   new.password_hash := null;
   new.password_set_at := null;
+  if new.email is distinct from old.email then new.known_since := now(); end if;
   return new;
 end $$;
 create trigger trg_portal_users_forget before update on portal_users for each row
   when (new.email is distinct from old.email or (new.disabled_at is not null and old.disabled_at is null)) execute function forget_portal_password();
+
+/** A contact with another address may be another person, so the login ends until the team makes a new link. */
+create function end_portal_of_old_address() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update portal_users u set disabled_at = now(), link_hash = null, link_expires_at = null
+    where u.workspace_id = new.workspace_id and u.contact_id = new.id and u.disabled_at is null and u.email is distinct from new.email;
+  if found then
+    insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id)
+      values (gen_random_uuid(), new.workspace_id, case when app_actor_id() is null then 'system' else 'user' end, app_actor_id(), 'contact.portal_revoked', 'contact', new.id);
+  end if;
+  return null;
+end $$;
+create trigger trg_contacts_portal_address after update of email on contacts for each row
+  when (new.email is distinct from old.email) execute function end_portal_of_old_address();
 
 /** Taking access away, or a new password, ends every session. */
 create function end_portal_sessions() returns trigger
@@ -229,6 +249,18 @@ create function app_portal_contact() returns uuid
       where u.id = app_actor_id() and u.workspace_id = app_workspace_id() and u.disabled_at is null
   $$;
 
+/** Since when this login has been the same person's. */
+create function app_portal_since() returns timestamptz
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select u.known_since from portal_users u where u.id = app_actor_id() and u.workspace_id = app_workspace_id() $$;
+
+/** Names the person a version is shown to. */
+create function app_portal_who() returns text
+  language sql stable
+  set search_path = public, pg_temp
+  as $$ select app_portal_contact() || '/' || extract(epoch from app_portal_since()) $$;
+
 /** The names at the top of the portal. */
 create function portal_me() returns table (name text, email text, business text)
   language sql stable security definer
@@ -256,16 +288,16 @@ create function portal_document(p_invoice uuid, p_quote uuid) returns jsonb
   $$;
 
 /** Names what a proposal offers, to whom and in which sending: a page left open for one client never answers for the next. */
-create function quote_version(p_title text, p_currency text, p_items jsonb, p_valid_until date, p_contact uuid, p_sent timestamptz) returns text
+create function quote_version(p_title text, p_currency text, p_items jsonb, p_valid_until date, p_who text, p_sent timestamptz) returns text
   language sql stable
   set search_path = public, pg_temp
-  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_title, p_currency, p_items, p_valid_until, p_contact, extract(epoch from p_sent))::text, 'UTF8')), 'hex'), 40) $$;
+  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_title, p_currency, p_items, p_valid_until, p_who, extract(epoch from p_sent))::text, 'UTF8')), 'hex'), 40) $$;
 
 /** The same for a milestone. created_at tells it from a deleted one whose id was used again. */
-create function milestone_version(p_revision integer, p_contact uuid, p_created timestamptz) returns text
+create function milestone_version(p_revision integer, p_who text, p_created timestamptz) returns text
   language sql stable
   set search_path = public, pg_temp
-  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_revision, p_contact, extract(epoch from p_created))::text, 'UTF8')), 'hex'), 40) $$;
+  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_revision, p_who, extract(epoch from p_created))::text, 'UTF8')), 'hex'), 40) $$;
 
 /**
  * Records a client's answer and gives the team a task about it, which their
@@ -302,7 +334,7 @@ begin
   if p_quote is not null then
     select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.parties is not null and t.deleted_at is null for update;
     if not found then return 'not_found'; end if;
-    if quote_version(q.title, q.currency, q.items, q.valid_until, q.contact_id, q.sent_at) <> p_version then return 'stale'; end if;
+    if quote_version(q.title, q.currency, q.items, q.valid_until, app_portal_who(), q.sent_at) <> p_version then return 'stale'; end if;
     if q.status <> 'sent' then return 'answered'; end if;
     if p_answer = 'accepted' and q.valid_until < (select (now() at time zone known_time_zone(w.timezone))::date from workspaces w where w.id = ws) then return 'expired'; end if;
     update quotes t set status = p_answer, accepted_at = case when p_answer = 'accepted' then now() end, declined_at = case when p_answer = 'declined' then now() end
@@ -314,7 +346,7 @@ begin
     select t.* into m from milestones t join projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
       where t.workspace_id = ws and t.id = p_milestone and t.client_visible and p.contact_id = client.id and p.deleted_at is null;
     if not found then return 'not_found'; end if;
-    if milestone_version(m.revision, client.id, m.created_at) <> p_version then return 'stale'; end if;
+    if milestone_version(m.revision, app_portal_who(), m.created_at) <> p_version then return 'stale'; end if;
     about := m.name;
   end if;
 
@@ -349,16 +381,16 @@ create policy invoices_portal on invoices for select to portal_user
 create policy quotes_portal on quotes for select to portal_user
   using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties is not null and deleted_at is null);
 create policy client_answers_portal on client_answers for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null);
+  using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null and created_at >= (select app_portal_since()));
 
 grant execute on function known_time_zone(text) to auth_definer;
-revoke all on function forget_portal_password(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, uuid, timestamptz), milestone_version(integer, uuid, timestamptz),
+revoke all on function forget_portal_password(), end_portal_of_old_address(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
+  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who(),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
-grant execute on function quote_version(text, text, jsonb, date, uuid, timestamptz), milestone_version(integer, uuid, timestamptz) to portal_user, auth_definer;
+grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who() to portal_user, auth_definer;
 alter function end_portal_sessions() owner to auth_definer;
 alter function portal_find_user(uuid, citext) owner to auth_definer;
 alter function portal_start_session(uuid, text, bytea) owner to auth_definer;
@@ -367,6 +399,8 @@ alter function portal_use_link(bytea, text, bytea) owner to auth_definer;
 alter function portal_session(bytea) owner to auth_definer;
 alter function portal_end_session(bytea) owner to auth_definer;
 alter function app_portal_contact() owner to auth_definer;
+alter function app_portal_since() owner to auth_definer;
+alter function end_portal_of_old_address() owner to auth_definer;
 alter function portal_me() owner to auth_definer;
 alter function portal_document(uuid, uuid) owner to auth_definer;
 alter function portal_answer(uuid, uuid, uuid, text, text, text, inet) owner to auth_definer;

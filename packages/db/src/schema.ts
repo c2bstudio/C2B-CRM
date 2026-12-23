@@ -1207,6 +1207,7 @@ export const portalUsers = pgTable('portal_users', {
   linkHash: bytea('link_hash'),
   linkExpiresAt: ts('link_expires_at'),
   disabledAt: ts('disabled_at'),
+  knownSince: ts('known_since').notNull().defaultNow(),
   lastSignInAt: ts('last_sign_in_at'),
   createdAt: created(),
   updatedAt: updated(),

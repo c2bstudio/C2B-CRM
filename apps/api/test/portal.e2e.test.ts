@@ -108,7 +108,11 @@ describe('client sign-in', () => {
     const cookie = await join(c.id, 'second password 2');
     const email = `${newId()}@client.test`;
     expect((await call('PATCH', `/v1/contacts/${c.id}`, { email }, owner)).statusCode).toBe(200);
-    const { access } = (await made(`/v1/contacts/${c.id}/portal`, {})) as IssuedPortalLink;
+    expect((await client('GET', '', cookie)).statusCode).toBe(401); // at once, before anyone makes a link
+    expect((await call('GET', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().access).toMatchObject({ active: false });
+    const unsure = await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner);
+    expect([unsure.statusCode, unsure.json().error.code]).toEqual([409, 'check_person']);
+    const { access } = (await made(`/v1/contacts/${c.id}/portal`, { checked: true })) as IssuedPortalLink;
     expect(access).toMatchObject({ email, ready: false });
     expect(new Date(access.linkExpiresAt!).getTime()).toBeGreaterThan(Date.now() + 86_400_000);
     expect((await client('GET', '', cookie)).statusCode).toBe(401);
@@ -233,7 +237,7 @@ describe('answers', () => {
 
   it('approves a milestone or asks for changes, and an edit asks again', async () => {
     const c = await contact('Approver');
-    const a = await join(c.id);
+    let a = await join(c.id);
     const p = await made('/v1/projects', { name: 'App', contactId: c.id });
     const step = newId();
     await made(`/v1/projects/${p.id}/milestones`, { id: step, name: 'Design', clientVisible: true });
@@ -248,6 +252,15 @@ describe('answers', () => {
     expect((await now())!.answer).toMatchObject({ current: false });
     expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
     expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment])).toEqual([['approved', null], ['changes', 'Bigger logo']]);
+    // Another person behind the same contact starts afresh, also from a page the first one left open.
+    const approved = (await now())!.version;
+    expect((await answer(a, { ...say, version: approved, answer: 'approved' })).statusCode).toBe(204);
+    await call('PATCH', `/v1/contacts/${c.id}`, { email: 'successor@client.test' }, owner);
+    const { url } = (await made(`/v1/contacts/${c.id}/portal`, { checked: true })) as IssuedPortalLink;
+    a = cookieOf(await client('POST', '/link/use', '', { token: url.split('#')[1], password: PASSWORD }));
+    expect((await now())!.answer).toBeNull();
+    expect((await answer(a, { ...say, version: approved, answer: 'approved' })).json().error.code).toBe('stale');
+    expect((await answer(a, { ...say, version: (await now())!.version, answer: 'approved' })).statusCode).toBe(204);
     // The next client's milestone, and one made anew with the old id, are not what was read.
     const next = await contact('Took over');
     const b = await join(next.id);

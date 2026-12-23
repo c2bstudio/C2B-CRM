@@ -152,6 +152,7 @@ function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; o
     setError(null);
     try {
       await api('/v1/portal/answers', { method: 'POST', body: { id: sent.current.id, kind: 'milestone', recordId: m.id, version: m.version, answer, ...(answer === 'changes' && { comment }) } });
+      sent.current = null;
       setAsking(false);
       setComment('');
       await onAnswered();

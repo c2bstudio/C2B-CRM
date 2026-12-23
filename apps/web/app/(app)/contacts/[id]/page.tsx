@@ -154,7 +154,7 @@ function ContactView({ id }: { id: string }) {
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
             </CardContent>
           </Card>
-          <PortalAccessCard key={contact.id} contactId={contact.id} hasEmail={!!contact.email} canWrite={canWrite} />
+          <PortalAccessCard key={contact.id} contactId={contact.id} email={contact.email} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  portalAnswerInput, portalLinkInput, portalPasswordInput, portalSignInInput,
-  type ClientAnswer, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalLinkInput, type PortalLinkPreview,
+  portalAnswerInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
+  type ClientAnswer, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { CONFIG } from '../tokens.js';
@@ -31,8 +31,8 @@ export class PortalAccessController {
   @Post('contacts/:id/portal')
   @HttpCode(200)
   @Header('cache-control', 'no-store')
-  invite(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<IssuedPortalLink> {
-    return this.portal.invite(auth, id, requestMeta(req));
+  invite(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(portalInviteInput)) body: PortalInviteInput, @Req() req: FastifyRequest): Promise<IssuedPortalLink> {
+    return this.portal.invite(auth, id, !!body?.checked, requestMeta(req));
   }
 
   @Delete('contacts/:id/portal')

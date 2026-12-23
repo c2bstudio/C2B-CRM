@@ -6,14 +6,15 @@ import type { ClientAnswer, IssuedPortalLink, PortalAccess } from '@c2b/schemas'
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
-import { api } from '@/lib/api';
+import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 
 const when = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Gives a contact a login to the client portal, or takes it away. */
-export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId: string; hasEmail: boolean; canWrite: boolean }) {
+export function PortalAccessCard({ contactId, email, canWrite }: { contactId: string; email: string | null; canWrite: boolean }) {
   const path = `/v1/contacts/${contactId}/portal`;
+  const hasEmail = !!email;
   const [access, setAccess] = useState<PortalAccess | null | undefined>(undefined);
   const [url, setUrl] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -24,7 +25,7 @@ export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId:
     let live = true;
     api<{ access: PortalAccess | null }>(path).then((r) => { if (live) setAccess(r.access); }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [path]);
+  }, [path, email]); // another address ends the access
 
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -32,7 +33,14 @@ export function PortalAccessCard({ contactId, hasEmail, canWrite }: { contactId:
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const invite = () => act(async () => {
-    const made = await api<IssuedPortalLink>(path, { method: 'POST' });
+    const ask = (checked: boolean) => api<IssuedPortalLink>(path, { method: 'POST', body: { checked } });
+    let made: IssuedPortalLink;
+    try {
+      made = await ask(false);
+    } catch (err) {
+      if (!(err instanceof ApiFailure && err.code === 'check_person') || !confirm(`${err.message}\n\nIf not, make a new contact for them instead.`)) throw err;
+      made = await ask(true);
+    }
     setAccess(made.access);
     setUrl(made.url);
     setCopied(false);
