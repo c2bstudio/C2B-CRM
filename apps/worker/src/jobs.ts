@@ -173,6 +173,15 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Gives back what was paid for answers that never came.
+    name: 'ai.sweep',
+    cron: '*/10 * * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select ai_sweep() as n`))) as unknown as { rows: { n: number }[] };
+      return `gave back ${res.rows[0]?.n ?? 0} answers`;
+    },
+  },
+  {
     name: 'campaigns.run',
     cron: '* * * * *',
     async run(db) {

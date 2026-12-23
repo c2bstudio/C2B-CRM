@@ -115,6 +115,15 @@ To stop sending for a while, take out `MSG91_AUTH_KEY` only. With `MSG91_WEBHOOK
 
 Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
 
+### Assistant
+
+Drafts answers in the inbox, sums up conversations, leads and contacts, and suggests lead scores, with Claude Opus 5.6. Off until `ANTHROPIC_API_KEY` is set for the API (make one in the Claude Console), and then off in each workspace until an owner or admin switches it on in Settings, Assistant.
+
+- It has no tools: it cannot send, change or look up anything. What it reads is marked as data, and a person reads each answer before anything happens with it.
+- An answer has one price, `AI_PRICE_PAISE` (500 paise by default), paid from the wallet of the workspace's agency, and given back when no answer comes. It reads at most about 12,000 letters and writes at most 4,000 tokens. At $4 and $20 a million tokens that is roughly ₹1.50 for a short question, ₹3.50 for a long one and ₹9 at the very most (an estimate, at ₹88 a dollar): compare it with the real use in the Console after the first weeks.
+- Claude Opus 5.6 needs the provider's 30-day data retention, so it does not work for an account with zero retention. When it refuses a question, the provider may answer it with another Claude model.
+- When it stops answering, its buttons go away for two minutes.
+
 ### Campaigns
 
 The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign (it pauses once they may no longer run one; what is queued by then belongs to the workspace and stops with Pause or Stop), waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives: the last look comes right before each request, and an SMS that was let through but never left the server is paid back after three days. An email whose answer from Amazon got lost is tried again, so in rare cases someone gets one twice. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.

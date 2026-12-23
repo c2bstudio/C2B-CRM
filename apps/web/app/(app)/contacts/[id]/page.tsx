@@ -17,6 +17,7 @@ import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { FilesPanel } from '../../files-panel';
+import { RecordAi } from '../../record-ai';
 import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
 import { TaskPanel } from '../../task-list';
@@ -181,6 +182,7 @@ function ContactView({ id }: { id: string }) {
         </div>
       </div>
 
+      <RecordAi key={`ai/${contact.id}`} about="contact" id={contact.id} canWrite={canWrite} />
       <TaskPanel key={`tasks/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
       <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} email={contact.email} phone={contact.phone} canWrite={canWrite} />
       <RecordSms key={`sms/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} phone={contact.phone} canWrite={canWrite} />

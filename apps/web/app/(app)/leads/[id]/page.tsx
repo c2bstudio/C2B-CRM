@@ -18,6 +18,7 @@ import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { StatusBadge } from '../status';
 import { FilesPanel } from '../../files-panel';
+import { RecordAi } from '../../record-ai';
 import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
 import { TaskPanel } from '../../task-list';
@@ -240,6 +241,12 @@ function LeadView({ id }: { id: string }) {
         </div>
       </div>
 
+      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || converting} onScore={async (score) => {
+        const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });
+        if (!here.current) return;
+        setLead(next);
+        setSaved((n) => n + 1);
+      }} />
       <TaskPanel key={`tasks/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
       <RecordMail key={`mail/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} email={lead.email} phone={lead.phone} canWrite={canWrite} />
       <RecordSms key={`sms/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} phone={lead.phone} canWrite={canWrite} />

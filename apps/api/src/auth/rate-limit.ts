@@ -146,6 +146,9 @@ export const limitWhatsappHook = (ip: string) => guard(() => perIpWhatsapp.consu
 const perIpSms = new RateLimiterMemory({ keyPrefix: 'sms_hook_ip', points: 3000, duration: 60 });
 export const limitSmsHook = (ip: string) => guard(() => perIpSms.consume(ip));
 
+const perUserAi = new RateLimiterMemory({ keyPrefix: 'ai', points: 20, duration: 5 * 60 });
+export const limitAi = (userId: string) => guard(() => perUserAi.consume(userId));
+
 const perUserMails = new RateLimiterMemory({ keyPrefix: 'mail_send', points: 100, duration: 60 * 60 });
 export const limitMail = (userId: string) => guard(() => perUserMails.consume(userId));
 
