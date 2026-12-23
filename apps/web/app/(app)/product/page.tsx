@@ -68,7 +68,7 @@ function SmsSenders() {
     if (!confirm(`Is ${w.header} added at the SMS provider, with entity id ${w.entityId}? ${w.workspace} can send from it at once.`)) return;
     setBusy(true);
     setError(null);
-    try { await api(`/v1/sms/senders/${w.workspaceId}/ready`, { method: 'POST', body: { header: w.header } }); } catch (err) { setError(errorMessage(err)); }
+    try { await api(`/v1/sms/senders/${w.workspaceId}/ready`, { method: 'POST', body: { header: w.header, entityId: w.entityId } }); } catch (err) { setError(errorMessage(err)); }
     await load();
     setBusy(false);
   }

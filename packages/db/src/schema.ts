@@ -2584,6 +2584,7 @@ export const smsMessages = pgTable('sms_messages', {
   error: text('error'),
   requestId: text('request_id'),
   tries: integer('tries').notNull().default(0),
+  held: boolean('held').notNull().default(false),
   nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   createdAt: created(),

@@ -50,11 +50,12 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
     void load();
     return () => { gen.current++; };
   }, [load]);
+  const [history, setHistory] = useState(0);
   async function remove(t: SmsTemplate) {
     if (!confirm(`Delete ${t.name}? SMS that still wait to go out with it are stopped. It stays registered on DLT.`)) return;
     setBusy(true);
     setError(null);
-    try { await api(`/v1/sms/templates/${t.id}`, { method: 'DELETE' }); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    try { await api(`/v1/sms/templates/${t.id}`, { method: 'DELETE' }); setHistory((n) => n + 1); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const sender = settings?.sender;
   return (
@@ -111,7 +112,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
       {sender && (
         <Card>
           <CardHeader><CardTitle className="text-base">Sent</CardTitle><CardDescription>What does not go out is paid back to the <Link href="/settings/billing" className="underline">wallet</Link>.</CardDescription></CardHeader>
-          <CardContent><SmsList query="" version={0} /></CardContent>
+          <CardContent><SmsList query="" version={history} /></CardContent>
         </Card>
       )}
       {open === 'sender' && <SenderDialog now={sender ?? null} texts={templates.length} onClose={() => setOpen(null)} onSaved={(s) => { setOpen(null); setSettings(s); void load(); }} />}

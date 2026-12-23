@@ -48,7 +48,15 @@ export function smsParts(text: string): number {
   const gsm = isGsm(text);
   const size = gsm ? [...text].reduce((n, c) => n + (TWICE.has(c) ? 2 : 1), 0) : text.length;
   const [one, more] = gsm ? [160, 153] : [70, 67];
-  return size <= one ? 1 : Math.ceil(size / more);
+  if (size <= one) return 1;
+  // A letter that takes two places never spans two parts.
+  let [parts, left] = [1, more];
+  for (const c of text) {
+    const takes = gsm ? (TWICE.has(c) ? 2 : 1) : c.length;
+    if (takes > left) { parts++; left = more; }
+    left -= takes;
+  }
+  return parts;
 }
 
 // MSG91 -------------------------------------------------------------------------------
@@ -69,10 +77,13 @@ async function ask(setup: SmsSetup, path: string, body: object | FormData, go: t
   // Our own key is wrong, or MSG91 is too busy: nothing went out, so it waits.
   if (res.status === 401 || res.status === 403 || res.status === 429 || res.status === 503) throw new SmsTrouble(`MSG91 answered ${res.status}`);
   if (res.status >= 500) throw new SmsTrouble(`MSG91 answered ${res.status}`, true);
-  let said: Record<string, unknown>;
-  try { said = JSON.parse(text) as Record<string, unknown>; } catch { throw new SmsTrouble('MSG91 answered something else', true); }
+  let said: Record<string, unknown> | null = null;
+  try { said = JSON.parse(text) as Record<string, unknown> | null; } catch { /* no JSON: see below */ }
+  if (typeof said !== 'object' || said === null) throw new SmsTrouble('MSG91 answered something else', true);
   if (!res.ok || said.type === 'error' || said.hasError === true || said.status === 'error' || said.status === 'fail') {
     const why = Array.isArray(said.errors) ? said.errors.join('; ') : typeof said.errors === 'string' ? said.errors : typeof said.message === 'string' ? said.message : `It answered ${res.status}`;
+    // About our account, not about this message: it waits until the operator has put it right.
+    if (/authenticat|auth ?key|unauthori[sz]ed|\bip\b|balance|credits?\b/i.test(why)) throw new SmsTrouble(`MSG91 has trouble with our account: ${oneLine(why, 100)}`);
     throw new SmsRefused(oneLine(why, 250) || 'It gave no reason');
   }
   return said;
@@ -93,8 +104,9 @@ export async function smsRegister(setup: SmsSetup, t: SmsRegistration, go: typeo
   return id;
 }
 
-interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'stopped' | 'gone' }
-const MAY = { stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.' };
+interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'unsure' | 'stopped' | 'gone' }
+const UNSURE = 'We do not know whether this was sent. Wait a few minutes before trying again.';
+const MAY = { unsure: UNSURE, stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.' };
 
 /** Sends what waits. Answers how many it tried. */
 export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch): Promise<number> {
@@ -110,7 +122,7 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
     } catch (err) {
       if (err instanceof SmsRefused) [result, error] = ['failed', `MSG91 did not take it: ${err.message}`];
       // Never twice. If it did go out, the report puts this right.
-      else if (err instanceof SmsTrouble && err.unsure) [result, error] = ['failed', 'We do not know whether this was sent. Wait a few minutes before trying again.'];
+      else if (err instanceof SmsTrouble && err.unsure) [result, error] = ['failed', UNSURE];
       else if (err instanceof SmsTrouble) [result, error] = ['retry', 'The SMS service could not be used.'];
       else throw err;
     }

@@ -37,7 +37,7 @@ export class SmsController {
   @Post('senders/:workspaceId/ready')
   @HttpCode(204)
   senderReady(@Auth() auth: AuthContext, @Param('workspaceId', uuid) workspaceId: string, @Body(new ZodPipe(smsSenderReadyInput)) body: SmsSenderReadyInput, @Req() req: FastifyRequest): Promise<void> {
-    return this.sms.senderReady(auth, workspaceId, body.header, requestMeta(req));
+    return this.sms.senderReady(auth, workspaceId, body, requestMeta(req));
   }
 
   @Get('templates')

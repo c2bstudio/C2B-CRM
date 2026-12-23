@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { readSmsReport, sendSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
@@ -49,7 +49,7 @@ beforeEach(async () => { calls.length = 0; answer = ok; await pg.exec('delete fr
 it('counts, fills and reads texts', () => {
   expect(smsBlanks('Hi {#var#}, pay {#numeric#} at {#url#}. {#other#}')).toBe(3);
   expect(smsFill('Hi {#var#}, {#var#}', ['$&', '{#var#}'])).toBe('Hi $&, {#var#}');
-  expect(['a'.repeat(160), 'a'.repeat(161), 'a'.repeat(306), 'a'.repeat(307), '€'.repeat(81), 'न'.repeat(70), 'न'.repeat(71)].map(smsParts)).toEqual([1, 2, 2, 3, 2, 1, 2]);
+  expect(['a'.repeat(160), 'a'.repeat(161), 'a'.repeat(306), 'a'.repeat(307), '€'.repeat(81), '€'.repeat(153), 'न'.repeat(70), 'न'.repeat(71), '😀'.repeat(67)].map(smsParts)).toEqual([1, 2, 2, 3, 2, 3, 1, 2, 3]);
 });
 
 it('is off without a key, and refuses half a setup', () => {
@@ -69,11 +69,12 @@ it('lets texts in only once the sender id is ready, and only the operator says s
   const save = (header: string) => as(a, (tx) => tx.execute(sql`select sms_sender_save(${newId()}::uuid, ${header}, '1201160000000000001') as ok`));
   await save('ALPHAA');
   expect(await failsWith(add())).toBe('42501');
-  const ready = (w: typeof a, header: string) => as(w, async (tx) => ((await tx.execute(sql`select sms_sender_ready(${a.workspaceId}::uuid, ${header}) as ok`)) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok);
+  const ready = (w: typeof a, header: string, entity = '1201160000000000001') => as(w, async (tx) => ((await tx.execute(sql`select sms_sender_ready(${a.workspaceId}::uuid, ${header}, ${entity}) as ok`)) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok);
   expect(await ready(b, 'ALPHAA')).toBe(false);
   await pg.query('insert into product_operator (workspace_id) values ($1)', [b.workspaceId]);
   expect(((await as(b, (tx) => tx.execute(sql`select sms_senders_waiting() as w`))) as unknown as { rows: { w: { header: string }[] }[] }).rows[0]!.w).toMatchObject([{ header: 'ALPHAA', workspaceId: a.workspaceId }]);
   expect(await ready(b, 'OTHERS')).toBe(false);
+  expect(await ready(b, 'ALPHAA', '1201160000000000002')).toBe(false);
   expect(await ready(b, 'ALPHAA')).toBe(true);
   text = await add();
   // The same again changes nothing; another one takes its texts along.
@@ -112,6 +113,28 @@ it('adds a text at the provider', async () => {
   await expect(smsRegister(setup, t, go)).rejects.toThrow(SmsRefused);
   answer = () => new Response(JSON.stringify({ status: 'fail', hasError: true, errors: 'Unauthorized' }), { status: 401 });
   await expect(smsRegister(setup, t, go)).rejects.toThrow(SmsTrouble);
+});
+
+it('never sends again what a stopped worker may have sent, and waits when our account is the trouble', async () => {
+  const id = await queue();
+  const before = await balance();
+  await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(1)`));
+  await pg.query('update sms_messages set next_at = now()');
+  await sendSms(db, setup, go);
+  expect(calls).toEqual([]);
+  expect(await state(id)).toMatchObject({ status: 'failed', error: expect.stringContaining('do not know') });
+  expect(await balance()).toBe(before + 30);
+  const other = await queue();
+  for (const body of ['null', '{"type":"error","message":"Authentication failure"}']) {
+    answer = () => new Response(body);
+    if (body === 'null') await expect(smsRegister(setup, { name: 'x', header: 'ALPHAA', dltId: '1', body: 'x' }, go)).rejects.toThrow(SmsTrouble);
+    else await sendSms(db, setup, go);
+  }
+  expect(await state(other)).toMatchObject({ status: 'queued', tries: 1 });
+  answer = ok;
+  await pg.query('update sms_messages set next_at = now()');
+  await sendSms(db, setup, go);
+  expect((await state(other)).status).toBe('sent');
 });
 
 it('sends once, and follows the reports', async () => {

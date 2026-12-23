@@ -2137,7 +2137,7 @@ export type ListSmsQuery = z.infer<typeof listSmsQuery>;
 export interface SmsPage { items: SmsMessage[]; nextCursor: string | null }
 /** A sender id that whoever runs the server still has to add at the provider. */
 export interface WaitingSmsSender { workspaceId: string; workspace: string; header: string; entityId: string; since: string }
-export const smsSenderReadyInput = z.strictObject({ header: z.string().check(z.maxLength(6)) });
+export const smsSenderReadyInput = z.strictObject({ header: z.string().check(z.maxLength(6)), entityId: z.string().check(z.maxLength(30)) });
 export type SmsSenderReadyInput = z.infer<typeof smsSenderReadyInput>;
 
 /** What a visitor sends. The first message starts the conversation. */

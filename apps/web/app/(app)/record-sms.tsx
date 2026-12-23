@@ -70,15 +70,18 @@ export function RecordSms({ entity, recordId, name, phone, canWrite }: { entity:
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
   const [version, setVersion] = useState(0);
+  const noted = useRef(0);
   const mobile = /^\+91[6-9]\d{9}$/.test(phone ?? '');
   useEffect(() => {
     if (!mobile) { setConsents(null); return; }
     let live = true;
+    const n = noted.current;
     api<SmsSettings>('/v1/sms').then((s) => { if (live) setPrice(s.pricePaise); return s.on && s.sender?.ready ? api<Consents>(`/v1/consents/${entity}/${recordId}`) : null; })
-      .then((c) => { if (live) setConsents(c); }, () => {}); // SMS is then not offered
+      .then((c) => { if (live && n === noted.current) setConsents(c); }, () => {}); // SMS is then not offered
     return () => { live = false; };
   }, [entity, recordId, mobile, phone, version]);
   async function note(state: 'in' | 'out') {
+    noted.current++; // what is being read now is older than this
     setBusy(true);
     setError(null);
     try { setConsents(await api<Consents>(`/v1/consents/${entity}/${recordId}`, { method: 'PUT', body: { channel: 'sms', state } })); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }

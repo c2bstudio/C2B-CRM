@@ -75,7 +75,7 @@ it('takes a sender id, which the operator then makes ready', async () => {
   expect((await call('GET', '/v1/sms/senders')).statusCode).toBe(403);
   const [w] = (await call('GET', '/v1/sms/senders', undefined, other)).json<WaitingSmsSender[]>();
   expect(w).toMatchObject({ workspaceId, workspace: 'host Studio', header: 'HOSTST' });
-  const ready = (token: string, header = 'HOSTST') => call('POST', `/v1/sms/senders/${workspaceId}/ready`, { header }, token);
+  const ready = (token: string, header = 'HOSTST', entityId = w!.entityId) => call('POST', `/v1/sms/senders/${workspaceId}/ready`, { header, entityId }, token);
   expect((await ready(owner)).statusCode).toBe(403);
   expect((await ready(other, 'OLDONE')).statusCode).toBe(409);
   expect((await ready(other)).statusCode).toBe(204);

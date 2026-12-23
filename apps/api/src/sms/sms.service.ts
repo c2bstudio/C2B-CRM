@@ -2,7 +2,7 @@ import { BadGatewayException, BadRequestException, ConflictException, ForbiddenE
 import {
   and, channelConsents, contacts, eq, isNull, leads, newId, readSmsReport, smsBlanks, smsFill, smsMessages, smsParts, SmsRefused, smsRegister, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
-import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
+import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { clean } from '../inbox/inbox.service.js';
@@ -56,15 +56,16 @@ export class SmsService {
 
   /** For whoever runs the server. */
   async waiting(ctx: AuthContext): Promise<WaitingSmsSender[]> {
+    assertCan(ctx.role, 'sms.manage');
     const [r] = await this.inTenant(ctx, async (tx) => rows<{ w: WaitingSmsSender[] | null }>(await tx.execute(sql`select sms_senders_waiting() as w`)));
     if (!r?.w) throw new ForbiddenException({ error: { code: 'forbidden', message: 'Your role does not allow this' } });
     return r.w;
   }
 
-  async senderReady(ctx: AuthContext, workspaceId: string, header: string, meta: RequestMeta): Promise<void> {
+  async senderReady(ctx: AuthContext, workspaceId: string, { header, entityId }: SmsSenderReadyInput, meta: RequestMeta): Promise<void> {
     await this.waiting(ctx);
     await this.inTenant(ctx, async (tx) => {
-      const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select sms_sender_ready(${workspaceId}::uuid, ${header}) as ok`));
+      const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select sms_sender_ready(${workspaceId}::uuid, ${header}, ${entityId}) as ok`));
       if (!r?.ok) throw refuse('stale', 'This sender id has changed or is added already. Reload to see it.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sms_sender.ready', meta, { type: 'workspace', id: workspaceId });
     });
@@ -104,7 +105,12 @@ export class SmsService {
         return { template: template!, created: true };
       });
     } catch (err) {
-      if (pgCode(err) === '23505') throw taken();
+      if (pgCode(err) === '23505') {
+        // The same request, sent twice at once: the other one was first.
+        const [first] = await this.inTenant(ctx, (tx) => tx.select(templateColumns).from(smsTemplates).where(eq(smsTemplates.id, input.id)));
+        if (first && same(first)) return { template: first, created: false };
+        throw taken();
+      }
       // The sender id was changed or taken away meanwhile.
       if (pgCode(err) === '23503' || pgCode(err) === '42501') throw refuse('sender_not_ready', 'Your sender id has to be ready first.');
       throw err;
