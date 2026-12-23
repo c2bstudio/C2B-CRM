@@ -1,10 +1,10 @@
 'use client';
 
-import { useEffect, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Plus, Receipt, Trash2 } from 'lucide-react';
 import {
   createExpenseInput, CURRENCIES, EXPENSE_CATEGORIES, updateExpenseInput,
-  type CreateExpenseInput, type Expense, type ExpenseCategory, type ExpensePage, type ProjectPage, type UpdateExpenseInput,
+  type CreateExpenseInput, type Expense, type ExpenseCategory, type ExpensePage, type UpdateExpenseInput,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -22,6 +22,7 @@ import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { usePages } from '@/lib/list';
+import { ProjectPicker } from '../contacts/contact-picker';
 import { day } from '../projects/status';
 
 const CATEGORY: Record<ExpenseCategory, string> = {
@@ -136,7 +137,6 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
   const create = useSave(createExpenseInput);
   const update = useSave(updateExpenseInput);
   const { error, busy } = e ? update : create;
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [sending, setSending] = useState(false);
@@ -146,13 +146,6 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
   });
   const set = (patch: Partial<typeof v>) => { guard.touch(); setV((x) => ({ ...x, ...patch })); };
   const locked = busy || deleting || sending;
-
-  useEffect(() => {
-    let live = true;
-    // shortcut: the latest 100 projects, make it a search box when a workspace has more.
-    api<ProjectPage>('/v1/projects?limit=100').then((p) => { if (live) setProjects(p.items); }, () => { if (live) setNote('Could not load your projects, so one cannot be picked now.'); });
-    return () => { live = false; };
-  }, []);
 
   function submit(ev: FormEvent) {
     ev.preventDefault();
@@ -214,11 +207,7 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
               <Field label="Paid to (optional)" htmlFor="e-vendor"><Input id="e-vendor" autoComplete="off" maxLength={200} value={v.vendor} onChange={(x) => set({ vendor: x.target.value })} /></Field>
             </div>
             <Field label="Project (optional)" htmlFor="e-project">
-              <NativeSelect id="e-project" value={v.projectId} onChange={(x) => set({ projectId: x.target.value })}>
-                <option value="">None</option>
-                {e?.projectId && !projects.some((p) => p.id === e.projectId) && <option value={e.projectId}>{e.projectName ?? 'Current project'}</option>}
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </NativeSelect>
+              <ProjectPicker id="e-project" value={v.projectId} onChange={(projectId) => set({ projectId })} disabled={locked} />
             </Field>
             <Field label="Notes (optional)" htmlFor="e-notes"><Textarea id="e-notes" maxLength={5000} value={v.notes} onChange={(x) => set({ notes: x.target.value })} /></Field>
           </fieldset>

@@ -2,7 +2,7 @@
 
 import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Search, X } from 'lucide-react';
-import type { Company, CompanyPage, Contact, ContactPage } from '@c2b/schemas';
+import type { Company, CompanyPage, Contact, ContactPage, Project, ProjectPage } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Input } from '@c2b/ui/input';
 import { api } from '@/lib/api';
@@ -12,6 +12,7 @@ interface Kind { path: string; noun: string; plural: string; detail: (r: never) 
 const KINDS = {
   contacts: { path: '/v1/contacts', noun: 'contact', plural: 'contacts', detail: (c: Contact) => c.email ?? c.phone },
   companies: { path: '/v1/companies', noun: 'company', plural: 'companies', detail: (c: Company) => c.domain },
+  projects: { path: '/v1/projects', noun: 'project', plural: 'projects', detail: () => null },
 } satisfies Record<string, Kind>;
 
 interface Props {
@@ -29,7 +30,7 @@ interface Props {
 const PAGE = 8;
 
 /**
- * Picks a contact or company by searching the server, so every record can be
+ * Picks a contact, company or project by searching the server, so every record can be
  * found, not only a recent page. Arrow keys move through the matches, Enter
  * picks one (and never submits the form around it), Escape closes; "Show
  * more" pages through the rest. The chosen one shows by name, fetched if needed.
@@ -58,12 +59,12 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     }
   }, [open]);
 
-  const toOption = (r: Contact | Company): Option => ({ id: r.id, name: r.name, detail: (k.detail as (x: typeof r) => string | null)(r) });
+  const toOption = (r: Contact | Company | Project): Option => ({ id: r.id, name: r.name, detail: (k.detail as (x: typeof r) => string | null)(r) });
 
   useEffect(() => {
     if (!value) { setName(null); return; }
     let live = true;
-    api<Contact | Company>(`${k.path}/${value}`).then((r) => { if (live) setName(r.name); }, () => { if (live) setName(`Chosen ${k.noun}`); });
+    api<Contact | Company | Project>(`${k.path}/${value}`).then((r) => { if (live) setName(r.name); }, () => { if (live) setName(`Chosen ${k.noun}`); });
     return () => { live = false; };
   }, [value, k.path, k.noun]);
 
@@ -74,7 +75,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     const t = setTimeout(() => {
       const q = query.trim();
       const params = new URLSearchParams({ limit: String(PAGE), ...(q && { q }) });
-      api<ContactPage | CompanyPage>(`${k.path}?${params}`).then(
+      api<ContactPage | CompanyPage | ProjectPage>(`${k.path}?${params}`).then(
         (p) => { if (g === gen.current) { setResults(p.items.map(toOption)); setNext(p.nextCursor ? { cursor: p.nextCursor, q } : null); setActive(p.items.length ? 0 : -1); setFailed(false); } },
         () => { if (g === gen.current) setFailed(true); },
       );
@@ -89,7 +90,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     setLoadingMore(true);
     try {
       const params = new URLSearchParams({ limit: String(PAGE), cursor: next.cursor, ...(next.q && { q: next.q }) });
-      const p = await api<ContactPage | CompanyPage>(`${k.path}?${params}`);
+      const p = await api<ContactPage | CompanyPage | ProjectPage>(`${k.path}?${params}`);
       if (g !== gen.current) return;
       setResults((rs) => [...(rs ?? []), ...p.items.map(toOption)]);
       setNext(p.nextCursor ? { cursor: p.nextCursor, q: next.q } : null);
