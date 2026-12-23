@@ -12,7 +12,7 @@ import { DocumentPage } from '../../../document-page';
 const FROM: Record<string, { at: string; back: (id: string) => string }> = {
   proposals: { at: 'quotes', back: (id) => `/proposals/${id}` }, billing: { at: 'billing/charges', back: () => '/settings/billing' },
 };
-const from = (kind: string) => FROM[kind] ?? { at: 'invoices', back: (id: string) => `/invoices/${id}` };
+const from = (kind: string) => (Object.hasOwn(FROM, kind) ? FROM[kind] : undefined) ?? { at: 'invoices', back: (id: string) => `/invoices/${id}` };
 
 /** /print/billing/:id, our own invoices; /print/invoices/:id and /print/proposals/:id, for the team; clients use /share. */
 export default function PrintPage() {

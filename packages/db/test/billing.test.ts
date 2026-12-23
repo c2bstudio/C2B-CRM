@@ -113,6 +113,13 @@ it('lets nobody give themselves a plan or money', async () => {
     await refused(as(a.ownerId, q), /permission denied/);
   }
   expect(await start('growth', member)).toBeNull();
+  // What the payment company says is taken from it, not from someone signed in.
+  const mine = (await start('agency'))!;
+  expect((await as(a.ownerId, sql`select subscription_told(${mine}::uuid, 'sub_made_up', 'active', 'agency', 'monthly', now() + interval '1 year', null) as ok`))[0]!.ok).toBe(false);
+  expect((await as(a.ownerId, sql`select billing_paid(${newId()}::uuid, ${mine}::uuid, 'pay_made_up', 'INR', 100, now()) as ok`))[0]!.ok).toBe(false);
+  expect((await as(a.ownerId, sql`select wallet_spend(${b.workspaceId}::uuid, 'sms', 1, 1, 'x') as r`))[0]!.r).toBe('empty');
+  await refused(as(a.ownerId, sql`select wallet_return('sms', 'x')`), /permission denied/);
+  expect(await planNow()).toBe('free');
   expect((await as(member, sql`select wallet_limits(5, 5) as ok`))[0]!.ok).toBe(false);
   const id = (await start())!;
   expect(await as(a.ownerId, sql`select id from subscriptions where id = ${id}`)).toHaveLength(1);
@@ -148,6 +155,14 @@ it('follows a subscription through its life, whatever order the news comes in', 
   expect((await mails()).at(-1)).toBe('Your plan has ended');
   await told(bigger, 'active');
   expect(await planNow()).toBe('free');
+});
+
+it('drops an answer that is older than the one stored', async () => {
+  const id = (await start())!;
+  const [{ t }] = (await job(sql`select now()::text as t`)) as [{ t: string }];
+  await told(id, 'active', { plan: 'growth' });
+  expect((await job(sql`select subscription_told(${id}::uuid, ${`sub_${id.slice(-8)}`}, 'active', 'starter', 'monthly', now(), null, ${t}::timestamptz) as ok`))[0]!.ok).toBe(true);
+  expect(await planNow()).toBe('growth');
 });
 
 it('looks again at subscriptions nobody has told us about', async () => {

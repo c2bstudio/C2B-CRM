@@ -82,7 +82,7 @@ function Billing() {
       {status && <UsageCard status={status} mine={mine ?? null} onChanged={load} />}
       {mine === null && <p className="text-sm text-muted-foreground">Only an owner of the account can change the plan.</p>}
       {mine && plans && status && features?.billing && <PlanPicker plans={plans} mine={mine} current={mine.subscription?.plan ?? 'free'} onChanged={load} />}
-      {mine && features?.billing && <WalletCard key={`wallet-${version}`} wallet={mine.wallet} onPaying={() => setPaying(true)} onChanged={(o) => setMine(o)} />}
+      {mine && features?.billing && <WalletCard wallet={mine.wallet} onPaying={() => setPaying(true)} onChanged={(o) => setMine(o)} />}
       {mine && <Ledger key={`ledger-${version}`} />}
       {mine && <Charges key={`charges-${version}`} />}
     </div>
@@ -206,6 +206,8 @@ function WalletCard({ wallet, onPaying, onChanged }: { wallet: Wallet; onPaying:
   const [link, setLink] = useState<{ id: string; url: string | null }>(() => ({ id: uuidv7(), url: null }));
   const [cap, setCap] = useState(wallet.capPaise === null ? '' : typed(wallet.capPaise));
   const [low, setLow] = useState(typed(wallet.lowPaise));
+  // Once money arrived, that link is used up. What is typed below stays.
+  useEffect(() => { setLink({ id: uuidv7(), url: null }); }, [wallet.balancePaise]);
   function pay(e: FormEvent) {
     e.preventDefault();
     void top.run({ id: link.id, amountPaise: parseMoney(amount) ?? NaN }, async (data: TopUpInput) => {
@@ -267,19 +269,19 @@ function useMore<T>(path: string) {
     } catch (err) { if (live.current) setError(errorMessage(err)); } finally { if (live.current) setBusy(false); }
   }, [path]);
   useEffect(() => { live.current = true; void load(); return () => { live.current = false; }; }, [load]);
-  const foot = <>{error && <p role="alert" className="p-3 text-sm text-destructive">{error}</p>}{next && <div className="pt-3 text-center"><Button size="sm" variant="outline" disabled={busy} onClick={() => void load(next)}>{busy ? 'Loading…' : 'Show more'}</Button></div>}</>;
-  return { items, foot };
+  const foot = <>{error && <p role="alert" className="p-3 text-sm text-destructive">{error}</p>}{error && !items && <Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}>Try again</Button>}{next && <div className="pt-3 text-center"><Button size="sm" variant="outline" disabled={busy} onClick={() => void load(next)}>{busy ? 'Loading…' : 'Show more'}</Button></div>}</>;
+  return { items, foot, error };
 }
 
 function Ledger() {
-  const { items, foot } = useMore<LedgerPage['items'][number]>('/v1/billing/ledger');
-  if (!items?.length) return null;
+  const { items, foot, error } = useMore<LedgerPage['items'][number]>('/v1/billing/ledger');
+  if (!items?.length && !error) return null;
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Wallet history</CardTitle></CardHeader>
       <CardContent>
         <ul className="divide-y text-sm">
-          {items.map((l: LedgerLine) => (
+          {items?.map((l: LedgerLine) => (
             <li key={l.id} className="flex justify-between gap-3 py-2">
               <span className="min-w-0"><span className="block">{LEDGER_REASON[l.reason]}{l.quantity > 1 && ` × ${l.quantity.toLocaleString('en-IN')}`}</span><span className="block truncate text-xs text-muted-foreground">{[when(l.createdAt), l.workspace].filter(Boolean).join(' · ')}</span></span>
               <span className="text-right whitespace-nowrap tabular-nums">{l.deltaPaise > 0 && '+'}{formatMoney(l.deltaPaise, 'INR')}<span className="block text-xs text-muted-foreground">{formatMoney(l.balanceAfterPaise, 'INR')} left</span></span>

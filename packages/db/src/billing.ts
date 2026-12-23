@@ -34,6 +34,7 @@ interface Invoice { payment_id?: string | null; amount_paid?: number; currency?:
 /** Reads a subscription and what was paid for it from Razorpay, and stores that. False when it is not one of ours. */
 export async function syncSubscription(run: Run, keys: BillingKeys, id: string, gatewayId: string, go: typeof fetch = fetch): Promise<boolean> {
   const path = `subscriptions/${encodeURIComponent(gatewayId)}`;
+  const seen = first<{ t: string }>(await run((tx) => tx.execute(sql`select now()::text as t`)))!.t;
   const s = await ask(keys, go, 'GET', path);
   if ((s.notes as { subscription_id?: unknown } | undefined)?.subscription_id !== id) return false;
   const status = STATUS[String(s.status)];
@@ -42,18 +43,27 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
     const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `${path}/cancel`, { cancel_at_cycle_end: false }, go);
     if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);
   }
-  const paid = status === 'made' ? [] : ((await ask(keys, go, 'GET', `invoices?subscription_id=${encodeURIComponent(gatewayId)}`)).items as Invoice[] | undefined) ?? [];
+  const all: Invoice[] = [];
+  for (let more = status !== 'made'; more;) {
+    const items = ((await ask(keys, go, 'GET', `invoices?subscription_id=${encodeURIComponent(gatewayId)}&count=100&skip=${all.length}`)).items as Invoice[] | undefined) ?? [];
+    all.push(...items);
+    more = items.length === 100;
+  }
+  // Oldest first, so the numbers follow the days.
+  const paid = all.filter((x) => x.status === 'paid' && x.payment_id && x.amount_paid).sort((x, y) => (x.paid_at ?? 0) - (y.paid_at ?? 0));
   const known = await run(async (tx) => {
     const plan = first<{ plan: string; period: string }>(await tx.execute(sql`select * from gateway_plan_is(${keys.keyId}, ${String(s.plan_id)})`));
-    const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}) as ok`))?.ok;
+    const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}, ${seen}::timestamptz) as ok`))?.ok;
     if (!ok) return false;
-    // Oldest first, so the numbers follow the days.
-    for (const i of paid.filter((x) => x.status === 'paid' && x.payment_id && x.amount_paid).sort((x, y) => (x.paid_at ?? 0) - (y.paid_at ?? 0))) {
+    for (const i of paid) {
       await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz)`);
     }
     return true;
   });
-  if (!known || status !== 'active') return known;
+  if (!known) return false;
+  // Money given back may have been told before the payment was stored here.
+  for (const i of paid.filter((x) => (x.paid_at ?? 0) * 1000 > Date.now() - 3 * 86_400_000)) await syncRefund(run, keys, i.payment_id!, go);
+  if (status !== 'active') return true;
   // The customer has moved to this one: nobody pays for two.
   const old = (await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string }[] };
   for (const o of old.rows) {
@@ -73,6 +83,7 @@ export async function syncTopUp(run: Run, keys: BillingKeys, id: string, gateway
   for (const p of (link.payments as LinkPayment[] | null | undefined) ?? []) {
     if (p.status !== 'captured' || !p.payment_id) continue;
     await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz)`));
+    await syncRefund(run, keys, p.payment_id, go); // told before the payment was stored here, it found nothing to take back from
   }
   return true;
 }

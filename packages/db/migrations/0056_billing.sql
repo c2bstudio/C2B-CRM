@@ -320,8 +320,10 @@ end $$;
 /**
  * Stores what the payment company says about a subscription, whole. The agency's
  * plan follows from what it holds: the best one that is running, or free.
+ * p_seen is when it was asked: an answer older than the one stored is dropped.
+ * False when the subscription is unknown or got another gateway id meanwhile.
  */
-create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text) returns boolean
+create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text, p_seen timestamptz default now()) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -329,14 +331,17 @@ declare
   s subscriptions;
   best text;
 begin
+  -- What the payment company says comes from it, never from someone signed in.
+  if app_actor_id() is not null then return false; end if;
   select * into s from subscriptions x where x.id = p_id;
-  if not found or s.gateway_id <> p_gateway_id then return false; end if;
+  if not found then return false; end if;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || s.agency_id::text, 0));
   select * into s from subscriptions x where x.id = p_id for update;
+  if s.gateway_id <> p_gateway_id then return false; end if;
   -- Once over, it stays over.
-  if s.status = 'ended' then return true; end if;
+  if s.status = 'ended' or (s.gateway_id is not null and p_seen < s.synced_at) then return true; end if;
   update subscriptions x set gateway_id = p_gateway_id, status = p_status, plan = coalesce(p_plan, x.plan), period = coalesce(p_period, x.period),
-      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = now(),
+      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen,
       -- A change that was waiting is over once any change has happened.
       next_plan = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_plan end,
       next_period = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_period end
@@ -390,7 +395,7 @@ create function subscription_replaced(p_id uuid) returns table (id uuid, gateway
   set search_path = public, pg_temp
   as $$
     select o.id, o.gateway, o.gateway_id from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id and o.created_at < n.created_at
-    where n.id = p_id and n.status = 'active' and o.status <> 'ended' and o.gateway_id is not null
+    where app_actor_id() is null and n.id = p_id and n.status = 'active' and o.status <> 'ended' and o.gateway_id is not null
   $$;
 
 -- Money ------------------------------------------------------------------------
@@ -420,6 +425,7 @@ declare
   top boolean := false;
   year integer := extract(year from (p_at at time zone 'Asia/Kolkata') - interval '3 months')::int;
 begin
+  if app_actor_id() is not null then return false; end if;
   select s.agency_id, s.gateway, format('%s plan, %s', initcap(s.plan), s.period) into agency, way, said from subscriptions s where s.id = p_about;
   if not found then
     select t.agency_id, t.gateway, 'Wallet top-up', true into agency, way, said, top from wallet_top_ups t where t.id = p_about;
@@ -455,6 +461,7 @@ declare
   c billing_charges;
   back bigint;
 begin
+  if app_actor_id() is not null then return false; end if;
   select * into c from billing_charges x where x.gateway = p_gateway and x.payment_id = p_payment;
   if not found then return false; end if;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || c.agency_id::text, 0));
@@ -484,6 +491,8 @@ declare
   spent bigint;
 begin
   if p_paise <= 0 or p_reason <> all (array['whatsapp', 'sms', 'email', 'ai']) then raise exception 'Not a price'; end if;
+  -- Someone signed in spends for the workspace they are in.
+  if p_workspace <> app_workspace_id() then return 'empty'; end if;
   select x.agency_id into agency from workspaces x where x.id = p_workspace;
   if not found then return 'empty'; end if;
   select * into w from wallets x where x.agency_id = agency for update;
@@ -565,7 +574,7 @@ create function gateway_plan_made(p_key text, p_plan text, p_period text, p_amou
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    insert into gateway_plans values (p_key, p_plan, p_period, p_amount, p_gateway_id)
+    insert into gateway_plans select p_key, p_plan, p_period, p_amount, p_gateway_id where app_actor_id() is null
       on conflict (key_id, plan, period, amount_paise) do update set gateway_id = gateway_plans.gateway_id returning gateway_id
   $$;
 create function gateway_plan_is(p_key text, p_gateway_id text) returns table (plan text, period text)
@@ -579,8 +588,8 @@ create policy auth_definer_workflows_off on workflows for update to auth_definer
 do $$
 declare
   f regprocedure;
-  jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim'];
-  shared text[] := array['subscription_told', 'subscription_replaced', 'billing_paid', 'billing_refunded', 'wallet_spend', 'wallet_return', 'gateway_plan_is'];
+  jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim', 'wallet_return'];
+  shared text[] := array['subscription_told', 'subscription_replaced', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
   app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made'];
   own  text[] := array['plan_of', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
 begin

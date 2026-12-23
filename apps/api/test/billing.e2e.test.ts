@@ -36,7 +36,10 @@ const razorpay = (async (input: string, init: RequestInit) => {
   const say = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
   const no = (description: string) => say(400, { error: { description } });
   if (what === 'plans') { const p = { id: `plan_${plansThere.length + 1}`, ...body }; plansThere.push(p); return say(200, p); }
-  if (what === 'invoices') return say(200, { items: bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')) });
+  if (what === 'invoices') {
+    const [n, skip] = [Number(url.searchParams.get('count') ?? 10), Number(url.searchParams.get('skip') ?? 0)];
+    return say(200, { items: bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')).slice(skip, skip + n) });
+  }
   if (what === 'payments') return say(200, { id, amount_refunded: refundsThere.get(id!) ?? 0 });
   if (what === 'payment_links') {
     if (init.method === 'POST') {
@@ -228,4 +231,37 @@ it('fills the wallet, shows what it was spent on, and bills with GST taken out o
   refundsThere.set('pay_top', 20_000);
   for (let i = 0; i < 2; i++) await tell({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_top' } } } });
   expect((await overview()).wallet.balancePaise).toBe(29_910);
+});
+
+it('gives one page to pay on when the same choice is sent twice at once', async () => {
+  const id = newId();
+  const send = () => call('POST', '/v1/billing/subscription', { id, plan: 'starter', period: 'monthly' }, other);
+  const [a, b] = await Promise.all([send(), send()]);
+  expect([a.statusCode, b.statusCode]).toEqual([a.statusCode, a.statusCode]);
+  expect(a.json().payUrl).toMatch(/^https:/);
+  expect(b.json()).toEqual(a.json());
+});
+
+it('brings in every invoice of a subscription, not just the first page', async () => {
+  const s = subs.find((x) => x.short_url && x.status === 'created' && x.notes.subscription_id && !bills.some((b) => b.subscription_id === x.id))!;
+  const { rows: [kept] } = await pg.query<{ gateway_id: string }>(`select gateway_id from subscriptions where id = $1`, [s.notes.subscription_id]);
+  const own = subs.find((x) => x.id === kept!.gateway_id)!;
+  const at = Math.floor(Date.now() / 1000) - 200 * 86_400;
+  for (let i = 0; i < 105; i++) bills.push({ subscription_id: own.id, payment_id: `pay_many${i}`, amount_paid: 49_900, currency: 'INR', paid_at: at + i, status: 'paid' });
+  await paysFor(own);
+  const { rows: [n] } = await pg.query<{ n: number }>(`select count(*)::int as n from billing_charges where payment_id like 'pay_many%'`);
+  expect(n!.n).toBe(105);
+});
+
+it('takes money back that was refunded before the payment was known here', async () => {
+  const id = newId();
+  await call('POST', '/v1/billing/top-ups', { id, amountPaise: 20_000 }, other);
+  const l = links.find((x) => x.reference_id === id)!;
+  l.payments = [{ payment_id: 'pay_early', amount: 20_000, status: 'captured', created_at: Math.floor(Date.now() / 1000) }];
+  refundsThere.set('pay_early', 20_000);
+  expect((await tell({ event: 'refund.processed', payload: { refund: { entity: { payment_id: 'pay_early' } } } })).statusCode).toBe(204);
+  await tell({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: l.id, reference_id: id } } } });
+  expect(((await call('GET', '/v1/billing', undefined, other)).json() as BillingOverview).wallet.balancePaise).toBe(0);
+  const { rows } = await pg.query<{ refunded_paise: string }>(`select refunded_paise from billing_charges where payment_id = 'pay_early'`);
+  expect(Number(rows[0]?.refunded_paise)).toBe(20_000);
 });

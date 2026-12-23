@@ -106,15 +106,18 @@ export class BillingService {
   }
 
   private async start(ctx: AuthContext, input: SubscribeInput, planId: string, meta: RequestMeta): Promise<{ payUrl: string | null }> {
-    const row = await this.asOwner(ctx, async (tx) => rowsOf<{ id: string | null; pay_url: string | null; gateway_id: string | null }>(
+    const begun = () => this.asOwner(ctx, async (tx) => rowsOf<{ id: string | null; pay_url: string | null; gateway_id: string | null }>(
       await tx.execute(sql`select * from subscription_start(${input.id}::uuid, ${input.plan}, ${input.period}, 'razorpay')`))[0]);
+    const row = await begun();
     if (!row?.id) throw idTaken();
     if (row.gateway_id) return { payUrl: row.pay_url };
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
     const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id } });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refuse('refused', `Razorpay refused this: ${razorpaySays(said).slice(0, 200)}`) : noAnswer();
-    await this.run((tx) => tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url})`));
+    const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
+    // Asked twice at the same moment: both get the page of the one that was stored, so nobody can pay for two.
+    if (!kept?.ok) return { payUrl: (await begun())?.pay_url ?? null };
     await this.note(ctx, 'billing.subscription_started', input.id, meta);
     return { payUrl: url };
   }
