@@ -150,6 +150,14 @@ To stop keeping files for good: stop the API, wait half an hour (upload links th
 
 `GET /v1/invoices/:id/pdf` (also for proposals, shared links, the portal and our own invoices) opens the web page `/render` in a headless Chromium, gives it the document and prints it, so the PDF and the page look the same. Two at a time, and the last 30 are kept in memory. It is on when `CHROMIUM_PATH` is set, as in the Docker image; it reaches the web app at `WEB_ORIGIN` and gets no keys.
 
+### Plans and payments
+
+There are two Razorpay accounts to keep apart. Ours, for what customers pay us, is set on the server with the `BILLING_*` variables; while they are empty, plans cannot be bought and no plan limit counts. In that account add a webhook to `<API address>/v1/webhooks/billing/razorpay`; `.env.example` says with which events. Each workspace's own account, for what its clients pay, is connected in the app under Settings and sealed with `CREDENTIALS_KEY`.
+
+### Bot check on public forms
+
+Sign-up and public forms ask Cloudflare Turnstile whether a person is there once `TURNSTILE_SECRET_KEY` (server) and `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (web, at build time) are both set. Without them only the rate limits hold bots back.
+
 ### Client billing by agencies
 
 An agency bills a client's workspace through a retainer in its own workspace (Client workspaces, Client billing). Each invoice gets one more line: what that workspace took from the agency's wallet since the last one, plus the markup. It is paid like any other invoice, through the agency's own Razorpay account if it connected one. A suspended agency (`agencies.status`) bills nobody and spends nothing until it is active again; then the bills it missed are made, so pause a retainer first if they should not be. Deleting the retainer stops the billing, and what was used since the last invoice is not charged any more.
