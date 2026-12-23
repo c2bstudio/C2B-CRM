@@ -14,6 +14,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { cn } from '@c2b/ui/utils';
 import { api, ApiFailure } from '@/lib/api';
 import { initials } from '@/lib/initials';
+import { useNow } from '@/lib/save';
 import { useSession } from '@/lib/session';
 
 const ROLE_HELP: Record<Role, string> = {
@@ -33,16 +34,7 @@ export default function MembersPage() {
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
   const [query, setQuery] = useState('');
-  const [now, setNow] = useState(() => Date.now());
-  // "Last active" and invitation expiry are relative: keep the clock moving,
-  // and catch up at once when the tab comes back into view.
-  useEffect(() => {
-    const tick = () => setNow(Date.now());
-    const id = setInterval(tick, 60_000);
-    const onShow = () => { if (document.visibilityState === 'visible') tick(); };
-    document.addEventListener('visibilitychange', onShow);
-    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onShow); };
-  }, []);
+  const now = useNow(); // "last active" and invitation expiry are relative
 
   const load = useCallback(async () => {
     try {

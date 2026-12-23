@@ -49,6 +49,11 @@ it('is set up by owners and admins', async () => {
   expect([res.statusCode, res.json().description, res.json().revision]).toEqual([200, null, page.revision + 1]);
   expect((await call('PATCH', `/v1/booking-pages/${page.id}`, change)).json().error.code).toBe('stale');
   page = res.json();
+  // The same request again, after the page was renamed, is still the same page.
+  const renamed = await call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision, name: 'First call' });
+  expect((await call('POST', '/v1/booking-pages', { id: page.id, name: 'Intro call' })).json().name).toBe('First call');
+  expect((await call('POST', '/v1/booking-pages', { id: page.id, name: 'First call' })).json().error.code).toBe('id_taken');
+  page = (await call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: renamed.json().revision, name: 'Intro call' })).json();
   const bad = (part: object) => call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision, ...part }).then((r) => r.statusCode);
   expect([await bad({ hours: [[[600, 500]], [], [], [], [], [], []] }), await bad({ hours: [[[600, 700], [650, 800]], [], [], [], [], [], []] }), await bad({ timeZone: 'Mars/Base' }), await bad({ ownerId: newId() }), await bad({ durationMin: 2 })])
     .toEqual([400, 400, 400, 400, 400]);
@@ -63,6 +68,8 @@ it('lets a visitor book, move and cancel', async () => {
   const receipt = res.json() as BookingReceipt;
   expect(receipt).toMatchObject({ id, startsAt: first, status: 'booked', location: 'https://meet.example.com/room', host: 'host' });
   expect((await book({ id, startsAt: first })).json().id).toBe(id);
+  expect((await book({ id, startsAt: first, phone: '+91 90000 00000' })).json().error.code).toBe('id_taken');
+  expect((await book({ id, startsAt: first, answers: ['Something else'] })).json().error.code).toBe('id_taken');
   expect((await book({ startsAt: first })).json().error.code).toBe('time_taken');
   expect(await free()).not.toContain(first);
 
@@ -94,6 +101,20 @@ it('refuses bots, missing answers and closed pages', async () => {
   expect((await book({ startsAt: 'soon' })).statusCode).toBe(400);
   expect((await call('GET', `/v1/public-bookings/pages/${newId()}`, undefined, '')).json().error.code).toBe('page_closed');
   expect((await call('GET', `/v1/public-bookings/pages/${page.id}/times?from=${day(1)}&to=x`, undefined, '')).statusCode).toBe(400);
+});
+
+it('gives a time to one of two visitors at once, and notices questions changed since', async () => {
+  const [first] = await free();
+  const { started } = await open();
+  vi.setSystemTime(Date.now() + 3000);
+  const both = await Promise.all(['one', 'two'].map((n) => book({ startsAt: first, email: `${n}@race.test` })));
+  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  const change = await call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision, questions: [{ label: 'Your budget?', required: true }] });
+  page = change.json();
+  expect((await book({ started, startsAt: (await free())[0] })).json().error.code).toBe('form_stale');
+  // The one that got through is still answered, though its questions are gone.
+  const won = both.find((r) => r.statusCode === 200)!.json() as BookingReceipt;
+  expect((await book({ id: won.id, started, startsAt: first, email: both[0]!.statusCode === 200 ? 'one@race.test' : 'two@race.test' })).json().id).toBe(won.id);
 });
 
 it('lets the team cancel, once and from what they see', async () => {

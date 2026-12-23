@@ -17,15 +17,16 @@ create table booking_pages (
   notice_min integer not null default 240 check (notice_min >= 0 and notice_min <= 43200),
   days_ahead integer not null default 30 check (days_ahead >= 1 and days_ahead <= 180),
   max_per_day integer check (max_per_day >= 1 and max_per_day <= 50),
-  time_zone text not null check (char_length(time_zone) <= 64),
+  time_zone text not null check (btrim(time_zone) <> '' and char_length(time_zone) <= 64),
   -- Monday to Sunday, each a list of [from, to] in minutes of the day.
   hours jsonb not null check (jsonb_typeof(hours) = 'array' and jsonb_array_length(hours) = 7 and char_length(hours::text) <= 2000),
-  questions jsonb not null default '[]' check (jsonb_typeof(questions) = 'array' and jsonb_array_length(questions) <= 10),
+  questions jsonb not null default '[]' check (jsonb_typeof(questions) = 'array' and jsonb_array_length(questions) <= 10 and char_length(questions::text) <= 10000),
   -- Shown once booked: a meeting link, an address or "we call you".
   location text check (btrim(location) <> '' and char_length(location) <= 500),
   revision integer not null default 0 check (revision >= 0),
   created_by uuid,
   archived_at timestamptz,
+  create_hash bytea check (octet_length(create_hash) = 32),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint uq_booking_pages_ws_id unique (workspace_id, id),
@@ -53,14 +54,17 @@ create table bookings (
   cancelled_by text check (cancelled_by = any (array['visitor', 'team'])),
   name text not null check (btrim(name) <> '' and char_length(name) <= 200),
   email citext not null check (char_length(email) >= 3 and char_length(email) <= 254),
-  phone text check (char_length(phone) <= 40),
+  phone text check (btrim(phone) <> '' and char_length(phone) <= 40),
   answers jsonb not null default '[]' check (jsonb_typeof(answers) = 'array' and char_length(answers::text) <= 30000),
-  time_zone text not null check (char_length(time_zone) <= 64),
+  time_zone text not null check (btrim(time_zone) <> '' and char_length(time_zone) <= 64),
+  -- All of what the visitor sent, to tell the same booking sent twice from another one.
+  create_hash bytea not null check (octet_length(create_hash) = 32),
   revision integer not null default 0 check (revision >= 0),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint uq_bookings_ws_id unique (workspace_id, id),
-  constraint ck_bookings_span check (ends_at > starts_at),
+  -- Free times are looked up on the strength of the eight hours.
+  constraint ck_bookings_span check (ends_at > starts_at and ends_at <= starts_at + interval '8 hours'),
   constraint ck_bookings_cancelled check ((status = 'cancelled') = (cancelled_by is not null)),
   constraint ck_bookings_who check (num_nonnulls(contact_id, lead_id) = 1),
   constraint fk_bookings_page foreign key (workspace_id, page_id) references booking_pages (workspace_id, id) on delete restrict,
@@ -135,6 +139,10 @@ begin
   if what is not null and new.owner_id is not null and new.owner_id is distinct from app_actor_id() then
     insert into notifications (id, workspace_id, user_id, kind, booking_id) values (gen_random_uuid(), new.workspace_id, new.owner_id, what, new.id);
   end if;
+  -- It went to someone else: whoever had it hears so too.
+  if what = 'booking_moved' and old.owner_id is distinct from new.owner_id and old.owner_id is not null and old.owner_id is distinct from app_actor_id() then
+    insert into notifications (id, workspace_id, user_id, kind, booking_id) values (gen_random_uuid(), new.workspace_id, old.owner_id, what, new.id);
+  end if;
   return null;
 end $$;
 create trigger trg_bookings_follow after insert or update on bookings for each row execute function booking_follow();
@@ -171,7 +179,8 @@ create function booking_times(p_page uuid, p_from date, p_to date, p_skip uuid d
   where s.at >= now() + make_interval(mins => p.notice_min)
     and not exists (
       select from bookings b where b.workspace_id = p.workspace_id and b.owner_id = p.owner_id and b.status = 'booked' and b.id is distinct from p_skip
-        and b.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and b.ends_at + make_interval(mins => p.buffer_min) > s.at)
+        and b.starts_at < s.at + make_interval(mins => p.duration_min + p.buffer_min) and b.starts_at > s.at - make_interval(hours => 8, mins => p.buffer_min)
+        and b.ends_at + make_interval(mins => p.buffer_min) > s.at)
     and (p.max_per_day is null or p.max_per_day > (
       select count(*) from bookings b where b.workspace_id = p.workspace_id and b.page_id = p.id and b.status = 'booked' and b.id is distinct from p_skip
         and b.starts_at >= (s.at at time zone p.zone)::date::timestamp at time zone p.zone
@@ -191,25 +200,32 @@ create function booking_open(p_id uuid) returns jsonb
   where b.id = p_id
   $$;
 
-/** Takes a time, or says why not: 'ok', 'closed', 'taken' or 'id_taken'. The same id, person and time again is 'ok'. */
+/** Whether this booking was made already: 'ok' when all that was sent is the same, 'id_taken' when not or when it is off again, null when it is new. */
+create function booking_known(p_id uuid, p_hash bytea) returns text
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select case when b.create_hash = p_hash and b.status = 'booked' then 'ok' else 'id_taken' end from bookings b where b.id = p_id $$;
+
+/** Takes a time, or says why not: 'ok', 'closed', 'taken' or 'id_taken'. The same booking again is 'ok'. */
 create function booking_make(p_page uuid, p_id uuid, p_start timestamptz, p_name text, p_email citext, p_phone text, p_answers jsonb, p_time_zone text,
-  p_lead uuid, p_task uuid, p_source text, p_utm jsonb, p_details jsonb, p_ip inet) returns text
+  p_lead uuid, p_task uuid, p_source text, p_utm jsonb, p_details jsonb, p_ip inet, p_hash bytea) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   p booking_pages;
-  had bookings;
+  had text := booking_known(p_id, p_hash);
   contact uuid;
   lead uuid;
   day date;
 begin
+  if had is not null then return had; end if;
   select b.* into p from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null where b.id = p_page and b.archived_at is null
     for share of b; -- it keeps its owner until we are done
   if not found then return 'closed'; end if;
   perform pg_advisory_xact_lock(hashtextextended('booking:' || p.workspace_id::text || coalesce(p.owner_id::text, ''), 0));
-  select * into had from bookings b where b.id = p_id;
-  if found then return case when had.page_id = p_page and had.starts_at = p_start and had.email = p_email and had.status = 'booked' then 'ok' else 'id_taken' end; end if;
+  had := booking_known(p_id, p_hash);
+  if had is not null then return had; end if;
   day := (p_start at time zone known_time_zone(p.time_zone))::date;
   if not exists (select from booking_times(p_page, day, day) t(at) where t.at = p_start) then return 'taken'; end if;
 
@@ -228,8 +244,8 @@ begin
   end if;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, contact_id, lead_id, create_hash)
     values (p_task, p.workspace_id, left('Meeting with ' || btrim(p_name), 200), p.owner_id, p_start, contact, lead, sha256(convert_to(p_id::text, 'UTF8')));
-  insert into bookings (id, workspace_id, page_id, owner_id, contact_id, lead_id, task_id, starts_at, ends_at, name, email, phone, answers, time_zone)
-    values (p_id, p.workspace_id, p_page, p.owner_id, contact, lead, p_task, p_start, p_start + make_interval(mins => p.duration_min), p_name, p_email, p_phone, p_answers, p_time_zone);
+  insert into bookings (id, workspace_id, page_id, owner_id, contact_id, lead_id, task_id, starts_at, ends_at, name, email, phone, answers, time_zone, create_hash)
+    values (p_id, p.workspace_id, p_page, p.owner_id, contact, lead, p_task, p_start, p_start + make_interval(mins => p.duration_min), p_name, p_email, p_phone, p_answers, p_time_zone, p_hash);
   insert into audit_logs (id, workspace_id, actor_type, action, entity_type, entity_id, ip)
     values (gen_random_uuid(), p.workspace_id, 'system', 'meeting.booked', case when contact is null then 'lead' else 'contact' end, coalesce(contact, lead), p_ip);
   return 'ok';
@@ -281,9 +297,10 @@ alter function booking_follow() owner to auth_definer;
 alter function public_booking_page(uuid) owner to auth_definer;
 alter function booking_times(uuid, date, date, uuid) owner to auth_definer;
 alter function booking_open(uuid) owner to auth_definer;
-alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet) owner to auth_definer;
+alter function booking_known(uuid, bytea) owner to auth_definer;
+alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea) owner to auth_definer;
 alter function booking_change(uuid, timestamptz, inet) owner to auth_definer;
-revoke all on function booking_follow(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid),
-  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet), booking_change(uuid, timestamptz, inet) from public;
-grant execute on function public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid),
-  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet), booking_change(uuid, timestamptz, inet) to app_user;
+revoke all on function booking_follow(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
+  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea), booking_change(uuid, timestamptz, inet) from public;
+grant execute on function public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
+  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea), booking_change(uuid, timestamptz, inet) to app_user;

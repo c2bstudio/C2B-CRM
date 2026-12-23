@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import type { BookingReceipt, PublicBookingPage } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { api, ApiFailure } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useNow } from '@/lib/save';
 import { MeetingDetails } from '../../meeting-details';
 import { browserZone, meetingTime, TimePicker } from '../../time-picker';
 
@@ -25,7 +25,7 @@ function Meeting({ id }: { id: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
-  const [now] = useState(Date.now);
+  const now = useNow();
 
   useEffect(() => {
     let live = true;

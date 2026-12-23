@@ -10,7 +10,6 @@ import { errorMessage, useTimeZones } from '@/lib/save';
 
 const WINDOW = 28;
 const iso = (d: Date) => d.toISOString().slice(0, 10);
-const plus = (n: number) => iso(new Date(Date.now() + n * 86_400_000));
 export const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 export const meetingTime = (at: string, timeZone: string) =>
   new Date(at).toLocaleString(undefined, { timeZone, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
@@ -26,12 +25,14 @@ export function TimePicker({ pageId, daysAhead, zone, onZone, picked, onPick }: 
   const [busy, setBusy] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const gen = useRef(0);
+  const [today] = useState(Date.now); // counted from one day, so midnight passing leaves no gap between two looks
 
   /** Looks further ahead until something is free or the page offers no more. */
   const look = useCallback(async (start: number) => {
     const mine = ++gen.current;
     setBusy(true);
     setError(null);
+    const plus = (n: number) => iso(new Date(today + n * 86_400_000));
     try {
       let next = start;
       let found: string[] = [];
@@ -47,7 +48,7 @@ export function TimePicker({ pageId, daysAhead, zone, onZone, picked, onPick }: 
     } finally {
       if (mine === gen.current) setBusy(false);
     }
-  }, [pageId, daysAhead]);
+  }, [pageId, daysAhead, today]);
   useEffect(() => { void look(-1); return () => { gen.current++; }; }, [look]);
 
   const dayOf = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });

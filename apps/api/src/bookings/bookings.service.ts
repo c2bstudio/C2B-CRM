@@ -11,16 +11,19 @@ import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/a
 import { limitBookingRead, limitForm, limitFormSend } from '../auth/rate-limit.js';
 import { MIN_FILL_MS, mac, openedAt, sameMac, signOpened } from '../forms/opened.js';
 import { leadParts } from '../intake/intake.service.js';
-import { decodeCursor, encodeCursor, lockOwner } from '../paging.js';
+import { bodyHash, decodeCursor, encodeCursor, lockOwner } from '../paging.js';
 import { assertCan } from '../permissions.js';
 
 const MAX_PAGES = 50;
 const PAGE = 30;
+/** What a visitor's page is signed for: a send after its questions or length changed is noticed. */
+const openedFor = (page: Omit<PublicBookingPage, 'started'>) => `booking.${page.id}.${bodyHash([page.durationMin, page.questions]).toString('base64url')}`;
 const WEEKDAYS: [number, number][][] = [1, 2, 3, 4, 5, 6, 7].map((d) => (d <= 5 ? [[600, 1080]] : []));
 
 const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const closed = () => new NotFoundException({ error: { code: 'page_closed', message: 'This booking page is closed.' } });
 const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
+const idTaken = () => refused('id_taken', 'This was already booked with other details. Reload the page to book another time.');
 const taken = () => refused('time_taken', 'That time was just taken. Pick another one.');
 
 const pageColumns = sql`p.id, p.name, p.description, p.owner_id, u.name as owner_name, p.duration_min, p.buffer_min, p.notice_min, p.days_ahead, p.max_per_day,
@@ -68,13 +71,14 @@ export class BookingsService {
     assertCan(ctx.role, 'booking_pages.manage');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('booking_pages:' || app_workspace_id()::text, 0))`);
-      const all = await tx.select({ id: bookingPages.id, name: bookingPages.name }).from(bookingPages);
+      const hash = bodyHash({ name });
+      const all = await tx.select({ id: bookingPages.id, hash: bookingPages.createHash }).from(bookingPages);
       const had = all.find((p) => p.id === id);
-      if (had?.name === name) return { page: await this.readPage(tx, id), created: false };
+      if (had?.hash && hash.equals(had.hash)) return { page: await this.readPage(tx, id), created: false };
       if (!had && all.length >= MAX_PAGES) throw refused('too_many_pages', `At most ${MAX_PAGES} booking pages`);
       const [ws] = await tx.select({ timezone: workspaces.timezone }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
       const [made] = had ? [] : await tx.insert(bookingPages)
-        .values({ id, workspaceId: ctx.workspaceId, name, ownerId: ctx.userId, createdBy: ctx.userId, timeZone: ws!.timezone, hours: WEEKDAYS }).onConflictDoNothing().returning({ id: bookingPages.id });
+        .values({ id, workspaceId: ctx.workspaceId, name, ownerId: ctx.userId, createdBy: ctx.userId, timeZone: ws!.timezone, hours: WEEKDAYS, createHash: hash }).onConflictDoNothing().returning({ id: bookingPages.id });
       if (!made) throw refused('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'booking_page.created', meta, { type: 'booking_page', id });
       return { page: await this.readPage(tx, id), created: true };
@@ -135,7 +139,8 @@ export class BookingsService {
   /** What the visitor's page shows. */
   async open(id: string, ip: string): Promise<PublicBookingPage> {
     await limitBookingRead(ip);
-    return { ...(await this.stored(id)), started: signOpened(this.config.SESSION_SECRET, `booking.${id.toLowerCase()}`) };
+    const page = await this.stored(id);
+    return { ...page, started: signOpened(this.config.SESSION_SECRET, openedFor(page)) };
   }
 
   async times(id: string, { from, to }: BookingTimesQuery, ip: string): Promise<BookingTimes> {
@@ -146,24 +151,30 @@ export class BookingsService {
 
   async make(id: string, input: MakeBookingInput, meta: RequestMeta): Promise<BookingReceipt> {
     await limitFormSend(meta.ip ?? 'unknown');
-    const opened = openedAt(this.config.SESSION_SECRET, `booking.${id.toLowerCase()}`, input.started);
-    if (opened === null) throw new BadRequestException({ error: { code: 'form_stale', message: 'Reload the page and try again.' } });
-    if (input.homepage || Date.now() - opened < MIN_FILL_MS) throw new BadRequestException({ error: { code: 'too_fast', message: 'Wait a moment, then try again.' } });
+    // Before everything that may have changed since: the page, its questions, the time.
+    const { started, homepage, attribution, ...content } = input;
+    const hash = bodyHash({ page: id.toLowerCase(), ...content });
+    const [known] = await withoutTenant(this.db, async (tx) => rows<{ said: string | null }>(await tx.execute(sql`select booking_known(${input.id}::uuid, ${hash}) as said`)));
+    if (known?.said === 'ok') return this.receipt(input.id);
+    if (known?.said) throw idTaken();
     const page = await this.stored(id);
+    const opened = openedAt(this.config.SESSION_SECRET, openedFor(page), started);
+    if (opened === null) throw new BadRequestException({ error: { code: 'form_stale', message: 'Reload the page and try again.' } });
+    if (homepage || Date.now() - opened < MIN_FILL_MS) throw new BadRequestException({ error: { code: 'too_fast', message: 'Wait a moment, then try again.' } });
     if (input.answers.length !== page.questions.length) throw new BadRequestException({ error: { code: 'form_stale', message: 'The questions changed. Reload the page and try again.' } });
     const answers = page.questions.map((q, i) => ({ question: q.label, answer: input.answers[i]!.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim() }));
     const missing = page.questions.findIndex((q, i) => q.required && !answers[i]!.answer);
     if (missing >= 0) throw new BadRequestException({ error: { code: 'invalid_answer', message: `Answer “${page.questions[missing]!.label}”`, field: `q${missing}` } });
     await limitForm(page.id);
 
-    const lead = intakeLeadInput.parse({ name: input.name, email: input.email, phone: input.phone, attribution: input.attribution });
+    const lead = intakeLeadInput.parse({ name: input.name, email: input.email, phone: input.phone, attribution });
     const { number, details, utm } = leadParts(lead);
     const [{ said }] = await withoutTenant(this.db, async (tx) => rows<{ said: string }>(await tx.execute(sql`
       select booking_make(${id}::uuid, ${input.id}::uuid, ${input.startsAt}::timestamptz, ${lead.name}, ${input.email}::citext, ${number}, ${JSON.stringify(answers.filter((a) => a.answer))}::jsonb,
-        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet) as said`))) as [{ said: string }];
+        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet, ${hash}) as said`))) as [{ said: string }];
     if (said === 'closed') throw closed();
     if (said === 'taken') throw taken();
-    if (said !== 'ok') throw refused('id_taken', 'Reload the page and try again.');
+    if (said !== 'ok') throw idTaken();
     return this.receipt(input.id);
   }
 

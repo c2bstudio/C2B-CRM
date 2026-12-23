@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
@@ -22,8 +23,9 @@ const page = async (over: Partial<typeof bookingPages.$inferInsert> = {}, w = a)
 };
 const day = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
 const times = async (id: string, from: string, to = from) => (await visitor<{ at: string }>(sql`select t.at from booking_times(${id}::uuid, ${from}::date, ${to}::date) t(at)`)).map((r) => new Date(r.at).toISOString());
-const make = async (id: string, start: string, email = 'v@x.test', booking = newId()) =>
-  ({ id: booking, said: (await visitor<{ said: string }>(sql`select booking_make(${id}::uuid, ${booking}::uuid, ${start}::timestamptz, 'Vera', ${email}::citext, null, '[]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null) as said`))[0]!.said });
+const hashOf = (...parts: string[]) => createHash('sha256').update(parts.join()).digest();
+const make = async (id: string, start: string, email = 'v@x.test', booking = newId(), name = 'Vera') =>
+  ({ id: booking, said: (await visitor<{ said: string }>(sql`select booking_make(${id}::uuid, ${booking}::uuid, ${start}::timestamptz, ${name}, ${email}::citext, null, '[]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null, ${hashOf(id, start, email, name)}) as said`))[0]!.said });
 const change = async (id: string, start: string | null) => (await visitor<{ said: string }>(sql`select booking_change(${id}::uuid, ${start}::timestamptz, null) as said`))[0]!.said;
 const clear = () => pg.query('delete from bookings');
 
@@ -71,6 +73,12 @@ describe('booking', () => {
     const who = first === said[0] ? 'one@x.test' : 'two@x.test';
     expect((await make(id, at, who, first.id)).said).toBe('ok');
     expect((await make(id, at, 'other@x.test', first.id)).said).toBe('id_taken');
+    expect((await make(id, at, who, first.id, 'Someone else')).said).toBe('id_taken');
+    // A page closed since does not turn a booking that was made into a refusal.
+    await pg.query('update booking_pages set archived_at = now() where id = $1', [id]);
+    expect((await make(id, at, who, first.id)).said).toBe('ok');
+    expect((await make(id, `${day(5)}T12:00:00Z`)).said).toBe('closed');
+    await pg.query('update booking_pages set archived_at = null where id = $1', [id]);
     expect((await make(id, `${day(5)}T10:07:00Z`)).said).toBe('taken');
     expect((await make(newId(), at)).said).toBe('closed');
     expect((await pg.query('select 1 from bookings')).rows).toHaveLength(1);
@@ -104,6 +112,40 @@ describe('booking', () => {
     expect((await pg.query(`select kind from notifications where booking_id in ($1, $2) and kind <> 'booking_new' order by kind`, [one.id, two.id])).rows).toEqual([{ kind: 'booking_cancelled' }, { kind: 'booking_moved' }]);
     expect(await change(newId(), null)).toBe('not_found');
   });
+});
+
+it('tells both people when a meeting moves to someone else', async () => {
+  await clear();
+  const id = await page();
+  const { id: meeting } = await make(id, `${day(9)}T10:00:00Z`);
+  const mate = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'mate@book.test', 'M')`, [mate]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), a.workspaceId, mate]);
+  await pg.query('update booking_pages set owner_id = $1 where id = $2', [mate, id]);
+  expect(await change(meeting, `${day(9)}T11:00:00Z`)).toBe('ok');
+  expect((await pg.query<{ user_id: string }>(`select user_id from notifications where booking_id = $1 and kind = 'booking_moved'`, [meeting])).rows.map((r) => r.user_id).sort()).toEqual([a.ownerId, mate].sort());
+});
+
+it('keeps the longest meeting free of others', async () => {
+  await clear();
+  const long = await page({ durationMin: 480, bufferMin: 240 });
+  const short = await page({ durationMin: 30 });
+  expect((await make(long, `${day(10)}T00:00:00Z`)).said).toBe('ok');
+  expect((await times(short, day(10)))[0]).toBe(`${day(10)}T08:00:00.000Z`);
+  expect((await times(long, day(10)))[0]).toBe(`${day(10)}T12:00:00.000Z`);
+});
+
+it('refuses rows that break a rule', async () => {
+  await clear();
+  const id = await page();
+  const { id: meeting } = await make(id, `${day(11)}T10:00:00Z`);
+  const refused = async (table: string, set: string, rule: string, row: string) =>
+    expect(pg.query(`update ${table} set ${set} where id = $1`, [row]), set).rejects.toThrow(rule);
+  for (const [set, rule] of [["ends_at = starts_at + interval '9 hours'", 'ck_bookings_span'], ['ends_at = starts_at', 'ck_bookings_span'], ["status = 'cancelled'", 'ck_bookings_cancelled'], ["phone = ' '", 'bookings_phone_check'],
+    ["time_zone = ''", 'bookings_time_zone_check'], ["create_hash = 'x'", 'bookings_create_hash_check'], ['revision = -1', 'bookings_revision_check'], ["name = ' '", 'bookings_name_check'],
+    ['lead_id = null', 'ck_bookings_who'], [`owner_id = '${b.ownerId}'`, 'fk_bookings_owner']] as const) await refused('bookings', set, rule, meeting);
+  for (const [set, rule] of [["time_zone = ' '", 'booking_pages_time_zone_check'], ["questions = '{}'", 'booking_pages_questions_check'], ['days_ahead = 0', 'booking_pages_days_ahead_check'], ['max_per_day = 0', 'booking_pages_max_per_day_check'],
+    ['notice_min = -1', 'booking_pages_notice_min_check'], [`created_by = '${b.ownerId}'`, 'fk_booking_pages_creator']] as const) await refused('booking_pages', set, rule, id);
 });
 
 it('keeps each workspace to its own, and times to the functions', async () => {

@@ -7,7 +7,7 @@ import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useNow } from '@/lib/save';
 import { useSession } from '@/lib/session';
 
 const time = (at: string) => new Date(at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
@@ -35,7 +35,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
   const [cursor, setCursor] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [now, setNow] = useState(Date.now);
+  const now = useNow();
   const gen = useRef(0);
   const load = useCallback(async (after: string | null) => {
     const mine = ++gen.current;
@@ -44,7 +44,6 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
       if (mine !== gen.current) return;
       setItems((had) => (after ? [...(had ?? []), ...page.items] : page.items));
       setCursor(page.nextCursor);
-      setNow(Date.now());
       setError(null);
     } catch (err) {
       if (mine === gen.current) setError(errorMessage(err));

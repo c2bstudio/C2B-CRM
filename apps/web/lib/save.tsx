@@ -34,6 +34,19 @@ export function useSave<T>(schema: Validator<T>) {
   return { error, busy, done, run };
 }
 
+/** The time, moving while the screen stays open; catches up at once when the tab comes back into view. */
+export function useNow(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    const id = setInterval(tick, 60_000);
+    const onShow = () => { if (document.visibilityState === 'visible') tick(); };
+    document.addEventListener('visibilitychange', onShow);
+    return () => { clearInterval(id); document.removeEventListener('visibilitychange', onShow); };
+  }, []);
+  return now;
+}
+
 /** Asks before the page is left while something on it is not saved. */
 export function useUnloadWarning(dirty: boolean) {
   useEffect(() => {

@@ -26,6 +26,8 @@ function Booker({ id }: { id: string }) {
   const [failed, setFailed] = useState<string | null>(null);
   const [zone, setZone] = useState(browserZone);
   const [picked, setPicked] = useState<string | null>(null);
+  /** Once a time was picked the form stays, hidden or not, with what they typed. */
+  const [begun, setBegun] = useState(false);
   const [round, setRound] = useState(0);
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -95,10 +97,9 @@ function Booker({ id }: { id: string }) {
         <p className="text-sm text-muted-foreground">{page.durationMin} minutes{page.host && ` with ${page.host}`}</p>
         {page.description && <p className="mt-2 whitespace-pre-line break-words">{page.description}</p>}
       </header>
-      <TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={(t) => { setPicked(t); setError(null); }} />
+      <TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={(t) => { setPicked(t); setError(null); if (t) setBegun(true); }} />
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
-      {/* Stays when the time was just taken, with what they typed. */}
-      {(picked || round > 0) && (
+      {begun && (
         <form hidden={!picked} onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-4 border-t pt-4">
           <p className="font-medium">{picked && meetingTime(picked, zone)}</p>
           <Field label="Your name *" htmlFor="b-name" error={errorFor('name')}><Input id="b-name" name="name" autoComplete="name" maxLength={200} aria-required /></Field>
