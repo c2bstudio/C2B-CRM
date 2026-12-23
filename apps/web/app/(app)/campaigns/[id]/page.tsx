@@ -40,7 +40,9 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
   const gen = useRef(0);
-  const show = useCallback((next: Campaign) => { gen.current++; setC(next); setError(null); setDirty(false); }, []);
+  /** A new editor each time: what is on screen is always what "saved" means. */
+  const [version, setVersion] = useState(0);
+  const show = useCallback((next: Campaign) => { gen.current++; setC(next); setVersion((v) => v + 1); setError(null); setDirty(false); }, []);
   const failed = (err: unknown) => setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
   const load = useCallback(async () => {
     const g = ++gen.current;
@@ -110,7 +112,7 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
       {error && <Alert variant="destructive"><AlertTitle>{error.text}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => void load()}>Load the latest</Button></Alert>}
       {why && <Alert><AlertTitle className="line-clamp-none">{why.text} {why.href && <Link href={why.href} className="underline">{why.link}</Link>}</AlertTitle></Alert>}
       {c.status === 'draft' && canManage
-        ? <><Editor key={c.revision} campaign={c} locked={busy} onDirty={() => setDirty(true)} onSaved={show} /><Start campaign={c} busy={busy} dirty={dirty} onStart={(at) => void start(at)} /></>
+        ? <><Editor key={version} campaign={c} locked={busy} onDirty={() => setDirty(true)} onSaved={show} /><Start campaign={c} busy={busy} dirty={dirty} onStart={(at) => void start(at)} /></>
         : <Report campaign={c} />}
       {canManage && ['draft', 'done', 'stopped'].includes(c.status) && <Button variant="ghost" className="w-fit" disabled={busy} onClick={remove}><Trash2 /> Delete campaign</Button>}
     </div>
