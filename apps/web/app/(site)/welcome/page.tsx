@@ -60,7 +60,7 @@ const PARTS: [title: string, text: string][] = [
   ['One inbox', 'Website chat, WhatsApp, email and SMS arrive in one list. Each conversation has one person who answers it.'],
   ['Workflows', 'Call a new lead, chase an unpaid invoice, move a deal. Start from a template and try it on a real record first.'],
   ['Forms, bookings and pages', 'Put a form on any website, let people book a call, or build a page for one offer.'],
-  ['Campaigns', 'Write to a group of contacts by email, WhatsApp or SMS. Everyone can opt out, and a report shows what was sent and what came back.'],
+  ['Campaigns', 'Write to a group of contacts by email, WhatsApp or SMS. Everyone can opt out, and a report shows what was sent, skipped or failed.'],
 ];
 
 export default function WelcomePage() {
