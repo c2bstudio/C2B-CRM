@@ -240,16 +240,19 @@ create function portal_me() returns table (name text, email text, business text)
       where u.id = app_actor_id() and u.workspace_id = app_workspace_id() and u.contact_id = app_portal_contact()
   $$;
 
-/** A proposal or invoice of theirs, as printed. Drafts are not theirs to see. */
+/**
+ * A proposal or invoice of theirs, as printed. Drafts are not theirs to see, nor are papers from before 0036,
+ * which do not say who they were for: the team checks those and shares them by link, or sends the proposal again.
+ */
 create function portal_document(p_invoice uuid, p_quote uuid) returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     select d.doc from (select document_json(app_workspace_id(), p_invoice, p_quote) as doc) d
-      where d.doc ->> 'status' <> 'draft' and num_nonnulls(p_invoice, p_quote) = 1
+      where d.doc ->> 'status' <> 'draft' and d.doc -> 'assumed' is distinct from 'true' and num_nonnulls(p_invoice, p_quote) = 1
         and app_portal_contact() = coalesce(
           (select i.contact_id from invoices i where i.workspace_id = app_workspace_id() and i.id = p_invoice),
-          (select q.contact_id from quotes q where q.workspace_id = app_workspace_id() and q.id = p_quote))
+          (select q.contact_id from quotes q where q.workspace_id = app_workspace_id() and q.id = p_quote and q.parties is not null))
   $$;
 
 /** Names what a proposal offers, to whom and in which sending: a page left open for one client never answers for the next. */
@@ -257,6 +260,12 @@ create function quote_version(p_title text, p_currency text, p_items jsonb, p_va
   language sql stable
   set search_path = public, pg_temp
   as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_title, p_currency, p_items, p_valid_until, p_contact, extract(epoch from p_sent))::text, 'UTF8')), 'hex'), 40) $$;
+
+/** The same for a milestone. created_at tells it from a deleted one whose id was used again. */
+create function milestone_version(p_revision integer, p_contact uuid, p_created timestamptz) returns text
+  language sql stable
+  set search_path = public, pg_temp
+  as $$ select left(encode(sha256(convert_to(jsonb_build_array(p_revision, p_contact, extract(epoch from p_created))::text, 'UTF8')), 'hex'), 40) $$;
 
 /**
  * Records a client's answer and gives the team a task about it, which their
@@ -291,7 +300,7 @@ begin
   end if;
 
   if p_quote is not null then
-    select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.deleted_at is null for update;
+    select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.parties is not null and t.deleted_at is null for update;
     if not found then return 'not_found'; end if;
     if quote_version(q.title, q.currency, q.items, q.valid_until, q.contact_id, q.sent_at) <> p_version then return 'stale'; end if;
     if q.status <> 'sent' then return 'answered'; end if;
@@ -305,7 +314,7 @@ begin
     select t.* into m from milestones t join projects p on p.workspace_id = t.workspace_id and p.id = t.project_id
       where t.workspace_id = ws and t.id = p_milestone and t.client_visible and p.contact_id = client.id and p.deleted_at is null;
     if not found then return 'not_found'; end if;
-    if m.revision::text <> p_version then return 'stale'; end if;
+    if milestone_version(m.revision, client.id, m.created_at) <> p_version then return 'stale'; end if;
     about := m.name;
   end if;
 
@@ -326,7 +335,7 @@ end $$;
 
 -- What the portal's own role reads. Notes, weights, team names and drafts are not granted or not matched.
 grant select (id, workspace_id, name, contact_id, status, progress, start_on, due_on, created_at, deleted_at) on projects to portal_user;
-grant select (id, workspace_id, project_id, name, position, due_on, done_at, client_visible, revision) on milestones to portal_user;
+grant select (id, workspace_id, project_id, name, position, due_on, done_at, client_visible, revision, created_at) on milestones to portal_user;
 grant select (id, workspace_id, contact_id, title, status, currency, total_paise, fy, seq, due_on, issued_at, created_at, deleted_at) on invoices to portal_user;
 grant select (id, workspace_id, contact_id, number, title, status, currency, items, total_paise, valid_until, sent_at, deleted_at) on quotes to portal_user;
 grant select (workspace_id, portal_user_id, quote_id, milestone_id, project_id, version, answer, comment, created_at) on client_answers to portal_user;
@@ -336,20 +345,20 @@ create policy milestones_portal on milestones for select to portal_user
   using (workspace_id = (select app_workspace_id()) and client_visible
     and exists (select from projects p where p.workspace_id = milestones.workspace_id and p.id = milestones.project_id));
 create policy invoices_portal on invoices for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and deleted_at is null);
+  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties -> 'assumed' is distinct from 'true' and deleted_at is null);
 create policy quotes_portal on quotes for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and deleted_at is null);
+  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties is not null and deleted_at is null);
 create policy client_answers_portal on client_answers for select to portal_user
   using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null);
 
 grant execute on function known_time_zone(text) to auth_definer;
 revoke all on function forget_portal_password(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, uuid, timestamptz),
+  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, uuid, timestamptz), milestone_version(integer, uuid, timestamptz),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
-grant execute on function quote_version(text, text, jsonb, date, uuid, timestamptz) to portal_user, auth_definer;
+grant execute on function quote_version(text, text, jsonb, date, uuid, timestamptz), milestone_version(integer, uuid, timestamptz) to portal_user, auth_definer;
 alter function end_portal_sessions() owner to auth_definer;
 alter function portal_find_user(uuid, citext) owner to auth_definer;
 alter function portal_start_session(uuid, text, bytea) owner to auth_definer;

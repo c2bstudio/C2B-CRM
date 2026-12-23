@@ -132,7 +132,7 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
           <div className="h-full bg-brand" style={{ width: `${p.progress}%` }} />
         </div>
       </CardHeader>
-      {p.milestones.length > 0 && <CardContent><ol className="grid gap-4">{p.milestones.map((m) => <Milestone key={`${m.id}/${m.answer?.at ?? ''}`} milestone={m} onAnswered={onAnswered} />)}</ol></CardContent>}
+      {p.milestones.length > 0 && <CardContent><ol className="grid gap-4">{p.milestones.map((m) => <Milestone key={m.id} milestone={m} onAnswered={onAnswered} />)}</ol></CardContent>}
     </Card>
   );
 }
@@ -152,6 +152,8 @@ function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; o
     setError(null);
     try {
       await api('/v1/portal/answers', { method: 'POST', body: { id: sent.current.id, kind: 'milestone', recordId: m.id, version: m.version, answer, ...(answer === 'changes' && { comment }) } });
+      setAsking(false);
+      setComment('');
       await onAnswered();
     } catch (err) {
       setError(errorMessage(err));

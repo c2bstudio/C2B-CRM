@@ -163,6 +163,16 @@ describe('what a client sees', () => {
     const link = tokenIn((await call('POST', `/v1/contacts/${away.id}/portal`, {}, other)).json());
     const abroad = cookieOf(await client('POST', '/link/use', '', { token: link, password: PASSWORD }));
     for (const url of [`/quotes/${q.id}`, `/invoices/${inv.id}`]) expect((await client('GET', url, abroad)).statusCode, url).toBe(404);
+    // From before papers kept who they were for: the team checks those first.
+    await pg.query('alter table quotes disable trigger user');
+    await pg.query('alter table invoices disable trigger user');
+    await pg.query('update quotes set parties = null where id = $1', [q.id]);
+    await pg.query(`update invoices set parties = parties || '{"assumed": true}' where id = $1`, [inv.id]);
+    await pg.query('alter table quotes enable trigger user');
+    await pg.query('alter table invoices enable trigger user');
+    expect([(await home(a)).quotes, (await home(a)).invoices]).toEqual([[], []]);
+    for (const url of [`/quotes/${q.id}`, `/invoices/${inv.id}`]) expect((await client('GET', url, a)).statusCode, url).toBe(404);
+    expect((await answer(a, { kind: 'quote', recordId: q.id, version: page.quotes[0]!.version, answer: 'accepted' })).statusCode).toBe(404);
     const none = await home(b);
     expect([none.projects, none.quotes, none.invoices]).toEqual([[], [], []]);
     // Moved to another client: gone for one, there for the other.
@@ -211,7 +221,11 @@ describe('answers', () => {
     for (const change of [{ status: 'draft' }, { contactId: next.id }, { status: 'sent' }]) expect((await call('PATCH', `/v1/quotes/${q.id}`, change, owner)).statusCode).toBe(200);
     const late = await answer(b, { ...say, version });
     expect([late.statusCode, late.json().error.code]).toEqual([409, 'stale']);
+    const before = (await home(b)).quotes[0]!.version;
+    for (const status of ['draft', 'sent']) await call('PATCH', `/v1/quotes/${q.id}`, { status }, owner);
+    expect((await answer(b, { ...say, version: before })).json().error.code).toBe('stale'); // sent again, word for word the same
     const now = (await home(b)).quotes[0]!.version;
+    // The test database takes one transaction at a time, so this shows the answers given, not the lock.
     const both = await Promise.all(['accepted', 'declined'].map((x) => answer(b, { ...say, answer: x, version: now })));
     expect(both.map((r) => r.statusCode).sort()).toEqual([204, 409]);
     expect((await call('GET', `/v1/quotes/${q.id}/answers`, undefined, owner)).json()).toHaveLength(1);
@@ -234,6 +248,18 @@ describe('answers', () => {
     expect((await now())!.answer).toMatchObject({ current: false });
     expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
     expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment])).toEqual([['approved', null], ['changes', 'Bigger logo']]);
+    // The next client's milestone, and one made anew with the old id, are not what was read.
+    const next = await contact('Took over');
+    const b = await join(next.id);
+    const { version } = (await now())!;
+    await call('PATCH', `/v1/projects/${p.id}`, { contactId: next.id }, owner);
+    expect((await answer(b, { ...say, version, answer: 'approved' })).json().error.code).toBe('stale');
+    await call('PATCH', `/v1/projects/${p.id}`, { contactId: c.id }, owner);
+    expect((await now())!.version).toBe(version);
+    expect((await call('DELETE', `/v1/projects/${p.id}/milestones/${step}`, undefined, owner)).statusCode).toBeLessThan(300);
+    await made(`/v1/projects/${p.id}/milestones`, { id: step, name: 'Design', clientVisible: true });
+    expect((await now())!.answer).toMatchObject({ current: false });
+    expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
     await call('PATCH', `/v1/projects/${p.id}/milestones/${step}`, { clientVisible: false }, owner);
     expect(await now()).toBeUndefined();
     expect((await answer(a, { ...say, version: '2', answer: 'approved' })).statusCode).toBe(404);

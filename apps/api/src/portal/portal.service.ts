@@ -90,9 +90,9 @@ export class PortalService {
         select id, name, status, progress, start_on::text as "startOn", due_on::text as "dueOn" from projects
         order by (status = 'done'), created_at desc, id desc limit ${LIST}`));
       const steps = list.length ? rows<{ id: string; projectId: string; name: string; dueOn: string | null; doneAt: string | Date | null; version: string; answer: ClientAnswerKind | null; comment: string | null; at: string | Date | null; answered: string | null }>(await tx.execute(sql`
-        select m.id, m.project_id as "projectId", m.name, m.due_on::text as "dueOn", m.done_at as "doneAt", m.revision::text as version,
+        select m.id, m.project_id as "projectId", m.name, m.due_on::text as "dueOn", m.done_at as "doneAt", milestone_version(m.revision, p.contact_id, m.created_at) as version,
           a.answer, a.comment, a.created_at as at, a.version as answered
-        from milestones m left join lateral (select x.answer, x.comment, x.created_at, x.version from client_answers x
+        from milestones m join projects p on p.id = m.project_id left join lateral (select x.answer, x.comment, x.created_at, x.version from client_answers x
           where x.project_id = m.project_id and x.milestone_id = m.id order by x.created_at desc limit 1) a on true
         where m.project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by m.project_id, m.position, m.id limit 2000`)) : [];
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
