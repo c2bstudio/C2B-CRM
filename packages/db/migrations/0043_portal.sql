@@ -16,7 +16,7 @@ create table portal_users (
   link_hash       bytea constraint uq_portal_users_link unique check (octet_length(link_hash) = 32),
   link_expires_at timestamptz,
   disabled_at     timestamptz,
-  -- Since when the login has this address. What was said before then was someone else's.
+  -- Since when the login is this person's. What was said before then may be someone else's.
   known_since     timestamptz not null default now(),
   last_sign_in_at timestamptz,
   created_at      timestamptz not null default now(),
@@ -112,7 +112,8 @@ create policy auth_definer_portal_task on tasks for insert to auth_definer with 
 
 /**
  * A password belongs to the person who chose it. Taking access away or giving the login another address
- * forgets it, so being let in again takes the new link, and not the old password.
+ * forgets it, so being let in again takes the new link, and not the old password. Whoever is let in then
+ * starts afresh: a mailbox can change hands without changing its address.
  */
 create function forget_portal_password() returns trigger
   language plpgsql
@@ -121,7 +122,7 @@ create function forget_portal_password() returns trigger
 begin
   new.password_hash := null;
   new.password_set_at := null;
-  if new.email is distinct from old.email then new.known_since := now(); end if;
+  new.known_since := now();
   return new;
 end $$;
 create trigger trg_portal_users_forget before update on portal_users for each row
@@ -364,9 +365,9 @@ begin
     values (gen_random_uuid(), ws, 'portal_user', me, case when q.id is not null then 'quote.' || p_answer else 'project.client_' || p_answer end,
       case when q.id is not null then 'quote' else 'project' end, coalesce(q.id, m.project_id), p_ip);
 
-  -- The client's owner if still here, else the longest-standing owner of the workspace.
+  -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the answer.
   select s.user_id into assignee from memberships s where s.workspace_id = ws and (s.role = 'owner' or (s.user_id = client.owner_id and s.role <> 'viewer'))
-    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1;
+    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for key share;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, quote_id, project_id, create_hash)
     values (gen_random_uuid(), ws, btrim(left(format(case p_answer when 'changes' then '%s asked for changes: %s' else '%s ' || p_answer || ': %s' end, left(client.name, 80), about), 200)),
       assignee, now(), q.id, m.project_id, sha256(p_id::text::bytea));

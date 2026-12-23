@@ -328,8 +328,14 @@ function Notes({ quote, canWrite, locked, send, onDirty, onSaved }: {
   onDirty: (dirty: boolean) => void; onSaved: (q: Quote) => void;
 }) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
-  const [notes, setNotes] = useState(quote.notes ?? '');
-  const changed = notes !== (quote.notes ?? '');
+  const stored = quote.notes ?? '';
+  const [notes, setNotes] = useState(stored);
+  const [base, setBase] = useState(stored);
+  if (stored !== base) { // someone else's change shows, unless this person has typed
+    setBase(stored);
+    if (notes === base) setNotes(stored);
+  }
+  const changed = notes !== stored;
   useEffect(() => { onDirty(changed); }, [changed, onDirty]);
   const disabled = !canWrite;
   return (

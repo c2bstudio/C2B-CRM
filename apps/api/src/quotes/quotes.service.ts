@@ -1,5 +1,5 @@
 import { ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, clientAnswers, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, type QuoteItem, type QuotePage, type QuoteStatus, type UpdateQuoteInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -150,7 +150,11 @@ export class QuotesService {
       if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
 
       // A status it already has is a retry, not a stale page.
-      if (expectedUpdatedAt && expectedUpdatedAt !== current.updatedAt.toISOString() && !(changes.status === current.status && Object.keys(changes).length === 1)) {
+      const moves = changes.status !== undefined && changes.status !== current.status;
+      const unseen = expectedUpdatedAt ? expectedUpdatedAt !== current.updatedAt.toISOString() && (moves || changes.status === undefined || Object.keys(changes).length > 1)
+        // What a client decided is only replaced by someone who shows they saw it.
+        : moves && (await tx.select({ id: clientAnswers.id }).from(clientAnswers).where(eq(clientAnswers.quoteId, id)).limit(1)).length > 0;
+      if (unseen) {
         throw new ConflictException({ error: { code: 'stale', message: 'This proposal changed since you opened it, maybe by the client. Look at the latest and try again.' } });
       }
 

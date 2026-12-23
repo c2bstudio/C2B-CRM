@@ -25,7 +25,10 @@ const made = async (url: string, body: object, token = owner) => {
   return res.json();
 };
 const tokenIn = (r: IssuedPortalLink) => r.url.split('#')[1]!;
-const invite = async (contactId: string) => tokenIn(await made(`/v1/contacts/${contactId}/portal`, {}));
+const invite = async (contactId: string) => {
+  const { email } = (await call('GET', `/v1/contacts/${contactId}`, undefined, owner)).json();
+  return tokenIn(await made(`/v1/contacts/${contactId}/portal`, { checkedEmail: email }));
+};
 const cookieOf = (res: { cookies: { name: string; value: string }[] }) => res.cookies.find((c) => c.name === 'portal_session')!.value;
 const join = async (contactId: string, password = PASSWORD) => {
   const res = await client('POST', '/link/use', '', { token: await invite(contactId), password });
@@ -103,7 +106,11 @@ describe('client sign-in', () => {
     const signIn = (email: string, password: string) => client('POST', '/sign-in', '', { workspaceId: ws, email, password });
     await join(c.id, 'first password 1');
     expect((await call('DELETE', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(204);
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().error.code).toBe('check_person');
     await invite(c.id);
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(200); // a live login needs no asking
+    // The address went back to the stored one after another was confirmed: that is not the one confirmed.
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, { checkedEmail: 'confirmed@client.test' }, owner)).json().error).toMatchObject({ code: 'check_person', email: c.email });
     expect((await signIn(c.email, 'first password 1')).statusCode).toBe(401);
     const cookie = await join(c.id, 'second password 2');
     const email = `${newId()}@client.test`;
@@ -150,6 +157,7 @@ describe('what a client sees', () => {
     const q = await sentQuote(mine.id, { notes: 'secret note' });
     const draft = await made('/v1/quotes', { title: 'Draft offer', contactId: mine.id, items });
     const inv = await made('/v1/invoices', { title: 'Advance', contactId: mine.id, items });
+    expect((await call('POST', `/v1/contacts/${mine.id}/portal`, undefined, owner)).json().error.code).toBe('check_person'); // papers were sent before there was a login
     const [a, b] = [await join(mine.id), await join(theirs.id)];
 
     const seen = await client('GET', '', a);
@@ -210,6 +218,7 @@ describe('answers', () => {
     expect((await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().status).toBe('accepted');
     // The team's page from before the answer does not replace it; a fresh one may.
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined', expectedUpdatedAt: seen.updatedAt }, owner)).json().error.code).toBe('stale');
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined' }, owner)).json().error.code).toBe('stale');
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'accepted', expectedUpdatedAt: seen.updatedAt }, owner)).statusCode).toBe(200);
     const now = (await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json();
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { notes: 'Called', expectedUpdatedAt: now.updatedAt }, owner)).statusCode).toBe(200);
@@ -268,6 +277,13 @@ describe('answers', () => {
     a = cookieOf(await client('POST', '/link/use', '', { token: url.split('#')[1], password: PASSWORD }));
     expect((await now())!.answer).toBeNull();
     expect((await answer(a, { ...say, version: approved, answer: 'approved' })).json().error.code).toBe('stale');
+    expect((await answer(a, { ...say, version: (await now())!.version, answer: 'approved' })).statusCode).toBe(204);
+    // So does whoever is let in again at the same address: the mailbox may have changed hands.
+    const left = (await now())!.version;
+    expect((await call('DELETE', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(204);
+    a = await join(c.id);
+    expect((await now())!.answer).toBeNull();
+    expect((await answer(a, { ...say, version: left, answer: 'approved' })).json().error.code).toBe('stale');
     expect((await answer(a, { ...say, version: (await now())!.version, answer: 'approved' })).statusCode).toBe(204);
     // The next client's milestone, and one made anew with the old id, are not what was read.
     const next = await contact('Took over');

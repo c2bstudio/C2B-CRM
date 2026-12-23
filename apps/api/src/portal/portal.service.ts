@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
-import { clientAnswers, contacts, desc, eq, and, isNull, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import {
   invoiceNumber, type ClientAnswer, type ClientAnswerKind, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
@@ -159,10 +159,12 @@ export class PortalService {
       const [c] = await tx.select({ email: contacts.email }).from(contacts).where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).for('no key update');
       if (!c) throw notFound('Contact');
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
-      const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId));
+      const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update'); // held, so a link used just now counts
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
-      if (moved && checkedEmail?.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed again since
-        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `This contact's portal login was for ${had.email}. With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
+      // A login that ended, or none so far with papers already sent: whoever has this address now may be someone else.
+      const unsure = had ? moved || !!had.disabledAt : await this.hasPapers(tx, contactId);
+      if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
+        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
       }
       const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
       let row;
@@ -179,9 +181,16 @@ export class PortalService {
         }
         throw err;
       }
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(moved && { diff: { checked: true } }) });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(unsure && { diff: { checked: true } }) });
       return { access: toAccess(row!), url: `${this.config.WEB_ORIGIN}/portal/link#${token}` };
     });
+  }
+
+  private async hasPapers(tx: Tx, contactId: string): Promise<boolean> {
+    const [quote] = await tx.select({ id: quotes.id }).from(quotes).where(and(eq(quotes.contactId, contactId), ne(quotes.status, 'draft'), isNull(quotes.deletedAt))).limit(1);
+    if (quote) return true;
+    const [invoice] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.contactId, contactId), ne(invoices.status, 'draft'), isNull(invoices.deletedAt))).limit(1);
+    return !!invoice;
   }
 
   /** Ends access and every session at once. Repeating it changes nothing. */
