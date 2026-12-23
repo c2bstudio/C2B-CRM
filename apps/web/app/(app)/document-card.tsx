@@ -12,7 +12,7 @@ import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 
 /** Prints an invoice or proposal, and makes the links a client opens. */
-export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; draft: boolean; canWrite: boolean }) {
+export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; /** Of a proposal: the sending on screen. */ sentAt?: string | null; draft: boolean; canWrite: boolean }) {
   const base = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}/links`;
   const [links, setLinks] = useState<DocumentLink[] | null>(null);
   const [days, setDays] = useState('30');
@@ -38,7 +38,7 @@ export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' |
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const share = () => act(async () => {
-    const next = await api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days) } });
+    const next = await api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }) } });
     setMade(next);
     setCopied(false);
     setLinks((had) => [next.link, ...(had ?? [])]);

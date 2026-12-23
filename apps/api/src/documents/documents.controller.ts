@@ -35,7 +35,7 @@ export class DocumentsController {
   @Header('cache-control', 'no-store')
   share(@Auth() auth: AuthContext, @Param('kind') kind: string, @Param('id', uuid) id: string,
     @Body(new ZodPipe(createDocumentLinkInput)) body: CreateDocumentLinkInput, @Req() req: FastifyRequest): Promise<IssuedDocumentLink> {
-    return this.documents.share(auth, kindOf(kind), id, body.days, requestMeta(req));
+    return this.documents.share(auth, kindOf(kind), id, body, requestMeta(req));
   }
 
   @Delete(`${PATH}/links/:linkId`)

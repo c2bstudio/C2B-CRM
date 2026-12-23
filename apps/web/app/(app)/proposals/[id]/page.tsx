@@ -210,7 +210,7 @@ function ProposalView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
-          <DocumentCard kind="proposals" id={quote.id} draft={quote.status === 'draft'} canWrite={canWrite} />
+          <DocumentCard kind="proposals" id={quote.id} sentAt={quote.sentAt} draft={quote.status === 'draft'} canWrite={canWrite} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

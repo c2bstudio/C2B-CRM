@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, documentLinks, eq, gt, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
-import { invoiceNumber, type DocumentLink, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
+import { and, desc, documentLinks, eq, gt, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -51,15 +51,18 @@ export class DocumentsService {
     });
   }
 
-  async share(ctx: AuthContext, kind: DocumentKind, id: string, days: number, meta: RequestMeta): Promise<IssuedDocumentLink> {
+  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
       // Held, so it cannot go back to draft between this look and the new link.
-      if (kind === 'quote') await tx.execute(sql`select 1 from quotes where id = ${id} for update`);
+      const [quote] = kind === 'quote' ? await tx.select({ sentAt: quotes.sentAt }).from(quotes).where(eq(quotes.id, id)).for('update') : [];
       const doc = await this.read(tx, ctx, kind, id);
       if (doc.status === 'draft') {
         throw new ConflictException({ error: { code: 'still_draft', message: kind === 'invoice' ? 'Issue the invoice before sharing it' : 'Mark the proposal as sent before sharing it' } });
+      }
+      if (kind === 'quote' && quote?.sentAt?.toISOString() !== sentAt) {
+        throw new ConflictException({ error: { code: 'stale', message: 'This proposal was sent again since you opened it. Reload to see it before sharing.' } });
       }
       // One at a time per document, so the cap holds.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('document_links:' || ${id}, 0))`);

@@ -1288,7 +1288,11 @@ export function rupeesInWords(paise: number): string {
   return `Rupees ${words(rupees) || 'zero'}${rest ? ` and ${words(rest)} paise` : ''} only`;
 }
 
-export const createDocumentLinkInput = z.strictObject({ days: z.number().check(z.int(), z.minimum(1), z.maximum(365)) });
+export const createDocumentLinkInput = z.strictObject({
+  days: z.number().check(z.int(), z.minimum(1), z.maximum(365)),
+  /** For a proposal: its `sentAt` as the person sees it, so a link never opens one sent since to someone else. */
+  sentAt: z.optional(z.iso.datetime()),
+});
 export type CreateDocumentLinkInput = z.infer<typeof createDocumentLinkInput>;
 export interface DocumentLink { id: string; createdAt: string; expiresAt: string }
 /** Returned once, when the link is made: the address is not stored and cannot be shown again. */

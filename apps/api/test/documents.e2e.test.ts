@@ -94,9 +94,9 @@ describe('printed documents', () => {
     const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Proposal', contactId, items: ITEMS }, owner)).json();
     const draft = await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner);
     expect([draft.statusCode, draft.json().error.code]).toEqual([409, 'still_draft']);
-    await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'sent' }, owner);
+    const { sentAt } = (await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'sent' }, owner)).json();
 
-    const made = await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner);
+    const made = await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7, sentAt }, owner);
     expect([made.statusCode, made.headers['cache-control']]).toEqual([201, 'no-store']);
     const { link, url } = made.json() as IssuedDocumentLink;
     const shown = await open(url);
@@ -117,13 +117,18 @@ describe('printed documents', () => {
   it('a proposal opened again and sent to someone else stays closed to the first client', async () => {
     const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Offer', contactId, items: ITEMS }, owner)).json();
     const to = (status: string) => call('PATCH', `/v1/quotes/${quote.id}`, { status }, owner);
-    await to('sent');
-    const { url } = (await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner)).json() as IssuedDocumentLink;
+    const share = (sentAt?: string) => call('POST', `/v1/quotes/${quote.id}/links`, { days: 7, sentAt }, owner);
+    const { sentAt } = (await to('sent')).json();
+    const { url } = (await share(sentAt)).json() as IssuedDocumentLink;
     expect((await open(url)).statusCode).toBe(200);
     expect((await to('draft')).statusCode).toBe(200);
-    expect((await to('sent')).statusCode).toBe(200);
+    const again = await to('sent');
+    expect(again.statusCode).toBe(200);
     expect((await open(url)).statusCode).toBe(404);
+    // Shared from a screen that still shows the first sending.
+    for (const old of [sentAt, undefined]) expect((await share(old)).json().error.code).toBe('stale');
     expect((await call('GET', `/v1/quotes/${quote.id}/links`, undefined, owner)).json()).toEqual([]);
+    expect((await share(again.json().sentAt)).statusCode).toBe(201);
   });
 
   it('keeps at most 20 live links to a document', async () => {
