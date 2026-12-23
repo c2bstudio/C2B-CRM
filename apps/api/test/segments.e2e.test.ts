@@ -88,14 +88,28 @@ it('saves a segment, filters the contacts by it, and refuses one that points at 
 
   const change = { name: 'Friends', rules: { match: 'any', conditions: [{ kind: 'tag', op: 'is', tagId: vip.id }] }, expectedRevision: 0 };
   expect((await call('PATCH', `/v1/segments/${id}`, change, other)).statusCode).toBe(404);
-  expect((await call('PATCH', `/v1/segments/${id}`, change)).json()).toMatchObject({ name: 'Friends', revision: 1 });
-  expect((await call('PATCH', `/v1/segments/${id}`, change)).json().error.code).toBe('stale');
+  expect((await call('PATCH', `/v1/segments/${id}`, change, viewer)).statusCode).toBe(403);
+  expect((await call('PATCH', `/v1/segments/${id}`, { ...change, name: ' ' })).statusCode).toBe(400);
+  expect((await call('POST', '/v1/segments/preview', { match: 'none', conditions: [] })).statusCode).toBe(400);
+  const both = await Promise.all([1, 2].map(() => call('PATCH', `/v1/segments/${id}`, change)));
+  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  expect(both.find((r) => r.statusCode === 200)!.json()).toMatchObject({ name: 'Friends', revision: 1 });
+  expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+  // The create sent again after the change finds it, and content like it is now does not pass for it.
+  const again = await call('POST', '/v1/segments', body);
+  expect([again.statusCode, again.json().name]).toEqual([200, 'Friends']);
+  expect((await call('POST', '/v1/segments', { id, name: change.name, rules: change.rules })).json().error.code).toBe('id_taken');
   expect(((await listed()).json() as ContactPage).items.map((c) => c.name)).toEqual(['Ana']);
 
   // A deleted tag must not turn "without the tag" into everyone.
   expect((await call('DELETE', `/v1/tags/${vip.id}`)).statusCode).toBeLessThan(300);
   expect((await listed()).json().error.code).toBe('segment_broken');
-  expect((await call('DELETE', `/v1/segments/${id}`)).statusCode).toBe(204);
-  expect((await call('DELETE', `/v1/segments/${id}`)).statusCode).toBe(404);
+  const remove = (query: string, token = owner) => call('DELETE', `/v1/segments/${id}${query}`, undefined, token);
+  expect((await remove('?expectedRevision=1', viewer)).statusCode).toBe(403);
+  expect((await remove('?expectedRevision=1', other)).statusCode).toBe(404);
+  expect((await remove('')).statusCode).toBe(400);
+  expect((await remove('?expectedRevision=0')).json().error.code).toBe('stale');
+  expect((await remove('?expectedRevision=1')).statusCode).toBe(204);
+  expect((await remove('?expectedRevision=1')).statusCode).toBe(404);
   expect((await listed()).statusCode).toBe(404);
 });

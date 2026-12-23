@@ -183,6 +183,7 @@ function Contacts({ asked }: { asked: string }) {
             {(segments.length > 0 || segment) && (
               <NativeSelect aria-label="Segment" className="h-8 w-auto max-w-full" value={segment} onChange={(e) => setSegment(e.target.value)}>
                 <option value="">Any segment</option>
+                {segment && !segments.some((s) => s.id === segment) && <option value={segment}>(not in the list)</option>}
                 {segments.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
               </NativeSelect>
             )}

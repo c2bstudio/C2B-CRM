@@ -53,9 +53,10 @@ function Segments({ canWrite }: { canWrite: boolean }) {
     if (busy || !confirm(`Delete the segment ${s.name}? Its contacts stay.`)) return;
     setBusy(true);
     try {
-      await api(`/v1/segments/${s.id}`, { method: 'DELETE' });
+      await api(`/v1/segments/${s.id}?expectedRevision=${s.revision}`, { method: 'DELETE' });
       await load();
     } catch (err) {
+      await load(); // what it is now, before anyone confirms again
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -67,7 +68,7 @@ function Segments({ canWrite }: { canWrite: boolean }) {
       <Link href="/contacts" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Contacts</Link>
       <header className="flex flex-wrap items-end justify-between gap-3">
         <div><h1 className="text-2xl font-semibold">Segments</h1><p className="text-sm text-muted-foreground">Groups of contacts that keep themselves up to date.</p></div>
-        {canWrite && lists && !editing && <Button onClick={() => setEditing({ id: uuidv7(), name: '', rules: { match: 'all', conditions: [] }, revision: -1 })}><Plus /> New segment</Button>}
+        {canWrite && lists && !editing && <Button disabled={busy} onClick={() => setEditing({ id: uuidv7(), name: '', rules: { match: 'all', conditions: [] }, revision: -1 })}><Plus /> New segment</Button>}
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
       {!segments && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}

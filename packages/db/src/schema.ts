@@ -1018,6 +1018,7 @@ export const segments = pgTable('segments', {
   workspaceId: uuid('workspace_id').notNull(),
   name: text('name').notNull(),
   rules: jsonb('rules').notNull(),
+  createHash: bytea('create_hash'),
   revision: integer('revision').notNull().default(0),
   createdBy: uuid('created_by'),
   deletedAt: ts('deleted_at'),
@@ -1032,6 +1033,7 @@ export const segments = pgTable('segments', {
   check('segments_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 100`),
   check('segments_rules_check', sql`jsonb_typeof(rules) = 'object' and char_length(rules::text) <= 20000`),
   check('segments_revision_check', sql`revision >= 0`),
+  check('segments_create_hash_check', sql`octet_length(create_hash) = 32`),
   index('idx_segments_creator').on(t.workspaceId, t.createdBy),
 ]);
 

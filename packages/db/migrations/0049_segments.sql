@@ -12,6 +12,8 @@ create table segments (
   revision integer not null default 0 check (revision >= 0),
   created_by uuid,
   deleted_at timestamptz,
+  -- What the create asked for: it is told from another one with the same id also after a change.
+  create_hash bytea check (octet_length(create_hash) = 32),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now(),
   constraint uq_segments_ws_id unique (workspace_id, id),

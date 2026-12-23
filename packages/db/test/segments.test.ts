@@ -31,4 +31,8 @@ it('belongs to its workspace, is written by members, and has one name', async ()
   await expect(add(a, { name: ' x' })).rejects.toThrow();
   await expect(add(a, { rules: [] })).rejects.toThrow();
   await add(b, { name: 'Quiet' });
+  const change = (set: string, value: unknown) => pg.query(`update segments set ${set} = $1 where workspace_id = $2`, [value, a.workspaceId]);
+  await expect(change('created_by', b.ownerId)).rejects.toThrow('fk_segments_creator');
+  await expect(change('revision', -1)).rejects.toThrow('segments_revision_check');
+  await expect(change('create_hash', Buffer.from('short'))).rejects.toThrow('segments_create_hash_check');
 });

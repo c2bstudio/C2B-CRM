@@ -41,16 +41,16 @@ export class SegmentsService {
     assertCan(ctx.role, 'segments.write');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('segments:' || app_workspace_id()::text, 0))`);
-      const [had] = await tx.select({ ...columns, deletedAt: segments.deletedAt }).from(segments).where(eq(segments.id, input.id));
+      const hash = bodyHash(input);
+      const [had] = await tx.select({ ...columns, deletedAt: segments.deletedAt, hash: segments.createHash }).from(segments).where(eq(segments.id, input.id));
       if (had) {
-        const same = !had.deletedAt && bodyHash({ name: had.name, rules: had.rules }).equals(bodyHash({ name: input.name, rules: input.rules }));
-        if (!same) throw refused('id_taken', 'This id is already used');
+        if (had.deletedAt || !had.hash || !hash.equals(had.hash)) throw refused('id_taken', 'This id is already used');
         return { segment: toSegment({ id: had.id, name: had.name, rules: had.rules, revision: had.revision }), created: false };
       }
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(segments).where(isNull(segments.deletedAt)) as [{ n: number }];
       if (n >= MAX_SEGMENTS) throw refused('limit', `At most ${MAX_SEGMENTS} segments`);
       await segmentWhere(tx, input.rules); // refuses a tag, field or person that is not there
-      const [made] = await tx.insert(segments).values({ ...input, workspaceId: ctx.workspaceId, createdBy: ctx.userId }).onConflictDoNothing({ target: segments.id }).returning(columns).catch(nameTaken);
+      const [made] = await tx.insert(segments).values({ ...input, workspaceId: ctx.workspaceId, createdBy: ctx.userId, createHash: hash }).onConflictDoNothing({ target: segments.id }).returning(columns).catch(nameTaken);
       if (!made) throw refused('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'segment.created', meta, { type: 'segment', id: input.id });
       return { segment: toSegment(made), created: true };
@@ -60,6 +60,7 @@ export class SegmentsService {
   async update(ctx: AuthContext, id: string, { expectedRevision, ...input }: UpdateSegmentInput, meta: RequestMeta): Promise<Segment> {
     assertCan(ctx.role, 'segments.write');
     return this.inTenant(ctx, async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('segments:' || app_workspace_id()::text, 0))`);
       const current = await this.lock(tx, id);
       if (current.revision !== expectedRevision) throw refused('stale', 'Someone else changed this segment. Reload to see it.');
       await segmentWhere(tx, input.rules);
@@ -69,10 +70,10 @@ export class SegmentsService {
     });
   }
 
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'segments.write');
     await this.inTenant(ctx, async (tx) => {
-      await this.lock(tx, id);
+      if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this segment. Look at it again first.');
       await tx.update(segments).set({ deletedAt: new Date() }).where(eq(segments.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'segment.deleted', meta, { type: 'segment', id });
     });

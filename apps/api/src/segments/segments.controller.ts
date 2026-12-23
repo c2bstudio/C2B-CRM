@@ -1,6 +1,6 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { createSegmentInput, segmentRules, updateSegmentInput, type CreateSegmentInput, type Segment, type SegmentPreview, type SegmentRules, type UpdateSegmentInput } from '@c2b/schemas';
+import { createSegmentInput, deleteSeenQuery, segmentRules, updateSegmentInput, type CreateSegmentInput, type DeleteSeenQuery, type Segment, type SegmentPreview, type SegmentRules, type UpdateSegmentInput } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
@@ -40,7 +40,7 @@ export class SegmentsController {
 
   @Delete(':id')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.segments.remove(auth, id, requestMeta(req));
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(deleteSeenQuery)) query: DeleteSeenQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.segments.remove(auth, id, query.expectedRevision, requestMeta(req));
   }
 }

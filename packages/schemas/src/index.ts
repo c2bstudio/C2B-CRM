@@ -1886,6 +1886,9 @@ export const createSegmentInput = z.strictObject({ id: v7Id, name: segmentName, 
 export type CreateSegmentInput = z.infer<typeof createSegmentInput>;
 export const updateSegmentInput = z.strictObject({ name: segmentName, rules: segmentRules, expectedRevision: z.number().check(z.int(), z.minimum(0)) });
 export type UpdateSegmentInput = z.infer<typeof updateSegmentInput>;
+/** Deleting names what was on the screen, so nobody's change since goes with it. */
+export const deleteSeenQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type DeleteSeenQuery = z.infer<typeof deleteSeenQuery>;
 export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
 /** Who the rules match now: how many, and the newest few. */
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
