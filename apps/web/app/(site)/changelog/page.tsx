@@ -7,6 +7,10 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Proposals from a description', 'Describe the work and get the items drafted. Prices nobody named stay open for you to fill in.'],
+      ['Contracts', 'Make a contract from an accepted proposal and have the client sign it in the portal.'],
+      ['Progress of each client', 'A contact shows how far the work is, from enquiry to payment, and starts the next step.'],
+      ['Leads board and follow-ups', 'Drag leads from stage to stage and follow up on WhatsApp, Instagram, LinkedIn, email or phone.'],
       ['Website and help centre', 'See the plans and prices, read help articles and check whether everything works.'],
       ['Partner programme', 'Recommend the CRM with your own link, earn a share of what each account pays and take the partner course.'],
       ['Zapier and n8n', 'Start automations when something happens here, and add leads, contacts, deals and tasks from other apps.'],
