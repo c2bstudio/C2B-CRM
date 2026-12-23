@@ -7,7 +7,8 @@ import { errorMessage } from './save';
 
 /**
  * A list read one page at a time. A new path starts over with nothing shown; an answer to an older
- * question never lands. A reload keeps the rows on screen until the new ones are here, even if it fails.
+ * question never lands. A reload keeps the rows on screen until the new ones are here, even if it fails,
+ * and then shows as many as before.
  */
 export function usePages<P extends { items: unknown[]; nextCursor: string | null }>(path: string) {
   const [page, setPage] = useState<P | null>(null);
@@ -18,6 +19,8 @@ export function usePages<P extends { items: unknown[]; nextCursor: string | null
   const asked = useRef<string>(undefined);
   /** Read when a load starts, so a reload asked for by a dialog that closed long ago uses the search shown now. */
   const now = useRef(path);
+  /** How many rows are on screen, for a reload to bring back. */
+  const shown = useRef(0);
 
   const load = useCallback(async (cursor?: string) => {
     const g = ++gen.current;
@@ -26,8 +29,14 @@ export function usePages<P extends { items: unknown[]; nextCursor: string | null
     setError(null);
     try {
       const at = now.current;
-      const got = await api<P>(cursor ? `${at}${at.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(cursor)}` : at);
+      const read = (from?: string | null) => api<P>(from ? `${at}${at.includes('?') ? '&' : '?'}cursor=${encodeURIComponent(from)}` : at);
+      let got = await read(cursor);
+      while (!cursor && got.nextCursor && got.items.length < shown.current && g === gen.current) {
+        const more = await read(got.nextCursor);
+        got = { ...got, items: [...got.items, ...more.items], nextCursor: more.nextCursor };
+      }
       if (g !== gen.current) return;
+      shown.current = got.items.length + (cursor ? shown.current : 0);
       // Totals and the like come with the first page and stay.
       setPage((had) => (cursor && had ? { ...had, items: [...had.items, ...got.items], nextCursor: got.nextCursor } : got));
     } catch (err) {
@@ -39,6 +48,7 @@ export function usePages<P extends { items: unknown[]; nextCursor: string | null
 
   useEffect(() => {
     now.current = path;
+    shown.current = 0;
     setPage(null);
     void load();
     return () => { gen.current++; };
@@ -73,7 +83,7 @@ export function useClientNames(rows: { contactId: string | null }[] | null): Map
     for (const { contactId: id } of rows ?? []) {
       if (!id || asked.current.has(id)) continue;
       asked.current.add(id);
-      api<Contact>(`/v1/contacts/${id}`).then((c) => setNames((m) => new Map(m).set(id, c.name)), () => {});
+      api<Contact>(`/v1/contacts/${id}`).then((c) => setNames((m) => new Map(m).set(id, c.name)), () => { asked.current.delete(id); }); // tried again when the list changes
     }
   }, [rows]);
   return names;
