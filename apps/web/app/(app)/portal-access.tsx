@@ -90,15 +90,15 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
 
 const SAID = { accepted: 'accepted', declined: 'declined', approved: 'approved', changes: 'asked for changes to' } as const;
 
-/** What the client said in the portal; nothing at all until they say something. */
-export function ClientAnswers({ kind, id }: { kind: 'projects' | 'quotes'; id: string }) {
+/** What the client said in the portal; nothing at all until they say something. Asked again whenever `about` changes: an edit makes an answer one about an earlier version. */
+export function ClientAnswers({ kind, id, about }: { kind: 'projects' | 'quotes'; id: string; about?: object }) {
   const [items, setItems] = useState<ClientAnswer[]>([]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) setItems(a); }, (err) => { if (live) setError(errorMessage(err)); });
+    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) { setItems(a); setError(null); } }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [kind, id]);
+  }, [kind, id, about]);
   if (!items.length && !error) return null;
   return (
     <Card>

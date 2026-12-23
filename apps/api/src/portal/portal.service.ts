@@ -216,9 +216,10 @@ export class PortalService {
       const list = await tx.select({
         id: clientAnswers.id, signedAs: clientAnswers.signedAs, subject: clientAnswers.subject, answer: clientAnswers.answer, comment: clientAnswers.comment, createdAt: clientAnswers.createdAt,
         current: kind === 'projects'
-          ? sql<boolean>`exists (select from milestones m where m.workspace_id = client_answers.workspace_id and m.id = client_answers.milestone_id
+          ? sql<boolean>`exists (select from milestones m join projects p on p.workspace_id = m.workspace_id and p.id = m.project_id and p.contact_id = portal_users.contact_id
+              where m.workspace_id = client_answers.workspace_id and m.id = client_answers.milestone_id
               and client_answers.version = milestone_version(m.revision, portal_who(portal_users.contact_id, portal_users.holder), m.created_at))`
-          : sql<boolean>`exists (select from quotes q where q.workspace_id = client_answers.workspace_id and q.id = client_answers.quote_id and q.status <> 'draft'
+          : sql<boolean>`exists (select from quotes q where q.workspace_id = client_answers.workspace_id and q.id = client_answers.quote_id and q.contact_id = portal_users.contact_id and q.status <> 'draft'
               and client_answers.version = quote_version(q.title, q.currency, q.items, q.valid_until, portal_who(portal_users.contact_id, portal_users.holder), q.sent_at))`,
       }).from(clientAnswers).innerJoin(portalUsers, eq(portalUsers.id, clientAnswers.portalUserId)).where(eq(kind === 'projects' ? clientAnswers.projectId : clientAnswers.quoteId, id)).orderBy(desc(clientAnswers.createdAt)).limit(LIST);
       return list.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() }));

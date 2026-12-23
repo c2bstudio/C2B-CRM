@@ -225,6 +225,7 @@ describe('answers', () => {
     expect((await answer(a, { ...say, version, answer: 'declined' })).json().error.code).toBe('answered');
     expect((await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().status).toBe('accepted');
     // The team's page from before the answer does not replace it; a fresh one may.
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { title: 'Late edit', expectedRevision: seen.revision }, owner)).json().error.code).toBe('stale');
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined', expectedRevision: seen.revision }, owner)).json().error.code).toBe('stale');
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined' }, owner)).json().error.code).toBe('stale');
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'accepted', expectedRevision: seen.revision }, owner)).statusCode).toBe(200);
@@ -279,13 +280,15 @@ describe('answers', () => {
     expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment, x.current])).toEqual([['approved', null, false], ['changes', 'Bigger logo', false]]);
     // Another person behind the same contact starts afresh, also from a page the first one left open.
     const approved = (await now())!.version;
-    expect((await answer(a, { ...say, version: approved, answer: 'approved' })).statusCode).toBe(204);
+    const first = newId();
+    expect((await answer(a, { ...say, version: approved, answer: 'approved', id: first })).statusCode).toBe(204);
     expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => x.current)).toEqual([true, false, false]);
     await call('PATCH', `/v1/contacts/${c.id}`, { email: 'successor@client.test' }, owner);
     const { url } = (await made(`/v1/contacts/${c.id}/portal`, { checkedEmail: 'successor@client.test' })) as IssuedPortalLink;
     a = cookieOf(await client('POST', '/link/use', '', { token: url.split('#')[1], password: PASSWORD }));
     expect((await now())!.answer).toBeNull();
     expect((await answer(a, { ...say, version: approved, answer: 'approved' })).json().error.code).toBe('stale');
+    expect((await answer(a, { ...say, version: approved, answer: 'approved', id: first })).json().error.code).toBe('id_taken'); // not theirs to repeat
     expect((await answer(a, { ...say, version: (await now())!.version, answer: 'approved' })).statusCode).toBe(204);
     // So does whoever is let in again at the same address: the mailbox may have changed hands.
     const left = (await now())!.version;
@@ -298,7 +301,10 @@ describe('answers', () => {
     const next = await contact('Took over');
     const b = await join(next.id);
     const { version } = (await now())!;
+    const latest = async () => ((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[])[0]!.current;
+    expect(await latest()).toBe(true);
     await call('PATCH', `/v1/projects/${p.id}`, { contactId: next.id }, owner);
+    expect(await latest()).toBe(false); // the client it is for now has not said so
     expect((await answer(b, { ...say, version, answer: 'approved' })).json().error.code).toBe('stale');
     await call('PATCH', `/v1/projects/${p.id}`, { contactId: c.id }, owner);
     expect((await now())!.version).toBe(version);

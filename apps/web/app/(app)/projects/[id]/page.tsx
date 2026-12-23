@@ -150,7 +150,7 @@ function ProjectView({ id }: { id: string }) {
         </div>
       </div>
 
-      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} />
+      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
     </div>
   );

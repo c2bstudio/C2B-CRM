@@ -107,12 +107,14 @@ grant select, update on portal_users to auth_definer;
 grant select, insert, update, delete on portal_sessions to auth_definer;
 grant select, insert on client_answers to auth_definer;
 grant select on projects, milestones to auth_definer;
+grant update (updated_at) on contacts to auth_definer; -- only to lock a row
 grant update (updated_at) on projects to auth_definer; -- only to lock a row
 grant update (status, accepted_at, declined_at, updated_at) on quotes to auth_definer;
 grant insert on tasks to auth_definer;
 create policy auth_definer_portal on portal_users for all to auth_definer using (true) with check (true);
 create policy auth_definer_portal on portal_sessions for all to auth_definer using (true) with check (true);
 create policy auth_definer_portal on client_answers for all to auth_definer using (true) with check (true);
+create policy auth_definer_portal_lock on contacts for update to auth_definer using (true) with check (false);
 create policy auth_definer_portal_read on projects for select to auth_definer using (true);
 create policy auth_definer_portal_lock on projects for update to auth_definer using (true) with check (true);
 create policy auth_definer_portal_read on milestones for select to auth_definer using (true);
@@ -342,18 +344,21 @@ declare
   assignee uuid;
 begin
   if num_nonnulls(p_quote, p_milestone) <> 1 then return 'not_found'; end if;
-  -- Held to the end: once the team is told that access has ended, no answer can still come in.
+  -- All held to the end: once the team is told that the client is deleted or their access has ended, no answer can still
+  -- come in. The contact first, as everyone else who takes both does.
+  select c.* into client from contacts c where c.workspace_id = ws and c.deleted_at is null
+    and c.id = (select u.contact_id from portal_users u where u.workspace_id = ws and u.id = me) for share;
+  if not found then return 'not_found'; end if;
   select u.holder into held from portal_users u where u.workspace_id = ws and u.id = me and u.disabled_at is null for share;
   if not found then return 'not_found'; end if;
   perform from portal_sessions s where s.workspace_id = ws and s.portal_user_id = me and s.token_hash = app_portal_session() for share; -- the same for signing out
   if not found then return 'not_found'; end if;
-  select c.* into client from contacts c where c.workspace_id = ws and c.id = app_portal_contact();
-  if not found then return 'not_found'; end if;
+  if client.id is distinct from app_portal_contact() then return 'not_found'; end if;
   perform pg_advisory_xact_lock(hashtextextended('client_answers:' || me, 0));
   select * into had from client_answers a where a.id = p_id;
   if found then
-    return case when (had.workspace_id, had.portal_user_id, had.quote_id, had.milestone_id, had.answer, had.comment, had.version)
-      is not distinct from (ws, me, p_quote, p_milestone, p_answer, p_comment, p_version) then 'ok' else 'id_taken' end;
+    return case when (had.workspace_id, had.portal_user_id, had.holder, had.quote_id, had.milestone_id, had.answer, had.comment, had.version)
+      is not distinct from (ws, me, held, p_quote, p_milestone, p_answer, p_comment, p_version) then 'ok' else 'id_taken' end;
   end if;
 
   if p_quote is not null then

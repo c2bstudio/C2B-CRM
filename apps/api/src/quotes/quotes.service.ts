@@ -147,8 +147,6 @@ export class QuotesService {
         .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
       if (!current) throw notFound();
       const status = changes.status ?? (current.status as QuoteStatus);
-      if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
-
       // A status it already has is a retry, not a stale page.
       const moves = changes.status !== undefined && changes.status !== current.status;
       const unseen = expectedRevision !== undefined ? expectedRevision !== current.revision && (moves || changes.status === undefined || Object.keys(changes).length > 1)
@@ -157,6 +155,7 @@ export class QuotesService {
       if (unseen) {
         throw new ConflictException({ error: { code: 'stale', message: 'This proposal changed since you opened it, maybe by the client. Look at the latest and try again.' } });
       }
+      if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
 
       const { items, status: _s, ...rest } = changes;
       const set: Partial<typeof quotes.$inferInsert> & Record<string, unknown> = { ...rest };
