@@ -167,6 +167,17 @@ function UsageCard({ status, mine, looked, locked, hold, onChanged }: { status: 
 
 function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: Plan[]; mine: BillingOverview; current: PlanKey; locked: boolean; hold: Hold; onChanged: (fresh?: boolean) => Promise<void> }) {
   const [period, setPeriod] = useState<BillingPeriod>(mine.subscription?.period ?? 'monthly');
+  /** Picked on the pricing page before signing up. */
+  const [picked, setPicked] = useState<string | null>(null);
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    if (mine.subscription || !q.get('plan')) return;
+    setPicked(q.get('plan'));
+    if (q.get('period') === 'yearly') setPeriod('yearly');
+    document.getElementById('plans-heading')?.scrollIntoView();
+    // Once, when the plans appear.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const [busy, setBusy] = useState<PlanKey | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The same id while the same choice is tried again. */
@@ -208,9 +219,9 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
           const keep = now && !!mine.subscription?.nextPlan; // a change is planned, and can be called off
           return (
             <li key={p.key}>
-              <Card className={`h-full ${now ? 'border-brand-strong' : ''}`}>
+              <Card className={`h-full ${now || (!at && picked === p.key) ? 'border-brand-strong' : ''}`}>
                 <CardHeader>
-                  <CardTitle className="text-base">{PLAN_NAME[p.key]}</CardTitle>
+                  <CardTitle className="flex items-center justify-between gap-2 text-base">{PLAN_NAME[p.key]}{!at && picked === p.key && <Badge variant="outline">You picked this</Badge>}</CardTitle>
                   <CardDescription><span className="text-xl font-semibold text-foreground tabular-nums">{formatMoney(period === 'yearly' ? p.yearlyPaise : p.monthlyPaise, 'INR')}</span> a {period === 'yearly' ? 'year' : 'month'}</CardDescription>
                 </CardHeader>
                 <CardContent className="flex grow flex-col gap-4">
@@ -259,7 +270,7 @@ function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onC
     <Card>
       <CardHeader>
         <CardTitle className="flex items-center gap-2 text-base"><WalletIcon className="size-4" aria-hidden /> Usage wallet</CardTitle>
-        <CardDescription>For what costs money each time, such as SMS and WhatsApp. It stops when the wallet is empty; you are never billed later.</CardDescription>
+        <CardDescription>For what costs money each time, such as SMS and the assistant. It stops when the wallet is empty; you are never billed later.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6">
         <p><span className="text-2xl font-semibold tabular-nums">{formatMoney(wallet.balancePaise, 'INR')}</span> <span className="text-sm text-muted-foreground">left, {formatMoney(wallet.spentPaise, 'INR')} used this month</span></p>

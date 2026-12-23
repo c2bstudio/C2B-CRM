@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from 'react';
 import { acceptAsNewUserInput, type InvitationPreview, type Me } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
+import { noteSignedIn } from '@/lib/signed-in';
 import { api, ApiFailure } from '@/lib/api';
 import { pendingInvite } from '@/lib/pending-invite';
 import { useBrand } from '../brand-provider';
@@ -59,6 +60,7 @@ export default function InvitePage() {
       // Another link was opened meanwhile: keep its token and stay on it.
       if (id !== selection.current) return;
       pendingInvite.clear();
+      noteSignedIn(true);
       window.location.assign('/');
     } catch (err) {
       if (id !== selection.current) return;
@@ -126,6 +128,7 @@ export default function InvitePage() {
         submit={async (body) => {
           await api('/v1/invitations/accept-new', { method: 'POST', body });
           pendingInvite.clear();
+          noteSignedIn(true);
           window.location.assign('/');
         }}
         footer={{ text: 'Already have an account?', href: returnHere, link: 'Sign in' }}

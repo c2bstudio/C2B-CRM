@@ -1,0 +1,11 @@
+name = "crm-status"
+main = "worker.js"
+compatibility_date = "2026-09-01"
+
+[vars]
+NAME = "C2B CRM"
+# The addresses of the web app and the API, without a slash at the end.
+WEB_URL = "https://app.example.com"
+API_URL = "https://api.example.com"
+# What people should know during an incident or before planned work. Empty shows nothing.
+NOTICE = ""

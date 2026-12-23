@@ -1,12 +1,13 @@
 import type { Metadata } from 'next';
 
-export const metadata: Metadata = { title: "What's new", description: 'What changed in the CRM, newest first.' };
+export const metadata: Metadata = { title: "What's new", description: 'What changed in the CRM, newest first.', alternates: { canonical: '/changelog' } };
 
 /** Newest first. Add an entry with the change it is about. */
 const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Website and help centre', 'See the plans and prices, read help articles and check whether everything works.'],
       ['Partner programme', 'Recommend the CRM with your own link, earn a share of what each account pays and take the partner course.'],
       ['Zapier and n8n', 'Start automations when something happens here, and add leads, contacts, deals and tasks from other apps.'],
       ['Client billing for agencies', 'Charge clients for their workspace and its usage with your markup, and see your margin on each.'],

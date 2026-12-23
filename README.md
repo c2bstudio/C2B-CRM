@@ -208,6 +208,12 @@ insert into product_operator (workspace_id, reply_within_hours) values ('<worksp
 Turn on **Website chat** in that workspace too; the help chat uses it. Metrics come from the audit trail, so nothing is
 tracked in the browser. Add what changed to `apps/web/app/changelog/page.tsx`.
 
+## Website and status page
+
+The website is part of `apps/web`, in `app/(site)`. Whoever has not signed in on a device sees it at `/` (`proxy.ts` looks for the `c2b_in` cookie, which lets nobody in); everyone else gets the app. Prices come from `GET /v1/plans`, so they cannot differ from what billing charges, and a plan picked there is marked in the settings after sign-up. Help articles are in `apps/web/lib/guide.ts`.
+
+`status/` is a Cloudflare Worker with no dependencies, on purpose not on our server: it asks the app and the API whether they work whenever someone looks. Set the two addresses in `status/wrangler.toml`, run `npx wrangler deploy` there, and put its address in `NEXT_PUBLIC_STATUS_URL`. To tell people more during an incident, set `NOTICE` and deploy again.
+
 ## Deploying
 
 Kamal 2, zero downtime: `config/deploy.yml` (API and worker, one image from `Dockerfile`) and `config/deploy.web.yml` (web, `apps/web/Dockerfile`). Traffic goes Cloudflare → Cloudflare Tunnel → kamal-proxy → containers, so TLS ends at Cloudflare. Deploys run from the **Deploy** workflow in GitHub Actions (manual): migrations first, as the owner login, then both apps.
@@ -216,7 +222,7 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_STATUS_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
 | Variables with a default, or of one feature | `SMS_PRICE_PAISE`, `AI_PRICE_PAISE`, `EMAIL_FROM`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_TOPIC_ARN`, `ACCOUNT_EMAIL_REGION`, `ACCOUNT_SES_CONFIGURATION_SET`, `INBOUND_EMAIL_DOMAIN`, `INBOUND_EMAIL_BUCKET`, `SES_INBOUND_TOPIC_ARN`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION` |
 | Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `CLOUDFLARE_API_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `ANTHROPIC_API_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
