@@ -42,6 +42,7 @@ describe('forms', () => {
     await expectDbError(add({ buttonLabel: ' ' }), /forms_button_label_check/);
     await expectDbError(add({ thankYou: '' }), /forms_thank_you_check/);
     await expectDbError(add({ redirectUrl: 'http://a.test' }), /forms_redirect_url_check/);
+    await expectDbError(add({ revision: -1 }), /forms_revision_check/);
     await expectDbError(add({}, b), /row-level security/);
     expect(await as(b, (tx) => tx.select({ id: forms.id }).from(forms))).toEqual([]);
     await expectDbError(as(b, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: b.workspaceId, name: 'x', formId, formRef: newId() })), /fk_leads_form/);

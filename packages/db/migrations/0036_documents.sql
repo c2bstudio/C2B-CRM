@@ -167,13 +167,25 @@ grant select (id, workspace_id, invoice_id, quote_id, created_by, expires_at, re
 alter table document_links enable row level security;
 alter table document_links force row level security;
 create policy document_links_read on document_links for select to app_user
-  using (workspace_id = (select app_workspace_id()));
+  using (workspace_id = (select app_workspace_id()) and (select app_role()) is not null);
 create policy document_links_insert on document_links for insert to app_user
   with check (workspace_id = (select app_workspace_id()) and created_by = (select app_actor_id())
     and (select app_role()) in ('owner', 'admin', 'member'));
 create policy document_links_update on document_links for update to app_user
   using (workspace_id = (select app_workspace_id()) and (select app_role()) in ('owner', 'admin', 'member'))
   with check (workspace_id = (select app_workspace_id()));
+
+-- A link was given for the offer as it was sent. Taken back to draft, that offer may go to someone else: its links end for good.
+create function quotes_end_links() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$
+begin
+  update document_links l set revoked_at = now() where l.workspace_id = new.workspace_id and l.quote_id = new.id and l.revoked_at is null;
+  return null;
+end $$;
+create trigger trg_quotes_end_links after update of status on quotes for each row
+  when (new.status = 'draft' and old.status <> 'draft') execute function quotes_end_links();
 
 -- What a live link shows; nothing for an unknown, expired or turned-off one, or a document back in draft.
 create function shared_document(p_token_hash bytea) returns jsonb

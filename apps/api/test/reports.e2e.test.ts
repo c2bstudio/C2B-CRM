@@ -98,7 +98,7 @@ describe('reports', () => {
     const waits = [10, 30, 100];
     for (const [n, minutes] of waits.entries()) {
       const id = await lead(`now() - interval '2 days'`, { key: true });
-      if (n === 0) await pg.query(`insert into notes (id, workspace_id, lead_id, kind, body, author_id, created_at) values ($1, $2, $3, 'call', 'x', $4, now() - interval '2 days' + make_interval(mins => $5))`, [newId(), ws, id, me, minutes]);
+      if (n === 0) await pg.query(`insert into notes (id, workspace_id, lead_id, kind, body, author_id, occurred_at) values ($1, $2, $3, 'call', 'x', $4, now() - interval '2 days' + make_interval(mins => $5))`, [newId(), ws, id, me, minutes]);
       else await pg.query(`insert into activities (id, workspace_id, lead_id, subject_type, subject_id, action, actor_type, actor_id, occurred_at) values ($1, $2, $3, 'lead', $3, 'lead.updated', 'user', $4, now() - interval '2 days' + make_interval(mins => $5))`, [newId(), ws, id, me, minutes]);
     }
     await lead(`now() - interval '1 day'`, { key: true });     // not answered yet

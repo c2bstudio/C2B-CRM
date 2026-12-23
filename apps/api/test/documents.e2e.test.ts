@@ -103,6 +103,8 @@ describe('printed documents', () => {
     expect([shown.statusCode, shown.json()]).toEqual([200, await doc(quote.id, 'quotes')]);
     expect((await call('GET', `/v1/quotes/${quote.id}/links`, undefined, viewer)).json()).toEqual([link]);
 
+    expect((await call('DELETE', `/v1/quotes/${quote.id}/links/${link.id}`, undefined, viewer)).statusCode).toBe(403);
+    expect((await call('DELETE', `/v1/quotes/${quote.id}/links/nonsense`, undefined, owner)).statusCode).toBe(404);
     // Someone else's id, or the wrong document's, turns off nothing.
     expect((await call('DELETE', `/v1/quotes/${quote.id}/links/${link.id}`, undefined, other)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/invoices/${await issued()}/links/${link.id}`, undefined, owner)).statusCode).toBe(404);
@@ -110,6 +112,25 @@ describe('printed documents', () => {
     for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/quotes/${quote.id}/links/${link.id}`, undefined, owner)).statusCode).toBe(204);
     const closed = await open(url);
     expect([closed.statusCode, closed.json().error.code]).toEqual([404, 'link_closed']);
+  });
+
+  it('a proposal opened again and sent to someone else stays closed to the first client', async () => {
+    const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Offer', contactId, items: ITEMS }, owner)).json();
+    const to = (status: string) => call('PATCH', `/v1/quotes/${quote.id}`, { status }, owner);
+    await to('sent');
+    const { url } = (await call('POST', `/v1/quotes/${quote.id}/links`, { days: 7 }, owner)).json() as IssuedDocumentLink;
+    expect((await open(url)).statusCode).toBe(200);
+    expect((await to('draft')).statusCode).toBe(200);
+    expect((await to('sent')).statusCode).toBe(200);
+    expect((await open(url)).statusCode).toBe(404);
+    expect((await call('GET', `/v1/quotes/${quote.id}/links`, undefined, owner)).json()).toEqual([]);
+  });
+
+  it('keeps at most 20 live links to a document', async () => {
+    const id = await issued();
+    for (let i = 0; i < 20; i++) expect((await call('POST', `/v1/invoices/${id}/links`, { days: 7 }, owner)).statusCode).toBe(201);
+    const more = await call('POST', `/v1/invoices/${id}/links`, { days: 7 }, owner);
+    expect([more.statusCode, more.json().error.code]).toEqual([409, 'too_many_links']);
   });
 
   it('refuses viewers, other workspaces, strangers and bad input', async () => {

@@ -63,6 +63,10 @@ describe('building forms', () => {
     expect([taken.statusCode, taken.json().error.code]).toEqual([409, 'id_taken']);
     expect((await call('POST', '/v1/forms', { id, name: 'Quote' }, other)).statusCode).toBe(409);
 
+    expect((await call('POST', '/v1/forms', { id: newId(), name: '' }, owner)).statusCode).toBe(400);
+    const names = async (token: string) => ((await call('GET', '/v1/forms', undefined, token)).json() as { id: string }[]).map((f) => f.id);
+    expect([(await names(member)).includes(id), await names(other)]).toEqual([true, []]);
+
     const edits = await Promise.all(['A', 'B'].map((name) => call('PATCH', `/v1/forms/${id}`, { expectedRevision: 0, name }, owner)));
     expect(edits.map((r) => r.statusCode).sort()).toEqual([200, 409]);
     const { revision } = (await call('GET', `/v1/forms/${id}`, undefined, member)).json();

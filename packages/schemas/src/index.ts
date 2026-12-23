@@ -1375,7 +1375,7 @@ export type ReportQuery = z.infer<typeof reportQuery>;
 /** Home's numbers. Leads and proposals are for the last 30 days. Money comes per currency. */
 export interface HomeNumbers {
   newLeads: number; newLeadsBefore: number;
-  /** Half of the leads that came in by themselves heard back faster than this; null when none has yet. */
+  /** Someone on the team saw to half of the leads that came in by themselves faster than this; null when none has yet. */
   responseMinutes: number | null;
   proposalsSent: number; proposalsAccepted: number;
   pipeline: { pipelineId: string; pipeline: string; stageId: string; stage: string; currency: string; deals: number; valuePaise: number }[];

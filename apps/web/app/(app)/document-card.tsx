@@ -23,6 +23,8 @@ export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' |
   const url = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    setLinks(null);
+    setMade(null); // back in draft, its links ended
     if (draft) return;
     let live = true;
     api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); });
@@ -66,7 +68,7 @@ export function DocumentCard({ kind, id, draft, canWrite }: { kind: 'invoices' |
             <NativeSelect aria-label="Link works for" value={days} disabled={busy} onChange={(e) => setDays(e.target.value)}>
               <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
             </NativeSelect>
-            <Button variant="outline" disabled={busy} onClick={() => void share()}><Link2 /> Make link</Button>
+            <Button variant="outline" disabled={busy || (!links && !error)} onClick={() => void share()}><Link2 /> Make link</Button>
           </div>
         )}
         {made && (

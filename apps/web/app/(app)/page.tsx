@@ -88,7 +88,7 @@ export default function Home() {
         <Tile icon={ListTodo} label="Tasks due" value={data.tasks ? data.tasks.overdue + data.tasks.today : undefined} href="/tasks"
           note={data.tasks ? (data.tasks.overdue ? `${data.tasks.overdue} overdue` : 'Nothing overdue') : undefined} />
         <Tile icon={Target} label="New leads" value={n?.newLeads} href="/leads" note={n ? `Last 30 days, ${n.newLeadsBefore} in the 30 before` : undefined} />
-        <Tile icon={Timer} label="First reply" value={n ? (n.responseMinutes === null ? 'None yet' : waitText(n.responseMinutes)) : undefined} note="Typical wait for a lead that came in, last 30 days" />
+        <Tile icon={Timer} label="First follow-up" value={n ? (n.responseMinutes === null ? 'None yet' : waitText(n.responseMinutes)) : undefined} note="Typical wait until someone calls, notes or changes a lead that came in, last 30 days" />
         <Tile icon={FilePen} label="Proposals sent" value={n?.proposalsSent} href="/proposals" note={n ? `${n.proposalsAccepted} accepted, last 30 days` : undefined} />
         <Tile icon={SquareKanban} label="Open deals" value={n?.pipeline.reduce((t, p) => t + p.deals, 0)} href="/deals" note={n ? moneyByCurrency(n.pipeline.map((p) => [p.currency, p.valuePaise])) : undefined} />
         <Tile icon={Receipt} label="Unpaid invoices" value={n?.invoices.reduce((t, i) => t + i.due + i.overdue, 0)} href="/invoices"

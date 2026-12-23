@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contacts, documentLinks, invoices } from '../src/schema.js';
+import { contacts, documentLinks, invoices, quotes } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
@@ -71,6 +71,31 @@ describe('document links', () => {
     await pg.query(`update document_links set expires_at = now() + interval '1 day' where id = $1`, [l.id]);
     await as(a, (tx) => tx.update(documentLinks).set({ revokedAt: new Date() }).where(eq(documentLinks.id, l.id)));
     expect(await open()).toBeNull();                       // turned off
+  });
+
+  it('end for good when a proposal goes back to draft', async () => {
+    const quoteId = newId();
+    await as(a, async (tx) => tx.insert(quotes).values({ id: quoteId, workspaceId: a.workspaceId, number: 1, title: 'Offer', status: 'sent', sentAt: new Date(), items: [{ description: 'x', qty: 1, unitPaise: 100, taxRateBp: 0 }], subtotalPaise: 100, totalPaise: 100 }));
+    const l = link({ invoiceId: null, quoteId });
+    await as(a, (tx) => tx.insert(documentLinks).values(l));
+    const open = async () => (await pg.query<{ d: unknown }>('select shared_document($1) as d', [l.tokenHash])).rows[0]!.d;
+    expect(await open()).not.toBeNull();
+    await as(a, (tx) => tx.update(quotes).set({ status: 'draft', sentAt: null }).where(eq(quotes.id, quoteId)));
+    await as(a, (tx) => tx.update(quotes).set({ status: 'sent', sentAt: new Date() }).where(eq(quotes.id, quoteId)));
+    expect(await open()).toBeNull();
+  });
+
+  it('are for members to see, and for no viewer to make or end', async () => {
+    const l = link();
+    await as(a, (tx) => tx.insert(documentLinks).values(l));
+    const [viewer, stranger] = [newId(), newId()];
+    for (const id of [viewer, stranger]) await pg.query(`insert into users (id, email, name) values ($1, $2, 'V')`, [id, `${id}@docs.test`]);
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer]);
+    const by = <T>(id: string, fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, { workspaceId: a.workspaceId, actorId: id }, fn);
+    const read = (id: string) => by(id, (tx) => tx.select({ id: documentLinks.id }).from(documentLinks).where(eq(documentLinks.id, l.id)));
+    expect([(await read(viewer)).length, (await read(stranger)).length]).toEqual([1, 0]);
+    await expectDbError(by(viewer, (tx) => tx.insert(documentLinks).values(link({ createdBy: viewer }))), /row-level security/);
+    expect(await by(viewer, (tx) => tx.update(documentLinks).set({ revokedAt: new Date() }).where(eq(documentLinks.id, l.id)).returning({ id: documentLinks.id }))).toEqual([]);
   });
 
   it('an issued invoice\'s parties are frozen for every writer', async () => {

@@ -55,6 +55,8 @@ export class DocumentsService {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
+      // Held, so it cannot go back to draft between this look and the new link.
+      if (kind === 'quote') await tx.execute(sql`select 1 from quotes where id = ${id} for update`);
       const doc = await this.read(tx, ctx, kind, id);
       if (doc.status === 'draft') {
         throw new ConflictException({ error: { code: 'still_draft', message: kind === 'invoice' ? 'Issue the invoice before sharing it' : 'Mark the proposal as sent before sharing it' } });
