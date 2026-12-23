@@ -56,7 +56,9 @@ create table subscriptions (
   -- What it changes to when this period is over.
   next_plan   text references plans (key),
   next_period text check (next_period = any (array['monthly', 'yearly'])),
+  -- synced_at: how fresh what is stored is. checked_at: when a look was last begun, so a failed one does not make a good answer look old.
   synced_at   timestamptz not null default now(),
+  checked_at  timestamptz not null default now(),
   created_by  uuid not null references users (id) on delete restrict,
   created_at  timestamptz not null default now(),
   updated_at  timestamptz not null default now(),
@@ -66,12 +68,13 @@ create table subscriptions (
   constraint ck_subscriptions_known check (status = 'made' or gateway_id is not null)
 );
 create index idx_subscriptions_agency on subscriptions (agency_id, created_at desc);
-create index idx_subscriptions_check on subscriptions (synced_at) where status <> 'ended' and gateway_id is not null;
+create index idx_subscriptions_creator on subscriptions (created_by);
+create index idx_subscriptions_check on subscriptions (checked_at) where status <> 'ended' and gateway_id is not null;
 create trigger trg_subscriptions_updated before update on subscriptions for each row execute function set_updated_at();
 
 -- The payment company's own ids for our plans, by the keys they were made with.
 create table gateway_plans (
-  key_id       text not null,
+  key_id       text not null check (key_id ~ '^[A-Za-z0-9_]{1,100}$'),
   plan         text not null references plans (key),
   period       text not null check (period = any (array['monthly', 'yearly'])),
   amount_paise bigint not null check (amount_paise > 0),
@@ -101,7 +104,7 @@ create table credit_ledger (
   quantity            integer not null default 1 check (quantity > 0),
   delta_paise         bigint not null check (delta_paise <> 0),
   balance_after_paise bigint not null check (balance_after_paise >= 0),
-  ref                 text not null check (ref <> '' and char_length(ref) <= 200),
+  ref                 text not null check (ref <> '' and char_length(ref) <= 220),
   created_at          timestamptz not null default now(),
   constraint uq_credit_ledger_ref unique (agency_id, reason, ref),
   constraint ck_credit_ledger_way check ((reason = any (array['top_up', 'returned'])) = (delta_paise > 0))
@@ -122,8 +125,9 @@ create table wallet_top_ups (
   constraint uq_wallet_top_ups_gateway unique (gateway, gateway_id)
 );
 create index idx_wallet_top_ups_agency on wallet_top_ups (agency_id, created_at desc);
+create index idx_wallet_top_ups_creator on wallet_top_ups (created_by);
 
--- Each payment to us, numbered without gaps in a financial year, with who it was billed to as it was then.
+-- Each payment to us, numbered without gaps in a financial year, with who it was billed to and by as they were then.
 create table billing_charges (
   id             uuid primary key,
   agency_id      uuid not null references agencies (id) on delete restrict,
@@ -137,6 +141,7 @@ create table billing_charges (
   fy             integer not null check (fy >= 2020 and fy <= 2100),
   seq            integer not null check (seq > 0),
   buyer          jsonb not null check (jsonb_typeof(buyer) = 'object'),
+  seller         jsonb not null check (jsonb_typeof(seller) = 'object'),
   paid_at        timestamptz not null,
   created_at     timestamptz not null default now(),
   constraint uq_billing_charges_payment unique (gateway, payment_id),
@@ -341,7 +346,7 @@ begin
   -- Once over, it stays over.
   if s.status = 'ended' or (s.gateway_id is not null and p_seen < s.synced_at) then return true; end if;
   update subscriptions x set gateway_id = p_gateway_id, status = p_status, plan = coalesce(p_plan, x.plan), period = coalesce(p_period, x.period),
-      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen,
+      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen, checked_at = now(),
       -- A change that was waiting is over once any change has happened.
       next_plan = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_plan end,
       next_period = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_period end
@@ -372,10 +377,10 @@ create function subscription_claim(p_limit integer) returns table (id uuid, gate
   as $$
     with due as (
       select x.id from subscriptions x where x.status <> 'ended' and x.gateway_id is not null
-          and x.synced_at < now() - case when x.status = 'active' and x.current_end > now() then interval '1 day' else interval '1 hour' end
+          and x.checked_at < now() - case when x.status = 'active' and x.current_end > now() then interval '1 day' else interval '1 hour' end
           and (x.status <> 'made' or x.created_at > now() - interval '30 days')
-        order by x.synced_at limit least(p_limit, 50) for update skip locked
-    ) update subscriptions s set synced_at = now() from due where s.id = due.id returning s.id, s.gateway, s.gateway_id
+        order by x.checked_at limit least(p_limit, 50) for update skip locked
+    ) update subscriptions s set checked_at = now() from due where s.id = due.id returning s.id, s.gateway, s.gateway_id
   $$;
 
 /** Top-ups to look at again, for the same reason. */
@@ -414,7 +419,7 @@ begin
 end $$;
 
 /** Notes a payment to us once, numbers its invoice, and fills the wallet when it was a top-up. */
-create function billing_paid(p_charge uuid, p_about uuid, p_payment text, p_currency text, p_amount bigint, p_at timestamptz) returns boolean
+create function billing_paid(p_charge uuid, p_about uuid, p_payment text, p_currency text, p_amount bigint, p_at timestamptz, p_seller jsonb default '{}') returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -434,10 +439,10 @@ begin
   if exists (select from billing_charges c where c.gateway = way and c.payment_id = p_payment) then return true; end if;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || agency::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('billing-number:' || year::text, 0));
-  insert into billing_charges (id, agency_id, kind, about, gateway, payment_id, currency, amount_paise, fy, seq, buyer, paid_at)
+  insert into billing_charges (id, agency_id, kind, about, gateway, payment_id, currency, amount_paise, fy, seq, buyer, seller, paid_at)
     select p_charge, agency, case when top then 'top_up' else 'plan' end, said, way, p_payment, p_currency, p_amount, year,
       (select coalesce(max(c.seq), 0) + 1 from billing_charges c where c.fy = year),
-      jsonb_build_object('name', coalesce(w.legal_name, w.name), 'gstin', w.gstin, 'address', w.address, 'email', w.email), p_at
+      jsonb_build_object('name', coalesce(w.legal_name, w.name), 'gstin', w.gstin, 'address', w.address, 'email', w.email), p_seller, p_at
     from workspaces w where w.agency_id = agency order by w.deleted_at nulls first, w.created_at, w.id limit 1
     on conflict (gateway, payment_id) do nothing;
   if not found then return true; end if;
@@ -492,7 +497,7 @@ declare
 begin
   if p_paise <= 0 or p_reason <> all (array['whatsapp', 'sms', 'email', 'ai']) then raise exception 'Not a price'; end if;
   -- Someone signed in spends for the workspace they are in.
-  if p_workspace <> app_workspace_id() then return 'empty'; end if;
+  if p_workspace <> app_workspace_id() or (app_workspace_id() is not null and coalesce(app_role(), 'viewer') = 'viewer') then return 'empty'; end if;
   select x.agency_id into agency from workspaces x where x.id = p_workspace;
   if not found then return 'empty'; end if;
   select * into w from wallets x where x.agency_id = agency for update;
@@ -551,18 +556,22 @@ create function top_up_made(p_id uuid, p_gateway_id text, p_url text) returns vo
   set search_path = public, pg_temp
   as $$ update wallet_top_ups t set gateway_id = p_gateway_id, pay_url = p_url where t.id = p_id and t.gateway_id is null and pays_for(t.agency_id) $$;
 
-/** The most to spend in a month, and when to warn. Agency owners only. */
-create function wallet_limits(p_cap bigint, p_low bigint) returns boolean
+/** The most to spend in a month, and when to warn. Agency owners only. 'stale' when it is no longer what the owner had on the screen. */
+create function wallet_limits(p_cap bigint, p_low bigint, p_was_cap bigint, p_was_low bigint) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   agency uuid := my_agency();
+  w wallets;
 begin
-  if agency is null or not pays_for(agency) then return false; end if;
-  insert into wallets (agency_id, cap_paise, low_paise) values (agency, p_cap, p_low)
-    on conflict (agency_id) do update set cap_paise = excluded.cap_paise, low_paise = excluded.low_paise;
-  return true;
+  if agency is null or not pays_for(agency) then return 'refused'; end if;
+  insert into wallets (agency_id) values (agency) on conflict do nothing;
+  select * into w from wallets x where x.agency_id = agency for update;
+  if (w.cap_paise, w.low_paise) is not distinct from (p_cap, p_low) then return 'ok'; end if;
+  if (w.cap_paise, w.low_paise) is distinct from (p_was_cap, p_was_low) then return 'stale'; end if;
+  update wallets x set cap_paise = p_cap, low_paise = p_low where x.agency_id = agency;
+  return 'ok';
 end $$;
 
 create function gateway_plan(p_key text, p_plan text, p_period text, p_amount bigint) returns text

@@ -2413,8 +2413,19 @@ export const subscribeInput = z.strictObject({
   id: z.uuid({ version: 'v7', error: 'Invalid id' }),
   plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Pick a plan'),
   period: z.enum(['monthly', 'yearly'], 'Pick monthly or yearly'),
+  /** The running plan as it stood on the screen: a change is charged at once, so it is refused when that is another one by now. */
+  seen: z.nullable(z.strictObject({
+    id: z.uuid({ version: 'v7', error: 'Invalid id' }), plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan'), period: z.enum(['monthly', 'yearly'], 'Unknown period'),
+    ends: z.boolean(), nextPlan: z.nullable(z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan')), nextPeriod: z.nullable(z.enum(['monthly', 'yearly'], 'Unknown period')),
+  })),
 });
 export type SubscribeInput = z.infer<typeof subscribeInput>;
+/** Names the subscription and how it stood on the screen: dropping one that was not paid never cancels one that was. */
+export const cancelSubscriptionQuery = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  status: z.enum(['made', 'active', 'past_due'], 'Unknown status'),
+});
+export type CancelSubscriptionQuery = z.infer<typeof cancelSubscriptionQuery>;
 export const topUpInput = z.strictObject({
   id: z.uuid({ version: 'v7', error: 'Invalid id' }),
   amountPaise: paise.check(z.minimum(10_000, 'Top up at least \u20B9100'), z.maximum(10_000_000, 'Top up at most \u20B91,00,000 at a time')),
@@ -2425,6 +2436,9 @@ export const walletLimitsInput = z.strictObject({
   capPaise: z.nullable(paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep the cap under \u20B910,00,000'))),
   lowPaise: paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep it under \u20B910,00,000')),
 });
+/** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
+export const saveWalletLimitsInput = z.extend(walletLimitsInput, { was: walletLimitsInput });
+export type SaveWalletLimitsInput = z.infer<typeof saveWalletLimitsInput>;
 export type WalletLimitsInput = z.infer<typeof walletLimitsInput>;
 export const billingListQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))) });
 export type BillingListQuery = z.infer<typeof billingListQuery>;

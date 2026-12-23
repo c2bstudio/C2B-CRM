@@ -1,12 +1,12 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, UseGuards, type RawBodyRequest } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import {
-  billingListQuery, subscribeInput, topUpInput, walletLimitsInput, type BillingChargePage, type BillingListQuery, type BillingOverview, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
-  type SubscribeInput, type TopUpInput, type WalletLimitsInput,
+  billingListQuery, cancelSubscriptionQuery, subscribeInput, saveWalletLimitsInput, topUpInput, type BillingChargePage, type BillingListQuery, type BillingOverview, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
+  type SubscribeInput, type TopUpInput, type SaveWalletLimitsInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
-import { limitBilling, limitPaymentCalls } from '../auth/rate-limit.js';
+import { limitBilling, limitBillingHook } from '../auth/rate-limit.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { BillingService } from './billing.service.js';
@@ -47,9 +47,9 @@ export class BillingController {
 
   @Delete('subscription')
   @HttpCode(204)
-  async cancel(@Auth() auth: AuthContext, @Req() req: FastifyRequest): Promise<void> {
+  async cancel(@Auth() auth: AuthContext, @Query(new ZodPipe(cancelSubscriptionQuery)) query: CancelSubscriptionQuery, @Req() req: FastifyRequest): Promise<void> {
     await limitBilling(auth.userId);
-    await this.billing.cancel(auth, requestMeta(req));
+    await this.billing.cancel(auth, query, requestMeta(req));
   }
 
   @Post('refresh')
@@ -67,7 +67,7 @@ export class BillingController {
   }
 
   @Put('wallet')
-  wallet(@Auth() auth: AuthContext, @Body(new ZodPipe(walletLimitsInput)) body: WalletLimitsInput, @Req() req: FastifyRequest): Promise<BillingOverview> {
+  wallet(@Auth() auth: AuthContext, @Body(new ZodPipe(saveWalletLimitsInput)) body: SaveWalletLimitsInput, @Req() req: FastifyRequest): Promise<BillingOverview> {
     return this.billing.walletLimits(auth, body, requestMeta(req));
   }
 
@@ -95,7 +95,7 @@ export class BillingWebhookController {
   @Post('razorpay')
   @HttpCode(204)
   async receive(@Req() req: RawBodyRequest<FastifyRequest>): Promise<void> {
-    await limitPaymentCalls('billing');
+    await limitBillingHook(req.ip);
     await this.billing.webhook(req.rawBody, req.headers['x-razorpay-signature']);
   }
 }

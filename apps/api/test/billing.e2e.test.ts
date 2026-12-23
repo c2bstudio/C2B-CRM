@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
-import { newId, runBilling, type Db } from '@c2b/db';
+import { newId, runBilling, runBillingRefunds, type Db } from '@c2b/db';
 import type { BillingChargePage, BillingOverview, LedgerPage, Plan, PlanStatus, PrintDocument } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -17,7 +17,7 @@ let [owner, member, other] = ['', '', ''];
 const PASSWORD = 'long enough pass';
 const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE' | 'PATCH', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.56.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
-const code = async (res: ReturnType<typeof call>) => { const r = await res; return `${r.statusCode} ${r.json().error?.code}`; };
+const code = async (res: PromiseLike<Awaited<ReturnType<typeof call>>>) => { const r = await res; return `${r.statusCode} ${r.json().error?.code}`; };
 
 // Razorpay, as its documentation has it.
 interface Sub { id: string; plan_id: string; status: string; notes: Record<string, string>; short_url: string; current_end: number | null; upi?: boolean; atEnd?: string }
@@ -28,6 +28,7 @@ const bills: { subscription_id: string; payment_id: string; amount_paid: number;
 const links: { id: string; reference_id: string; amount: number; currency: string; short_url: string; payments: object[] | null }[] = [];
 const refundsThere = new Map<string, number>();
 let down = false;
+let busy = false;
 const razorpay = (async (input: string, init: RequestInit) => {
   if (down) throw new TypeError('fetch failed');
   const url = new URL(input);
@@ -40,6 +41,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
     const [n, skip] = [Number(url.searchParams.get('count') ?? 10), Number(url.searchParams.get('skip') ?? 0)];
     return say(200, { items: bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')).slice(skip, skip + n) });
   }
+  if (what === 'refunds') return say(200, { items: [...refundsThere.keys()].map((payment_id) => ({ payment_id })) });
   if (what === 'payments') return say(200, { id, amount_refunded: refundsThere.get(id!) ?? 0 });
   if (what === 'payment_links') {
     if (init.method === 'POST') {
@@ -59,8 +61,13 @@ const razorpay = (async (input: string, init: RequestInit) => {
   if (!s) return no('The id provided does not exist');
   if (init.method === 'PATCH') {
     if (s.status !== 'active') return no("Can't update Subscription when Subscription is not in Authenticated or Active state");
+    if (busy) return no('Request failed because another subscription operation is in progress.');
     if (s.upi) return no('subscriptions cannot be updated when payment mode is UPI');
     if (body.schedule_change_at === 'now') s.plan_id = body.plan_id; else s.atEnd = body.plan_id;
+  }
+  if (verb === 'cancel_scheduled_changes') {
+    if (!s.atEnd) return no('No Pending update for this subscription.');
+    delete s.atEnd;
   }
   if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
@@ -81,8 +88,13 @@ const paysFor = async (s: Sub) => {
   bills.push({ subscription_id: s.id, payment_id: `pay_s${bills.length + 1}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), status: 'paid' });
   expect((await tell(about(s, 'subscription.charged'))).statusCode).toBe(204);
 };
-const pick = (plan: string, period = 'monthly', id = newId()) => call('POST', '/v1/billing/subscription', { id, plan, period });
+const running = async (token = owner) => {
+  const s = ((await call('GET', '/v1/billing', undefined, token)).json() as BillingOverview).subscription;
+  return s && { id: s.id, plan: s.plan, period: s.period, ends: s.ends, nextPlan: s.nextPlan, nextPeriod: s.nextPeriod };
+};
+const pick = async (plan: string, period = 'monthly', id = newId(), seen?: Awaited<ReturnType<typeof running>>) => call('POST', '/v1/billing/subscription', { id, plan, period, seen: seen === undefined ? await running() : seen });
 const planNow = async (token = owner) => ((await call('GET', '/v1/billing/plan', undefined, token)).json() as PlanStatus).plan;
+const cancel = (s: { id: string; status: string } | null) => call('DELETE', `/v1/billing/subscription?id=${s!.id}&status=${s!.status}`);
 const overview = async () => (await call('GET', '/v1/billing')).json() as BillingOverview;
 
 beforeAll(async () => {
@@ -95,7 +107,7 @@ beforeAll(async () => {
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
   member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
 });
-beforeEach(() => { down = false; });
+beforeEach(() => { down = false; busy = false; });
 afterAll(() => app?.close());
 
 it('shows the plans to anyone, and money only to owners of the account', async () => {
@@ -103,11 +115,11 @@ it('shows the plans to anyone, and money only to owners of the account', async (
   expect(found.map((p) => [p.key, p.monthlyPaise])).toEqual([['free', 0], ['starter', 49_900], ['growth', 124_900], ['pro', 249_900], ['agency', 499_900]]);
   expect((await call('GET', '/v1/features', undefined, '')).json().billing).toBe(true);
   expect(await planNow(member)).toBe('free');
-  for (const [m, u, b] of [['GET', ''], ['GET', '/ledger'], ['GET', '/charges'], ['POST', '/refresh'], ['DELETE', '/subscription'], ['POST', '/top-ups', { id: newId(), amountPaise: 10_000 }], ['PUT', '/wallet', { capPaise: null, lowPaise: 0 }], ['POST', '/subscription', { id: newId(), plan: 'pro', period: 'monthly' }]] as ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][]) {
+  for (const [m, u, b] of [['GET', ''], ['GET', '/ledger'], ['GET', '/charges'], ['POST', '/refresh'], ['DELETE', `/subscription?id=${newId()}&status=active`], ['POST', '/top-ups', { id: newId(), amountPaise: 10_000 }], ['PUT', '/wallet', { capPaise: null, lowPaise: 0, was: { capPaise: null, lowPaise: 0 } }], ['POST', '/subscription', { id: newId(), plan: 'pro', period: 'monthly', seen: null }]] as ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][]) {
     expect(await code(call(m, `/v1/billing${u}`, b, member)), `${m} ${u}`).toBe('403 forbidden');
     expect(await code(call(m, `/v1/billing${u}`, b, '')), `${m} ${u}`).toBe('401 unauthorized');
   }
-  for (const bad of [{ plan: 'free' }, { period: 'daily' }, { id: 'x' }, { price: 1 }]) expect((await call('POST', '/v1/billing/subscription', { id: newId(), plan: 'pro', period: 'monthly', ...bad })).statusCode).toBe(400);
+  for (const bad of [{ plan: 'free' }, { period: 'daily' }, { id: 'x' }, { price: 1 }, { seen: undefined }, { seen: {} }]) expect((await call('POST', '/v1/billing/subscription', { id: newId(), plan: 'pro', period: 'monthly', seen: null, ...bad })).statusCode).toBe(400);
 });
 
 it('says what a plan has room for, once the worker has turned limits on', async () => {
@@ -137,12 +149,27 @@ it('subscribes, changes plan and cancels', async () => {
   expect(await planNow(member)).toBe('growth');
   expect(await code(pick('growth'))).toBe('409 same_plan');
 
+  // Chosen on a page that shows another plan than the one that runs: nothing is charged.
+  const before = await running();
+  for (const old of [null, { ...before!, plan: 'starter' as const }]) expect(await code(pick('pro', 'monthly', newId(), old))).toBe('409 stale');
+  expect(await planNow()).toBe('growth');
+
   // Up right away, down at the end of the period.
   expect((await pick('pro')).json()).toEqual({ payUrl: null });
   expect(await planNow()).toBe('pro');
   expect((await pick('starter')).json()).toEqual({ payUrl: null });
   expect(await planNow()).toBe('pro');
   expect((await overview()).subscription).toMatchObject({ plan: 'pro', nextPlan: 'starter', nextPeriod: 'monthly' });
+  // Staying after all: the smaller plan does not come at the end either.
+  expect((await pick('pro')).json()).toEqual({ payUrl: null });
+  expect(subs[0]!.atEnd).toBeUndefined();
+  expect((await overview()).subscription).toMatchObject({ plan: 'pro', nextPlan: null });
+  // Another change is still under way there: no second subscription to pay for.
+  busy = true;
+  expect(await code(pick('agency'))).toBe('409 refused');
+  expect(subs).toHaveLength(1);
+  busy = false;
+  await pick('starter');
   subs[0]!.plan_id = subs[0]!.atEnd!;
   await tell(about(subs[0]!));
   expect((await overview()).subscription).toMatchObject({ plan: 'starter', nextPlan: null });
@@ -166,14 +193,39 @@ it('subscribes, changes plan and cancels', async () => {
   subs[1]!.status = 'active';
   await tell(about(subs[1]!, 'subscription.charged'));
 
-  for (let i = 0; i < 2; i++) expect((await call('DELETE', '/v1/billing/subscription')).statusCode).toBe(204);
+  const seen = (await overview()).subscription;
+  for (const bad of ['', `?id=${seen!.id}`, `?id=${seen!.id}&status=ended`]) expect((await call('DELETE', `/v1/billing/subscription${bad}`)).statusCode).toBe(400);
+  expect((await call('DELETE', `/v1/billing/subscription?id=${seen!.id}&status=active`, undefined, other)).statusCode).toBe(404);
+  for (let i = 0; i < 2; i++) expect((await cancel(seen)).statusCode).toBe(204);
   expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: true });
+  // What is paid for is not cut short for a smaller plan.
+  expect(await code(pick('starter'))).toBe('409 ends_first');
   subs[1]!.status = 'cancelled';
   // Nobody told us: looking is enough.
   await call('POST', '/v1/billing/refresh');
   expect(await planNow()).toBe('free');
-  expect(await code(call('DELETE', '/v1/billing/subscription'))).toBe('404 not_found');
+  expect(await code(cancel(seen))).toBe('404 not_found');
   expect(await planNow(other)).toBe('free');
+});
+
+it('drops a plan nobody paid for, but never one that was paid meanwhile', async () => {
+  await pick('starter');
+  expect((await cancel((await overview()).waiting)).statusCode).toBe(204);
+  expect(subs.at(-1)!.status).toBe('cancelled');
+  expect((await overview()).waiting).toBeNull();
+
+  await pick('starter');
+  const { waiting } = await overview();
+  const s = subs.at(-1)!;
+  // Paid at Razorpay; the news has not reached us.
+  s.status = 'active';
+  s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
+  expect(await code(cancel(waiting))).toBe('409 stale');
+  expect([s.status, s.atEnd]).toEqual(['active', undefined]);
+  expect((await overview()).subscription).toMatchObject({ id: waiting!.id, status: 'active', ends: false });
+  s.status = 'cancelled';
+  await tell(about(s, 'subscription.cancelled'));
+  expect(await planNow()).toBe('free');
 });
 
 it('ends a subscription whose payments were given up on', async () => {
@@ -216,7 +268,10 @@ it('fills the wallet, shows what it was spent on, and bills with GST taken out o
   for (let i = 0; i < 2; i++) expect((await tell({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: link.id, reference_id: id } } } })).statusCode).toBe(204);
   const workspace = (await pg.query<{ id: string }>(`select id from workspaces where name = 'mira Studio'`)).rows[0]!.id;
   await pg.query(`select wallet_spend($1, 'sms', 3, 90, 'sms:1')`, [workspace]);
-  expect((await call('PUT', '/v1/billing/wallet', { capPaise: 100_000, lowPaise: 5000 })).json().wallet).toEqual({ balancePaise: 49_910, capPaise: 100_000, lowPaise: 5000, spentPaise: 90 });
+  expect((await call('PUT', '/v1/billing/wallet', { capPaise: 100_000, lowPaise: 5000, was: { capPaise: null, lowPaise: 10_000 } })).json().wallet).toEqual({ balancePaise: 49_910, capPaise: 100_000, lowPaise: 5000, spentPaise: 90 });
+  // A page from before that change does not undo it; the same save again is fine.
+  expect(await code(call('PUT', '/v1/billing/wallet', { capPaise: null, lowPaise: 0, was: { capPaise: null, lowPaise: 10_000 } }))).toBe('409 stale');
+  expect((await call('PUT', '/v1/billing/wallet', { capPaise: 100_000, lowPaise: 5000, was: { capPaise: null, lowPaise: 10_000 } })).statusCode).toBe(200);
   const ledger = (await call('GET', '/v1/billing/ledger')).json() as LedgerPage;
   expect(ledger.items).toMatchObject([{ reason: 'sms', quantity: 3, deltaPaise: -90, workspace: 'mira Studio' }, { reason: 'top_up', deltaPaise: 50_000, workspace: null }]);
 
@@ -225,17 +280,26 @@ it('fills the wallet, shows what it was spent on, and bills with GST taken out o
   expect(top).toMatchObject({ number: expect.stringMatching(/^C2B\//), amountPaise: 50_000, refundedPaise: 0 });
   const doc = (await call('GET', `/v1/billing/charges/${top.id}/document`)).json() as PrintDocument;
   expect(doc).toMatchObject({ seller: { name: 'C2B Studio' }, buyer: { name: 'mira Studio' }, subtotalPaise: 42_373, taxPaise: 7627, totalPaise: 50_000, placeOfSupply: '33' });
+  // What we change about ourselves later does not rewrite it.
+  const gstin = process.env.BILLING_SELLER_GSTIN;
+  Object.assign(process.env, { BILLING_SELLER_NAME: 'Renamed', BILLING_SELLER_GSTIN: '' });
+  expect((await call('GET', `/v1/billing/charges/${top.id}/document`)).json()).toEqual(doc);
+  Object.assign(process.env, { BILLING_SELLER_NAME: 'C2B Studio', BILLING_SELLER_GSTIN: gstin });
   expect(await code(call('GET', `/v1/billing/charges/${top.id}/document`, undefined, other))).toBe('404 not_found');
   expect((await call('GET', '/v1/billing/charges', undefined, other)).json().items).toEqual([]);
 
   refundsThere.set('pay_top', 20_000);
   for (let i = 0; i < 2; i++) await tell({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_top' } } } });
   expect((await overview()).wallet.balancePaise).toBe(29_910);
+  // News of the next one is lost: the hourly look finds it.
+  refundsThere.set('pay_top', 25_000);
+  await runBillingRefunds(db, KEYS, razorpay);
+  expect((await overview()).wallet.balancePaise).toBe(24_910);
 });
 
 it('gives one page to pay on when the same choice is sent twice at once', async () => {
   const id = newId();
-  const send = () => call('POST', '/v1/billing/subscription', { id, plan: 'starter', period: 'monthly' }, other);
+  const send = () => call('POST', '/v1/billing/subscription', { id, plan: 'starter', period: 'monthly', seen: null }, other);
   const [a, b] = await Promise.all([send(), send()]);
   expect([a.statusCode, b.statusCode]).toEqual([a.statusCode, a.statusCode]);
   expect(a.json().payUrl).toMatch(/^https:/);

@@ -120,7 +120,7 @@ it('lets nobody give themselves a plan or money', async () => {
   expect((await as(a.ownerId, sql`select wallet_spend(${b.workspaceId}::uuid, 'sms', 1, 1, 'x') as r`))[0]!.r).toBe('empty');
   await refused(as(a.ownerId, sql`select wallet_return('sms', 'x')`), /permission denied/);
   expect(await planNow()).toBe('free');
-  expect((await as(member, sql`select wallet_limits(5, 5) as ok`))[0]!.ok).toBe(false);
+  expect((await as(member, sql`select wallet_limits(5, 5, null, 10000) as ok`))[0]!.ok).toBe('refused');
   const id = (await start())!;
   expect(await as(a.ownerId, sql`select id from subscriptions where id = ${id}`)).toHaveLength(1);
   expect(await as(member, sql`select id from subscriptions`)).toEqual([]);
@@ -165,11 +165,21 @@ it('drops an answer that is older than the one stored', async () => {
   expect(await planNow()).toBe('growth');
 });
 
+it('takes an answer asked for before another look began and failed', async () => {
+  const id = (await start())!;
+  await told(id, 'active', { plan: 'growth' });
+  const [{ t }] = (await job(sql`select now()::text as t`)) as [{ t: string }];
+  await pg.query(`update subscriptions set checked_at = now() - interval '2 days' where id = $1`, [id]);
+  expect(await job(sql`select id from subscription_claim(9)`)).toHaveLength(1);
+  await job(sql`select subscription_told(${id}::uuid, ${`sub_${id.slice(-8)}`}, 'active', 'starter', 'monthly', now(), null, ${t}::timestamptz)`);
+  expect(await planNow()).toBe('starter');
+});
+
 it('looks again at subscriptions nobody has told us about', async () => {
   const id = (await start())!;
   await told(id, 'active');
   expect(await job(sql`select id from subscription_claim(9)`)).toEqual([]);
-  await pg.query(`update subscriptions set synced_at = now() - interval '2 days' where id = $1`, [id]);
+  await pg.query(`update subscriptions set checked_at = now() - interval '2 days' where id = $1`, [id]);
   expect((await job(sql`select id from subscription_claim(9)`)).map((r) => r.id)).toEqual([id]);
   expect(await job(sql`select id from subscription_claim(9)`)).toEqual([]);
 });
@@ -191,6 +201,12 @@ it('fills the wallet once, spends no more than there is, and gives back', async 
   await paid(t, 'pay_w1', 50_000);
   await paid(t, 'pay_w1', 50_000);
   expect(await balance()).toBe(50_000);
+  // Someone who may only look spends nothing.
+  await pg.query('update billing_state set enforced = false');
+  const [viewer] = (await pg.query<{ id: string }>(`insert into users (id, email, name) values ($1, 'look@bill.test', 'Look') returning id`, [newId()])).rows;
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer!.id]);
+  await pg.query('update billing_state set enforced = true');
+  expect((await as(viewer!.id, sql`select wallet_spend(${a.workspaceId}::uuid, 'sms', 1, 100, 'look') as r`))[0]!.r).toBe('empty');
   // Two at once for more than half each: one goes through.
   expect((await Promise.all([spend(30_000, 'm1'), spend(30_000, 'm2')])).sort()).toEqual(['empty', 'ok']);
   const first = (await pg.query<{ ref: string }>(`select ref from credit_ledger where reason = 'sms'`)).rows[0]!.ref;
@@ -199,12 +215,12 @@ it('fills the wallet once, spends no more than there is, and gives back', async 
   for (let i = 0; i < 2; i++) await job(sql`select wallet_return('sms', ${first})`);
   expect(await balance()).toBe(50_000);
   // A cap for the month, with what was given back not counted.
-  await as(a.ownerId, sql`select wallet_limits(1000, 45000)`);
+  await as(a.ownerId, sql`select wallet_limits(1000, 45000, cap_paise, low_paise) from wallets where agency_id = my_agency()`);
   expect(await spend(1001, 'm3')).toBe('capped');
   expect(await spend(1000, 'm4')).toBe('ok');
   expect(await spend(1, 'm5')).toBe('capped');
   expect(await mails()).toEqual([]);
-  await as(a.ownerId, sql`select wallet_limits(null, 45000)`);
+  await as(a.ownerId, sql`select wallet_limits(null, 45000, cap_paise, low_paise) from wallets where agency_id = my_agency()`);
   await spend(9000, 'm6');
   await spend(1000, 'm7');
   expect(await mails()).toEqual(['Your wallet is running low']);

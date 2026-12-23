@@ -125,6 +125,10 @@ const perPaymentAccount = new RateLimiterMemory({ keyPrefix: 'payment_calls', po
 /** Per caller too: someone who learns an account's address cannot shut Razorpay out. */
 export const limitPaymentCalls = (accountId: string, ip: string) => guard(() => perPaymentAccount.consume(`${ip}/${accountId}`));
 
+/** By address: one bucket for all would let anyone use it up and shut Razorpay out. */
+const perIpBillingHook = new RateLimiterMemory({ keyPrefix: 'billing_hook_ip', points: 600, duration: 60 });
+export const limitBillingHook = (ip: string) => guard(() => perIpBillingHook.consume(ip));
+
 /** Each of these calls Razorpay. */
 const perUserBilling = new RateLimiterMemory({ keyPrefix: 'billing', points: 30, duration: 15 * 60 });
 export const limitBilling = (userId: string) => guard(() => perUserBilling.consume(userId));

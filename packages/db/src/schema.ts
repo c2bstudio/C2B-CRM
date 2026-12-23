@@ -24,7 +24,10 @@ export const agencies = pgTable('agencies', {
   updatedAt: updated(),
   trialPlan: text('trial_plan'),
   trialEndsAt: ts('trial_ends_at'),
-}, () => [check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`)]);
+}, (t) => [
+  foreignKey({ name: 'agencies_trial_plan_fkey', columns: [t.trialPlan], foreignColumns: [plans.key] }),
+  check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`),
+]);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
@@ -1991,14 +1994,20 @@ export const subscriptions = pgTable('subscriptions', {
   nextPlan: text('next_plan', { enum: PLAN_KEYS }),
   nextPeriod: text('next_period', { enum: PERIODS }),
   syncedAt: ts('synced_at').notNull().defaultNow(),
+  checkedAt: ts('checked_at').notNull().defaultNow(),
   createdBy: uuid('created_by').notNull(),
   createdAt: created(),
   updatedAt: updated(),
 }, (t) => [
+  foreignKey({ name: 'subscriptions_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'subscriptions_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  foreignKey({ name: 'subscriptions_plan_fkey', columns: [t.plan], foreignColumns: [plans.key] }),
+  foreignKey({ name: 'subscriptions_next_plan_fkey', columns: [t.nextPlan], foreignColumns: [plans.key] }),
   unique('uq_subscriptions_gateway').on(t.gateway, t.gatewayId),
   unique('uq_subscriptions_agency_id').on(t.agencyId, t.id),
   index('idx_subscriptions_agency').on(t.agencyId, t.createdAt.desc()),
-  index('idx_subscriptions_check').on(t.syncedAt).where(sql`status <> 'ended' and gateway_id is not null`),
+  index('idx_subscriptions_creator').on(t.createdBy),
+  index('idx_subscriptions_check').on(t.checkedAt).where(sql`status <> 'ended' and gateway_id is not null`),
   check('subscriptions_plan_check', sql`plan <> 'free'`),
   check('subscriptions_period_check', periodCheck),
   check('subscriptions_gateway_check', gatewayCheck),
@@ -2018,6 +2027,8 @@ export const gatewayPlans = pgTable('gateway_plans', {
   gatewayId: text('gateway_id').notNull(),
 }, (t) => [
   primaryKey({ name: 'gateway_plans_pkey', columns: [t.keyId, t.plan, t.period, t.amountPaise] }),
+  foreignKey({ name: 'gateway_plans_plan_fkey', columns: [t.plan], foreignColumns: [plans.key] }),
+  check('gateway_plans_key_id_check', sql`key_id ~ '^[A-Za-z0-9_]{1,100}$'`),
   check('gateway_plans_period_check', periodCheck),
   check('gateway_plans_amount_paise_check', sql`amount_paise > 0`),
   check('gateway_plans_gateway_id_check', gatewayIdCheck),
@@ -2030,7 +2041,8 @@ export const wallets = pgTable('wallets', {
   lowPaise: bigint('low_paise', { mode: 'number' }).notNull().default(10000),
   lowToldAt: ts('low_told_at'),
   updatedAt: updated(),
-}, () => [
+}, (t) => [
+  foreignKey({ name: 'wallets_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
   check('wallets_balance_paise_check', sql`balance_paise >= 0`),
   check('wallets_cap_paise_check', sql`cap_paise >= 0 and cap_paise <= 100000000`),
   check('wallets_low_paise_check', sql`low_paise >= 0 and low_paise <= 100000000`),
@@ -2047,6 +2059,7 @@ export const creditLedger = pgTable('credit_ledger', {
   ref: text('ref').notNull(),
   createdAt: created(),
 }, (t) => [
+  foreignKey({ name: 'credit_ledger_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
   unique('uq_credit_ledger_ref').on(t.agencyId, t.reason, t.ref),
   index('idx_credit_ledger_agency').on(t.agencyId, t.createdAt.desc(), t.id.desc()),
   index('idx_credit_ledger_ref').on(t.reason, t.ref),
@@ -2054,7 +2067,7 @@ export const creditLedger = pgTable('credit_ledger', {
   check('credit_ledger_quantity_check', sql`quantity > 0`),
   check('credit_ledger_delta_paise_check', sql`delta_paise <> 0`),
   check('credit_ledger_balance_after_paise_check', sql`balance_after_paise >= 0`),
-  check('credit_ledger_ref_check', sql`ref <> '' and char_length(ref) <= 200`),
+  check('credit_ledger_ref_check', sql`ref <> '' and char_length(ref) <= 220`),
   check('ck_credit_ledger_way', sql`(reason = any (array['top_up', 'returned'])) = (delta_paise > 0)`),
 ]);
 
@@ -2070,8 +2083,11 @@ export const walletTopUps = pgTable('wallet_top_ups', {
   createdBy: uuid('created_by').notNull(),
   createdAt: created(),
 }, (t) => [
+  foreignKey({ name: 'wallet_top_ups_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'wallet_top_ups_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
   unique('uq_wallet_top_ups_gateway').on(t.gateway, t.gatewayId),
   index('idx_wallet_top_ups_agency').on(t.agencyId, t.createdAt.desc()),
+  index('idx_wallet_top_ups_creator').on(t.createdBy),
   check('wallet_top_ups_amount_paise_check', sql`amount_paise >= 10000 and amount_paise <= 10000000`),
   check('wallet_top_ups_gateway_check', gatewayCheck),
   check('wallet_top_ups_gateway_id_check', gatewayIdCheck),
@@ -2091,9 +2107,11 @@ export const billingCharges = pgTable('billing_charges', {
   fy: integer('fy').notNull(),
   seq: integer('seq').notNull(),
   buyer: jsonb('buyer').$type<{ name: string; gstin: string | null; address: Record<string, string>; email: string | null }>().notNull(),
+  seller: jsonb('seller').$type<{ name?: string; gstin?: string; address?: string }>().notNull(),
   paidAt: ts('paid_at').notNull(),
   createdAt: created(),
 }, (t) => [
+  foreignKey({ name: 'billing_charges_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
   unique('uq_billing_charges_payment').on(t.gateway, t.paymentId),
   unique('uq_billing_charges_number').on(t.fy, t.seq),
   index('idx_billing_charges_agency').on(t.agencyId, t.paidAt.desc(), t.id.desc()),
@@ -2107,6 +2125,7 @@ export const billingCharges = pgTable('billing_charges', {
   check('billing_charges_fy_check', sql`fy >= 2020 and fy <= 2100`),
   check('billing_charges_seq_check', sql`seq > 0`),
   check('billing_charges_buyer_check', sql`jsonb_typeof(buyer) = 'object'`),
+  check('billing_charges_seller_check', sql`jsonb_typeof(seller) = 'object'`),
   check('ck_billing_charges_refund', sql`refunded_paise <= amount_paise`),
 ]);
 

@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runBillingRefunds, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -101,6 +101,14 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '*/5 * * * *',
     async run(db) {
       return `looked at ${await runBilling(db, billingKeys())} subscriptions and top-ups`;
+    },
+  },
+  {
+    name: 'billing.refunds',
+    cron: '17 * * * *',
+    async run(db) {
+      const keys = billingKeys();
+      return keys ? `looked at ${await runBillingRefunds(db, keys)} refunded payments` : 'billing is not set up';
     },
   },
   {

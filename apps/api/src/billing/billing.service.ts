@@ -4,8 +4,8 @@ import {
   wallets, withTenant, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
 } from '@c2b/db';
 import {
-  invoiceNumber, quoteTotals, type BillingChargePage, type BillingListQuery, type BillingOverview, type BillingPeriod, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
-  type SubscribeInput, type Subscription, type TopUpInput, type WalletLimitsInput,
+  invoiceNumber, quoteTotals, type BillingChargePage, type BillingListQuery, type BillingOverview, type BillingPeriod, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
+  type SubscribeInput, type Subscription, type TopUpInput, type SaveWalletLimitsInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -15,6 +15,7 @@ const PAGE = 30;
 const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const notYours = () => new ForbiddenException({ error: { code: 'forbidden', message: 'Only an owner of the account can do this' } });
 const noAnswer = () => new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
+const refused = () => refuse('refused', 'Razorpay did not accept this. Try again, and write to support if it happens again.');
 const idTaken = () => refuse('id_taken', 'This was already started. Reload to see it.');
 const rowsOf = <T>(res: unknown): T[] => (res as { rows: T[] }).rows;
 /** Ten years of periods: long enough not to end by itself. */
@@ -84,22 +85,36 @@ export class BillingService {
     const price = (p: typeof to, period: BillingPeriod) => (period === 'yearly' ? p!.yearlyPaise : p!.monthlyPaise);
     if (now && now.plan === input.plan && now.period === input.period && !now.ends && !now.nextPlan) throw refuse('same_plan', 'You are on this plan already');
     if (now?.status === 'past_due') throw refuse('past_due', 'Your last payment did not go through. Settle it first, then change the plan.');
+    if (now ? (['id', 'plan', 'period', 'ends', 'nextPlan', 'nextPeriod'] as const).some((k) => now[k] !== input.seen?.[k]) : input.seen) throw refuse('stale', 'Your plan was changed since you opened this. Look at it, then choose again.');
+    const up = !now || to!.position > from!.position || (to!.position === from!.position && now.period === 'monthly' && input.period === 'yearly');
+    // A new subscription is charged at once, so it may only cut a paid period short for a larger plan.
+    if (now?.ends && !up && now.currentEnd && now.currentEnd > new Date()) throw refuse('ends_first', 'You have paid for your present plan until it ends. Choose this one after that, or a larger one now.');
     const planId = await this.planId(keys, input.plan, input.period, price(to, input.period));
 
     // One that was told to stop cannot be changed any more; a new one takes its place.
     if (now?.gatewayId && !now.ends) {
-      const up = to!.position > from!.position || (to!.position === from!.position && now.period === 'monthly');
+      if (now.nextPlan) {
+        // The smaller plan that was to come would still come after this choice.
+        const said = await this.call('POST', `subscriptions/${now.gatewayId}/cancel_scheduled_changes`);
+        if (said.status !== 200 && !(said.status === 400 && /no pending update/i.test(razorpaySays(said)))) throw said.status === 400 ? refused() : noAnswer();
+        await this.asOwner(ctx, (tx) => tx.execute(sql`select subscription_later(${now.id}::uuid, false, null, null)`));
+        if (now.plan === input.plan && now.period === input.period) {
+          await this.note(ctx, 'billing.plan_kept', now.id, meta);
+          return { payUrl: null };
+        }
+      }
       const said = await this.call('PATCH', `subscriptions/${now.gatewayId}`, {
         plan_id: planId, schedule_change_at: up ? 'now' : 'cycle_end', ...(now.period !== input.period && { remaining_count: COUNT[input.period] }),
       });
       if (said.status === 200) {
         if (!up) await this.asOwner(ctx, (tx) => tx.execute(sql`select subscription_later(${now.id}::uuid, false, ${input.plan}, ${input.period})`));
-        await this.sync(now.id, now.gatewayId);
         await this.note(ctx, up ? 'billing.plan_changed' : 'billing.plan_change_planned', now.id, meta);
+        await this.sync(now.id, now.gatewayId);
         return { payUrl: null };
       }
       if (said.status !== 400) throw noAnswer();
-      // UPI and bank mandates cannot be changed.
+      // UPI and bank mandates cannot be changed. Any other refusal (a change still under way) must not lead to a second subscription.
+      if (!/payment mode is/i.test(razorpaySays(said))) throw refused();
       if (!up) throw refuse('cannot_change', `Razorpay cannot move this subscription to a smaller plan. Cancel it, and choose ${input.plan} when it has ended.`);
     }
     return this.start(ctx, input, planId, meta);
@@ -114,7 +129,7 @@ export class BillingService {
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
     const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id } });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
-    if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refuse('refused', `Razorpay refused this: ${razorpaySays(said).slice(0, 200)}`) : noAnswer();
+    if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();
     const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
     // Asked twice at the same moment: both get the page of the one that was stored, so nobody can pay for two.
     if (!kept?.ok) return { payUrl: (await begun())?.pay_url ?? null };
@@ -123,18 +138,24 @@ export class BillingService {
   }
 
   /** Stops at the end of what is paid for; one that was never paid stops now. */
-  async cancel(ctx: AuthContext, meta: RequestMeta): Promise<void> {
+  async cancel(ctx: AuthContext, { id, status }: CancelSubscriptionQuery, meta: RequestMeta): Promise<void> {
     this.need();
-    const live = await this.asOwner(ctx, (tx, agencyId) => this.live(tx, agencyId));
-    const s = live.find((x) => x.status !== 'made') ?? live.find((x) => x.gatewayId);
-    if (!s?.gatewayId) throw new NotFoundException({ error: { code: 'not_found', message: 'There is no subscription to cancel' } });
+    const find = async () => {
+      const s = (await this.asOwner(ctx, (tx, agencyId) => this.live(tx, agencyId))).find((x) => x.id === id);
+      if (!s?.gatewayId) throw new NotFoundException({ error: { code: 'not_found', message: 'There is no subscription to cancel' } });
+      return { ...s, gatewayId: s.gatewayId };
+    };
+    let s = await find();
+    // It may have been paid a moment ago, with the news still on its way.
+    if (s.status === 'made') { await this.sync(s.id, s.gatewayId); s = await find(); }
+    if (s.status !== status) throw refuse('stale', 'This plan was paid or changed meanwhile. Look at it again before you cancel it.');
     if (s.ends) return;
     const later = s.status === 'active';
     const said = await this.call('POST', `subscriptions/${s.gatewayId}/cancel`, { cancel_at_cycle_end: later });
-    if (said.status !== 200) throw said.status === 400 ? refuse('refused', `Razorpay refused this: ${razorpaySays(said).slice(0, 200)}`) : noAnswer();
+    if (said.status !== 200) throw said.status === 400 ? refused() : noAnswer();
     if (later) await this.asOwner(ctx, (tx) => tx.execute(sql`select subscription_later(${s.id}::uuid, true, null, null)`));
-    await this.sync(s.id, s.gatewayId);
     await this.note(ctx, 'billing.subscription_cancelled', s.id, meta);
+    await this.sync(s.id, s.gatewayId);
   }
 
   /** Coming back from Razorpay's page: looks right away instead of waiting to be told. */
@@ -166,18 +187,20 @@ export class BillingService {
     if (made.status === 400 && /reference/i.test(razorpaySays(made))) {
       // Made by an earlier try whose answer was lost.
       const found = await this.call('GET', `payment_links/?reference_id=${input.id}`);
-      link = (found.body.payment_links as Record<string, unknown>[] | undefined)?.[0] ?? null;
+      link = (found.body.payment_links as Record<string, unknown>[] | undefined)?.find((l) => l.reference_id === input.id) ?? null;
     }
     const [id, url] = [gatewayId(link?.id), link?.short_url];
-    if (!id || typeof url !== 'string' || !url.startsWith('https://')) throw noAnswer();
+    if (!id || typeof url !== 'string' || !url.startsWith('https://')) throw made.status === 400 && !/reference/i.test(razorpaySays(made)) ? refused() : noAnswer();
     await this.asOwner(ctx, (tx) => tx.execute(sql`select top_up_made(${input.id}::uuid, ${id}, ${url})`));
-    await this.note(ctx, 'billing.top_up_started', input.id, meta);
+    await this.note(ctx, 'billing.top_up_started', input.id, meta, 'wallet_top_up');
     return { payUrl: url };
   }
 
-  async walletLimits(ctx: AuthContext, input: WalletLimitsInput, meta: RequestMeta): Promise<BillingOverview> {
+  async walletLimits(ctx: AuthContext, { was, ...input }: SaveWalletLimitsInput, meta: RequestMeta): Promise<BillingOverview> {
     await this.asOwner(ctx, async (tx, agencyId) => {
-      await tx.execute(sql`select wallet_limits(${input.capPaise}, ${input.lowPaise})`);
+      const [r] = rowsOf<{ said: string }>(await tx.execute(sql`select wallet_limits(${input.capPaise}, ${input.lowPaise}, ${was.capPaise}, ${was.lowPaise}) as said`));
+      if (r!.said === 'refused') throw notYours();
+      if (r!.said === 'stale') throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'billing.wallet_limits_changed', meta, { type: 'agency', id: agencyId, diff: { fields: Object.keys(input) } });
     });
     return this.overview(ctx);
@@ -215,18 +238,18 @@ export class BillingService {
   async chargeDocument(ctx: AuthContext, id: string): Promise<PrintDocument> {
     const c = await this.asOwner(ctx, async (tx, agencyId) => (await tx.select().from(billingCharges).where(and(eq(billingCharges.id, id), eq(billingCharges.agencyId, agencyId))))[0]);
     if (!c) throw new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
-    const gstin = process.env.BILLING_SELLER_GSTIN?.trim() || null;
+    const gstin = c.seller.gstin ?? null;
     const taxRateBp = gstin && c.currency === 'INR' ? 1800 : 0;
     const items = [{ description: c.about, qty: 1, unitPaise: Math.round((c.amountPaise * 10_000) / (10_000 + taxRateBp)), taxRateBp, ...(taxRateBp && { hsn: '997331' }) }];
     const totals = quoteTotals(items);
-    const address = process.env.BILLING_SELLER_ADDRESS?.trim();
+    const address = c.seller.address;
     const state = c.buyer.gstin?.slice(0, 2) ?? null;
     return {
       kind: 'invoice', number: chargeNumber(c.fy, c.seq), title: c.about, status: 'paid', currency: c.currency, items,
       // Rounding can leave a paisa; the tax takes it, so the total is what was paid.
       subtotalPaise: totals.subtotalPaise, taxPaise: c.amountPaise - totals.subtotalPaise, totalPaise: c.amountPaise,
       date: new Date(c.paidAt.getTime() + 5.5 * 3_600_000).toISOString().slice(0, 10), until: null,
-      seller: { name: process.env.BILLING_SELLER_NAME?.trim() || 'C2B CRM', contact: null, gstin, address: address ? { line1: address } : {}, email: null, phone: null, state: gstin?.slice(0, 2) ?? null },
+      seller: { name: c.seller.name ?? 'C2B CRM', contact: null, gstin, address: address ? { line1: address } : {}, email: null, phone: null, state: gstin?.slice(0, 2) ?? null },
       buyer: { name: c.buyer.name, contact: null, gstin: c.buyer.gstin, address: c.buyer.address, email: c.buyer.email, phone: null, state },
       // Without the buyer's state the place of supply is the seller's.
       placeOfSupply: state ?? gstin?.slice(0, 2) ?? null,
@@ -280,18 +303,18 @@ export class BillingService {
     if (had?.id) return had.id;
     const said = await this.call('POST', 'plans', { period, interval: 1, item: { name: `C2B CRM ${plan[0]!.toUpperCase()}${plan.slice(1)}, ${period}`, amount, currency: 'INR' } });
     const id = gatewayId(said.body.id);
-    if (said.status !== 200 || !id) throw noAnswer();
+    if (said.status !== 200 || !id) throw said.status === 400 ? refused() : noAnswer();
     return this.run(async (tx) => rowsOf<{ id: string }>(await tx.execute(sql`select gateway_plan_made(${keys.keyId}, ${plan}, ${period}, ${amount}, ${id}) as id`))[0]!.id);
   }
 
-  /** Newest first, without those that are over. */
+  /** Without those that are over: the running one first, then newest first, so pages never paid on cannot push it out. */
   private live(tx: Tx, agencyId: string): Promise<SubRow[]> {
     return tx.select(subColumns).from(subscriptions).where(and(eq(subscriptions.agencyId, agencyId), ne(subscriptions.status, 'ended'), inArray(subscriptions.gateway, ['razorpay'])))
-      .orderBy(desc(subscriptions.createdAt), desc(subscriptions.id)).limit(20);
+      .orderBy(sql`(${subscriptions.status} = 'made')`, desc(subscriptions.createdAt), desc(subscriptions.id)).limit(20);
   }
 
-  private note(ctx: AuthContext, what: string, id: string, meta: RequestMeta) {
-    return this.inTenant(ctx, (tx) => this.auth.audit(tx, ctx.workspaceId, ctx.userId, what, meta, { type: 'subscription', id }));
+  private note(ctx: AuthContext, what: string, id: string, meta: RequestMeta, type = 'subscription') {
+    return this.inTenant(ctx, (tx) => this.auth.audit(tx, ctx.workspaceId, ctx.userId, what, meta, { type, id }));
   }
 
   /** The agency's owners only; everyone else gets a 403, whatever their role in the workspace. */

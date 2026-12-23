@@ -12,6 +12,13 @@ export function billingKeys(env: NodeJS.ProcessEnv = process.env): BillingKeys |
   return { keyId, secret, webhookSecret };
 }
 
+/** Who our invoices are from. Kept on each payment, so a later change does not rewrite old invoices. */
+export interface BillingSeller { name?: string; gstin?: string; address?: string }
+export function billingSeller(env: NodeJS.ProcessEnv = process.env): BillingSeller {
+  const [name, gstin, address] = ['BILLING_SELLER_NAME', 'BILLING_SELLER_GSTIN', 'BILLING_SELLER_ADDRESS'].map((k) => env[k]?.trim() || undefined);
+  return { name, gstin, address };
+}
+
 /** Runs one transaction: withoutTenant in the API, asJobRunner in the worker. */
 export type Run = <T>(fn: (tx: Tx) => Promise<T>) => Promise<T>;
 type Status = 'made' | 'active' | 'past_due' | 'ended';
@@ -56,7 +63,7 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
     const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}, ${seen}::timestamptz) as ok`))?.ok;
     if (!ok) return false;
     for (const i of paid) {
-      await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz)`);
+      await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`);
     }
     return true;
   });
@@ -82,7 +89,7 @@ export async function syncTopUp(run: Run, keys: BillingKeys, id: string, gateway
   if (link.reference_id !== id) return false;
   for (const p of (link.payments as LinkPayment[] | null | undefined) ?? []) {
     if (p.status !== 'captured' || !p.payment_id) continue;
-    await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz)`));
+    await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`));
     await syncRefund(run, keys, p.payment_id, go); // told before the payment was stored here, it found nothing to take back from
   }
   return true;
@@ -92,6 +99,22 @@ export async function syncTopUp(run: Run, keys: BillingKeys, id: string, gateway
 export async function syncRefund(run: Run, keys: BillingKeys, paymentId: string, go: typeof fetch = fetch): Promise<void> {
   const p = await ask(keys, go, 'GET', `payments/${encodeURIComponent(paymentId)}`);
   if (Number(p.amount_refunded) > 0) await run((tx) => tx.execute(sql`select billing_refunded('razorpay', ${paymentId}, ${Number(p.amount_refunded)})`));
+}
+
+/** Money given back in the last week, whatever it was for: news of it may have been lost. */
+export async function runBillingRefunds(db: Db, keys: BillingKeys, go: typeof fetch = fetch): Promise<number> {
+  const from = Math.floor(Date.now() / 1000) - 7 * 86_400;
+  const all: { payment_id?: string }[] = [];
+  for (let more = true; more;) {
+    const items = ((await ask(keys, go, 'GET', `refunds?from=${from}&count=100&skip=${all.length}`)).items as typeof all | undefined) ?? [];
+    all.push(...items);
+    more = items.length === 100;
+  }
+  const payments = [...new Set(all.map((r) => r.payment_id).filter((p): p is string => typeof p === 'string'))];
+  let failed: unknown;
+  for (const p of payments) await syncRefund((fn) => asJobRunner(db, fn), keys, p, go).catch((err: unknown) => { failed ??= err; });
+  if (failed) throw failed;
+  return payments.length;
 }
 
 /** Looks again at whatever an event may have been lost for. Also what turns the plan limits on, once billing is set up. */
