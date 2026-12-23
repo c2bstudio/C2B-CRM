@@ -23,11 +23,12 @@ create table portal_users (
   updated_at      timestamptz not null default now(),
   constraint uq_portal_users_ws_id unique (workspace_id, id),
   constraint uq_portal_users_contact unique (workspace_id, contact_id),
-  constraint uq_portal_users_email unique (workspace_id, email),
   constraint ck_portal_users_password check ((password_hash is null) = (password_set_at is null)),
   constraint ck_portal_users_link check ((link_hash is null) = (link_expires_at is null)),
   constraint fk_portal_users_contact foreign key (workspace_id, contact_id) references contacts (workspace_id, id) on delete cascade
 );
+-- One live login for an address. An ended one does not hold it: the address may be someone else's by then.
+create unique index uq_portal_users_email on portal_users (workspace_id, email) where disabled_at is null;
 create trigger trg_portal_users_updated before update on portal_users for each row execute function set_updated_at();
 
 -- The hashes are written but never read back by the app.
@@ -239,13 +240,20 @@ create function portal_end_session(p_token bytea) returns void
   set search_path = public, pg_temp
   as $$ delete from portal_sessions where token_hash = p_token $$;
 
-/** The contact the portal is acting for; null when access has ended. */
+/** Which session a request came in with. */
+create function app_portal_session() returns bytea
+  language sql stable
+  set search_path = public, pg_temp
+  as $$ select decode(nullif(current_setting('app.portal_session', true), ''), 'hex') $$;
+
+/** The contact the portal is acting for; null when access or this very session has ended, also while a request is under way. */
 create function app_portal_contact() returns uuid
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     select u.contact_id from portal_users u
       join contacts c on c.workspace_id = u.workspace_id and c.id = u.contact_id and c.deleted_at is null
+      join portal_sessions s on s.workspace_id = u.workspace_id and s.portal_user_id = u.id and s.token_hash = app_portal_session()
       where u.id = app_actor_id() and u.workspace_id = app_workspace_id() and u.disabled_at is null
   $$;
 
@@ -385,12 +393,13 @@ create policy client_answers_portal on client_answers for select to portal_user
 
 grant execute on function known_time_zone(text) to auth_definer;
 revoke all on function forget_portal_password(), end_portal_of_old_address(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who(),
+  portal_session(bytea), portal_end_session(bytea), app_portal_session(), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who(),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
 grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who() to portal_user, auth_definer;
+grant execute on function app_portal_session() to auth_definer;
 alter function end_portal_sessions() owner to auth_definer;
 alter function portal_find_user(uuid, citext) owner to auth_definer;
 alter function portal_start_session(uuid, text, bytea) owner to auth_definer;

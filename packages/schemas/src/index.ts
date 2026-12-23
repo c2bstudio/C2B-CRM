@@ -670,6 +670,8 @@ export type CreateQuoteInput = z.infer<typeof createQuoteInput>;
 
 /** Content (title, contact, currency, items, valid until) changes only in draft; status and notes any time. */
 export const updateQuoteInput = z.object({
+  /** The `updatedAt` the page showed; refused as stale when the proposal changed since, such as by the client's answer. */
+  expectedUpdatedAt: z.optional(z.iso.datetime()),
   title: z.optional(quoteTitle),
   status: z.optional(quoteStatus),
   ...quoteFields,
@@ -1825,8 +1827,8 @@ export const portalAnswerInput = z.strictObject({
 export type PortalAnswerInput = z.infer<typeof portalAnswerInput>;
 export type ClientAnswerKind = PortalAnswerInput['answer'];
 
-/** `checked`: the login moves to the contact's new address, and that is the same client. */
-export const portalInviteInput = z.nullish(z.strictObject({ checked: z.optional(z.boolean()) }));
+/** `checkedEmail`: the login moves to this address of the contact, and that is the same client. */
+export const portalInviteInput = z.nullish(z.strictObject({ checkedEmail: z.optional(z.string().check(z.maxLength(254))) }));
 export type PortalInviteInput = z.infer<typeof portalInviteInput>;
 
 export interface PortalLinkPreview { email: string; business: string }

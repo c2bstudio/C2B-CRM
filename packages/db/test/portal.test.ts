@@ -9,6 +9,8 @@ let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let b: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 const made: Record<string, { contact: string; user: string }> = {};
+/** Everyone's session: its token hash is their id, twice. */
+const session = (user: string) => user.replaceAll('-', '').repeat(2);
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -18,13 +20,14 @@ beforeAll(async () => {
     const [contact, user, project] = [newId(), newId(), newId()];
     await pg.query(`insert into contacts (id, workspace_id, name) values ($1, $2, $3)`, [contact, w.workspaceId, name]);
     await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, $4)`, [user, w.workspaceId, contact, `${name}@x.test`]);
+    await pg.query(`insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (decode($1, 'hex'), $2, $3, now() + interval '1 day')`, [session(user), w.workspaceId, user]);
     await pg.query(`insert into projects (id, workspace_id, name, contact_id, notes) values ($1, $2, $3, $4, 'secret')`, [project, w.workspaceId, name, contact]);
     for (const seen of [true, false]) await pg.query(`insert into milestones (id, workspace_id, project_id, name, position, client_visible) values ($1, $2, $3, $4, 0, $5)`, [newId(), w.workspaceId, project, `${name} ${seen}`, seen]);
     made[name] = { contact, user };
   }
 });
-const portal = (query: string, user = made.mine!.user, workspaceId = a.workspaceId) =>
-  withTenant(db, { workspaceId, actorId: user, role: 'portal' }, async (tx) => ((await tx.execute(sql.raw(query))) as unknown as { rows: Record<string, unknown>[] }).rows);
+const portal = (query: string, user = made.mine!.user, workspaceId = a.workspaceId, portalSession: string | undefined = session(user)) =>
+  withTenant(db, { workspaceId, actorId: user, role: 'portal', portalSession }, async (tx) => ((await tx.execute(sql.raw(query))) as unknown as { rows: Record<string, unknown>[] }).rows);
 
 describe('the portal role', () => {
   it('reads one client, in one workspace', async () => {
@@ -41,6 +44,23 @@ describe('the portal role', () => {
       'select * from portal_users', 'select * from portal_sessions', 'select * from audit_logs', 'select ip from client_answers',
       `update projects set name = 'x'`, `update quotes set status = 'accepted'`, 'delete from projects', `insert into client_answers (id) values (gen_random_uuid())`,
     ]) await expect(portal(q), q).rejects.toThrow();
+  });
+
+  it('shows nothing to a session that ended, or is another login\'s', async () => {
+    for (const s of ['', session(newId()), session(made.theirs!.user)]) {
+      expect(await portal('select name from projects', made.mine!.user, a.workspaceId, s)).toEqual([]);
+      expect(await portal('select * from portal_me()', made.mine!.user, a.workspaceId, s)).toEqual([]);
+    }
+  });
+
+  it('holds an address for one live login only', async () => {
+    const contact = newId();
+    await pg.query(`insert into contacts (id, workspace_id, name) values ($1, $2, 'Next')`, [contact, a.workspaceId]);
+    const add = () => pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, 'theirs@x.test')`, [newId(), a.workspaceId, contact]);
+    await expect(add()).rejects.toThrow(/uq_portal_users_email/);
+    await pg.query(`update portal_users set disabled_at = now() where id = $1`, [made.theirs!.user]);
+    await add();
+    await expect(pg.query(`update portal_users set disabled_at = null where id = $1`, [made.theirs!.user])).rejects.toThrow(/uq_portal_users_email/);
   });
 
   it('stops when access is taken away', async () => {

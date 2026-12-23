@@ -33,13 +33,13 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const invite = () => act(async () => {
-    const ask = (checked: boolean) => api<IssuedPortalLink>(path, { method: 'POST', body: { checked } });
+    const ask = (checkedEmail?: string) => api<IssuedPortalLink>(path, { method: 'POST', body: { checkedEmail } });
     let made: IssuedPortalLink;
     try {
-      made = await ask(false);
+      made = await ask();
     } catch (err) {
       if (!(err instanceof ApiFailure && err.code === 'check_person') || !confirm(`${err.message}\n\nIf not, make a new contact for them instead.`)) throw err;
-      made = await ask(true);
+      made = await ask(String(err.details.email));
     }
     setAccess(made.access);
     setUrl(made.url);

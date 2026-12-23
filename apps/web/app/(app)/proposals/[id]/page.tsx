@@ -113,8 +113,9 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to } }));
+      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to, expectedUpdatedAt: quote.updatedAt } }));
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (here.current) setError(errorMessage(err));
     } finally {
       if (here.current) setMoving(false);

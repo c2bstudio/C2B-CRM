@@ -1217,7 +1217,7 @@ export const portalUsers = pgTable('portal_users', {
   unique('uq_portal_users_link').on(t.linkHash),
   unique('uq_portal_users_ws_id').on(t.workspaceId, t.id),
   unique('uq_portal_users_contact').on(t.workspaceId, t.contactId),
-  unique('uq_portal_users_email').on(t.workspaceId, t.email),
+  uniqueIndex('uq_portal_users_email').on(t.workspaceId, t.email).where(sql`disabled_at is null`),
   check('portal_users_email_check', sql`char_length(email) >= 3 and char_length(email) <= 254`),
   check('portal_users_link_hash_check', sql`octet_length(link_hash) = 32`),
   check('ck_portal_users_password', sql`(password_hash is null) = (password_set_at is null)`),

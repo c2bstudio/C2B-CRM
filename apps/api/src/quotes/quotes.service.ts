@@ -138,7 +138,8 @@ export class QuotesService {
    */
   async update(ctx: AuthContext, id: string, input: UpdateQuoteInput, meta: RequestMeta): Promise<Quote> {
     assertCan(ctx.role, 'contacts.write');
-    const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
+    const { expectedUpdatedAt, ...asked } = input;
+    const changes = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
     return this.inTenant(ctx, async (tx) => {
       if (changes.contactId) await lockContact(tx, changes.contactId);
@@ -147,6 +148,11 @@ export class QuotesService {
       if (!current) throw notFound();
       const status = changes.status ?? (current.status as QuoteStatus);
       if (status !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
+
+      // A status it already has is a retry, not a stale page.
+      if (expectedUpdatedAt && expectedUpdatedAt !== current.updatedAt.toISOString() && !(changes.status === current.status && Object.keys(changes).length === 1)) {
+        throw new ConflictException({ error: { code: 'stale', message: 'This proposal changed since you opened it, maybe by the client. Look at the latest and try again.' } });
+      }
 
       const { items, status: _s, ...rest } = changes;
       const set: Partial<typeof quotes.$inferInsert> & Record<string, unknown> = { ...rest };

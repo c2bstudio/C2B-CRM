@@ -32,7 +32,7 @@ export class PortalAccessController {
   @HttpCode(200)
   @Header('cache-control', 'no-store')
   invite(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(portalInviteInput)) body: PortalInviteInput, @Req() req: FastifyRequest): Promise<IssuedPortalLink> {
-    return this.portal.invite(auth, id, !!body?.checked, requestMeta(req));
+    return this.portal.invite(auth, id, body?.checkedEmail, requestMeta(req));
   }
 
   @Delete('contacts/:id/portal')

@@ -112,7 +112,9 @@ describe('client sign-in', () => {
     expect((await call('GET', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().access).toMatchObject({ active: false });
     const unsure = await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner);
     expect([unsure.statusCode, unsure.json().error.code]).toEqual([409, 'check_person']);
-    const { access } = (await made(`/v1/contacts/${c.id}/portal`, { checked: true })) as IssuedPortalLink;
+    expect(unsure.json().error.email).toBe(email);
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, { checkedEmail: 'before@client.test' }, owner)).json().error.code).toBe('check_person'); // it moved again since
+    const { access } = (await made(`/v1/contacts/${c.id}/portal`, { checkedEmail: email })) as IssuedPortalLink;
     expect(access).toMatchObject({ email, ready: false });
     expect(new Date(access.linkExpiresAt!).getTime()).toBeGreaterThan(Date.now() + 86_400_000);
     expect((await client('GET', '', cookie)).statusCode).toBe(401);
@@ -195,6 +197,7 @@ describe('answers', () => {
     await call('PATCH', `/v1/quotes/${q.id}`, { status: 'draft' }, owner);
     await call('PATCH', `/v1/quotes/${q.id}`, { title: 'Website and shop' }, owner);
     await call('PATCH', `/v1/quotes/${q.id}`, { status: 'sent' }, owner);
+    const seen = (await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json();
     const say = { kind: 'quote', recordId: q.id, answer: 'accepted' };
     expect((await answer(a, { ...say, version: old })).json().error.code).toBe('stale');
     const { version } = (await home(a)).quotes[0]!;
@@ -205,6 +208,11 @@ describe('answers', () => {
     expect((await answer(a, { ...say, version, id, answer: 'declined' })).json().error.code).toBe('id_taken');
     expect((await answer(a, { ...say, version, answer: 'declined' })).json().error.code).toBe('answered');
     expect((await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().status).toBe('accepted');
+    // The team's page from before the answer does not replace it; a fresh one may.
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined', expectedUpdatedAt: seen.updatedAt }, owner)).json().error.code).toBe('stale');
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'accepted', expectedUpdatedAt: seen.updatedAt }, owner)).statusCode).toBe(200);
+    const now = (await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json();
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { notes: 'Called', expectedUpdatedAt: now.updatedAt }, owner)).statusCode).toBe(200);
     const said = (await call('GET', `/v1/quotes/${q.id}/answers`, undefined, viewer)).json() as ClientAnswer[];
     expect(said).toMatchObject([{ signedAs: 'Buyer', subject: 'Website and shop', answer: 'accepted' }]);
     const todo = ((await call('GET', '/v1/tasks', undefined, owner)).json() as TaskPage).items;
@@ -256,7 +264,7 @@ describe('answers', () => {
     const approved = (await now())!.version;
     expect((await answer(a, { ...say, version: approved, answer: 'approved' })).statusCode).toBe(204);
     await call('PATCH', `/v1/contacts/${c.id}`, { email: 'successor@client.test' }, owner);
-    const { url } = (await made(`/v1/contacts/${c.id}/portal`, { checked: true })) as IssuedPortalLink;
+    const { url } = (await made(`/v1/contacts/${c.id}/portal`, { checkedEmail: 'successor@client.test' })) as IssuedPortalLink;
     a = cookieOf(await client('POST', '/link/use', '', { token: url.split('#')[1], password: PASSWORD }));
     expect((await now())!.answer).toBeNull();
     expect((await answer(a, { ...say, version: approved, answer: 'approved' })).json().error.code).toBe('stale');

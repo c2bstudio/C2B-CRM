@@ -12,7 +12,7 @@ import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type 
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
 import { assertCan } from '../permissions.js';
 
-export interface PortalContext { workspaceId: string; portalUserId: string }
+export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
 export interface PortalSession { token: string; workspaceId: string }
 /** Signing in checks a password even when nobody has this email, so both take as long. */
 const DUMMY_HASH = hash('not-a-real-password', ARGON);
@@ -76,9 +76,10 @@ export class PortalService {
   }
 
   async resolve(token: string): Promise<PortalContext | null> {
+    const session = sha(token);
     const [s] = await withoutTenant(this.db, async (tx) =>
-      rows<{ portal_user_id: string; workspace_id: string }>(await tx.execute(sql`select portal_user_id, workspace_id from portal_session(${sha(token)})`)));
-    return s ? { workspaceId: s.workspace_id, portalUserId: s.portal_user_id } : null;
+      rows<{ portal_user_id: string; workspace_id: string }>(await tx.execute(sql`select portal_user_id, workspace_id from portal_session(${session})`)));
+    return s ? { workspaceId: s.workspace_id, portalUserId: s.portal_user_id, session: session.toString('hex') } : null;
   }
 
   /** Everything on the client's page. Row-level security picks the rows; no query here names the client. */
@@ -151,7 +152,7 @@ export class PortalService {
    * A link for the client to choose a password: 7 days for a first one, an hour
    * for a reset. It replaces any earlier link and turns access back on.
    */
-  async invite(ctx: AuthContext, contactId: string, checked: boolean, meta: RequestMeta): Promise<IssuedPortalLink> {
+  async invite(ctx: AuthContext, contactId: string, checkedEmail: string | undefined, meta: RequestMeta): Promise<IssuedPortalLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = newToken();
     return this.inTenant(ctx, async (tx) => {
@@ -160,8 +161,8 @@ export class PortalService {
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId));
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
-      if (moved && !checked) {
-        throw new ConflictException({ error: { code: 'check_person', message: `This contact's portal login was for ${had.email}. With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
+      if (moved && checkedEmail?.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed again since
+        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `This contact's portal login was for ${had.email}. With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
       }
       const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
       let row;
@@ -208,7 +209,7 @@ export class PortalService {
   }
 
   private asClient<T>(ctx: PortalContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.portalUserId, role: 'portal' }, fn);
+    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.portalUserId, role: 'portal', portalSession: ctx.session }, fn);
   }
 
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {

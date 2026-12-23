@@ -138,9 +138,11 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
 }
 
 function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; onAnswered: () => Promise<void> }) {
-  const [asking, setAsking] = useState(false);
+  /** The version the feedback is about: another one closes the form, so nobody answers what they have not seen. */
+  const [about, setAbout] = useState<string | null>(null);
+  const asking = about === m.version;
   const [comment, setComment] = useState('');
-  useUnloadWarning(asking && comment.trim() !== '');
+  useUnloadWarning(about !== null && comment.trim() !== '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** The same answer keeps its id, so sending it again after a lost reply does not count twice. */
@@ -153,7 +155,7 @@ function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; o
     try {
       await api('/v1/portal/answers', { method: 'POST', body: { id: sent.current.id, kind: 'milestone', recordId: m.id, version: m.version, answer, ...(answer === 'changes' && { comment }) } });
       sent.current = null;
-      setAsking(false);
+      setAbout(null);
       setComment('');
       await onAnswered();
     } catch (err) {
@@ -180,14 +182,15 @@ function Milestone({ milestone: m, onAnswered }: { milestone: PortalMilestone; o
           <form className="grid gap-2" onSubmit={(e) => { e.preventDefault(); void say('changes'); }}>
             <label className="text-sm font-medium" htmlFor={`c-${m.id}`}>What should change?</label>
             <Textarea id={`c-${m.id}`} value={comment} onChange={(e) => setComment(e.target.value)} maxLength={2000} required autoFocus disabled={busy} />
-            <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy || !comment.trim()}>{busy ? 'Sending…' : 'Send'}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAsking(false)}>Cancel</Button></div>
+            <div className="flex gap-2"><Button type="submit" size="sm" disabled={busy || !comment.trim()}>{busy ? 'Sending…' : 'Send'}</Button><Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setAbout(null)}>Cancel</Button></div>
           </form>
         ) : !(m.answer?.current && m.answer.answer === 'approved') && (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={busy} aria-label={`Approve ${m.name}`} onClick={() => void say('approved')}>{busy ? 'Sending…' : 'Approve'}</Button>
-            <Button size="sm" variant="outline" disabled={busy} aria-label={`Ask for changes to ${m.name}`} onClick={() => setAsking(true)}>Ask for changes</Button>
+            <Button size="sm" variant="outline" disabled={busy} aria-label={`Ask for changes to ${m.name}`} onClick={() => { setError(null); setAbout(m.version); }}>Ask for changes</Button>
           </div>
         )}
+        {about !== null && !asking && !error && <p role="status" className="text-sm">This was updated while you were writing. Look at it again; your text is kept.</p>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </div>
     </li>
