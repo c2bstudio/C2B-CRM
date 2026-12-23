@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards, type RawBodyRequest } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  addPaymentInput, addRefundInput, createPaymentLinkInput, listPaymentsQuery, savePaymentAccountInput,
-  type AddPaymentInput, type AddRefundInput, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink, type PaymentPage, type SavePaymentAccountInput,
+  addPaymentInput, addRefundInput, createPaymentLinkInput, listPaymentsQuery, removePaymentAccountQuery, removePaymentQuery, savePaymentAccountInput,
+  type AddPaymentInput, type AddRefundInput, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink, type PaymentPage, type RemovePaymentAccountQuery, type RemovePaymentQuery, type SavePaymentAccountInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -31,8 +31,8 @@ export class PaymentsController {
 
   @Delete('payment-account')
   @HttpCode(204)
-  disconnect(@Auth() auth: AuthContext, @Req() req: FastifyRequest): Promise<void> {
-    return this.payments.disconnect(auth, requestMeta(req));
+  disconnect(@Auth() auth: AuthContext, @Query(new ZodPipe(removePaymentAccountQuery)) query: RemovePaymentAccountQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.payments.disconnect(auth, query.expectedRevision, requestMeta(req));
   }
 
   @Get('payments')
@@ -50,8 +50,8 @@ export class PaymentsController {
 
   @Delete('payments/:id')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.payments.remove(auth, id, requestMeta(req));
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(removePaymentQuery)) query: RemovePaymentQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.payments.remove(auth, id, query.refundedPaise, requestMeta(req));
   }
 
   @Post('payments/:id/refunds')
@@ -73,10 +73,11 @@ export class PaymentsController {
     return link;
   }
 
-  @Delete('invoices/:id/payment-link')
+  /** Names the link that was on the screen: someone may have made another one since. */
+  @Delete('invoices/:id/payment-link/:linkId')
   @HttpCode(204)
-  cancelLink(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.payments.cancelLink(auth, id, requestMeta(req));
+  cancelLink(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('linkId', uuid) linkId: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.payments.cancelLink(auth, id, linkId, requestMeta(req));
   }
 }
 
@@ -88,7 +89,7 @@ export class RazorpayWebhookController {
   @Post(':id')
   @HttpCode(204)
   async receive(@Param('id', uuid) id: string, @Req() req: RawBodyRequest<FastifyRequest>): Promise<void> {
-    await limitPaymentCalls(id);
+    await limitPaymentCalls(id, req.ip);
     await this.payments.webhook(id, req.rawBody, req.headers['x-razorpay-signature']);
   }
 }

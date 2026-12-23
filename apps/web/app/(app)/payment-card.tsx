@@ -29,8 +29,10 @@ const typed = (paise: number) => (paise / 100).toFixed(2);
 export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice; canWrite: boolean; onChanged: () => void }) {
   const [data, setData] = useState<InvoicePayments | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Of a change; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<string | null>(null);
   const [open, setOpen] = useState<'payment' | 'link' | Payment | null>(null);
   const url = useRef<HTMLInputElement>(null);
   const gen = useRef(0);
@@ -65,20 +67,24 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
   async function act(work: () => Promise<unknown>) {
     if (busy) return;
     setBusy(true);
-    setError(null);
-    try { await work(); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    setFailed(null);
+    try { await work(); } catch (err) { setFailed(errorMessage(err)); }
+    // After a refusal too: what changed is on the screen before the next try.
+    await load();
+    setBusy(false);
   }
-  const remove = (p: Payment) => { if (confirm(`Remove this payment of ${formatMoney(p.amountPaise, p.currency)}? Do this only if it was added by mistake.`)) void act(() => api(`/v1/payments/${p.id}`, { method: 'DELETE' })); };
+  const remove = (p: Payment) => { if (confirm(`Remove this payment of ${formatMoney(p.amountPaise, p.currency)}? Do this only if it was added by mistake.`)) void act(() => api(`/v1/payments/${p.id}?refundedPaise=${p.refundedPaise}`, { method: 'DELETE' })); };
   async function copy() {
+    const address = data!.link!.url!;
     url.current?.select();
     // Without clipboard access the address stays selected, ready to copy by hand.
-    await navigator.clipboard?.writeText(data!.link!.url!).then(() => setCopied(true), () => {});
+    await navigator.clipboard?.writeText(address).then(() => setCopied(address), () => {});
   }
 
   const owed = Math.max(0, invoice.totalPaise - invoice.paidPaise);
   const link = data?.link;
   const live = state === 'making' || state === 'open';
-  const saved = () => { setOpen(null); void load(); };
+  const saved = () => { setOpen(null); setFailed(null); void load(); };
   return (
     <Card>
       <CardHeader>
@@ -115,13 +121,14 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
                 <Button size="icon" variant="outline" aria-label="Copy the payment link" onClick={() => void copy()}><Copy /></Button>
               </div>
             ) : <p role="status" className="text-sm text-muted-foreground">Asking Razorpay for it…</p>}
-            <p role="status" className="text-xs text-muted-foreground">{copied ? 'Copied.' : link.url && 'The printed and shared invoice shows it too.'}</p>
-            {canWrite && <Button size="sm" variant="ghost" className="w-fit" disabled={busy} onClick={() => { if (confirm('Cancel this payment link? The client can no longer pay with it.')) void act(() => api(`${base}/payment-link`, { method: 'DELETE' })); }}><X /> Cancel the link</Button>}
+            <p role="status" className="text-xs text-muted-foreground">{link.url && copied === link.url ? 'Copied.' : link.url && 'The printed and shared invoice shows it too.'}</p>
+            {canWrite && <Button size="sm" variant="ghost" className="w-fit" disabled={busy} onClick={() => { if (confirm('Cancel this payment link? The client can no longer pay with it.')) void act(() => api(`${base}/payment-link/${link.id}`, { method: 'DELETE' })); }}><X /> Cancel the link</Button>}
           </div>
         )}
         {state === 'cancelling' && <p role="status" className="text-sm text-muted-foreground">Cancelling the payment link…</p>}
+        {state === 'closed' && invoice.status === 'sent' && owed > 0 && <p role="status" className="text-sm text-muted-foreground">The last payment link no longer works: it was cancelled or ran out. Make a new one if the client is to pay online.</p>}
         {state === 'failed' && <p role="alert" className="text-sm text-destructive">No payment link: {link!.error}</p>}
-        {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{!data && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
+        {(failed ?? error) && <div role="alert" className="grid gap-2 text-sm text-destructive">{failed ?? error}{!data && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
         {canWrite && data && invoice.status !== 'void' && owed > 0 && (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen('payment')}><Plus /> Record a payment</Button>
@@ -172,6 +179,7 @@ function PaymentDialog({ invoice, owed, onClose, onSaved }: Shown & { invoice: I
 }
 
 function LinkDialog({ invoice, owed, onClose, onSaved }: Shown & { invoice: Invoice; owed: number }) {
+  const guard = useDirtyGuard(onClose);
   const [id] = useState(uuidv7);
   const { error, busy, run } = useSave(createPaymentLinkInput);
   const [amount, setAmount] = useState(typed(owed));
@@ -179,16 +187,17 @@ function LinkDialog({ invoice, owed, onClose, onSaved }: Shown & { invoice: Invo
     e.preventDefault();
     void run({ id, amountPaise: parseMoney(amount) ?? NaN }, async (data: CreatePaymentLinkInput) => {
       await api(`/v1/invoices/${invoice.id}/payment-link`, { method: 'POST', body: data });
+      guard.clean();
       onSaved();
     });
   }
   return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>Payment link</DialogTitle><DialogDescription>For all that is owed, or a part of it. Make the next link once this one is paid.</DialogDescription></DialogHeader>
         <form method="post" noValidate onSubmit={submit} className="grid gap-4">
-          <Field label={`Amount (${invoice.currency})`} htmlFor="link-amount"><Input id="link-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => setAmount(e.target.value)} /></Field>
-          <Foot error={error} busy={busy} label="Make the link" onCancel={onClose} />
+          <Field label={`Amount (${invoice.currency})`} htmlFor="link-amount"><Input id="link-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => { guard.touch(); setAmount(e.target.value); }} /></Field>
+          <Foot error={error} busy={busy} label="Make the link" onCancel={guard.close} />
         </form>
       </DialogContent>
     </Dialog>
@@ -196,6 +205,7 @@ function LinkDialog({ invoice, owed, onClose, onSaved }: Shown & { invoice: Invo
 }
 
 function RefundDialog({ payment, onClose, onSaved }: Shown & { payment: Payment }) {
+  const guard = useDirtyGuard(onClose);
   const [id] = useState(uuidv7);
   const { error, busy, run } = useSave(addRefundInput);
   const [amount, setAmount] = useState(typed(payment.amountPaise - payment.refundedPaise));
@@ -204,19 +214,20 @@ function RefundDialog({ payment, onClose, onSaved }: Shown & { payment: Payment 
     e.preventDefault();
     void run({ id, amountPaise: parseMoney(amount) ?? NaN, refundedOn }, async (data: AddRefundInput) => {
       await api(`/v1/payments/${payment.id}/refunds`, { method: 'POST', body: data });
+      guard.clean();
       onSaved();
     });
   }
   return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>Record a refund</DialogTitle><DialogDescription>This only writes it down: give the money back yourself.</DialogDescription></DialogHeader>
         <form method="post" noValidate onSubmit={submit} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label={`Amount (${payment.currency})`} htmlFor="refund-amount"><Input id="refund-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => setAmount(e.target.value)} /></Field>
-            <Field label="Day" htmlFor="refund-day"><Input id="refund-day" type="date" value={refundedOn} disabled={busy} onChange={(e) => setDay(e.target.value)} /></Field>
+            <Field label={`Amount (${payment.currency})`} htmlFor="refund-amount"><Input id="refund-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => { guard.touch(); setAmount(e.target.value); }} /></Field>
+            <Field label="Day" htmlFor="refund-day"><Input id="refund-day" type="date" value={refundedOn} disabled={busy} onChange={(e) => { guard.touch(); setDay(e.target.value); }} /></Field>
           </div>
-          <Foot error={error} busy={busy} label="Save refund" onCancel={onClose} />
+          <Foot error={error} busy={busy} label="Save refund" onCancel={guard.close} />
         </form>
       </DialogContent>
     </Dialog>

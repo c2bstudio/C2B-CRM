@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy } from 'lucide-react';
 import { savePaymentAccountInput, type PaymentAccount } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
@@ -26,20 +26,26 @@ function PaymentSettings({ canManage }: { canManage: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
+  /** Bumped by every load and by leaving; older answers are dropped. */
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     setError(null);
     try {
-      setAccount((await api<{ account: PaymentAccount | null }>('/v1/payment-account')).account);
+      const now = (await api<{ account: PaymentAccount | null }>('/v1/payment-account')).account;
+      if (g !== gen.current) return;
+      setAccount(now);
       setVersion((v) => v + 1);
     } catch (err) {
-      setError(errorMessage(err));
+      if (g === gen.current) setError(errorMessage(err));
     }
   }, []);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
   async function disconnect() {
     if (!confirm('Disconnect Razorpay? Open payment links are cancelled, and new invoices get none.')) return;
     setBusy(true);
-    try { await api('/v1/payment-account', { method: 'DELETE' }); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    try { await api(`/v1/payment-account?expectedRevision=${account!.revision}`, { method: 'DELETE' }); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   return (
     <div className="grid grid-cols-1 gap-6">
@@ -52,22 +58,23 @@ function PaymentSettings({ canManage }: { canManage: boolean }) {
       {features && !features.payments && <Alert><AlertTitle>Online payments are not set up on this server yet. You can still record payments on invoices by hand.</AlertTitle></Alert>}
       {account?.refused && <Alert variant="destructive"><AlertTitle>Razorpay refused these keys. Make new ones in Razorpay and enter them here.</AlertTitle></Alert>}
       {account?.closing && <Alert><AlertTitle>Disconnecting: open payment links are being cancelled first.</AlertTitle></Alert>}
-      {account !== undefined && features?.payments && (canManage || account) && <KeysForm key={version} account={account} canManage={canManage} onSaved={setAccount} />}
+      {account !== undefined && features?.payments && (canManage || account) && <KeysForm key={version} account={account} canManage={canManage} waiting={busy} onSaving={setSaving} onSaved={(a) => { gen.current++; setAccount(a); }} />}
       {account === null && !canManage && <p className="text-sm text-muted-foreground">Not connected. An owner or admin can connect Razorpay.</p>}
       {account?.webhookSecret && <WebhookCard account={account} />}
-      {account && canManage && !account.closing && <Button variant="outline" className="w-fit" disabled={busy} onClick={() => void disconnect()}>{busy ? 'Disconnecting…' : 'Disconnect Razorpay'}</Button>}
+      {account && canManage && !account.closing && <Button variant="outline" className="w-fit" disabled={busy || saving} onClick={() => void disconnect()}>{busy ? 'Disconnecting…' : 'Disconnect Razorpay'}</Button>}
     </div>
   );
 }
 
-function KeysForm({ account, canManage, onSaved }: { account: PaymentAccount | null; canManage: boolean; onSaved: (a: PaymentAccount) => void }) {
+function KeysForm({ account, canManage, waiting, onSaving, onSaved }: { account: PaymentAccount | null; canManage: boolean; waiting: boolean; onSaving: (saving: boolean) => void; onSaved: (a: PaymentAccount) => void }) {
   const { error, busy, done, run } = useSave(savePaymentAccountInput);
   const [keyId, setKeyId] = useState(account?.keyId ?? '');
   const [keySecret, setKeySecret] = useState('');
   const [autoLink, setAutoLink] = useState(account?.autoLink ?? true);
   const dirty = keyId !== (account?.keyId ?? '') || keySecret !== '' || (account !== null && (autoLink !== account.autoLink || account.closing));
   useUnloadWarning(dirty && !account?.closing);
-  const off = busy || !canManage;
+  useEffect(() => { onSaving(busy); }, [busy, onSaving]);
+  const off = busy || waiting || !canManage;
   function save(e: FormEvent) {
     e.preventDefault();
     void run({ keyId, ...(keySecret && { keySecret }), autoLink, expectedRevision: account?.revision ?? null }, async (data) => {
@@ -93,7 +100,7 @@ function KeysForm({ account, canManage, onSaved }: { account: PaymentAccount | n
             <NativeSelect id="rzp-auto" value={autoLink ? 'on' : 'off'} disabled={off} onChange={(e) => setAutoLink(e.target.value === 'on')}><option value="on">Make a payment link for it</option><option value="off">Make no link until someone asks</option></NativeSelect>
           </Field>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-          {canManage && <div className="flex items-center justify-end gap-3"><SavedNote show={done && !dirty} /><Button type="submit" disabled={busy || !dirty}>{busy ? 'Checking with Razorpay…' : account && !account.closing ? 'Save' : 'Connect Razorpay'}</Button></div>}
+          {canManage && <div className="flex items-center justify-end gap-3"><SavedNote show={done && !dirty} /><Button type="submit" disabled={busy || waiting || !dirty}>{busy ? 'Checking with Razorpay…' : account && !account.closing ? 'Save' : 'Connect Razorpay'}</Button></div>}
         </form>
       </CardContent>
     </Card>

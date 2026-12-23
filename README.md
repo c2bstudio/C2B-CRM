@@ -84,7 +84,7 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 
 The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
-Before taking `S3_BUCKET` away for good, empty the bucket: without it the worker removes nothing more, so files deleted from then on would stay there. Set it again and the waiting removals go on.
+To stop keeping files for good: stop the API, wait half an hour (upload links that were given out stop working, and checks under way end), stop the worker, empty the bucket, and only then deploy without `S3_BUCKET`. Without it the worker removes nothing, so what is still in the bucket stays there. Set it again and the waiting removals go on.
 
 ### Logs and tracing
 

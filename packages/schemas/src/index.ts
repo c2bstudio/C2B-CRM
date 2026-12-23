@@ -1611,6 +1611,9 @@ export const addPaymentInput = z.strictObject({
 export type AddPaymentInput = z.infer<typeof addPaymentInput>;
 export const addRefundInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay });
 export type AddRefundInput = z.infer<typeof addRefundInput>;
+/** `refundedPaise` is what the screen showed as given back: a refund added since must be seen first. */
+export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type RemovePaymentQuery = z.infer<typeof removePaymentQuery>;
 export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
 export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
 export const savePaymentAccountInput = z.strictObject({
@@ -1622,6 +1625,8 @@ export const savePaymentAccountInput = z.strictObject({
   expectedRevision: z.nullable(z.number().check(z.int(), z.minimum(1))),
 });
 export type SavePaymentAccountInput = z.infer<typeof savePaymentAccountInput>;
+export const removePaymentAccountQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(1)) });
+export type RemovePaymentAccountQuery = z.infer<typeof removePaymentAccountQuery>;
 export const listPaymentsQuery = z.strictObject({ ...pageQuery, from: z.optional(isoDate), to: z.optional(isoDate), method: z.optional(z.enum(['razorpay', ...PAYMENT_METHODS])) });
 export type ListPaymentsQuery = z.infer<typeof listPaymentsQuery>;
 /** The webhook secret is for owners and admins only. */

@@ -1,5 +1,6 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { readText } from './answer.js';
 import { newId } from './ids.js';
 import { asJobRunner, type Db } from './tenant.js';
 
@@ -42,14 +43,14 @@ export async function razorpayCall(keyId: string, secret: string, method: 'GET' 
     headers: { authorization: `Basic ${Buffer.from(`${keyId}:${secret}`).toString('base64')}`, ...(body && { 'content-type': 'application/json' }) },
     ...(body && { body: JSON.stringify(body) }),
   });
-  return { status: res.status, body: (await res.json()) as Record<string, unknown> };
+  return { status: res.status, body: JSON.parse(await readText(res)) as Record<string, unknown> };
 }
 
 interface Due {
   id: string; account_id: string; state: 'making' | 'open' | 'cancelling'; amount_paise: string | number; currency: string; provider_id: string | null; key_id: string; key_secret: Uint8Array;
   workspace_id: string; lease: number; title: string; fy: number; seq: number; business: string; client: string | null; email: string | null;
 }
-interface Link { id: string; short_url?: string; status?: string; payments?: { payment_id?: string; amount?: number | string; method?: string; status?: string; created_at?: number }[] | null }
+interface Link { id: string; reference_id?: string; short_url?: string; status?: string; payments?: { payment_id?: string; amount?: number | string; method?: string; status?: string; created_at?: number }[] | null }
 interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'refused' | 'retry'; provider?: string; url?: string; error?: string }
 
 const describe = (a: RazorpayAnswer) => String((a.body.error as { description?: unknown } | undefined)?.description ?? '');
@@ -73,7 +74,7 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
   const lookUp = async (): Promise<Link | Result | null> => {
     const a = await call('GET', `payment_links/?reference_id=${due.id}`);
     if (a.status !== 200) return trouble(a) ?? { result: 'retry' };
-    const found = (a.body.payment_links as Link[] | undefined)?.[0];
+    const found = (a.body.payment_links as Link[] | undefined)?.find((l) => l.reference_id === due.id);
     if (!found) return null;
     // A list leaves out the payments; the link itself has them.
     const whole = await call('GET', `payment_links/${encodeURIComponent(found.id)}`);
@@ -123,7 +124,7 @@ export async function runPaymentLinks(db: Db, key: Buffer, go: typeof fetch = fe
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from payment_link_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(due.map(async (d) => {
     const r = await work(db, d, key, go).catch((): Result => ({ result: 'retry' }));
-    await asJobRunner(db, (tx) => tx.execute(sql`select payment_link_done(${d.id}::uuid, ${d.lease}, ${r.result}, ${r.provider ?? null}, ${r.url ?? null}, ${r.error ?? null})`));
+    await asJobRunner(db, (tx) => tx.execute(sql`select payment_link_done(${d.id}::uuid, ${d.lease}, ${d.key_secret}, ${r.result}, ${r.provider ?? null}, ${r.url ?? null}, ${r.error ?? null})`));
   }));
   return due.length;
 }

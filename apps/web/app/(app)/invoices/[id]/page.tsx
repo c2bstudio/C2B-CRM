@@ -77,6 +77,9 @@ function InvoiceView({ id }: { id: string }) {
   /** Something here is not stored yet; read after a wait, when the values of that render are old. */
   const unsaved = useRef(false);
   unsaved.current = dirty || notesDirty || saving || moving;
+  /** A reload that was asked before a save must not bring back what was there then. */
+  const shownRevision = useRef(0);
+  shownRevision.current = invoice?.revision ?? 0;
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
     return () => { here.current = false; };
@@ -177,7 +180,7 @@ function InvoiceView({ id }: { id: string }) {
     if (unsaved.current) return;
     try {
       const latest = await api<Invoice>(`/v1/invoices/${id}`);
-      if (unsaved.current) return; // typed or saved while this loaded
+      if (unsaved.current || latest.revision < shownRevision.current) return; // typed or saved while this loaded
       setNotesVersion((n) => n + 1);
       stored(latest);
     } catch { /* the payment card says when the server cannot be reached */ }

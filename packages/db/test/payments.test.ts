@@ -156,6 +156,31 @@ it('takes refunds from Razorpay and by hand, never more than was paid', async ()
   await refused(as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${p}, 3001, current_date, ${a.ownerId})`)), /More refunded/);
 });
 
+it('keeps a refund told before its payment', async () => {
+  const invoice = await issue();
+  const back = (of: string, refund: string) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${of}::uuid, 'pay_early', ${refund}, 2500, now())`));
+  await back(account, 'rfnd_early');
+  await back(account, 'rfnd_early');
+  await back(newId(), 'rfnd_other'); // no such account
+  await told((await link(invoice)).id, 'pay_early', 10_000);
+  await back(account, 'rfnd_early');
+  expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 2500 });
+  expect((await pg.query('select 1 from payment_refunds_early')).rows).toEqual([]);
+});
+
+it('waits for new keys to cancel a link, however long the old ones are refused', async () => {
+  const invoice = await issue();
+  await run();
+  await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`));
+  trouble = 'keys';
+  for (let i = 0; i < 12; i++) await run();
+  expect((await link(invoice)).state).toBe('cancelling');
+  trouble = 'none';
+  await run();
+  expect((await link(invoice)).state).toBe('closed');
+  expect(kept.get((await link(invoice)).id)!.status).toBe('cancelled');
+});
+
 it('gives up a link that asks too much, and cancels it at Razorpay', async () => {
   const invoice = await issue();
   await run();
@@ -208,6 +233,40 @@ it('says why when a link cannot be made, and tries again when Razorpay is away',
   expect((await link(second)).state).toBe('closed');
 });
 
+it('does not blame new keys for a refusal of the old ones', async () => {
+  const invoice = await issue();
+  await pg.query('update payment_links set next_at = now()');
+  await runPaymentLinks(db, key, (async () => {
+    await pg.query('update payment_accounts set key_secret = $1', [sealCredential(key, a.workspaceId, 'shhh')]);
+    return new Response('{}', { status: 401 });
+  }) as unknown as typeof fetch);
+  expect((await pg.query('select refused from payment_accounts')).rows).toEqual([{ refused: false }]);
+  expect(await runPaymentLinks(db, key, go)).toBeGreaterThan(0); // asked again at once, with the new keys
+  expect((await link(invoice)).state).toBe('open');
+});
+
+it('cancels a link that a worker made late, after it was given up', async () => {
+  const invoice = await issue();
+  const { id } = await link(invoice);
+  // Only this one is due: a worker takes ten at a time, and the other tests left some.
+  await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
+  const again = async () => { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); };
+  // The worker stands still before it asks for the link; the invoice is voided, and another worker finds nothing to cancel.
+  let still = true;
+  await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
+    if (still && init.method === 'POST' && (JSON.parse(String(init.body)) as { reference_id: string }).reference_id === id) {
+      still = false;
+      await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`));
+      await again();
+      expect((await link(invoice)).state).toBe('closed');
+    }
+    return go(input, init);
+  }) as unknown as typeof fetch);
+  expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['cancelling', 'created']);
+  await again();
+  expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
+});
+
 it('counts a payment on a link whose making was never answered', async () => {
   const invoice = await issue();
   trouble = 'lost';
@@ -224,6 +283,23 @@ it('takes no word on payments from a person signed in', async () => {
   expect([await invoiceNow(invoice), (await link(invoice)).state]).toEqual([{ status: 'sent', paid: 0, back: 0 }, 'making']);
 });
 
+it('makes no link for an account being disconnected, and cancels those of a deleted workspace', async () => {
+  const invoice = await issue();
+  await run();
+  const closing = (on: boolean) => pg.query('update payment_accounts set closing = $1', [on]);
+  await closing(true);
+  await refused(as(a.ownerId, (tx) => tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by)
+    values (${newId()}, ${a.workspaceId}, ${invoice}, 100, 'INR', ${a.ownerId})`)), /not connected/);
+  expect(await link(await issue())).toBeUndefined(); // issued all the same
+  await closing(false);
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
+  await run();
+  expect((await link(invoice)).state).toBe('closed');
+  expect((await pg.query('select closing from payment_accounts')).rows).toEqual([{ closing: true }]);
+  await pg.query('update workspaces set deleted_at = null where id = $1', [a.workspaceId]);
+  await closing(false);
+});
+
 it('forgets the keys only after the open links are cancelled', async () => {
   const invoice = await issue();
   await run();
@@ -235,5 +311,9 @@ it('forgets the keys only after the open links are cancelled', async () => {
   await run();
   await run();
   expect((await link(invoice)).state).toBe('closed');
-  expect((await pg.query('select 1 from payment_accounts')).rows).toHaveLength(0);
+  expect((await pg.query('select key_secret, closing, disconnected_at is not null as gone from payment_accounts')).rows).toEqual([{ key_secret: null, closing: true, gone: true }]);
+  // Paid or refunded all the same: it still finds its invoice.
+  expect(await told((await link(invoice)).id, 'pay_after', 10_000)).toBe(true);
+  await withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${account}::uuid, 'pay_after', 'rfnd_after', 1000, now())`));
+  expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 1000 });
 });

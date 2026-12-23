@@ -8,7 +8,7 @@ import {
   type PaymentPage, type SavePaymentAccountInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
-import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { AuthService, pgCode, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
 import { assertCan, can } from '../permissions.js';
 
@@ -86,7 +86,9 @@ export class PaymentsService {
       if (!had) {
         // Named columns only: the role may not write the rest, not even as defaults.
         const made = await tx.execute(sql`insert into payment_accounts (workspace_id, id, key_id, key_secret, auto_link)
-          values (${ctx.workspaceId}, ${newId()}, ${input.keyId}, ${sealed}, ${input.autoLink}) on conflict (workspace_id) do nothing returning id`) as unknown as { rows: unknown[] };
+          values (${ctx.workspaceId}, ${newId()}, ${input.keyId}, ${sealed}, ${input.autoLink})
+          on conflict (workspace_id) do update set key_id = ${input.keyId}, key_secret = ${sealed}, auto_link = ${input.autoLink}, refused = false, closing = false, disconnected_at = null, revision = payment_accounts.revision + 1
+            where payment_accounts.disconnected_at is not null returning id`) as unknown as { rows: unknown[] };
         if (!made.rows.length) throw stale();
       } else {
         const [saved] = await tx.update(paymentAccounts).set({
@@ -103,13 +105,15 @@ export class PaymentsService {
     });
   }
 
-  /** The worker cancels the open links first, then forgets the keys. */
-  async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
+  /** The worker cancels the open links first, then forgets the keys. Only the account that was on the screen: someone may have connected another since. */
+  async disconnect(ctx: AuthContext, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'payments.manage');
     await this.inTenant(ctx, async (tx) => {
-      const [gone] = await tx.update(paymentAccounts).set({ closing: true, revision: sql`${paymentAccounts.revision} + 1` })
-        .where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.closing, false))).returning({ id: paymentAccounts.id });
-      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'payment_account.disconnected', meta, { type: 'workspace', id: ctx.workspaceId });
+      const [now] = await tx.select({ revision: paymentAccounts.revision }).from(paymentAccounts).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.closing, false))).for('update');
+      if (!now) return;
+      if (now.revision !== expectedRevision) throw refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+      await tx.update(paymentAccounts).set({ closing: true, revision: now.revision + 1 }).where(eq(paymentAccounts.workspaceId, ctx.workspaceId));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'payment_account.disconnected', meta, { type: 'workspace', id: ctx.workspaceId });
     });
   }
 
@@ -127,7 +131,7 @@ export class PaymentsService {
         .from(payments).where(and(...match)).groupBy(payments.currency).orderBy(payments.currency);
       const items = found.slice(0, q.limit);
       const last = items.at(-1);
-      return { items, nextCursor: found.length > q.limit && last ? encodeCursor(`${last.paidOn} 00:00:00+00`, last.id) : null, totals };
+      return { items, nextCursor: found.length > q.limit && last ? encodeCursor(`${last.paidOn} 00:00:00.000000+00`, last.id) : null, totals };
     });
   }
 
@@ -167,13 +171,15 @@ export class PaymentsService {
   }
 
   /** Takes back one written down by mistake. What Razorpay reported stays. */
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, seenRefunded: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'payments.write');
     await this.inTenant(ctx, async (tx) => {
       const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method }).from(payments).where(eq(payments.id, id));
       if (!p) throw notFound('Payment');
       if (p.method === 'razorpay') throw refuse('from_razorpay', 'A payment made through Razorpay cannot be removed. Refund it in Razorpay instead.');
       await this.lockInvoice(tx, p.invoiceId);
+      const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
+      if (now && now.refundedPaise !== seenRefunded) throw refuse('stale', 'A refund of this payment was added since you opened this. Look at it again before you remove it.');
       const [gone] = await tx.update(payments).set({ deletedAt: sql`now()` }).where(and(eq(payments.id, id), isNull(payments.deletedAt))).returning({ id: payments.id });
       if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_removed', meta, { type: 'invoice', id: p.invoiceId });
     });
@@ -192,7 +198,9 @@ export class PaymentsService {
         if (had.paymentId !== id || had.amountPaise !== input.amountPaise || had.refundedOn !== input.refundedOn) throw idTaken();
         return this.one(tx, id);
       }
-      const now = await this.one(tx, id); // read again: the lock may have waited for another refund
+      // Read again: the lock may have waited for another refund, or for the payment being removed.
+      const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
+      if (!now) throw notFound('Payment');
       if (input.amountPaise > now.amountPaise - now.refundedPaise) throw refuse('more_than_paid', 'This is more than is left of the payment');
       const made = await tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by)
         values (${input.id}, ${ctx.workspaceId}, ${id}, ${input.amountPaise}, ${input.refundedOn}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
@@ -225,16 +233,22 @@ export class PaymentsService {
       if (!made.rows.length) throw idTaken();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_link_made', meta, { type: 'invoice', id: invoiceId });
       return { link: (await this.latestLink(tx, invoiceId))!, created: true };
+    }).catch((err: unknown) => {
+      // Disconnected at the same moment.
+      throw pgCode(err) === 'C2B02' ? refuse('not_connected', 'Connect Razorpay in Settings first') : err;
     });
   }
 
-  async cancelLink(ctx: AuthContext, invoiceId: string, meta: RequestMeta): Promise<void> {
+  async cancelLink(ctx: AuthContext, invoiceId: string, linkId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'payments.write');
     await this.inTenant(ctx, async (tx) => {
       await this.lockInvoice(tx, invoiceId);
+      const mine = and(eq(paymentLinks.id, linkId), eq(paymentLinks.invoiceId, invoiceId));
+      const [had] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(mine);
+      if (!had) throw notFound('Payment link');
       // One a worker may be making right now keeps its turn, so it is not looked for before it exists.
       const [gone] = await tx.update(paymentLinks).set({ state: 'cancelling', tries: 0, nextAt: sql`case when ${paymentLinks.state} = 'open' then now() else ${paymentLinks.nextAt} end` })
-        .where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open'])`)).returning({ id: paymentLinks.id });
+        .where(and(mine, sql`${paymentLinks.state} = any (array['making', 'open'])`)).returning({ id: paymentLinks.id });
       if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_link_cancelled', meta, { type: 'invoice', id: invoiceId });
     });
   }
@@ -244,8 +258,9 @@ export class PaymentsService {
     if (!this.key || !body || typeof signature !== 'string' || !razorpaySigned(razorpayWebhookSecret(this.key, accountId), body, signature)) {
       throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     }
-    let e: RazorpayEvent;
-    try { e = JSON.parse(body.toString('utf8')) as RazorpayEvent; } catch { return; }
+    let e: RazorpayEvent | null;
+    try { e = JSON.parse(body.toString('utf8')) as RazorpayEvent | null; } catch { return; }
+    if (!e) return;
     const link = e.payload?.payment_link?.entity;
     const paid = e.payload?.payment?.entity;
     const back = e.payload?.refund?.entity;
@@ -263,7 +278,7 @@ export class PaymentsService {
   }
 
   private async readAccount(tx: Tx, ctx: AuthContext): Promise<PaymentAccount | null> {
-    const [a] = await tx.select(accountColumns).from(paymentAccounts).where(eq(paymentAccounts.workspaceId, ctx.workspaceId));
+    const [a] = await tx.select(accountColumns).from(paymentAccounts).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), isNull(paymentAccounts.disconnectedAt)));
     if (!a) return null;
     return { ...a, mode: a.keyId.startsWith('rzp_live_') ? 'live' : 'test', webhookSecret: this.key && can(ctx.role, 'payments.manage') ? razorpayWebhookSecret(this.key, a.id) : null };
   }

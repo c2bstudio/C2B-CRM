@@ -92,9 +92,13 @@ it('records payments by hand and settles the invoice', async () => {
   for (let i = 0; i < 2; i++) expect((await call('POST', `/v1/payments/${first.id}/refunds`, refund)).json()).toMatchObject({ refundedPaise: 1500 });
   expect(await code(call('POST', `/v1/payments/${first.id}/refunds`, { ...refund, id: newId(), amountPaise: 2501 }))).toBe('409 more_than_paid');
   expect(await code(call('POST', `/v1/payments/${first.id}/refunds`, refund, viewer))).toBe('403 forbidden');
-  expect(await code(call('DELETE', `/v1/payments/${first.id}`, undefined, other))).toBe('404 not_found');
-  expect((await call('DELETE', `/v1/payments/${first.id}`)).statusCode).toBe(204);
-  expect((await call('DELETE', `/v1/payments/${first.id}`)).statusCode).toBe(204);
+  const drop = (seen: number | string, as?: string) => call('DELETE', `/v1/payments/${first.id}?refundedPaise=${seen}`, undefined, as);
+  expect(await code(drop(1500, other))).toBe('404 not_found');
+  expect(await code(drop(1500, viewer))).toBe('403 forbidden');
+  expect(await code(drop('x'))).toBe('400 invalid_input');
+  // A page from before the refund does not take the refund away with it.
+  expect(await code(drop(0))).toBe('409 stale');
+  for (let i = 0; i < 2; i++) expect((await drop(1500)).statusCode).toBe(204);
   invoice = (await call('GET', `/v1/invoices/${id}`)).json();
   expect(invoice).toMatchObject({ status: 'sent', paidPaise: 6000, refundedPaise: 0 });
   expect(await code(call('PATCH', `/v1/invoices/${id}`, { status: 'void', expectedRevision: invoice.revision }))).toBe('409 invoice_has_payments');
@@ -117,8 +121,18 @@ it('makes and cancels a link on request', async () => {
   expect((await call('POST', `/v1/invoices/${id}/payment-link`, ask, member)).statusCode).toBe(200);
   expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, { ...ask, id: newId() }))).toBe('409 link_exists');
   expect((await of(id)).link).toMatchObject({ id: ask.id, state: 'making', amountPaise: 5000 });
-  expect((await call('DELETE', `/v1/invoices/${id}/payment-link`)).statusCode).toBe(204);
+  const cancel = (link: string, as?: string, invoice = id) => call('DELETE', `/v1/invoices/${invoice}/payment-link/${link}`, undefined, as);
+  expect(await code(cancel(ask.id, viewer))).toBe('403 forbidden');
+  expect(await code(cancel(ask.id, other))).toBe('404 not_found');
+  expect(await code(cancel(newId()))).toBe('404 not_found');
+  expect(await code(cancel(ask.id, member, await issue()))).toBe('404 not_found');
+  expect((await cancel(ask.id)).statusCode).toBe(204);
   expect((await of(id)).link!.state).toBe('cancelling');
+  // A page that still shows the first link leaves the next one alone.
+  const second = { id: newId(), amountPaise: 7000 };
+  expect((await call('POST', `/v1/invoices/${id}/payment-link`, second)).statusCode).toBe(201);
+  expect((await cancel(ask.id)).statusCode).toBe(204);
+  expect((await of(id)).link).toMatchObject({ id: second.id, state: 'making' });
 });
 
 it('believes only what Razorpay signed', async () => {
@@ -132,7 +146,7 @@ it('believes only what Razorpay signed', async () => {
   expect((await call('GET', `/v1/invoices/${id}`)).json()).toMatchObject({ status: 'paid', paidPaise: 10_000 });
   const paid = (await of(id)).payments;
   expect(paid).toMatchObject([{ method: 'razorpay', channel: 'upi', providerId: 'pay_1' }]);
-  expect(await code(call('DELETE', `/v1/payments/${paid[0]!.id}`))).toBe('409 from_razorpay');
+  expect(await code(call('DELETE', `/v1/payments/${paid[0]!.id}?refundedPaise=0`))).toBe('409 from_razorpay');
   const back = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', amount: 2500, created_at: 1_796_000_100 } } } };
   for (let i = 0; i < 2; i++) expect((await razorpay(back)).statusCode).toBe(204);
   expect((await call('GET', `/v1/invoices/${id}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 2500 });
@@ -140,6 +154,7 @@ it('believes only what Razorpay signed', async () => {
   for (const odd of [{ event: 'payment.captured' }, paidEvent('INV-7', 'pay_7', 100), paidEvent(newId(), 'pay_8', 100), { ...back, payload: { refund: { entity: { id: 'r', payment_id: 'pay_unknown', amount: 5 } } } }, { event: 'payment_link.paid', payload: null }, []]) {
     expect((await razorpay(odd)).statusCode, JSON.stringify(odd)).toBe(204);
   }
+  expect((await razorpay('null')).statusCode).toBe(204);
   expect((await call('GET', '/v1/payments?method=razorpay')).json().items).toHaveLength(1);
 });
 
@@ -153,8 +168,18 @@ it('changes keys within one Razorpay account, not to another while links are ope
 });
 
 it('disconnects', async () => {
-  expect(await code(call('DELETE', '/v1/payment-account', undefined, member))).toBe('403 forbidden');
-  expect((await call('DELETE', '/v1/payment-account')).statusCode).toBe(204);
+  const { revision } = (await call('GET', '/v1/payment-account')).json().account;
+  const drop = (n: number, as?: string) => call('DELETE', `/v1/payment-account?expectedRevision=${n}`, undefined, as);
+  expect(await code(drop(revision, member))).toBe('403 forbidden');
+  expect(await code(call('DELETE', '/v1/payment-account'))).toBe('400 invalid_input');
+  expect(await code(drop(revision - 1))).toBe('409 stale'); // someone put other keys in since
+  expect((await drop(revision)).statusCode).toBe(204);
+  expect((await drop(revision)).statusCode).toBe(204);
   expect((await call('GET', '/v1/payment-account')).json().account.closing).toBe(true);
   expect(await code(call('POST', `/v1/invoices/${await issue()}/payment-link`, { id: newId(), amountPaise: 5000 }))).toBe('409 not_connected');
+  // The worker is done: nothing is connected, and the same place takes keys again.
+  await pg.query('update payment_accounts set key_secret = null, disconnected_at = now()');
+  expect((await call('GET', '/v1/payment-account')).json()).toEqual({ account: null });
+  expect((await call('PUT', '/v1/payment-account', keys())).json()).toMatchObject({ id: account.id, closing: false, refused: false });
+  expect(await code(call('PUT', '/v1/payment-account', keys()))).toBe('409 stale');
 });

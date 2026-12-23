@@ -1799,10 +1799,12 @@ export const paymentAccounts = pgTable('payment_accounts', {
   workspaceId: uuid('workspace_id').primaryKey(),
   id: uuid('id').notNull(),
   keyId: text('key_id').notNull(),
-  keySecret: bytea('key_secret').notNull(),
+  keySecret: bytea('key_secret'),
   autoLink: boolean('auto_link').notNull().default(true),
   refused: boolean('refused').notNull().default(false),
   closing: boolean('closing').notNull().default(false),
+  /** The keys are gone; the row keeps late payments and refunds with their workspace. */
+  disconnectedAt: ts('disconnected_at'),
   revision: integer('revision').notNull().default(1),
   createdAt: created(),
   updatedAt: updated(),
@@ -1812,6 +1814,7 @@ export const paymentAccounts = pgTable('payment_accounts', {
   check('payment_accounts_key_id_check', sql`key_id ~ '^rzp_(test|live)_[A-Za-z0-9]{6,40}$'`),
   check('payment_accounts_key_secret_check', sql`octet_length(key_secret) >= 29 and octet_length(key_secret) <= 300`),
   check('payment_accounts_revision_check', sql`revision >= 1`),
+  check('ck_payment_accounts_disconnected', sql`(disconnected_at is null) = (key_secret is not null) and (disconnected_at is null or closing)`),
 ]);
 
 /** Razorpay links on invoices; the worker makes, checks and cancels them. */
@@ -1891,9 +1894,27 @@ export const payments = pgTable('payments', {
   check('ck_payments_manual', sql`(method = 'razorpay') = (create_hash is null)`),
   check('ck_payments_deleted', sql`deleted_at is null or method <> 'razorpay'`),
   index('idx_payments_ws_day').on(t.workspaceId, t.paidOn.desc(), t.id.desc()).where(sql`deleted_at is null`),
-  index('idx_payments_invoice').on(t.workspaceId, t.invoiceId).where(sql`deleted_at is null`),
+  index('idx_payments_invoice').on(t.workspaceId, t.invoiceId),
   index('idx_payments_link').on(t.workspaceId, t.linkId).where(sql`link_id is not null`),
   index('idx_payments_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+]);
+
+/** Refunds told before their payment; only database functions use them. */
+export const paymentRefundsEarly = pgTable('payment_refunds_early', {
+  workspaceId: uuid('workspace_id').notNull(),
+  providerId: text('provider_id').notNull(),
+  paymentProviderId: text('payment_provider_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  refundedAt: ts('refunded_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  primaryKey({ name: 'uq_payment_refunds_early', columns: [t.workspaceId, t.providerId] }),
+  foreignKey({ name: 'payment_refunds_early_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('payment_refunds_early_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
+  check('payment_refunds_early_payment_provider_id_check', sql`char_length(payment_provider_id) >= 1 and char_length(payment_provider_id) <= 60`),
+  check('payment_refunds_early_amount_paise_check', sql`amount_paise > 0`),
+  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.paymentProviderId),
+  index('idx_payment_refunds_early_created').on(t.createdAt),
 ]);
 
 export const paymentRefunds = pgTable('payment_refunds', {
@@ -1927,5 +1948,5 @@ export const tables = {
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
   emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
-  paymentAccounts, paymentLinks, payments, paymentRefunds,
+  paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
 };
