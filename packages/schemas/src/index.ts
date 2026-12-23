@@ -1721,12 +1721,12 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
 export const WORKFLOW_ACTIONS = {
-  lead: ['send_email', 'create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  contact: ['send_email', 'create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  deal: ['send_email', 'create_task', 'assign_owner', 'tell_webhooks'],
-  quote: ['send_email', 'create_task', 'tell_webhooks'],
-  project: ['send_email', 'create_task', 'tell_webhooks'],
-  invoice: ['send_email', 'create_task', 'tell_webhooks'],
+  lead: ['send_email', 'send_whatsapp', 'create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  contact: ['send_email', 'send_whatsapp', 'create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  deal: ['send_email', 'send_whatsapp', 'create_task', 'assign_owner', 'tell_webhooks'],
+  quote: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
+  project: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
+  invoice: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
 
@@ -1747,6 +1747,10 @@ const simpleSteps = [
     id: stepId, kind: z.literal('send_email'),
     subject: z.string().check(z.trim(), z.minLength(1, 'Write a subject'), z.maxLength(150, 'Keep the subject under 150 characters'), z.regex(/^[^\r\n]*$/, 'Keep the subject on one line')),
     body: z.string().check(z.trim(), z.minLength(1, 'Write the email'), z.maxLength(5000, 'Keep the email under 5000 characters')),
+  }),
+  z.strictObject({
+    id: stepId, kind: z.literal('send_whatsapp'), templateId: z.uuid({ version: 'v7', error: 'Pick a WhatsApp template' }),
+    params: z.array(z.string().check(z.trim(), z.minLength(1, 'Fill in every blank of the template'), z.maxLength(500))).check(z.maxLength(20)),
   }),
   z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
 ] as const;

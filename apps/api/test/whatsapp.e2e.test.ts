@@ -238,6 +238,17 @@ it('keeps to what people said about messages', async () => {
   expect((await call('POST', '/v1/whatsapp/messages', send({ to: { leadId: lead }, agreed: true, phone: '+14155550100' }))).statusCode).toBe(201);
 });
 
+it('is a step of a workflow, once its template is ready', async () => {
+  const publish = async (params: string[], token = owner) => {
+    const flow = (await call('POST', '/v1/workflows', { id: newId(), name: 'Hello', trigger: { kind: 'lead_created', match: null }, steps: [{ id: 's', kind: 'send_whatsapp', templateId, params }] }, token)).json();
+    return (await call('PUT', `/v1/workflows/${flow.id}/live`, { live: true, expectedRevision: flow.revision }, token)).statusCode;
+  };
+  expect(await publish(['{person}'])).toBe(200);
+  expect(await publish([])).toBe(400);
+  expect(await publish(['{person}'], other)).toBe(400);
+  expect((await call('POST', '/v1/workflows', { id: newId(), name: 'Blank', trigger: { kind: 'lead_created', match: null }, steps: [{ id: 's', kind: 'send_whatsapp', templateId, params: [' '] }] })).statusCode).toBe(400);
+});
+
 it('disconnects', async () => {
   const { id, numberId } = ((await call('GET', '/v1/whatsapp')).json() as WhatsappSettings).account!;
   expect((await call('DELETE', `/v1/whatsapp?id=${id}&numberId=${numberId}`, undefined, member)).statusCode).toBe(403);

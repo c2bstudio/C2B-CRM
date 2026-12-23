@@ -4,7 +4,7 @@ import type { ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
 import {
   WEBHOOK_EVENTS, WORKFLOW_ACTIONS, WORKFLOW_FIELDS, WORKFLOW_OPS, workingLeadStatus,
-  type Member, type Tag, type WorkflowOp, type WorkflowStepInput, type WorkflowSubject,
+  type Member, type Tag, type WhatsappTemplate, type WorkflowOp, type WorkflowStepInput, type WorkflowSubject,
 } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
@@ -23,12 +23,12 @@ export interface Draft {
   id: string; kind: Kind;
   amount: string; unit: Unit; on: string;
   title: string; subject: string; body: string; days: string; priority: 'low' | 'normal' | 'high'; assign: 'owner' | 'nobody';
-  status: string; tagId: string; ownerId: string;
+  status: string; tagId: string; ownerId: string; templateId: string; params: string[];
   field: string; op: WorkflowOp; value: string; then: Draft[]; else: Draft[];
 }
 const newStep = (kind: Kind, subject: WorkflowSubject): Draft => ({
   id: crypto.randomUUID().slice(0, 13), kind, amount: '1', unit: 'days', on: '', title: '', subject: '', body: '', days: '1', priority: 'normal', assign: 'owner',
-  status: 'contacted', tagId: '', ownerId: '', field: Object.keys(WORKFLOW_FIELDS[subject])[0]!, op: 'is', value: '', then: [], else: [],
+  status: 'contacted', tagId: '', ownerId: '', templateId: '', params: [], field: Object.keys(WORKFLOW_FIELDS[subject])[0]!, op: 'is', value: '', then: [], else: [],
 });
 
 export function toDraft(s: WorkflowStepInput, subject: WorkflowSubject): Draft {
@@ -56,11 +56,12 @@ export function toInput(d: Draft): unknown {
     case 'assign_owner': return { id, kind, ownerId: d.ownerId };
     case 'tell_webhooks': return { id, kind };
     case 'send_email': return { id, kind, subject: d.subject, body: d.body };
+    case 'send_whatsapp': return { id, kind, templateId: d.templateId, params: d.params };
     case 'if': return { id, kind, field: d.field, op: d.op, value: d.op === 'set' || d.op === 'not_set' ? '' : d.value, then: d.then.map(toInput), else: d.else.map(toInput) };
   }
 }
 
-interface Shared { subject: WorkflowSubject; tags: Tag[]; members: Member[]; disabled: boolean }
+interface Shared { subject: WorkflowSubject; tags: Tag[]; members: Member[]; templates: WhatsappTemplate[]; disabled: boolean }
 
 /** The steps of a workflow, or of one side of a condition, top to bottom. */
 export function StepList({ steps, onChange, depth = 0, label, ...shared }: Shared & { steps: Draft[]; onChange: (steps: Draft[]) => void; depth?: number; label: string }) {
@@ -98,7 +99,7 @@ export function StepList({ steps, onChange, depth = 0, label, ...shared }: Share
 }
 
 function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; set: (patch: Partial<Draft>) => void; depth: number }) {
-  const { subject, tags, members, disabled } = shared;
+  const { subject, tags, members, templates, disabled } = shared;
   const hasOwner = (WORKFLOW_ACTIONS[subject] as readonly string[]).includes('assign_owner');
   const id = (name: string) => `${s.id}-${name}`;
   const row = (children: ReactNode) => <fieldset disabled={disabled} className="grid min-w-0 gap-3 sm:grid-cols-3">{children}</fieldset>;
@@ -133,6 +134,20 @@ function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; 
         <p className="-mt-1 text-xs text-muted-foreground">{`Goes to the ${subject === 'lead' || subject === 'contact' ? subject : `${SUBJECT[subject].one}’s contact`}, with a link to stop such emails. {person} becomes their name${subject === 'lead' || subject === 'contact' ? '' : ` and {name} the ${SUBJECT[subject].one}’s own`}. Someone without an email address is skipped.`}</p>
       </div>
     );
+    case 'send_whatsapp': {
+      const picked = templates.find((t) => t.id === s.templateId);
+      const own = subject === 'lead' || subject === 'contact';
+      return (
+        <div className="grid min-w-0 gap-3">
+          <Field label="Template" htmlFor={id('w')}><NativeSelect id={id('w')} disabled={disabled} value={s.templateId} onChange={(e) => set({ templateId: e.target.value, params: templates.find((t) => t.id === e.target.value)!.params.map(() => '') })}>
+            <option value="" disabled>{templates.length ? 'Pick a template' : 'No approved template yet'}</option>{s.templateId && !picked && <option value={s.templateId}>A template that cannot be used now</option>}{templates.map((t) => <option key={t.id} value={t.id}>{`${t.name} (${t.language})`}</option>)}
+          </NativeSelect></Field>
+          {picked && <p className="rounded-md bg-muted p-3 text-sm break-words whitespace-pre-line">{picked.body}{picked.footer && `\n\n${picked.footer}`}</p>}
+          {s.params.map((p, i) => <Field key={i} label={`Blank ${picked?.params[i] ?? i + 1}`} htmlFor={id(`w${i}`)}><Input id={id(`w${i}`)} disabled={disabled} autoComplete="off" maxLength={500} placeholder="Such as {person}" value={p} onChange={(e) => set({ params: s.params.map((x, j) => (j === i ? e.target.value : x)) })} /></Field>)}
+          <p className="-mt-1 text-xs text-muted-foreground">{`Goes to the ${own ? subject : `${SUBJECT[subject].one}’s contact`}, only if they wrote to you on WhatsApp before or agreed to get messages there. {person} becomes their name${own ? '' : ` and {name} the ${SUBJECT[subject].one}’s own`}. Meta charges you for each message.`}</p>
+        </div>
+      );
+    }
     case 'tell_webhooks': return <p className="text-sm text-muted-foreground">Every webhook that listens for “{WEBHOOK_EVENTS['workflow.step'].label}” gets this {SUBJECT[subject].one}. Add one in Settings, API and webhooks.</p>;
     case 'if': {
       const fields = WORKFLOW_FIELDS[subject];

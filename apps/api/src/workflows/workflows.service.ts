@@ -188,6 +188,12 @@ export class WorkflowsService {
       return r!.n === wanted.length;
     };
     if (!this.config.EMAIL_FROM && all.some((s) => s.kind === 'send_email')) throw cannotPublish('Email is not set up yet, so its emails could not go out.');
+    const texts = all.flatMap((s) => (s.kind === 'send_whatsapp' ? [s] : []));
+    if (texts.length) {
+      const ready = new Map(rows<{ id: string; n: number }>(await tx.execute(sql`select t.id, cardinality(t.params) as n from whatsapp_templates t
+        join whatsapp_accounts a on a.workspace_id = t.workspace_id and a.id = t.account_id where t.status = 'approved' and t.usable and not a.broken`)).map((t) => [t.id, t.n]));
+      if (texts.some((s) => ready.get(s.templateId.toLowerCase()) !== s.params.length)) throw cannotPublish('WhatsApp is not connected, or a template it uses is not approved or has changed. Look in Settings, WhatsApp.');
+    }
     const tagIds = all.flatMap((s) => (s.kind === 'add_tag' ? [s.tagId] : []));
     if (trigger.match && (trigger.kind === 'lead_tagged' || trigger.kind === 'contact_tagged')) tagIds.push(trigger.match);
     if (!await has('tags', 'id', tagIds)) throw cannotPublish('A tag it uses was deleted. Pick another.');

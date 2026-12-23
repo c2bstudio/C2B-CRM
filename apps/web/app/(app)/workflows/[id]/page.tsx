@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FlaskConical, Power, PowerOff, Trash2 } from 'lucide-react';
 import {
   createWorkflowInput, leadStatus, updateWorkflowInput, WORKFLOW_TEMPLATES, WORKFLOW_TRIGGERS,
-  type BookingPage, type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type Workflow, type WorkflowTemplate, type WorkflowTest, type WorkflowTriggerKind,
+  type BookingPage, type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type WhatsappTemplate, type Workflow, type WorkflowTemplate, type WorkflowTest, type WorkflowTriggerKind,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Badge } from '@c2b/ui/badge';
@@ -186,7 +186,7 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
       </CardHeader>
       <CardContent>
         <form method="post" noValidate onSubmit={(e) => { e.preventDefault(); if (!off) save(); }} className="grid min-w-0 gap-5">
-          {lists.failed && <Alert variant="destructive"><AlertTitle>Some of your tags, people, stages, forms or booking pages did not load, so they cannot be picked. Reload the page to try again.</AlertTitle></Alert>}
+          {lists.failed && <Alert variant="destructive"><AlertTitle>Some of your tags, people, stages, forms, booking pages or WhatsApp templates did not load, so they cannot be picked. Reload the page to try again.</AlertTitle></Alert>}
           <Field label="Name" htmlFor="w-name"><Input id="w-name" autoComplete="off" maxLength={100} placeholder="Call new leads" disabled={off} value={name} onChange={(e) => { setName(e.target.value); touch(); }} /></Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Starts when" htmlFor="w-kind">
@@ -206,7 +206,7 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
           </div>
           <div className="grid min-w-0 gap-2">
             <h2 className="text-sm font-medium">Then, in this order</h2>
-            <StepList label="steps" subject={WORKFLOW_TRIGGERS[kind]} tags={lists.tags} members={lists.members} disabled={off} steps={steps} onChange={(next) => { setSteps(next); touch(); }} />
+            <StepList label="steps" subject={WORKFLOW_TRIGGERS[kind]} tags={lists.tags} members={lists.members} templates={lists.templates} disabled={off} steps={steps} onChange={(next) => { setSteps(next); touch(); }} />
           </div>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           {canManage && (
@@ -223,13 +223,13 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
 
 /** What the pickers offer. One that fails leaves the others usable. */
 function useLists() {
-  const [lists, setLists] = useState({ tags: [] as Tag[], members: [] as Member[], pipelines: [] as Pipeline[], forms: [] as Form[], bookings: [] as BookingPage[], failed: false, loading: true });
+  const [lists, setLists] = useState({ tags: [] as Tag[], members: [] as Member[], pipelines: [] as Pipeline[], forms: [] as Form[], bookings: [] as BookingPage[], templates: [] as WhatsappTemplate[], failed: false, loading: true });
   useEffect(() => {
     let live = true;
-    void Promise.allSettled([api<Tag[]>('/v1/tags'), api<Member[]>('/v1/members'), api<Pipeline[]>('/v1/pipelines'), api<Form[]>('/v1/forms'), api<BookingPage[]>('/v1/booking-pages')]).then(([t, m, p, f, b]) => {
+    void Promise.allSettled([api<Tag[]>('/v1/tags'), api<Member[]>('/v1/members'), api<Pipeline[]>('/v1/pipelines'), api<Form[]>('/v1/forms'), api<BookingPage[]>('/v1/booking-pages'), api<WhatsappTemplate[]>('/v1/whatsapp/templates')]).then(([t, m, p, f, b, w]) => {
       if (!live) return;
       const value = <T,>(r: PromiseSettledResult<T[]>) => (r.status === 'fulfilled' ? r.value : []);
-      setLists({ tags: value(t), members: value(m), pipelines: value(p), forms: value(f), bookings: value(b), failed: [t, m, p, f, b].some((r) => r.status === 'rejected'), loading: false });
+      setLists({ tags: value(t), members: value(m), pipelines: value(p), forms: value(f), bookings: value(b), templates: value(w).filter((x) => x.status === 'approved' && x.usable), failed: [t, m, p, f, b, w].some((r) => r.status === 'rejected'), loading: false });
     });
     return () => { live = false; };
   }, []);
