@@ -23,13 +23,14 @@ export async function openFile(path: string): Promise<void> {
 }
 
 /** The files on a record. Shows nothing while the server has no place to keep files. */
-export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean }) {
+export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** Told while files are being sent. */ onSending?: (sending: boolean) => void }) {
   return useFeatures()?.files ? <Panel {...props} /> : null;
 }
 
-function Panel({ entity, recordId, canWrite }: { entity: FileEntity; recordId: string; canWrite: boolean }) {
+function Panel({ entity, recordId, canWrite, onSending }: Parameters<typeof FilesPanel>[0]) {
   const [files, setFiles] = useState<StoredFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   /** What is being sent now; one at a time, and nothing else is changed meanwhile. */
   const [sending, setSending] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -40,9 +41,9 @@ function Panel({ entity, recordId, canWrite }: { entity: FileEntity; recordId: s
     const my = ++gen.current;
     try {
       const list = await api<StoredFile[]>(`/v1/files?entity=${entity}&id=${recordId}`);
-      if (gen.current === my) setFiles(list);
+      if (gen.current === my) { setFiles(list); setLoadError(null); }
     } catch (err) {
-      if (gen.current === my) setError(errorMessage(err));
+      if (gen.current === my) setLoadError(errorMessage(err));
     }
   }, [entity, recordId]);
   useEffect(() => {
@@ -88,6 +89,7 @@ function Panel({ entity, recordId, canWrite }: { entity: FileEntity; recordId: s
     e.target.value = ''; // so the same file can be chosen again
     setError(null);
     const failed: string[] = [];
+    onSending?.(true);
     for (const [n, file] of chosen.entries()) {
       setSending(chosen.length > 1 ? `${file.name} (${n + 1} of ${chosen.length})` : file.name);
       try {
@@ -98,6 +100,7 @@ function Panel({ entity, recordId, canWrite }: { entity: FileEntity; recordId: s
       await load();
     }
     setSending(null);
+    onSending?.(false);
     if (failed.length) setError(failed.join('\n'));
   }
 
@@ -133,7 +136,8 @@ function Panel({ entity, recordId, canWrite }: { entity: FileEntity; recordId: s
       <CardContent className="grid gap-3">
         <p role="status" className="text-sm break-words text-muted-foreground empty:hidden">{sending && `Sending ${sending}…`}</p>
         {error && <p role="alert" className="text-sm break-words whitespace-pre-line text-destructive">{error}</p>}
-        {!shown ? !error && <p className="text-sm text-muted-foreground">Loading…</p> : !shown.length ? !sending && <p className="text-sm text-muted-foreground">{canWrite ? 'Nothing here yet. PDF, Word, Excel, images and more, up to 25 MB each.' : 'Nothing here yet.'}</p> : (
+        {loadError && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{loadError}<Button type="button" size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}
+        {!shown ? !loadError && <p className="text-sm text-muted-foreground">Loading…</p> : !shown.length ? !sending && <p className="text-sm text-muted-foreground">{canWrite ? 'Nothing here yet. PDF, Word, Excel, images and more, up to 25 MB each.' : 'Nothing here yet.'}</p> : (
           <ul className="divide-y rounded-lg border">
             {shown.map((f) => (
               <li key={f.id} className="flex flex-wrap items-center justify-between gap-2 p-3">

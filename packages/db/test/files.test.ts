@@ -167,12 +167,33 @@ describe('checking', () => {
   });
 });
 
+it('refuses a packed upload unread, and removes a copy made after the file was deleted', async () => {
+  bucket.clear();
+  await pg.query('update files set deleted_at = now(), name = null where deleted_at is null');
+  await pg.query('delete from file_removals');
+  const packed = await upload(PNG);
+  await checkFiles(db, storage, null, (async (url: URL, init: Parameters<typeof go>[1]) => {
+    const res = await go(url, init);
+    return init!.method === 'GET' ? new Response(await res.arrayBuffer() as ArrayBuffer, { headers: { 'content-encoding': 'gzip' } }) : res;
+  }) as typeof fetch);
+  expect(await state(packed)).toMatchObject({ status: 'blocked', blocked_for: 'type' });
+  const id = await upload(PNG);
+  await checkFiles(db, storage, async () => {
+    await pg.query('update files set deleted_at = now(), name = null where id = $1', [id]);
+    await removeFiles(db, storage, go);
+    return null;
+  }, go);
+  expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${id}`]);
+  await removeFiles(db, storage, go);
+  expect(bucket.size).toBe(0);
+});
+
 it('speaks with ClamAV', async () => {
   let answer = '';
-  let got = Buffer.alloc(0);
+  let got: Buffer = Buffer.alloc(0);
   const server = createServer((s) => {
-    let all = Buffer.alloc(0);
-    s.on('data', (d) => {
+    let all: Buffer = Buffer.alloc(0);
+    s.on('data', (d: Buffer) => {
       all = Buffer.concat([all, d]);
       if (!all.subarray(-4).equals(Buffer.alloc(4))) return;
       expect(all.subarray(0, 10).toString()).toBe('zINSTREAM\0');

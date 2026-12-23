@@ -179,12 +179,13 @@ function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | 
   const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [sending, setSending] = useState(false);
   const [v, setV] = useState({
     spentOn: e?.spentOn ?? today(), category: (e?.category ?? '') as string, description: e?.description ?? '', vendor: e?.vendor ?? '', currency: e?.currency ?? 'INR',
     amount: e ? typed(e.amountPaise) : '', gst: e?.gstPaise ? typed(e.gstPaise) : '', projectId: e?.projectId ?? '', notes: e?.notes ?? '',
   });
   const set = (patch: Partial<typeof v>) => { guard.touch(); setV((x) => ({ ...x, ...patch })); };
-  const locked = busy || deleting;
+  const locked = busy || deleting || sending;
 
   useEffect(() => {
     let live = true;
@@ -261,7 +262,7 @@ function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | 
             </Field>
             <Field label="Notes (optional)" htmlFor="e-notes"><Textarea id="e-notes" maxLength={5000} value={v.notes} onChange={(x) => set({ notes: x.target.value })} /></Field>
           </fieldset>
-          {e && <FilesPanel entity="expense" recordId={e.id} canWrite />}
+          {e && <FilesPanel entity="expense" recordId={e.id} canWrite onSending={setSending} />}
           {(error ?? note) && <p role="alert" className="text-sm text-destructive">{error ?? note}</p>}
           <div className="flex flex-wrap justify-between gap-2">
             {e ? <Button type="button" variant="ghost" disabled={locked} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button> : <span />}

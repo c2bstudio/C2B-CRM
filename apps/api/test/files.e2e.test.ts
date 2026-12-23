@@ -109,6 +109,10 @@ it('stops at the space a workspace has, also with two uploads at once', async ()
   expect(both.map((r) => r.statusCode).sort()).toEqual([201, 400]);
   await make(6);
   expect((await call('POST', '/v1/files', input({ size: 26214400 }))).json().error.code).toBe('storage_full');
+  // The files of a deleted record cannot be deleted, so they do not count.
+  await pg.query('update projects set deleted_at = now() where id = $1', [project]);
+  expect((await call('POST', '/v1/files', input({ size: 26214400 }))).statusCode).toBe(201);
+  await pg.query('update projects set deleted_at = null where id = $1', [project]);
   await pg.query('delete from files where project_id = $1', [project]);
 });
 

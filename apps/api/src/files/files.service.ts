@@ -72,7 +72,10 @@ export class FilesService {
         return { made: answer(had), created: false };
       }
       const [used] = rows<{ bytes: string | number; here: string | number }>(await tx.execute(sql`select coalesce(sum(size_bytes), 0) as bytes,
-        count(*) filter (where ${sql.identifier(`${input.entity}_id`)} = ${input.recordId}) as here from files where workspace_id = ${ctx.workspaceId} and deleted_at is null`));
+        count(*) filter (where ${sql.identifier(`${input.entity}_id`)} = ${input.recordId}) as here from files f where workspace_id = ${ctx.workspaceId} and deleted_at is null
+          -- Nobody can delete the files of a deleted record, so they take no space.
+          and coalesce((select r.deleted_at from contacts r where r.id = f.contact_id), (select r.deleted_at from companies r where r.id = f.company_id), (select r.deleted_at from leads r where r.id = f.lead_id),
+            (select r.deleted_at from projects r where r.id = f.project_id), (select r.deleted_at from expenses r where r.id = f.expense_id)) is null`));
       if (Number(used!.here) >= MAX_RECORD_FILES) throw new BadRequestException({ error: { code: 'too_many_files', message: `One record can hold ${MAX_RECORD_FILES} files. Delete some first.` } });
       if (Number(used!.bytes) + input.size > WORKSPACE_BYTES) throw new BadRequestException({ error: { code: 'storage_full', message: 'Your workspace has used all its space for files. Delete some first.' } });
       try {

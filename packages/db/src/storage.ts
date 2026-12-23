@@ -113,6 +113,8 @@ async function check(s: StorageSetup, f: Due, scan: VirusScan | null, go: Storag
   const res = await call(s, go, 'GET', from);
   if (res.status === 404) return 'missing';
   if (!res.ok) return 'retry';
+  // Nothing signs this header, and a packed file could unpack to far more than its size.
+  if (res.headers.get('content-encoding')) { await res.body?.cancel(); return 'type'; }
   const size = Number(f.size_bytes);
   // Storage enforces the signed size; this keeps a store that does not from filling memory.
   if (Number(res.headers.get('content-length') ?? size) !== size) { await res.body?.cancel(); return 'size'; }
@@ -129,7 +131,7 @@ export async function checkFiles(db: Db, s: StorageSetup, scan: VirusScan | null
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(3)`))) as unknown as { rows: Due[] };
   for (const f of due) {
     const result = await check(s, f, scan, go).catch((): Checked => 'retry');
-    await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${f.id}::uuid, ${f.attempt}, ${result})`));
+    await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${f.id}::uuid, ${f.workspace_id}::uuid, ${f.attempt}, ${result})`));
     // A blocked or copied upload is not needed any more; if this fails, the bucket's own rule clears incoming/ after a day.
     if (result !== 'retry') await call(s, go, 'DELETE', objectUrl(s, 'incoming', f.workspace_id, f.id)).then((r) => r.body?.cancel(), () => {});
   }

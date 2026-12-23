@@ -74,7 +74,7 @@ env:
     - SENTRY_DSN
     - GIT_SHA
 
-# Looks for viruses in uploads. Needs about 1.5 GB of memory. Start it once, before
+# Looks for viruses in uploads. Needs 3 to 4 GB of memory. Start it once, before
 # setting S3_BUCKET: kamal accessory boot clamav. It updates its own list of viruses.
 accessories:
   clamav:

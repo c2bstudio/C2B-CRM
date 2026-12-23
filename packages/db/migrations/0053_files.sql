@@ -123,7 +123,7 @@ create function file_claim(p_limit integer) returns table (id uuid, workspace_id
   $$;
 
 /** Notes what a check found: ready, a reason to block, or retry. After eight tries over a day the file is blocked as unchecked. */
-create function file_checked(p_id uuid, p_attempt integer, p_result text) returns void
+create function file_checked(p_id uuid, p_workspace uuid, p_attempt integer, p_result text) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -137,6 +137,10 @@ begin
   else
     update files f set status = case when p_result = 'ready' then 'ready' else 'blocked' end, blocked_for = nullif(p_result, 'ready')
       where f.id = p_id and f.status = 'checking' and f.attempts = p_attempt and f.deleted_at is null;
+  end if;
+  -- Deleted while it was being checked: the copy just made has to go too.
+  if p_result = 'ready' and not exists (select from files f where f.id = p_id and f.deleted_at is null) then
+    insert into file_removals (file_id, workspace_id) values (p_id, p_workspace) on conflict (file_id) do update set next_at = now();
   end if;
 end $$;
 
@@ -168,13 +172,13 @@ begin
   return n;
 end $$;
 
-revoke all on function queue_file_removal(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, integer, text), file_removal_claim(integer), file_removed(uuid), file_sweep() from public;
+revoke all on function queue_file_removal(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid), file_sweep() from public;
 grant execute on function file_uploaded(uuid) to app_user;
-grant execute on function file_claim(integer), file_checked(uuid, integer, text), file_removal_claim(integer), file_removed(uuid), file_sweep() to job_runner;
+grant execute on function file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid), file_sweep() to job_runner;
 alter function queue_file_removal() owner to auth_definer;
 alter function file_uploaded(uuid) owner to auth_definer;
 alter function file_claim(integer) owner to auth_definer;
-alter function file_checked(uuid, integer, text) owner to auth_definer;
+alter function file_checked(uuid, uuid, integer, text) owner to auth_definer;
 alter function file_removal_claim(integer) owner to auth_definer;
 alter function file_removed(uuid) owner to auth_definer;
 alter function file_sweep() owner to auth_definer;
