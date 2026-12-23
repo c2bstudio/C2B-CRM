@@ -35,6 +35,7 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
   const tellFailed = useRef(onFailed);
   useEffect(() => { tell.current = onToken; tellFailed.current = onFailed; });
   const [failed, setFailed] = useState(false);
+  const [silent, setSilent] = useState(false);
   useEffect(() => { tellFailed.current?.(failed); }, [failed]);
   useEffect(() => {
     if (!SITE_KEY || AT_CUSTOM_HOST) return;
@@ -64,11 +65,12 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
     setFramed(true);
     tell.current('');
     // A frame that does not load says nothing at all.
-    const late = setTimeout(() => setFailed(true), 15_000);
+    const late = setTimeout(() => { setFailed(true); setSilent(true); }, 15_000);
     const hear = (e: MessageEvent<{ c2bBotCheck?: unknown; c2bBotFailed?: unknown } | null>) => {
       // A page can hold several forms, each with a frame of its own.
       if (e.origin !== OWN_ORIGIN || !frame.current || e.source !== frame.current.contentWindow) return;
       clearTimeout(late);
+      setSilent(false); // what goes wrong inside it says so itself
       if (typeof e.data?.c2bBotCheck === 'string') tell.current(e.data.c2bBotCheck);
       if (typeof e.data?.c2bBotFailed === 'boolean') setFailed(e.data.c2bBotFailed);
     };
@@ -76,11 +78,12 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
     return () => { clearTimeout(late); window.removeEventListener('message', hear); };
   }, []);
   if (!SITE_KEY) return null;
-  if (framed) return <iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className="h-20 w-full" />;
+  const sorry = <p role="alert" className="text-sm text-destructive">The check that you are a person did not load. Turn off ad blockers for this page, then reload it.</p>;
+  if (framed) return <><iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className="h-20 w-full" />{silent && sorry}</>;
   return (
     <div>
       <div ref={box} />
-      {failed && <p role="alert" className="text-sm text-destructive">The check that you are a person did not load. Turn off ad blockers for this page, then reload it.</p>}
+      {failed && sorry}
     </div>
   );
 }

@@ -174,7 +174,7 @@ export default function AgencyPage() {
         </CardContent>
       </Card>
 
-      {(agency.accounts.length > 1) && <ClientBilling key={agency.accounts.map((a) => a.id).join()} accounts={agency.accounts} home={me.workspace} />}
+      <ClientBilling key={agency.accounts.map((a) => a.id).join()} accounts={agency.accounts} home={me.workspace} />
       {isOwner && <AgencyBranding />}
       {ask && (
         <Dialog open onOpenChange={(o) => { if (!o && !busy) setAsk(null); }}>

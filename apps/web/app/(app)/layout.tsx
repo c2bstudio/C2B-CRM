@@ -276,6 +276,8 @@ function useNotifications(workspaceId: string) {
 
 function notice(n: Notification): { title: string; text: string; href: string } {
   switch (n.kind) {
+    // A kind that came with a later version than this open page.
+    default: return { title: 'Something new', text: 'Reload the page to see what it is about.', href: '/' };
     case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
     case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
     case 'booking_new': case 'booking_moved': case 'booking_cancelled': return {

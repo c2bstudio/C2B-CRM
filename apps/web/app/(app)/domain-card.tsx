@@ -60,8 +60,9 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
       setError(errorMessage(err));
       // It may have been done though the answer was lost: show how it stands now.
       const unsure = !(err instanceof ApiFailure) || err.status >= 500 || err.status === 404;
+      const asked = changes.current;
       const now = unsure ? await look().catch(() => undefined) : undefined;
-      if (now !== undefined && JSON.stringify(now) !== JSON.stringify(domain)) { changes.current++; setError(null); onChange(now); }
+      if (now !== undefined && asked === changes.current && JSON.stringify(now) !== JSON.stringify(domain)) { changes.current++; setError(null); onChange(now); }
     } finally { setBusy(false); setAsking(false); }
   }
   const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand')
@@ -93,7 +94,7 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
     // The next look starts after the last answer, so an older one never comes in after a newer.
     const again = () => { t = setTimeout(() => void (async () => {
       const now = changes.current;
-      if (document.visibilityState === 'visible') await tell.current.look().then((d) => { if (live && now === changes.current) tell.current.onChange(d); }, () => {}); // tried again in a moment
+      if (document.visibilityState === 'visible') await tell.current.look().then((d) => { if (live && now === changes.current) { changes.current++; tell.current.onChange(d); } }, () => {}); // tried again in a moment
       if (live) again();
     })(), 20_000); };
     again();

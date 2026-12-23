@@ -56,6 +56,7 @@ export function ClientBilling({ accounts, home }: { accounts: AgencyAccount[]; h
         {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
         {!items && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">You do not bill any client for their workspace from here yet.</p>}
+        {items && items.length > 0 && <p className="text-sm text-muted-foreground">When you stop billing a client, what they used since the last bill is not charged any more.</p>}
         {items && items.length > 0 && (
           <ul className="grid divide-y rounded-md border">
             {items.map((r) => (
@@ -80,7 +81,7 @@ export function ClientBilling({ accounts, home }: { accounts: AgencyAccount[]; h
           </ul>
         )}
         {items && (free.length > 0 ? <Button variant="outline" className="w-fit" onClick={() => setAdding(true)}>Bill a client</Button>
-          : <p className="text-sm text-muted-foreground">Every other workspace is billed already.</p>)}
+          : <p className="text-sm text-muted-foreground">{accounts.some((a) => a.id !== home.id) ? 'Every other workspace is billed already.' : 'Add a client workspace to bill it from here.'}</p>)}
         {items && <Margin key={items.length} />}
       </CardContent>
       {adding && <StartDialog accounts={free} onClose={() => setAdding(false)} onDone={() => { setAdding(false); void load(); }} />}
@@ -151,18 +152,19 @@ function StartDialog({ accounts, onClose, onDone }: { accounts: AgencyAccount[];
 function MarkupDialog({ billing: r, onClose, onDone }: { billing: Rebilling; onClose: () => void; onDone: () => void }) {
   const [markup, setMarkup] = useState(String((r.nextMarkupBp ?? r.markupBp) / 100));
   const { error, busy, run } = useSave(updateRebillingInput);
+  const guard = useDirtyGuard(onClose);
   return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+    <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>Markup for {r.accountName}</DialogTitle><DialogDescription>Usage up to the next bill stays at {percent(r.markupBp)}. The new markup counts from then on.</DialogDescription></DialogHeader>
         <form method="post" noValidate className="grid gap-4" onSubmit={(e) => {
           e.preventDefault();
-          void run({ markupBp: toBp(markup) }, async (body: UpdateRebillingInput) => { await api(`/v1/agency/billing/${r.retainerId}`, { method: 'PATCH', body }); onDone(); });
+          void run({ markupBp: toBp(markup), wasBp: r.nextMarkupBp ?? r.markupBp }, async (body: UpdateRebillingInput) => { await api(`/v1/agency/billing/${r.retainerId}`, { method: 'PATCH', body }); guard.clean(); onDone(); });
         }}>
-          <Field label="Markup on usage (%)" htmlFor="m-markup"><Input id="m-markup" inputMode="decimal" autoComplete="off" disabled={busy} value={markup} onChange={(e) => setMarkup(e.target.value)} /></Field>
+          <Field label="Markup on usage (%)" htmlFor="m-markup"><Input id="m-markup" inputMode="decimal" autoComplete="off" disabled={busy} value={markup} onChange={(e) => { guard.touch(); setMarkup(e.target.value); }} /></Field>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={guard.close}>Cancel</Button>
             <Button type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</Button>
           </DialogFooter>
         </form>

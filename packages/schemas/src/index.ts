@@ -2529,7 +2529,8 @@ export const startRebillingInput = z.strictObject({
 }).check(z.refine((v) => v.retainer.currency === 'INR', { message: 'Clients are billed in rupees', path: ['retainer', 'currency'] }),
   z.refine((v) => v.retainer.items.length < 100, { message: 'Keep it under 100 items', path: ['retainer', 'items'] }));
 export type StartRebillingInput = z.infer<typeof startRebillingInput>;
-export const updateRebillingInput = z.strictObject({ markupBp });
+/** `wasBp`: the markup the screen showed, so that nobody undoes a change they have not seen. */
+export const updateRebillingInput = z.strictObject({ markupBp, wasBp: markupBp });
 export type UpdateRebillingInput = z.infer<typeof updateRebillingInput>;
 /** nextMarkupBp takes over after the next bill. The usage is what the next bill will hold so far. */
 export interface Rebilling {

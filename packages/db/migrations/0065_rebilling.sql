@@ -25,6 +25,7 @@ create table rebillings (
   constraint fk_rebillings_retainer foreign key (workspace_id, retainer_id) references retainers (workspace_id, id) on delete restrict
 );
 create unique index uq_rebillings_account on rebillings (account_id) where ended_at is null;
+create index idx_rebillings_account on rebillings (account_id);
 create trigger trg_rebillings_updated before update on rebillings for each row execute function set_updated_at();
 
 create table rebill_charges (
@@ -106,9 +107,14 @@ begin
   if p_account = app_workspace_id() then return 'itself'; end if;
   -- The lock agency_release() takes, so a client cannot leave halfway.
   perform pg_advisory_xact_lock(hashtextextended('agency:' || agency::text, 0));
-  if not exists (select from workspaces w where w.id = p_account and w.agency_id = agency and w.deleted_at is null)
-    or not exists (select from retainers r where r.workspace_id = app_workspace_id() and r.id = p_retainer and r.deleted_at is null and r.currency = 'INR') then return 'not_found'; end if;
-  if exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.ended_at is null) then return 'done'; end if;
+  if not exists (select from workspaces w where w.id = p_account and w.agency_id = agency and w.deleted_at is null) then return 'not_found'; end if;
+  -- Held until this is saved, so it is not deleted or moved to another currency in between.
+  perform from retainers r where r.workspace_id = app_workspace_id() and r.id = p_retainer and r.deleted_at is null and r.currency = 'INR' for update;
+  if not found then return 'not_found'; end if;
+  -- Asked again after a lost answer: only the same thing is the same.
+  if exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer) then
+    return case when exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.markup_bp = p_markup and b.ended_at is null) then 'done' else 'other' end;
+  end if;
   if exists (select from rebillings b where b.account_id = p_account and b.ended_at is null) then return 'taken'; end if;
   insert into rebillings (workspace_id, retainer_id, account_id, markup_bp) values (app_workspace_id(), p_retainer, p_account, p_markup);
   return 'done';
@@ -146,6 +152,9 @@ create function rebill_client_gone() returns trigger
   set search_path = public, pg_temp
   as $$
 begin
+  -- The retainers first, as when they are billed, so neither waits for the other.
+  perform 1 from retainers r where exists (select from rebillings b where (b.account_id = new.id or b.workspace_id = new.id) and b.ended_at is null and b.workspace_id = r.workspace_id and b.retainer_id = r.id)
+    order by r.id for update;
   with over as (update rebillings b set ended_at = now() where (b.account_id = new.id or b.workspace_id = new.id) and b.ended_at is null returning b.workspace_id, b.retainer_id)
     update retainers r set paused_at = coalesce(r.paused_at, now()), revision = r.revision + 1 from over where r.workspace_id = over.workspace_id and r.id = over.retainer_id;
   return null;
@@ -256,7 +265,7 @@ declare
 begin
   if p_paise <= 0 or p_reason <> all (array['whatsapp', 'sms', 'email', 'ai']) then raise exception 'Not a price'; end if;
   -- Someone signed in spends for the workspace they are in.
-  if p_workspace <> app_workspace_id() then return 'empty'; end if;
+  if p_workspace <> app_workspace_id() or (app_workspace_id() is not null and coalesce(app_role(), 'viewer') = 'viewer') then return 'empty'; end if;
   select x.agency_id into agency from workspaces x join agencies g on g.id = x.agency_id where x.id = p_workspace and g.status = 'active';
   if not found then return 'empty'; end if;
   select * into w from wallets x where x.agency_id = agency for update;
@@ -300,6 +309,7 @@ begin
       select gen_random_uuid(), m.workspace_id, m.user_id, 'client_unpaid' from (select distinct * from late) l
         join agency_members a on a.agency_id = l.agency_id join memberships m on m.workspace_id = l.workspace_id and m.user_id = a.user_id
       where not exists (select from notifications n where n.workspace_id = m.workspace_id and n.user_id = m.user_id and n.kind = 'client_unpaid' and n.read_at is null)
+      for key share of m skip locked
   ) select count(*) into told from late;
   return told;
 end $$;

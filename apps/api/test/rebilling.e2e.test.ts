@@ -60,6 +60,10 @@ it('starts billing a client once, for people of the agency only', async () => {
   expect((await call('GET', '/v1/retainers')).json().items).toEqual([]);
   expect((await call('POST', '/v1/agency/billing', first)).statusCode).toBe(201);
   expect((await call('POST', '/v1/agency/billing', first)).statusCode).toBe(200);
+  expect(await code(call('POST', '/v1/agency/billing', { ...first, markupBp: 5000 }))).toBe('409 id_taken');
+  const tooth = newId();
+  expect((await call('POST', '/v1/agency/accounts', { id: tooth, name: 'Tooth', snapshotId: null })).statusCode).toBe(201);
+  expect(await code(call('POST', '/v1/agency/billing', { ...first, accountId: tooth }))).toBe('409 id_taken');
   expect(await code(call('POST', '/v1/agency/billing', body()))).toBe('409 already_billed');
   expect(await list()).toMatchObject([{ accountName: 'Smile Dental', contactName: 'Smile Dental', pricePaise: 2000_00, markupBp: 2500, nextMarkupBp: null, status: 'active' }]);
   expect(await code(call('GET', '/v1/agency/billing', undefined, member))).toBe('403 forbidden');
@@ -70,10 +74,11 @@ it('puts usage on the bill, and the report agrees with the invoice through a ref
   await pg.query("select wallet_spend($1, 'whatsapp', 10, 1000, 'w1')", [smile]);
   expect((await list())[0]!.usage).toEqual({ costPaise: 1000, pricePaise: 1250, about: '10 WhatsApp' });
   // A new markup is for later: what is used already keeps the old one.
-  expect((await call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000 })).statusCode).toBe(204);
+  expect((await call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000, wasBp: 2500 })).statusCode).toBe(204);
+  expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 1000, wasBp: 2500 }))).toBe('409 stale');
   expect((await list())[0]).toMatchObject({ markupBp: 2500, nextMarkupBp: 5000, usage: { pricePaise: 1250 } });
-  expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000 }, other))).toBe('404 not_found');
-  expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000 }, member))).toBe('403 forbidden');
+  expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000, wasBp: 2500 }, other))).toBe('404 not_found');
+  expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000, wasBp: 2500 }, member))).toBe('403 forbidden');
 
   await pg.query("update credit_ledger set created_at = now() - interval '1 hour'");
   await pg.query("update rebillings set usage_from = now() - interval '2 hours'");

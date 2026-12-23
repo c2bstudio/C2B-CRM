@@ -37,6 +37,6 @@ export class RebillingController {
   @Patch(':id')
   @HttpCode(204)
   setMarkup(@Auth() auth: AuthContext, @Param('id', new IdPipe()) id: string, @Body(new ZodPipe(updateRebillingInput)) body: UpdateRebillingInput, @Req() req: FastifyRequest): Promise<void> {
-    return this.rebilling.setMarkup(auth, id, body.markupBp, requestMeta(req));
+    return this.rebilling.setMarkup(auth, id, body, requestMeta(req));
   }
 }

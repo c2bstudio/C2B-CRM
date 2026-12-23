@@ -2209,6 +2209,7 @@ export const rebillings = pgTable('rebillings', {
   check('rebillings_next_markup_bp_check', sql`next_markup_bp >= 0 and next_markup_bp <= 100000`),
   check('ck_rebillings_other', sql`account_id <> workspace_id`),
   uniqueIndex('uq_rebillings_account').on(t.accountId).where(sql`ended_at is null`),
+  index('idx_rebillings_account').on(t.accountId),
 ]);
 
 export const rebillCharges = pgTable('rebill_charges', {
@@ -2916,5 +2917,5 @@ export const tables = {
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges, rebillings, rebillCharges,
-  googleAccounts, calendarBusy, calendarEvents, calendarLeftovers, accountCalls, googleCalls,
+  googleAccounts, calendarBusy, calendarEvents, calendarLeftovers, accountCalls,
 };

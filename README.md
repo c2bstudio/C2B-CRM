@@ -148,7 +148,7 @@ To stop keeping files for good: stop the API, wait half an hour (upload links th
 
 ### Client billing by agencies
 
-An agency bills a client's workspace through a retainer in its own workspace (Client workspaces, Client billing). Each invoice gets one more line: what that workspace took from the agency's wallet since the last one, plus the markup. It is paid like any other invoice, through the agency's own Razorpay account if it connected one. A suspended agency (`agencies.status`) bills nobody and spends nothing until it is active again; then the bills it missed are made, so pause a retainer first if they should not be.
+An agency bills a client's workspace through a retainer in its own workspace (Client workspaces, Client billing). Each invoice gets one more line: what that workspace took from the agency's wallet since the last one, plus the markup. It is paid like any other invoice, through the agency's own Razorpay account if it connected one. A suspended agency (`agencies.status`) bills nobody and spends nothing until it is active again; then the bills it missed are made, so pause a retainer first if they should not be. Deleting the retainer stops the billing, and what was used since the last invoice is not charged any more.
 
 ### Own brand and domains
 

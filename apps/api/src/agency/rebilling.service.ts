@@ -1,6 +1,6 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, desc, eq, invoices, isNull, rebillCharges, rebillings, retainers, sql, withTenant, type Db, type Tx } from '@c2b/db';
-import type { Rebilling, RebillingReport, RebillingReportQuery, StartRebillingInput } from '@c2b/schemas';
+import type { Rebilling, RebillingReport, RebillingReportQuery, StartRebillingInput, UpdateRebillingInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -18,6 +18,7 @@ export class RebillingService {
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly agency: AgencyService, private readonly retainers: RetainersService) {}
 
   async list(ctx: AuthContext): Promise<Rebilling[]> {
+    assertCan(ctx.role, 'retainers.read');
     return this.inTenant(ctx, async (tx) => {
       await this.agency.mine(tx, ctx.userId);
       const names = new Map((await this.agency.accounts(tx)).map((a) => [a.id, a.name]));
@@ -50,6 +51,7 @@ export class RebillingService {
       const [row] = rows<{ said: string }>(await tx.execute(sql`select rebill_start(${retainer.id}::uuid, ${input.accountId}::uuid, ${input.markupBp}::int) as said`));
       if (row!.said === 'itself') throw refused('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
       if (row!.said === 'taken') throw refused('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
+      if (row!.said === 'other') throw refused('id_taken', 'This was started already with another client or markup. Reload the page to see it.');
       if (row!.said !== 'done') throw notFound('Workspace');
       if (created) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.started', meta, { type: 'retainer', id: retainer.id });
       return { created };
@@ -57,19 +59,23 @@ export class RebillingService {
   }
 
   /** What was used until the next bill still goes at the old markup. */
-  async setMarkup(ctx: AuthContext, retainerId: string, markupBp: number, meta: RequestMeta): Promise<void> {
+  async setMarkup(ctx: AuthContext, retainerId: string, { markupBp, wasBp }: UpdateRebillingInput, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'retainers.write');
     await this.inTenant(ctx, async (tx) => {
       await this.agency.mine(tx, ctx.userId);
-      const [done] = await tx.update(rebillings).set({ nextMarkupBp: sql`nullif(${markupBp}::int, markup_bp)` })
-        .where(and(eq(rebillings.retainerId, retainerId), isNull(rebillings.endedAt))).returning({ id: rebillings.retainerId });
-      if (!done) throw notFound('Client billing');
+      const live = and(eq(rebillings.retainerId, retainerId), isNull(rebillings.endedAt));
+      const [had] = await tx.select({ bp: sql<number>`coalesce(${rebillings.nextMarkupBp}, ${rebillings.markupBp})` }).from(rebillings).where(live).for('update');
+      if (!had) throw notFound('Client billing');
+      if (had.bp === markupBp) return; // a save whose answer was lost
+      if (had.bp !== wasBp) throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      await tx.update(rebillings).set({ nextMarkupBp: sql`nullif(${markupBp}::int, markup_bp)` }).where(live);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.updated', meta, { type: 'retainer', id: retainerId, diff: { fields: ['markup'] } });
     });
   }
 
   /** Added up from the invoices themselves, so it always agrees with what clients were charged. */
   async report(ctx: AuthContext, q: RebillingReportQuery): Promise<RebillingReport> {
+    assertCan(ctx.role, 'retainers.read');
     return this.inTenant(ctx, async (tx) => {
       await this.agency.mine(tx, ctx.userId);
       const names = new Map((await this.agency.accounts(tx)).map((a) => [a.id, a.name]));
