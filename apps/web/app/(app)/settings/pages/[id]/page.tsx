@@ -94,7 +94,12 @@ function Builder({ page, lists, canManage, onSaved }: { page: LandingPage; lists
     setError(null);
     setSaved('');
     try {
-      onSaved(await api<LandingPage>(`/v1/landing-pages/${page.id}`, { method: 'PATCH', body: parsed.data }));
+      const p = await api<LandingPage>(`/v1/landing-pages/${page.id}`, { method: 'PATCH', body: parsed.data });
+      onSaved(p);
+      // Shown as it was stored: trimmed, and without the empty points.
+      setTitle(p.title);
+      setDescription(p.description);
+      setRows(p.blocks.map((b, n) => ({ key: rows[n]?.key ?? nextKey.current++, b })));
       setDirty(false);
       clean();
       setSaved(published ? 'Published' : 'Saved');

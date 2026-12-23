@@ -28,11 +28,13 @@ function Pages({ canManage }: { canManage: boolean }) {
   const [busy, setBusy] = useState(false);
   /** The same name tried again keeps its id, so a lost answer never makes a second page. */
   const tried = useRef({ title: '', id: '' });
+  const here = useRef(true);
 
   useEffect(() => {
     let live = true;
+    here.current = true; // again after React's dev-mode remount
     api<LandingPageSummary[]>('/v1/landing-pages').then((p) => { if (live) setPages(p); }, (err) => { if (live) setError(errorMessage(err)); });
-    return () => { live = false; };
+    return () => { live = false; here.current = false; };
   }, []);
 
   async function add(e: FormEvent) {
@@ -44,7 +46,7 @@ function Pages({ canManage }: { canManage: boolean }) {
     if (tried.current.title !== clean) tried.current = { title: clean, id: uuidv7() };
     try {
       const made = await api<LandingPage>('/v1/landing-pages', { method: 'POST', body: { id: tried.current.id, title: clean } });
-      router.push(`/settings/pages/${made.id}`);
+      if (here.current) router.push(`/settings/pages/${made.id}`);
     } catch (err) {
       setError(errorMessage(err));
       setBusy(false);
