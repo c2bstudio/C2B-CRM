@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, desc, eq, gt, ilike, isNull, milestones, newId, projects, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, asc, clientAnswers, desc, eq, gt, ilike, isNull, milestones, newId, projects, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   CreateMilestoneInput, CreateProjectInput, ListProjectsQuery, Milestone, Project, ProjectDetail, ProjectPage, ProjectStatus,
-  UpdateMilestoneInput, UpdateProjectInput,
+  RemoveProjectQuery, UpdateMilestoneInput, UpdateProjectInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -100,14 +100,14 @@ export class ProjectsService {
 
   /** Returns a live project inside a caller's transaction, or null if absent or deleted. */
   async findInTx(tx: Tx, id: string): Promise<ProjectDetail | null> {
-    const rows = await tx.select({ p: columns, m: mColumns }).from(projects)
+    const rows = await tx.select({ p: columns, m: mColumns, answers: sql<number>`(select count(*)::int from client_answers a where a.project_id = projects.id)` }).from(projects)
       .leftJoin(milestones, eq(milestones.projectId, projects.id))
       .where(and(eq(projects.id, id), isNull(projects.deletedAt)))
       .orderBy(asc(milestones.position));
     const first = rows[0];
     if (!first) return null;
     const ms = rows.flatMap((r) => (r.m ? [toMilestone(r.m)] : []));
-    return { ...toProject(first.p), milestones: ms };
+    return { ...toProject(first.p), milestones: ms, answers: first.answers };
   }
 
   async update(ctx: AuthContext, id: string, input: UpdateProjectInput, meta: RequestMeta): Promise<ProjectDetail> {
@@ -125,17 +125,15 @@ export class ProjectsService {
   }
 
   /** Soft delete; its milestones stay with it for restoring. Deleting twice is not an error. */
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, { answers }: RemoveProjectQuery, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
-      const deleted = await tx.update(projects).set({ deletedAt: sql`now()` })
-        .where(and(eq(projects.id, id), isNull(projects.deletedAt))).returning({ id: projects.id });
-      if (deleted.length) {
-        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'project.deleted', meta, { type: 'project', id });
-        return;
-      }
-      const [exists] = await tx.select({ id: projects.id }).from(projects).where(eq(projects.id, id));
-      if (!exists) throw notFound();
+      const [had] = await tx.select({ deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, id)).for('update');
+      if (!had) throw notFound();
+      if (had.deletedAt) return;
+      await this.assertSeen(tx, id, answers);
+      await tx.update(projects).set({ deletedAt: sql`now()` }).where(eq(projects.id, id));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'project.deleted', meta, { type: 'project', id });
     });
   }
 
@@ -205,13 +203,14 @@ export class ProjectsService {
   }
 
   /** Deletes a milestone outright and closes the gap in the order. Deleting twice is not an error. */
-  async removeMilestone(ctx: AuthContext, projectId: string, id: string, meta: RequestMeta): Promise<ProjectDetail> {
+  async removeMilestone(ctx: AuthContext, projectId: string, id: string, { answers }: RemoveProjectQuery, meta: RequestMeta): Promise<ProjectDetail> {
     assertCan(ctx.role, 'contacts.write');
     return this.inTenant(ctx, async (tx) => {
       await this.lockProject(tx, projectId);
       const [gone] = await tx.delete(milestones).where(and(eq(milestones.id, id), eq(milestones.projectId, projectId)))
         .returning({ position: milestones.position });
       if (gone) {
+        await this.assertSeen(tx, projectId, answers);
         await tx.update(milestones).set({ position: sql`${milestones.position} - 1`, revision: sql`${milestones.revision} + 1` })
           .where(and(eq(milestones.projectId, projectId), gt(milestones.position, gone.position)));
         await this.recompute(tx, projectId);
@@ -219,6 +218,12 @@ export class ProjectsService {
       }
       return this.detail(tx, projectId);
     });
+  }
+
+  /** Nothing a client answered on goes unless whoever deletes it saw the last answer. The project is locked, so none comes in meanwhile. */
+  private async assertSeen(tx: Tx, projectId: string, seen: number | undefined): Promise<void> {
+    const n = await tx.$count(clientAnswers, eq(clientAnswers.projectId, projectId));
+    if (n && n !== seen) throw new ConflictException({ error: { code: 'stale', message: 'Your client answered on this project since you opened it. Look at the answer first.' } });
   }
 
   /** Milestone changes go one at a time per project, so positions and progress stay consistent. */

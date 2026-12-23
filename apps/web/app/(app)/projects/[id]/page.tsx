@@ -83,6 +83,9 @@ function ProjectView({ id }: { id: string }) {
       const p = await api<ProjectDetail>(`/v1/projects/${id}${path}`, { method, body });
       if (here.current) setProject(p);
       return p;
+    } catch (err) {
+      await answered(err);
+      throw err;
     } finally {
       if (here.current) setSaving(false);
     }
@@ -92,12 +95,18 @@ function ProjectView({ id }: { id: string }) {
     if (!project || !confirm(`Delete the project ${project.name}? You can't undo this from here.`)) return;
     setDeleting(true);
     try {
-      await api(`/v1/projects/${project.id}`, { method: 'DELETE' });
+      await api(`/v1/projects/${project.id}?answers=${project.answers}`, { method: 'DELETE' });
       if (here.current) router.push('/projects');
     } catch (err) {
+      await answered(err);
+      if (!here.current) return;
       setError(errorMessage(err));
       setDeleting(false);
     }
+  }
+  /** A delete refused for an answer not seen yet: shows it, and the next press counts as having seen it. */
+  async function answered(err: unknown) {
+    if (err instanceof ApiFailure && err.code === 'stale') await api<ProjectDetail>(`/v1/projects/${id}`).then((p) => { if (here.current) setProject(p); }, () => {});
   }
 
   const back = <Link href="/projects" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Projects</Link>;
@@ -243,7 +252,7 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                       onSubmit={async (data) => { await write(`/milestones/${m.id}`, 'PATCH', { ...data, expectedRevision: editing.revision }); setEditing(null); }} />
                   : (
                     <div className="flex items-center gap-2">
-                      <Button type="button" variant={m.doneAt ? 'default' : 'outline'} size="icon" className="size-7 shrink-0 rounded-full"
+                      <Button type="button" variant={m.doneAt ? 'default' : 'outline'} size="icon" className="size-7 shrink-0 rounded-md"
                         aria-label={m.doneAt ? `Mark ${m.name} not done` : `Mark ${m.name} done`} aria-pressed={!!m.doneAt}
                         disabled={!canWrite || saving} onClick={() => void act(m.id, 'PATCH', { done: !m.doneAt })}>
                         {m.doneAt && <Check />}
@@ -265,7 +274,7 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Edit ${m.name}`} disabled={saving}
                             onClick={() => setEditing({ id: m.id, revision: m.revision })}><Pencil /></Button>
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving}
-                            onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(m.id, 'DELETE'); }}><Trash2 /></Button>
+                            onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(`${m.id}?answers=${project.answers}`, 'DELETE'); }}><Trash2 /></Button>
                         </div>
                       )}
                     </div>

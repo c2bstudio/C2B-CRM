@@ -1,9 +1,9 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  createMilestoneInput, createProjectInput, listProjectsQuery, updateMilestoneInput, updateProjectInput,
+  createMilestoneInput, createProjectInput, listProjectsQuery, removeProjectQuery, updateMilestoneInput, updateProjectInput,
   type CreateMilestoneInput, type CreateProjectInput, type ListProjectsQuery, type ProjectDetail, type ProjectPage,
-  type UpdateMilestoneInput, type UpdateProjectInput,
+  type RemoveProjectQuery, type UpdateMilestoneInput, type UpdateProjectInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -51,8 +51,8 @@ export class ProjectsController {
   @InApi('projects:write', 'Delete a project')
   @Delete(':id')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.projects.remove(auth, id, requestMeta(req));
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(removeProjectQuery)) query: RemoveProjectQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.projects.remove(auth, id, query, requestMeta(req));
   }
 
   /** Milestone calls answer with the whole project, so progress and order come back with them. */
@@ -71,7 +71,7 @@ export class ProjectsController {
 
   @Delete(':id/milestones/:milestoneId')
   removeMilestone(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('milestoneId', uuid) milestoneId: string,
-    @Req() req: FastifyRequest): Promise<ProjectDetail> {
-    return this.projects.removeMilestone(auth, id, milestoneId, requestMeta(req));
+    @Query(new ZodPipe(removeProjectQuery)) query: RemoveProjectQuery, @Req() req: FastifyRequest): Promise<ProjectDetail> {
+    return this.projects.removeMilestone(auth, id, milestoneId, query, requestMeta(req));
   }
 }

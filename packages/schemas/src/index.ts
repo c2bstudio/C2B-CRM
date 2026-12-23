@@ -771,7 +771,14 @@ export interface Project {
   createdAt: string; updatedAt: string;
 }
 /** One project with its milestones in order. */
-export interface ProjectDetail extends Project { milestones: Milestone[] }
+export interface ProjectDetail extends Project {
+  milestones: Milestone[];
+  /** How many answers the client has given on it; only goes up. */
+  answers: number;
+}
+/** The `answers` the page showed. Needed to delete a project, or a milestone of one, that a client has answered on. */
+export const removeProjectQuery = z.strictObject({ answers: z.optional(z.coerce.number().check(z.int(), z.minimum(0))) });
+export type RemoveProjectQuery = z.infer<typeof removeProjectQuery>;
 export interface ProjectPage { items: Project[]; nextCursor: string | null }
 
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
@@ -826,6 +833,8 @@ export const createInvoiceInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same invoice. */
   id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
   quoteId: z.optional(z.uuid({ error: 'Invalid proposal' })),
+  /** The proposal's `revision` the page showed; refused as stale when it changed since. */
+  quoteRevision: z.optional(z.number().check(z.int(), z.minimum(1))),
   title: z.optional(invoiceTitle),
   ...invoiceFields,
 }).check(z.refine((v) => v.title !== undefined || v.quoteId !== undefined, { message: 'Give the invoice a title', path: ['title'] }));

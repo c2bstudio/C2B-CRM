@@ -188,7 +188,9 @@ describe('from a proposal', () => {
     await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'sent' }, owner);
     await call('PATCH', `/v1/quotes/${quote.id}`, { status: 'accepted' }, owner);
     const id = newId();
-    const made = await call('POST', '/v1/invoices', { id, quoteId: quote.id, dueOn: '2027-03-01' }, member);
+    const { revision } = (await call('GET', `/v1/quotes/${quote.id}`, undefined, owner)).json();
+    expect((await call('POST', '/v1/invoices', { id, quoteId: quote.id, quoteRevision: revision - 1 }, member)).json().error.code).toBe('stale');
+    const made = await call('POST', '/v1/invoices', { id, quoteId: quote.id, quoteRevision: revision, dueOn: '2027-03-01' }, member);
     expect(made.statusCode).toBe(201);
     expect(made.json()).toMatchObject({
       title: 'Brand refresh', contactId: contact, quoteId: quote.id, dueOn: '2027-03-01', totalPaise: quote.totalPaise, items: quote.items,

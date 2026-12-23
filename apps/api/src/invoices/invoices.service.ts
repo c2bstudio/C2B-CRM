@@ -150,7 +150,7 @@ export class InvoicesService {
   private async prepare(tx: Tx, ctx: AuthContext, input: CreateInvoiceInput) {
     let fromQuote: Pick<typeof quotes.$inferSelect, 'title' | 'contactId' | 'currency' | 'items'> | undefined;
     if (input.quoteId) {
-      const [q] = await tx.select({ title: quotes.title, contactId: quotes.contactId, currency: quotes.currency, items: quotes.items, status: quotes.status })
+      const [q] = await tx.select({ title: quotes.title, contactId: quotes.contactId, currency: quotes.currency, items: quotes.items, status: quotes.status, revision: quotes.revision })
         .from(quotes).where(and(eq(quotes.id, input.quoteId), isNull(quotes.deletedAt))).for('update');
       if (!q) throw quoteNotFound();
       if (input.id) {
@@ -158,6 +158,9 @@ export class InvoicesService {
         // first create committed: refuse, and the caller replays it.
         const [mine] = await tx.select({ id: invoices.id }).from(invoices).where(eq(invoices.id, input.id));
         if (mine) throw quoteInvoiced(mine.id);
+      }
+      if (input.quoteRevision !== undefined && input.quoteRevision !== q.revision) {
+        throw new ConflictException({ error: { code: 'stale', message: 'This proposal changed since you opened it. Look at the latest first.' } });
       }
       if (q.status !== 'accepted') {
         throw new ConflictException({ error: { code: 'quote_not_accepted', message: 'Only an accepted proposal can be invoiced' } });
