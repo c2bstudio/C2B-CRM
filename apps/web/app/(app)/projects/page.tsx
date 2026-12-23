@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderKanban, Plus, Search } from 'lucide-react';
 import { createProjectInput, projectStatus, type Contact, type CreateProjectInput, type Project, type ProjectPage, type ProjectStatus } from '@c2b/schemas';
@@ -15,17 +15,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api, create } from '@/lib/api';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { useStartFor } from '@/lib/start-for';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from './status';
 
 export default function ProjectsPage() {
   const { me } = useSession();
-  // ?for=<contact>: start one for them, from the progress line on their page.
-  return <Projects key={me.workspace.id} startFor={useSearchParams().get('for') ?? ''} />;
+  return <Projects key={me.workspace.id} />;
 }
 
-function Projects({ startFor }: { startFor: string }) {
+function Projects() {
+  const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');

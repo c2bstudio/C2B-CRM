@@ -43,6 +43,7 @@ function ContactView({ id }: { id: string }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [companyName, setCompanyName] = useState<string | null>(null);
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
+  const [moved, setMoved] = useState(0); // bumps when portal access changes, for the progress line
   const [deleting, setDeleting] = useState(false);
   // False once the user has left this page: a late delete must not pull them back to the list.
   const here = useRef(true);
@@ -130,7 +131,7 @@ function ContactView({ id }: { id: string }) {
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
-      <JourneyCard contactId={contact.id} canWrite={canWrite} />
+      <JourneyCard contactId={contact.id} canWrite={canWrite} version={moved + saved} />
 
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <Card>
@@ -163,7 +164,7 @@ function ContactView({ id }: { id: string }) {
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
             </CardContent>
           </Card>
-          <div id="portal" className="scroll-mt-20"><PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} /></div>
+          <div id="portal" className="scroll-mt-20"><PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} onChange={() => setMoved((n) => n + 1)} /></div>
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

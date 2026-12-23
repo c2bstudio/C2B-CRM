@@ -414,7 +414,11 @@ it('the progress line shows the newest record of each step, and only to their wo
   await join(c.id);
   await pg.query(`update invoices set status = 'paid', paid_at = now() where id = $1`, [first]);
   expect(await at()).toMatchObject({ portal: { invited: true, ready: true }, invoices: { sent: 1, paid: 1, overdue: 0, nextId: null } });
-  expect((await call('DELETE', `/v1/quotes/${(await made('/v1/quotes', { title: 'Second', contactId: c.id, items })).id}`, undefined, owner)).statusCode).toBe(204);
+  const second = await made('/v1/quotes', { title: 'Second', contactId: c.id, items });
+  const later = await made('/v1/projects', { name: 'Second', contactId: c.id });
+  const paper = await made('/v1/contracts', { id: newId(), title: 'Second', contactId: c.id });
+  expect(await at()).toMatchObject({ quote: { id: second.id }, project: { id: later.id }, contract: { id: paper.id, status: 'draft' } });
+  expect((await call('DELETE', `/v1/quotes/${second.id}`, undefined, owner)).statusCode).toBe(204);
   expect((await at()).quote!.id).toBe(q.id);
 
   expect((await journey(c.id, other)).statusCode).toBe(404);

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FileSignature, Plus, Search } from 'lucide-react';
 import { createQuoteInput, quoteStatus, type Contact, type CreateQuoteInput, type Quote, type QuotePage, type QuoteStatus } from '@c2b/schemas';
@@ -16,17 +16,18 @@ import { api, create } from '@/lib/api';
 import { formatMoney, proposalNumber } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { useStartFor } from '@/lib/start-for';
 import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
 
 export default function ProposalsPage() {
   const { me } = useSession();
-  // ?for=<contact>: start one for them, from the progress line on their page.
-  return <Proposals key={me.workspace.id} startFor={useSearchParams().get('for') ?? ''} />;
+  return <Proposals key={me.workspace.id} />;
 }
 
-function Proposals({ startFor }: { startFor: string }) {
+function Proposals() {
+  const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');

@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useRouter, useSearchParams } from 'next/navigation';
+import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Signature, Plus, Search } from 'lucide-react';
 import { contractStatus, createContractInput, type Contract, type ContractPage, type ContractRow, type ContractStatus, type CreateContractInput } from '@c2b/schemas';
@@ -15,17 +15,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api } from '@/lib/api';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { useStartFor } from '@/lib/start-for';
 import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
 
 export default function ContractsPage() {
   const { me } = useSession();
-  // ?for=<contact>: start one for them, from the progress line on their page.
-  return <Contracts key={me.workspace.id} startFor={useSearchParams().get('for') ?? ''} />;
+  return <Contracts key={me.workspace.id} />;
 }
 
-function Contracts({ startFor }: { startFor: string }) {
+function Contracts() {
+  const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');

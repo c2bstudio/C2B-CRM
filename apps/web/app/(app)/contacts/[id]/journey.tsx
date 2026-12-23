@@ -37,14 +37,14 @@ function steps(id: string, j: Journey): Step[] {
 const SAID: Record<State, string> = { done: 'done', doing: 'under way', todo: 'not started' };
 
 /** Where this client stands from enquiry to payment, with the way to start each step. */
-export function JourneyCard({ contactId, canWrite }: { contactId: string; canWrite: boolean }) {
+export function JourneyCard({ contactId, canWrite, version }: { contactId: string; canWrite: boolean; /** Bumped when something on the page moved the client on. */ version: number }) {
   const [journey, setJourney] = useState<Journey | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    api<Journey>(`/v1/contacts/${contactId}/journey`).then((j) => { if (live) setJourney(j); }, (err) => { if (live) setError(errorMessage(err)); });
+    api<Journey>(`/v1/contacts/${contactId}/journey`).then((j) => { if (live) { setJourney(j); setError(null); } }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [contactId]);
+  }, [contactId, version]);
 
   return (
     <Card>
