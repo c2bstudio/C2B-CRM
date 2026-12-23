@@ -141,7 +141,7 @@ begin
   if not found then return 'not_found'; end if;
   perform from portal_sessions s where s.workspace_id = ws and s.portal_user_id = me.id and s.token_hash = app_portal_session() for share;
   if not found or client.id is distinct from app_portal_contact() then return 'not_found'; end if;
-  select * into k from contracts t where t.workspace_id = ws and t.id = p_contract and t.contact_id = client.id and t.status <> 'draft' and t.deleted_at is null for update;
+  select * into k from contracts t where t.workspace_id = ws and t.id = p_contract and t.contact_id = client.id and t.status <> 'draft' and portal_addressed(t.parties) and t.deleted_at is null for update;
   if not found then return 'not_found'; end if;
   digest := contract_digest(k.number, k.title, k.body, k.parties, k.sender_name, k.sent_at);
   if contract_version(digest, app_portal_who()) is distinct from p_version then return 'stale'; end if;
@@ -159,7 +159,7 @@ begin
 
   -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the signature.
   select s.user_id into assignee from memberships s where s.workspace_id = ws and (s.role = 'owner' or (s.user_id = client.owner_id and s.role <> 'viewer'))
-    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for no key update;
+    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for share skip locked;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, contact_id, create_hash)
     values (gen_random_uuid(), ws, btrim(left(format(case when p_sign then '%s signed: %s' else '%s declined: %s' end, left(client.name, 80), k.title), 200)),
       assignee, now(), client.id, sha256(convert_to(k.id || '/' || k.revision, 'UTF8')));
@@ -169,7 +169,7 @@ end $$;
 -- The IP address and browser are for the team's record, not for the page.
 grant select (id, workspace_id, contact_id, number, title, body, status, parties, sender_name, sent_at, signed_at, signed_name, signed_email, signed_digest, declined_at, deleted_at) on contracts to portal_user;
 create policy contracts_portal on contracts for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and deleted_at is null);
+  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and portal_addressed(parties) and deleted_at is null);
 
 revoke all on function contracts_keep(), contract_digest(integer, text, text, jsonb, text, timestamptz), contract_version(text, text), portal_sign(uuid, text, boolean, text, text, inet, text) from public;
 grant execute on function contract_digest(integer, text, text, jsonb, text, timestamptz), contract_version(text, text) to portal_user, auth_definer;

@@ -22,8 +22,8 @@ const made = async <T,>(url: string, body: object, token = owner) => {
   return res.json() as T;
 };
 const contact = (name: string) => made<{ id: string; email: string }>('/v1/contacts', { name, email: `${newId()}@client.test` });
-const join = async (contactId: string) => {
-  const { url } = await made<{ url: string }>(`/v1/contacts/${contactId}/portal`, {});
+const join = async (contactId: string, checkedEmail?: string) => {
+  const { url } = await made<{ url: string }>(`/v1/contacts/${contactId}/portal`, { checkedEmail });
   const res = await client('POST', '/link/use', '', { token: url.split('#')[1], password: 'long enough pass' });
   return res.cookies.find((c) => c.name === 'portal_session')!.value;
 };
@@ -169,6 +169,19 @@ describe('signing one', () => {
     expect(((await call('GET', `/v1/contacts/${c.id}/journey`)).json() as Journey).contract).toEqual({ id: k.id, title: 'Website', status: 'signed' });
     const actions = ((await call('GET', `/v1/timeline?entity=contact&id=${c.id}`)).json() as TimelinePage).items.map((i) => i.action);
     expect(actions).toEqual(expect.arrayContaining(['contract.signed', 'contract.sent', 'contract.reopened']));
+  });
+
+  it('stays with the address it was sent to', async () => {
+    const c = await contact('Handed over');
+    const k = await start(c.id);
+    await send(k);
+    const { version } = (await client('GET', `/contracts/${k.id}`, await join(c.id, c.email))).json() as PortalContractView;
+    const email = `${newId()}@client.test`;
+    await call('PATCH', `/v1/contacts/${c.id}`, { email });
+    const next = await join(c.id, email);
+    expect(((await client('GET', '', next)).json() as PortalHome).contracts).toEqual([]);
+    expect((await client('GET', `/contracts/${k.id}`, next)).statusCode).toBe(404);
+    expect((await client('POST', `/contracts/${k.id}/sign`, next, { version, sign: true, name: 'Next', agreed: true })).statusCode).toBe(404);
   });
 
   it('can be declined with a reason, then written again', async () => {
