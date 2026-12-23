@@ -122,6 +122,8 @@ export class BookingsService {
   async setStatus(ctx: AuthContext, id: string, { status, expectedRevision }: SetBookingStatusInput, meta: RequestMeta): Promise<Booking> {
     assertCan(ctx.role, 'bookings.write');
     return this.inTenant(ctx, async (tx) => {
+      // Whose meeting it is before the meeting: the order removing them takes both in.
+      await tx.execute(sql`select from memberships m where m.user_id = (select b.owner_id from bookings b where b.id = ${id}) and m.workspace_id = app_workspace_id() for key share`);
       const [b] = await tx.select().from(bookings).where(eq(bookings.id, id)).for('update');
       if (!b) throw notFound('Meeting');
       if (b.status !== status) {

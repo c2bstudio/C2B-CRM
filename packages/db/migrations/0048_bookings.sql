@@ -137,11 +137,14 @@ begin
       where workspace_id = new.workspace_id and id = new.task_id and deleted_at is null and done_at is null;
   end if;
   if what is not null and new.owner_id is not null and new.owner_id is distinct from app_actor_id() then
-    insert into notifications (id, workspace_id, user_id, kind, booking_id) values (gen_random_uuid(), new.workspace_id, new.owner_id, what, new.id);
+    -- Passed over while they are being removed: that waits for this meeting, so waiting for it would end in a deadlock.
+    insert into notifications (id, workspace_id, user_id, kind, booking_id) select gen_random_uuid(), m.workspace_id, m.user_id, what, new.id
+      from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.owner_id for key share of m skip locked;
   end if;
   -- It went to someone else: whoever had it hears so too.
   if what = 'booking_moved' and old.owner_id is distinct from new.owner_id and old.owner_id is not null and old.owner_id is distinct from app_actor_id() then
-    insert into notifications (id, workspace_id, user_id, kind, booking_id) values (gen_random_uuid(), new.workspace_id, old.owner_id, what, new.id);
+    insert into notifications (id, workspace_id, user_id, kind, booking_id) select gen_random_uuid(), m.workspace_id, m.user_id, what, new.id
+      from memberships m where m.workspace_id = new.workspace_id and m.user_id = old.owner_id for key share of m skip locked;
   end if;
   return null;
 end $$;
@@ -218,20 +221,26 @@ declare
   contact uuid;
   lead uuid;
   day date;
+  host uuid;
 begin
   if had is not null then return had; end if;
+  -- The person before their page: the order removing them takes both in.
+  select b.owner_id into host from booking_pages b where b.id = p_page;
+  perform from booking_pages b join memberships m on m.workspace_id = b.workspace_id and m.user_id = host where b.id = p_page for key share of m;
   select b.* into p from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null where b.id = p_page and b.archived_at is null
     for share of b; -- it keeps its owner until we are done
   if not found then return 'closed'; end if;
+  if p.owner_id is distinct from host then return 'taken'; end if; -- it went to someone else just now
   perform pg_advisory_xact_lock(hashtextextended('booking:' || p.workspace_id::text || coalesce(p.owner_id::text, ''), 0));
   had := booking_known(p_id, p_hash);
   if had is not null then return had; end if;
   day := (p_start at time zone known_time_zone(p.time_zone))::date;
   if not exists (select from booking_times(p_page, day, day) t(at) where t.at = p_start) then return 'taken'; end if;
 
-  select c.id into contact from contacts c where c.workspace_id = p.workspace_id and c.email = p_email and c.deleted_at is null limit 1;
+  select c.id into contact from contacts c where c.workspace_id = p.workspace_id and c.email = p_email and c.deleted_at is null limit 1
+    for share; -- not deleted until the meeting is in
   if contact is null then
-    select l.id into lead from leads l where l.workspace_id = p.workspace_id and l.email = p_email and l.deleted_at is null order by l.created_at desc, l.id desc limit 1;
+    select l.id into lead from leads l where l.workspace_id = p.workspace_id and l.email = p_email and l.deleted_at is null order by l.created_at desc, l.id desc limit 1 for share;
     if lead is null then
       insert into leads (id, workspace_id, name, email, phone, source, utm, details, owner_id)
         values (p_lead, p.workspace_id, p_name, p_email, p_phone, p_source, p_utm, p_details, p.owner_id);
@@ -259,12 +268,17 @@ create function booking_change(p_id uuid, p_start timestamptz, p_ip inet) return
 declare
   b bookings;
   page_owner uuid;
+  host uuid;
   day date;
 begin
-  select * into b from bookings x where x.id = p_id;
+  select x.* into b from bookings x join workspaces w on w.id = x.workspace_id and w.deleted_at is null where x.id = p_id;
   if not found then return 'not_found'; end if;
+  -- The people before the page and the meeting: the order removing one of them takes these in.
+  select p.owner_id into host from booking_pages p where p.workspace_id = b.workspace_id and p.id = b.page_id;
+  perform from memberships m where m.workspace_id = b.workspace_id and m.user_id in (host, b.owner_id) order by m.user_id for key share;
   select p.owner_id, (p_start at time zone known_time_zone(p.time_zone))::date into page_owner, day
     from booking_pages p where p.workspace_id = b.workspace_id and p.id = b.page_id for share; -- it keeps its owner until we are done
+  if p_start is not null and page_owner is distinct from host then return 'taken'; end if; -- it went to someone else just now
   -- Booking takes the same lock first, so a time is judged with nobody else half way.
   perform pg_advisory_xact_lock(hashtextextended('booking:' || b.workspace_id::text || coalesce(page_owner::text, ''), 0));
   select * into b from bookings x where x.id = p_id for update;
@@ -289,6 +303,8 @@ grant select, update (revision) on booking_pages to auth_definer; -- update: to 
 grant select, insert, update on bookings to auth_definer;
 grant update (due_at, assignee_id, deleted_at, revision) on tasks to auth_definer;
 grant delete on notifications to auth_definer;
+grant update (updated_at) on leads to auth_definer; -- only to lock a row
+create policy auth_definer_booking_lock on leads for update to auth_definer using (true) with check (false);
 create policy auth_definer_booking_pages on booking_pages for all to auth_definer using (true) with check (true);
 create policy auth_definer_bookings on bookings for all to auth_definer using (true) with check (true);
 create policy auth_definer_notifications_booked on notifications for delete to auth_definer using (true);

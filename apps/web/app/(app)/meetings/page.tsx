@@ -82,7 +82,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
                     {b.status !== 'booked' && <Badge variant="outline">{b.status === 'no_show' ? 'Missed' : b.cancelledBy === 'visitor' ? 'Cancelled by them' : 'Cancelled'}</Badge>}</p>
                   <p className="text-sm break-words"><Link href={`/${b.link.entity}s/${b.link.id}`} className="font-medium hover:underline">{b.name}</Link> · {b.pageName}{b.ownerName && ` · with ${b.ownerName}`}</p>
                   <p className="text-sm break-words text-muted-foreground">{[b.email, b.phone].filter(Boolean).join(' · ')}</p>
-                  {b.answers.map((a, i) => <p key={i} className="text-sm break-words"><span className="text-muted-foreground">{a.question}:</span> {a.answer}</p>)}
+                  {b.answers.map((a, i) => <p key={i} className="text-sm break-words"><span className="text-muted-foreground">{a.question}{/[:?]$/.test(a.question) ? '' : ':'}</span> {a.answer}</p>)}
                 </div>
                 {canWrite && b.status === 'booked' && <Button size="sm" variant="outline" disabled={busy} aria-label={began ? `${b.name} did not come` : `Cancel the meeting with ${b.name}`} onClick={() => void set(b, began ? 'no_show' : 'cancelled')}>{began ? 'Did not come' : 'Cancel'}</Button>}
               </li>

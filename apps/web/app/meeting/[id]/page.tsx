@@ -77,7 +77,7 @@ function Meeting({ id }: { id: string }) {
       )}
       {open && page && (
         <div className="grid gap-4">
-          <TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={setPicked} />
+          <fieldset disabled={busy} className="min-w-0"><TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={setPicked} /></fieldset>
           <div className="flex flex-wrap gap-2">
             <Button disabled={busy || !picked} onClick={() => void move()}>{busy ? 'Moving…' : picked ? `Move to ${meetingTime(picked, zone)}` : 'Pick a time'}</Button>
             <Button variant="outline" disabled={busy} onClick={() => { setPage(null); setPicked(null); }}>Keep my time</Button>

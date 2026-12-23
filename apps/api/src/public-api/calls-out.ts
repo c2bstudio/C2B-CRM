@@ -15,13 +15,14 @@ export const callsOut = async (tx: Tx): Promise<string[]> => claims(await tx.exe
  * even one whose worker died before it could say so. Asked through a function of its own: whoever just left, or
  * gave up their own role, may not read the log any more.
  */
-export async function callsOver(db: Db, who: { workspaceId: string; userId: string }, of: { id: string } | string[]): Promise<void> {
+export async function callsOver(db: Db, who: { workspaceId: string; userId: string }, of: { id: string } | string[], every = 500): Promise<void> {
   let out = Array.isArray(of) ? of : null;
   const id = Array.isArray(of) ? null : of.id;
   for (let i = 0; i < 24 && (!out || out.length); i++) {
     out = await withTenant(db, { workspaceId: who.workspaceId, actorId: who.userId }, async (tx) => claims(await tx.execute(
-      sql`select c.claim from webhook_calls_out(${id}::uuid, ${out && `{${out.join(',')}}`}::uuid[]) c(claim)`)));
-    if (!out.length) return;
-    await new Promise((done) => setTimeout(done, 500));
+      sql`select c.claim from webhook_calls_out(${id}::uuid, ${out && `{${out.join(',')}}`}::uuid[]) c(claim)`)))
+      .catch(() => out); // the change is saved already: a look that fails must not lose its answer, so wait on
+    if (out && !out.length) return;
+    await new Promise((done) => setTimeout(done, every));
   }
 }

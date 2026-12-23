@@ -195,10 +195,14 @@ export class TasksService {
   /** Marks some of my notifications read; ids that are not mine change nothing. */
   async markRead(ctx: AuthContext, { ids, asOf }: ReadNotificationsInput): Promise<void> {
     assertCan(ctx.role, 'tasks.read');
-    await this.inTenant(ctx, (tx) => tx.update(notifications).set({ readAt: new Date() })
-      .where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt),
+    await this.inTenant(ctx, async (tx) => {
+      // A message that is being saved finishes first: it found the notice still open, and so made none of its own.
+      await tx.execute(sql`select 1 from conversations c where c.id in (select n.conversation_id from notifications n
+        where n.user_id = ${ctx.userId} and n.id in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})) order by c.id for share`);
+      await tx.update(notifications).set({ readAt: new Date() }).where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt),
         // One notice stands for all that is new in a chat, so also for what came after the list was shown.
-        asOf ? sql`not exists (select from messages m where m.workspace_id = notifications.workspace_id and m.conversation_id = notifications.conversation_id and m.direction = 'in' and m.created_at > ${asOf}::timestamptz)` : undefined)));
+        asOf ? sql`not exists (select from messages m where m.workspace_id = notifications.workspace_id and m.conversation_id = notifications.conversation_id and m.direction = 'in' and m.created_at > ${asOf}::timestamptz)` : undefined));
+    });
   }
 
   private async read(tx: Tx, userId: string, where: SQL, key: SQL, order: SQL, limit: number): Promise<Row[]> {

@@ -76,7 +76,7 @@ it('lets a visitor book, move and cancel', async () => {
   const list = (await call('GET', '/v1/bookings')).json() as BookingList;
   expect(list.items).toMatchObject([{ id, name: 'Vera Visitor', answers: [{ question: 'What do you do?', answer: 'A shop' }], link: { entity: 'lead' } }]);
   expect(((await call('GET', '/v1/tasks')).json() as TaskPage).items.map((t) => t.title)).toEqual(['Meeting with Vera Visitor']);
-  expect(((await call('GET', '/v1/notifications')).json() as NotificationList).items).toMatchObject([{ kind: 'booking_new', booking: { id, name: 'Vera Visitor' } }]);
+  expect(((await call('GET', '/v1/notifications?all=1')).json() as NotificationList).items).toMatchObject([{ kind: 'booking_new', booking: { id, name: 'Vera Visitor' } }]);
 
   const { token } = receipt;
   const act = (what: string, body: object) => call('POST', `/v1/public-bookings/${what}`, body, '');

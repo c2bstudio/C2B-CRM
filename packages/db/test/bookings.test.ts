@@ -126,6 +126,15 @@ it('tells both people when a meeting moves to someone else', async () => {
   expect((await pg.query<{ user_id: string }>(`select user_id from notifications where booking_id = $1 and kind = 'booking_moved'`, [meeting])).rows.map((r) => r.user_id).sort()).toEqual([a.ownerId, mate].sort());
 });
 
+it('changes nothing for a visitor once the workspace is deleted', async () => {
+  await clear();
+  const { id } = await make(await page(), `${day(9)}T10:00:00Z`);
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
+  expect(await change(id, null)).toBe('not_found');
+  expect((await pg.query(`select status from bookings where id = $1`, [id])).rows).toEqual([{ status: 'booked' }]);
+  await pg.query('update workspaces set deleted_at = null where id = $1', [a.workspaceId]);
+});
+
 it('keeps the longest meeting free of others', async () => {
   await clear();
   const long = await page({ durationMin: 480, bufferMin: 240 });

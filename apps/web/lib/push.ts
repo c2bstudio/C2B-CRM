@@ -53,12 +53,13 @@ export async function renewPush(userId: string): Promise<void> {
 }
 
 export async function turnOffPush(): Promise<void> {
-  newTurn();
+  const mine = newTurn();
   setOwner(null);
   try {
     const sub = await subscription();
-    if (!sub) return;
-    await sub.unsubscribe(); // first: from here on the worker shows no names any more
+    // Turned on again in another tab meanwhile: that one stays.
+    if (!sub || (mine !== turnNow() && hasOwner())) return;
+    await sub.unsubscribe();
     // Signing out waits for this, so not for long; if it fails, the push service tells the server later.
     await within(3000, api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}));
   } finally {
