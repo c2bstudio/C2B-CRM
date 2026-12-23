@@ -118,9 +118,9 @@ export const mfaCode = z.string().check(
   z.toLowerCase(),
   z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code, or a recovery code'),
 );
-export const mfaCodeInput = z.object({ code: mfaCode });
+export const mfaCodeInput = z.strictObject({ code: mfaCode });
 export type MfaCodeInput = z.infer<typeof mfaCodeInput>;
-export const mfaVerifyInput = z.object({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
+export const mfaVerifyInput = z.strictObject({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
 export type MfaVerifyInput = z.infer<typeof mfaVerifyInput>;
 export interface MfaSetup { otpauthUrl: string; qrSvg: string; secret: string }
 /** What happened to an invitation sent with sign-in. */
@@ -138,7 +138,7 @@ export const phone = z.string().check(
   z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
 );
 /** The number to turn sign-in codes on for; left out to get a code on the one in use. */
-export const mfaPhoneInput = z.strictObject({ phone: z.optional(phone) });
+export const mfaPhoneInput = z.strictObject({ phone: z.optional(z.pipe(z.string().check(z.maxLength(40)), phone)) });
 export type MfaPhoneInput = z.infer<typeof mfaPhoneInput>;
 
 const contactName = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200));

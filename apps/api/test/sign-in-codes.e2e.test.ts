@@ -53,6 +53,10 @@ it('sends a code to a new number, then one at each sign-in', async () => {
   const token = await member('asha@codes.test');
   expect((await call('POST', '/v1/auth/2fa/phone', { phone: '98000' }, token)).statusCode).toBe(400);
   expect((await call('POST', '/v1/auth/2fa/phone', { phone: PHONE, role: 'x' }, token)).statusCode).toBe(400);
+  expect((await call('POST', '/v1/auth/2fa/phone', { phone: `+91${' '.repeat(100)}9800000001` }, token)).statusCode).toBe(400);
+  for (const body of [{}, { code: 123456 }, { code: '123456', role: 'x' }]) expect((await call('POST', '/v1/auth/2fa/phone/enable', body, token)).statusCode).toBe(400);
+  for (const body of [{}, { challenge: 1 }, { challenge: 'x.y', role: 'x' }]) expect((await call('POST', '/v1/auth/2fa/resend', body)).statusCode).toBe(400);
+  expect(sent).toHaveLength(0);
   expect((await call('POST', '/v1/auth/2fa/phone', {}, token)).json().error.code).toBe('mfa_off');
   expect((await call('POST', '/v1/auth/2fa/phone', { phone: PHONE })).statusCode).toBe(401);
 

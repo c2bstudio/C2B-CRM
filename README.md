@@ -99,7 +99,7 @@ Someone who writes STOP, or whom your team notes as not wanting messages, gets n
 
 ### Sign-in codes on WhatsApp
 
-Members and viewers may get their second sign-in step on WhatsApp instead of from an authenticator app (Settings, Security). Owners and admins may not, because they protect every client's data. The codes come from the product's own number, not from a customer's. Off until `SIGNIN_WHATSAPP_NUMBER_ID` and `SIGNIN_WHATSAPP_TOKEN` are set for the API.
+Members and viewers may get their second sign-in step on WhatsApp instead of from an authenticator app (Settings, Security). Owners and admins may not, because they protect every client's data. Someone who becomes one later keeps WhatsApp until they switch, and the app asks them to on every page. The codes come from the product's own number, not from a customer's. Off until `SIGNIN_WHATSAPP_NUMBER_ID` and `SIGNIN_WHATSAPP_TOKEN` are set for the API.
 
 1. In your Meta app, under WhatsApp, take the id of the phone number ("Phone number ID"). Meta's free test number works for up to five phones you list there.
 2. In WhatsApp Manager, make a template named `sign_in_code`, language English (`en`), category Authentication, with a "Copy code" button and an expiry of 10 minutes. Another name goes in `SIGNIN_WHATSAPP_TEMPLATE`.
@@ -244,9 +244,11 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `KAMAL_ARCH` (`arm64` for an ARM server, else leave it out), `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `SIGNIN_WHATSAPP_NUMBER_ID`, `SIGNIN_WHATSAPP_TEMPLATE`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_STATUS_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `SIGNIN_WHATSAPP_NUMBER_ID`, `SIGNIN_WHATSAPP_TEMPLATE`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_STATUS_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
 | Variables with a default, or of one feature | `SMS_PRICE_PAISE`, `AI_PRICE_PAISE`, `EMAIL_FROM`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_TOPIC_ARN`, `ACCOUNT_EMAIL_REGION`, `ACCOUNT_SES_CONFIGURATION_SET`, `INBOUND_EMAIL_DOMAIN`, `INBOUND_EMAIL_BUCKET`, `SES_INBOUND_TOPIC_ARN`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION` |
 | Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `SIGNIN_WHATSAPP_TOKEN`, `ANTHROPIC_API_KEY`, `CLOUDFLARE_API_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+
+For an ARM server, also set the variable `KAMAL_ARCH` to `arm64`, for the whole repository and not in the environment: it picks the machine the workflow runs on, before the environment is read.
 
 First time on a new server, in this order, with the same variables in your shell:
 

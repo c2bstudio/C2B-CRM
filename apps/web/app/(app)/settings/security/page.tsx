@@ -23,6 +23,8 @@ export default function SecurityPage() {
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The WhatsApp form is waiting for an answer, so the other way to turn this on or off waits too. */
+  const [sending, setSending] = useState(false);
 
   async function start() {
     setError(null);
@@ -97,11 +99,11 @@ export default function SecurityPage() {
         </CardHeader>
 
         {!me.mfaEnabled && !setup && (
-          <CardFooter><Button disabled={busy} onClick={() => void start()}>{busy ? 'Starting…' : 'Set up two-factor sign-in'}</Button></CardFooter>
+          <CardFooter><Button disabled={busy || sending} onClick={() => void start()}>{busy ? 'Starting…' : 'Set up two-factor sign-in'}</Button></CardFooter>
         )}
 
         {!me.mfaEnabled && !setup && byWhatsapp && (
-          <CardContent><WhatsappCodes onDone={async (list) => { setCodes(list); await refresh(); }} /></CardContent>
+          <CardContent><WhatsappCodes disabled={busy} onBusy={setSending} onDone={async (list) => { setCodes(list); await refresh(); }} /></CardContent>
         )}
 
         {!me.mfaEnabled && setup && (
@@ -129,12 +131,12 @@ export default function SecurityPage() {
 
         {me.mfaEnabled && (
           <CardContent className="grid gap-4">
-            {me.mfaPhone && <SendCode ask={() => api('/v1/auth/2fa/phone', { method: 'POST', body: {} })} />}
+            {me.mfaPhone && <SendCode disabled={busy} onBusy={setSending} ask={() => api('/v1/auth/2fa/phone', { method: 'POST', body: {} })} />}
             <form method="post" onSubmit={(e) => void submitCode(e, 'disable')} noValidate className="flex items-end gap-2">
               <Field label="To turn it off, enter a current code or a recovery code" htmlFor="disable-code" error={error}>
                 <Input id="disable-code" name="code" autoComplete="one-time-code" className="w-48 font-mono" />
               </Field>
-              <Button type="submit" variant="outline" disabled={busy}>Turn off</Button>
+              <Button type="submit" variant="outline" disabled={busy || sending}>Turn off</Button>
             </form>
           </CardContent>
         )}

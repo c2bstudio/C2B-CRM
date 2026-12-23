@@ -83,6 +83,9 @@ it('keeps codes and numbers from the app role, and one kind of second step at a 
   await expect(pg.query(`update users set mfa_secret = 'x' where id = $1`, [p])).rejects.toThrow(/ck_users_mfa_phone/);
   await expect(pg.query(`update users set mfa_enabled = false where id = $1`, [p])).rejects.toThrow(/ck_users_mfa_phone/);
   await expect(pg.query(`update mfa_phone_codes set phone = '98' where user_id = $1`, [p])).rejects.toThrow(/mfa_phone_codes_phone_check/);
+  await expect(pg.query(`update mfa_phone_codes set code_hash = '123456' where user_id = $1`, [p])).rejects.toThrow(/mfa_phone_codes_code_hash_check/);
+  await expect(pg.query(`update mfa_phone_codes set sends = 0 where user_id = $1`, [p])).rejects.toThrow(/mfa_phone_codes_sends_check/);
+  await expect(pg.query(`update users set mfa_phone = '98' where id = $1`, [p])).rejects.toThrow(/users_mfa_phone_check/);
   expect(await as(p, sql`select auth_mfa_install_secret('\\x00') as ok`)).toEqual({ ok: false });
 });
 

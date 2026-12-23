@@ -1,6 +1,6 @@
 import { createHmac, randomInt } from 'node:crypto';
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { MetaTrouble, sql, whatsappSignInCode, withoutTenant, type Db } from '@c2b/db';
+import { MetaSaid, MetaTrouble, sql, whatsappSignInCode, withoutTenant, type Db } from '@c2b/db';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 
@@ -48,7 +48,8 @@ export class PhoneCodesService {
         this.log.warn('WhatsApp gave no clear answer about a sign-in code');
         return 'sent';
       }
-      this.log.error(`WhatsApp refused a sign-in code: ${err instanceof Error ? err.message : 'unknown'}`);
+      // Meta's own words may name the number.
+      this.log.error(`WhatsApp refused a sign-in code: ${err instanceof MetaSaid ? `error ${err.code}` : 'no answer it could use'}`);
       await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_phone_code_unsent(${hash})`), { actorId: userId });
       return 'failed';
     }
