@@ -32,7 +32,7 @@ export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: st
 export interface WorkflowPreview { stepId: string; kind: string; detail: string }
 
 /** Every kind of step above. The queue keeps runs with any other from this worker, for a newer one during a deploy. */
-const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, send_email: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
+const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, send_email: 1, send_whatsapp: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
 
 interface Claim { id: string; workspace_id: string; workflow_id: string; actor_id: string | null; lease: number }
 interface Held { todo: WorkflowStep[]; subject_type: WorkflowRecordType; subject_id: string; chain: string[] }
@@ -221,6 +221,8 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
       const person = await workflowPerson(tx, record);
       const phone = person?.phone;
       if (!phone || !/^\+[1-9]\d{6,14}$/.test(phone)) return { detail: 'Sent nothing: there is no phone number' };
+      // Written for the number that is connected now, so no other takes its place meanwhile.
+      await tx.execute(sql`select whatsapp_hold()`);
       const [t] = rows<{ name: string; language: string; body: string; footer: string | null; params: string[] }>(await tx.execute(sql`select t.name, t.language, t.body, t.footer, t.params
         from whatsapp_templates t join whatsapp_accounts a on a.workspace_id = t.workspace_id and a.id = t.account_id
         where t.id = ${step.templateId} and t.status = 'approved' and t.usable and not a.broken`));

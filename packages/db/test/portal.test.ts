@@ -129,11 +129,16 @@ describe('the portal role', () => {
     expect(await portal(`select portal_mfa_turn(true, ${sealed}, 5) as ok`)).toEqual([{ ok: false }]);
     expect(await portal(`select portal_mfa_start(${sealed}) as ok`)).toEqual([{ ok: true }]);
     expect(await start('null', null)).toBe(true); // started is not on
+    expect(await app(`select portal_start_session('${user}', 'h', decode(repeat('0c', 32), 'hex')) as ok`)).toEqual([{ ok: true }]);
     expect(await portal(`select portal_mfa_turn(true, ${sealed}, 5) as ok`)).toEqual([{ ok: true }]);
     expect(await portal(`select portal_mfa_start(${sealed}) as ok`)).toEqual([{ ok: false }]);
+    expect((await pg.query(`select action from audit_logs where actor_id = $1 and action like 'contact.portal_mfa%'`, [user])).rows).toEqual([{ action: 'contact.portal_mfa_on' }]);
+    // As the API from before asks it: the same rule.
+    const asBefore = () => app(`select portal_start_session('${user}', 'h', decode(lpad('${++n}', 64, '0'), 'hex')) as ok`);
+    expect(await asBefore()).toEqual([{ ok: false }]);
     expect([await start('null', null), await start(sealed, 5), await start(`decode(repeat('02', 40), 'hex')`, 6), await start(sealed, 6), await start(sealed, 6)]).toEqual([false, false, false, true, false]);
     await pg.query(`update portal_users set link_hash = decode(repeat('0a', 32), 'hex'), link_expires_at = now() + interval '1 hour' where id = $1`, [user]);
-    expect(await app(`select signed_in from portal_use_link(decode(repeat('0a', 32), 'hex'), 'h2', decode(repeat('0b', 32), 'hex'))`)).toEqual([{ signed_in: false }]);
+    expect(await app(`select signed_in from portal_spend_link(decode(repeat('0a', 32), 'hex'), 'h2', decode(repeat('0b', 32), 'hex'))`)).toEqual([{ signed_in: false }]);
     expect((await pg.query('select 1 from portal_sessions where portal_user_id = $1', [user])).rows).toEqual([]);
     const left = async () => (await pg.query('select password_hash, mfa_on_at is not null as code from portal_users where id = $1', [user])).rows;
     expect(await left()).toEqual([{ password_hash: 'h2', code: true }]);

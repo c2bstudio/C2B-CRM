@@ -68,6 +68,8 @@ export class PdfService {
     const chrome = spawn(this.config.CHROMIUM_PATH!, [
       '--headless=new', '--remote-debugging-pipe', `--user-data-dir=${profile}`, '--lang=en-IN', '--no-first-run', '--disable-extensions', '--disable-sync',
       '--disable-background-networking', '--disable-gpu', '--disable-dev-shm-usage',
+      // It finds our own web app and no other address.
+      `--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE ${new URL(this.config.WEB_ORIGIN).hostname}`,
       // Containers forbid what its sandbox needs. It opens one page, our own, which shows people's text as text.
       ...(process.platform === 'linux' ? ['--no-sandbox'] : []),
     ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'], env: { ...env, HOME: profile }, windowsHide: true });
@@ -100,9 +102,12 @@ export class PdfService {
       if (said.exceptionDetails) throw new Error('The page to print failed');
       return said.result?.value;
     };
-    while (!(await run('typeof window.showDocument === "function"'))) await new Promise((r) => setTimeout(r, 50));
+    const open = () => run('typeof window.showDocument === "function"');
+    while (!(await open())) await new Promise((r) => setTimeout(r, 50));
     // JSON is an expression JavaScript reads as the same values and nothing more.
     await run(`window.showDocument(${JSON.stringify(doc)})`);
+    // The page takes it away when it breaks: what is there now is an error page, not the document.
+    if (!(await open())) throw new Error('The page to print broke');
     const { data } = await ask('Page.printToPDF', { printBackground: true, preferCSSPageSize: true }, sessionId);
     return Buffer.from(data, 'base64');
   }

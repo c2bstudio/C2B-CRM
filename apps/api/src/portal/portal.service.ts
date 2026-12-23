@@ -79,7 +79,7 @@ export class PortalService {
     const passwordHash = await hash(password, ARGON);
     const token = newToken();
     const [used] = await withoutTenant(this.db, async (tx) =>
-      rows<{ workspace_id: string; signed_in: boolean }>(await tx.execute(sql`select workspace_id, signed_in from portal_use_link(${sha(link)}, ${passwordHash}, ${sha(token)})`)));
+      rows<{ workspace_id: string; signed_in: boolean }>(await tx.execute(sql`select workspace_id, signed_in from portal_spend_link(${sha(link)}, ${passwordHash}, ${sha(token)})`)));
     if (!used) throw linkClosed();
     return { token: used.signed_in ? token : null, workspaceId: used.workspace_id };
   }

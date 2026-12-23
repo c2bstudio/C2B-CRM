@@ -24,6 +24,9 @@ export class ApiFailure extends Error {
 /** The workspace this tab shows, set by SessionProvider. Sent so the API refuses requests meant for another one. */
 let shownWorkspace: string | null = null;
 export const setShownWorkspace = (id: string | null) => { shownWorkspace = id; };
+/** Whose tab it is. Sent too: someone else may have signed in since, with changes of this person still waiting. */
+let shownPerson: string | null = null;
+export const setShownPerson = (id: string) => { shownPerson = id; };
 
 interface Init { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }
 
@@ -44,7 +47,8 @@ async function ask(path: string, init: Init): Promise<Response> {
   const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
-  // The workspace above is the one the change was made in, however long it waits.
+  if (shownPerson) headers['x-user-id'] = shownPerson;
+  // The workspace and person above are those the change was made by, however long it waits.
   if (init.method && init.method !== 'GET') await online();
   const res = await fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',

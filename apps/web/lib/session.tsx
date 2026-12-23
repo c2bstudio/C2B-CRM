@@ -3,7 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Me } from '@c2b/schemas';
-import { api, ApiFailure, setShownWorkspace } from './api';
+import { api, ApiFailure, setShownPerson, setShownWorkspace } from './api';
 import { noteSignedIn } from './signed-in';
 
 interface SessionValue { me: Me; refresh: () => Promise<void> }
@@ -19,6 +19,7 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
     try {
       const next = await api<Me>('/v1/auth/me');
       setShownWorkspace(next.workspace.id);
+      setShownPerson(next.user.id);
       noteSignedIn(true);
       setMe(next);
       setError(null);
