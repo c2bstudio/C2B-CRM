@@ -51,7 +51,7 @@ ALTER ROLE crm_app LOGIN PASSWORD '<generated, from your password manager>';
 ALTER ROLE crm_worker LOGIN PASSWORD '<another one>';
 ```
 
-Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. Migrations still run as the owner role, from CI only.
+Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. Migrations still run as the owner role, from CI only. It need not be a superuser: the owner of the database with `CREATEROLE`, as managed databases give, is enough.
 
 ### Email
 
@@ -206,7 +206,7 @@ insert into product_operator (workspace_id, reply_within_hours) values ('<worksp
 ```
 
 Turn on **Website chat** in that workspace too; the help chat uses it. Metrics come from the audit trail, so nothing is
-tracked in the browser. Add what changed to `apps/web/app/changelog/page.tsx`.
+tracked in the browser. Add what changed to `apps/web/app/(site)/changelog/page.tsx`.
 
 ## Website and status page
 
