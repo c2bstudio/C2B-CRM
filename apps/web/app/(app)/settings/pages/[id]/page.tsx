@@ -85,7 +85,11 @@ function Builder({ page, lists, canManage, onSaved }: { page: LandingPage; lists
     if (busy) return;
     const body = { expectedRevision: page.revision, title, description, blocks: rows.map((r) => (r.b.kind === 'points' ? { ...r.b, items: r.b.items.map((i) => i.trim()).filter(Boolean) } : r.b)), ...(published !== undefined && { published }) };
     const parsed = updateLandingPageInput.safeParse(body);
-    if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the page');
+    if (!parsed.success) {
+      const [issue] = parsed.error.issues;
+      const n = issue?.path[0] === 'blocks' && typeof issue.path[1] === 'number' ? `Block ${issue.path[1] + 1}: ` : '';
+      return setError(n + (issue?.message ?? 'Check the page'));
+    }
     setBusy(true);
     setError(null);
     setSaved('');

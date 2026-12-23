@@ -55,8 +55,8 @@ export class PublicLandingController {
 
   @Get(':id')
   @Header('cache-control', 'no-store')
-  open(@Param('id', uuid) id: string): Promise<PublicLandingPage> {
-    return this.pages.open(id);
+  open(@Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<PublicLandingPage> {
+    return this.pages.open(id, req.ip);
   }
 
   @Post(':id/visits')

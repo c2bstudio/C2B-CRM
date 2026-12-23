@@ -90,8 +90,8 @@ export class LandingService {
     });
   }
 
-  async open(id: string): Promise<PublicLandingPage> {
-    await limitLandingRead(id.toLowerCase());
+  async open(id: string, ip: string): Promise<PublicLandingPage> {
+    await limitLandingRead(id.toLowerCase(), ip);
     const [found] = await withoutTenant(this.db, async (tx) => rows<{ page: PublicLandingPage | null }>(await tx.execute(sql`select public_landing_page(${id}::uuid) as page`)));
     if (!found?.page) throw notFound();
     return found.page;

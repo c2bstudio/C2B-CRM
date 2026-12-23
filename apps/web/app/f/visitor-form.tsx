@@ -48,7 +48,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
       });
       if (next) return window.location.assign(next);
       // The whole page moves on, not just the frame.
-      if (receipt.redirectUrl) window.open(receipt.redirectUrl, '_top');
+      if (next === undefined && receipt.redirectUrl) window.open(receipt.redirectUrl, '_top');
       setThanks(receipt.thankYou);
     } catch (err) {
       const field = err instanceof ApiFailure && typeof err.details.field === 'string' ? err.details.field : null;
