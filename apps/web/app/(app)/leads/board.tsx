@@ -59,7 +59,8 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
     return { items: p.items, next: p.nextCursor };
   }, [search]);
 
-  const load = useCallback(async () => {
+  /** `unsure`: the cards shown may be wrong, so a failure takes them away. */
+  const load = useCallback(async (unsure = false) => {
     const g = ++gen.current;
     try {
       const got = await Promise.all(leadStatus.options.map((s) => page(s)));
@@ -68,10 +69,14 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
       setExpanded(false);
       setError(null);
     } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
+      if (g !== gen.current) return;
+      if (unsure) setCols(null);
+      setError(errorMessage(err));
     }
   }, [page, search]);
-  useEffect(() => { void load(); }, [load, reload]);
+  /** The load of the search on screen now, for a write that started under an earlier one. */
+  const latest = useRef(load);
+  useEffect(() => { latest.current = load; void load(); }, [load, reload]);
 
   // Teammates' moves show up on return to the tab and every minute.
   const still = !busy && !dragging && !expanded;
@@ -92,10 +97,11 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
     setNote(null);
     try {
       const lead = await work();
-      show((c) => put(c, lead));
+      if (latest.current === load) show((c) => put(c, lead));
+      else void latest.current();
       setNote(said(lead));
     } catch (err) {
-      await load();
+      await latest.current(true);
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -112,9 +118,13 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
     void write(() => api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { status } }), (l) => `Moved ${l.name} to ${STATUS_LABEL[l.status]}.`);
   }
 
-  const followUp = (lead: Lead, channel: FollowUpChannel, copied: boolean) => void write(
-    () => api<Lead>(`/v1/leads/${lead.id}/follow-up`, { method: 'POST', body: { channel } }),
-    (l) => `${copied ? `The message is copied: paste it in ${CHANNEL[channel].label}. ` : ''}Noted a follow-up with ${l.name}.`, refresh);
+  const followUp = (lead: Lead, channel: FollowUpChannel, copying: Promise<boolean>) => {
+    let copied = false;
+    void write(async () => {
+      copied = await copying;
+      return api<Lead>(`/v1/leads/${lead.id}/follow-up`, { method: 'POST', body: { channel } });
+    }, (l) => `${copied ? `The message is copied: paste it in ${CHANNEL[channel].label}. ` : ''}Noted a follow-up with ${l.name}.`, refresh);
+  };
 
   async function more(status: LeadStatus, cursor: string) {
     const g = ++gen.current;
@@ -147,18 +157,18 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
     <div className="grid min-w-0 gap-2">
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
       <p role="status" className="min-h-5 text-sm text-muted-foreground">{busy ? 'Saving…' : note}</p>
-      <div className="relative flex gap-3 overflow-x-auto pb-3">
+      <div className="relative flex flex-col gap-3 pb-3 sm:flex-row sm:overflow-x-auto">
         {leadStatus.options.map((s) => (
           <section key={s} aria-label={STATUS_LABEL[s]}
             onDragOver={(e) => { if (dragging && dragging.status !== s) { e.preventDefault(); setOver(s); } }}
             onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
             onDrop={(e) => { e.preventDefault(); setOver(null); const l = dragging; setDragging(null); if (l) move(l, s); }}
-            className={`flex w-72 shrink-0 flex-col rounded-lg border border-t-4 ${TINT[s]} ${over === s ? 'ring-2 ring-ring/50' : ''}`}>
+            className={`flex flex-col sm:w-72 sm:shrink-0 rounded-lg border border-t-4 ${TINT[s]} ${over === s ? 'ring-2 ring-ring/50' : ''}`}>
             <header className="flex items-center justify-between gap-2 px-3 py-2">
               <h2 className="truncate text-sm font-semibold">{STATUS_LABEL[s]}</h2>
               <span className="text-xs tabular-nums text-muted-foreground">{data[s].items.length}{data[s].next && '+'}</span>
             </header>
-            <ul className="grid max-h-[65vh] min-h-24 content-start gap-2 overflow-y-auto p-2 pt-0">
+            <ul className="grid content-start gap-2 p-2 pt-0 sm:max-h-[65vh] sm:min-h-24 sm:overflow-y-auto">
               {data[s].items.map((l) => {
                 const movable = canWrite && !busy && s !== 'converted';
                 const owner = l.ownerId ? owners.get(l.ownerId) : null;
@@ -183,7 +193,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
                       )}
                     </div>
                     {l.companyName && <p className="flex items-center gap-1.5 text-xs text-muted-foreground"><Building2 className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{l.companyName}</span></p>}
-                    {l.source && <p className="flex items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">{from in CHANNEL ? CHANNEL[from as FollowUpChannel].icon : <Globe aria-hidden />}<span className="truncate">{[l.source, l.details?.service].filter(Boolean).join(': ')}</span></p>}
+                    {l.source && <p className="flex items-center gap-1.5 text-xs text-muted-foreground [&_svg]:size-3.5 [&_svg]:shrink-0">{Object.hasOwn(CHANNEL, from) ? CHANNEL[from as FollowUpChannel].icon : <Globe aria-hidden />}<span className="truncate">{[l.source, l.details?.service].filter(Boolean).join(': ')}</span></p>}
                     {l.tags.length > 0 && <TagChips ids={l.tags} byId={byId} max={3} />}
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       {canWrite && s !== 'converted'

@@ -120,7 +120,7 @@ function ContactView({ id }: { id: string }) {
             <Badge variant="outline">{!contact.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <FollowUpButton who={contact} name={contact.name} message={`Hi ${contact.name.split(/\s+/)[0]}, `} onFollowUp={() => {}} />
           {contact.email && <Button variant="outline" asChild><a href={`mailto:${contact.email}`}><Mail /> Email</a></Button>}
           {contact.phone && <Button variant="outline" asChild><a href={`tel:${contact.phone}`}><Phone /> Call</a></Button>}

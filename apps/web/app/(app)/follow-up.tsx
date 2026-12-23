@@ -40,15 +40,15 @@ export function waysToReach(who: Reachable, message: string): { channel: FollowU
  * Instagram and LinkedIn take no message in a link, so it is copied to paste there.
  */
 export function FollowUpButton({ who, name, message, disabled, onFollowUp }: {
-  who: Reachable; name: string; message: string; disabled?: boolean; onFollowUp: (channel: FollowUpChannel, copied: boolean) => void;
+  who: Reachable; name: string; message: string; disabled?: boolean; onFollowUp: (channel: FollowUpChannel, copied: Promise<boolean>) => void;
 }) {
   const ways = waysToReach(who, message);
   const [first] = ways;
   if (!first) return null;
   const open = ({ channel }: { channel: FollowUpChannel }) => {
     const paste = channel === 'instagram' || channel === 'linkedin';
-    if (!paste || !navigator.clipboard) return onFollowUp(channel, false);
-    void navigator.clipboard.writeText(message).then(() => onFollowUp(channel, true), () => onFollowUp(channel, false));
+    // Told at once, so the page can lock its form before the copy is done.
+    onFollowUp(channel, paste && navigator.clipboard ? navigator.clipboard.writeText(message).then(() => true, () => false) : Promise.resolve(false));
   };
   const link = (w: (typeof ways)[number]) => ({ href: w.href, ...(w.href.startsWith('https:') && { target: '_blank', rel: 'noopener noreferrer' }) });
   if (disabled) return <Button size="sm" variant="outline" disabled>{CHANNEL[first.channel].icon} Follow up</Button>;

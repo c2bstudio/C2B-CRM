@@ -48,6 +48,8 @@ function LeadView({ id }: { id: string }) {
   /** A save in flight: converting now would use the details from before it. */
   const [saving, setSaving] = useState(false);
   const [scoring, setScoring] = useState(false);
+  /** A follow-up in flight: its answer refills the form, so nothing may be typed until then. */
+  const [noting, setNoting] = useState(false);
   /** Set after converting here: whether a new contact was made or an existing one linked. */
   const [conversion, setConversion] = useState<boolean | null>(null);
   const here = useRef(true);
@@ -135,13 +137,13 @@ function LeadView({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || converting || scoring}
+          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || noting || converting || scoring}
             onFollowUp={(channel) => {
-              setSaving(true);
+              setNoting(true);
               setError(null);
               void api<Lead>(`/v1/leads/${lead.id}/follow-up`, { method: 'POST', body: { channel } })
                 .then((l) => { if (here.current) { setLead(l); setSaved((n) => n + 1); } }, (err) => { if (here.current) setError(errorMessage(err)); })
-                .finally(() => { if (here.current) setSaving(false); });
+                .finally(() => { if (here.current) setNoting(false); });
             }} />}
           {lead.email && <Button variant="outline" asChild><a href={`mailto:${lead.email}`}><Mail /> Email</a></Button>}
           {lead.phone && <Button variant="outline" asChild><a href={`tel:${lead.phone}`}><Phone /> Call</a></Button>}
@@ -172,7 +174,7 @@ function LeadView({ id }: { id: string }) {
               key={saved}
               lead={lead}
               members={members}
-              disabled={!canWrite || converting || scoring}
+              disabled={!canWrite || noting || converting || scoring}
               submitLabel="Save changes"
               onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
@@ -213,7 +215,7 @@ function LeadView({ id }: { id: string }) {
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
                 : canWrite && (
                   <div className="grid gap-2">
-                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || scoring} className="justify-self-start">
+                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || noting || scoring} className="justify-self-start">
                       <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
                     </Button>
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
@@ -252,7 +254,7 @@ function LeadView({ id }: { id: string }) {
         </div>
       </div>
 
-      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || converting} onScore={async (score) => {
+      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || noting || converting} onScore={async (score) => {
         setScoring(true);
         try {
           const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });
