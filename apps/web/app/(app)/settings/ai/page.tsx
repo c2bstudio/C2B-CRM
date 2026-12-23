@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { saveAiInput, type AiSettings, type SaveAiInput } from '@c2b/schemas';
+import { changeAiInput, type AiSettings, type ChangeAiInput } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -63,7 +63,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
             <CardContent>
               <ul className="grid list-disc gap-2 pl-5 text-sm">
                 <li>It reads only the conversation, lead or contact someone presses a button on: names, details, notes, tasks and messages. It does not get the email address and phone number fields, but what people wrote in messages and notes goes along as it is.</li>
-                <li>That text goes to Anthropic, the company behind the Claude models, outside India. Its business terms say it does not train models on it. It may keep it for up to 30 days for safety checks. Mention this in your privacy notice.</li>
+                <li>That text goes to Anthropic, the company behind the Claude models, outside India. Its business terms say it does not train models on it. It keeps it for 30 days for safety checks, and for up to 2 years when its checks flag something. Mention this in your privacy notice.</li>
                 <li>It never sends, saves or deletes anything. Someone on your team reads each answer and decides.</li>
                 <li>We keep who asked for what and when, not the words.</li>
               </ul>
@@ -76,14 +76,14 @@ function AiSettingsView({ manage }: { manage: boolean }) {
 }
 
 function AiForm({ settings, onSaved }: { settings: AiSettings; onSaved: (s: AiSettings) => void }) {
-  const { error, busy, done, run } = useSave(saveAiInput);
+  const { error, busy, done, run } = useSave(changeAiInput);
   const [enabled, setEnabled] = useState(settings.enabled);
   const [limit, setLimit] = useState(String(settings.monthlyLimit));
   const dirty = enabled !== settings.enabled || limit !== String(settings.monthlyLimit);
   useUnloadWarning(dirty);
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run({ enabled, monthlyLimit: limit.trim() === '' ? undefined : Number(limit) }, async (data: SaveAiInput) => {
+    void run({ enabled, monthlyLimit: limit.trim() === '' ? undefined : Number(limit), was: { enabled: settings.enabled, monthlyLimit: settings.monthlyLimit } }, async (data: ChangeAiInput) => {
       const s = await api<AiSettings>('/v1/ai', { method: 'PUT', body: data });
       setLimit(String(s.monthlyLimit));
       onSaved(s);

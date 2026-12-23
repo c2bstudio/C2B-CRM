@@ -44,9 +44,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const [mentions, setMentions] = useState<string[]>([]);
   const features = useFeatures();
   const assistant = useAssistant(canWrite);
+  const drafting = assistant.asking === 'draft';
   const [summary, setSummary] = useState<string | null>(null);
   /** What was written before a draft took its place. */
   const [replaced, setReplaced] = useState<string | null>(null);
+  const drafted = useRef<string | null>(null);
   const [saved, setSaved] = useState<SavedReply[]>([]);
   /** Files added to the answer being written. */
   const [attached, setAttached] = useState<StoredFile[]>([]);
@@ -169,8 +171,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     const hint = body.trim();
     const a = await assistant.ask({ kind: 'draft', about: 'conversation', aboutId: id, ...(hint && { hint }) });
     if (!a || !('text' in a)) return;
-    setReplaced(hint || null);
-    setBody(a.text.slice(0, max));
+    const text = a.text.slice(0, max);
+    // A second draft over an unchanged first one still leads back to the person's own words.
+    setReplaced((had) => (body === drafted.current ? had : hint || null));
+    drafted.current = text;
+    setBody(text);
   }
   async function sumUp() {
     const a = await assistant.ask({ kind: 'summary', about: 'conversation', aboutId: id });
@@ -181,7 +186,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     e.preventDefault();
     const text = body.trim();
     // Ctrl + Enter comes here also while the button is off.
-    if (!text || busy || sending || assistant.asking || (kind === 'reply' && (conversation?.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))) return;
+    if (!text || busy || sending || drafting || (kind === 'reply' && (conversation?.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))) return;
     const named = kind === 'note' ? mentions.filter((m) => text.includes(`@${members.find((x) => x.userId === m)?.name}`)) : [];
     const fileIds = kind === 'reply' ? attached.map((f) => f.id) : [];
     const key = `${kind}:${text}:${named.join()}:${fileIds.join()}`;
@@ -300,7 +305,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       {assistant.ready && (
         <div className="grid gap-2 border-b px-4 py-3">
           <Button type="button" size="sm" variant="outline" className="w-fit" disabled={assistant.asking !== null || messages.length === 0} onClick={() => void sumUp()}><ListCollapse /> {assistant.asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
-          {summary && <p role="status" className="max-h-60 overflow-y-auto rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}
+          <div role="status">{summary && <p className="max-h-60 overflow-y-auto rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}</div>
         </div>
       )}
       <ol ref={box} aria-label="Messages" aria-live="polite" tabIndex={0} className="grid max-h-[55vh] min-h-48 content-start gap-3 overflow-y-auto p-4"
@@ -341,12 +346,12 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       {canWrite && (
         <form onSubmit={(e) => void send(e)} className="grid min-w-0 grid-cols-1 gap-2 border-t p-4">
           <div className="grid gap-2 sm:grid-cols-2">
-            <NativeSelect aria-label="What to write" value={kind} disabled={busy} onChange={(e) => setKind(e.target.value as typeof kind)}>
+            <NativeSelect aria-label="What to write" value={kind} disabled={busy || drafting} onChange={(e) => setKind(e.target.value as typeof kind)}>
               <option value="reply">Answer</option>
               <option value="note">Team note</option>
             </NativeSelect>
             {kind === 'reply' && saved.length > 0 && (
-              <NativeSelect aria-label="Use a saved answer" value="" disabled={busy || c.reply !== 'yes'} onChange={(e) => {
+              <NativeSelect aria-label="Use a saved answer" value="" disabled={busy || drafting || c.reply !== 'yes'} onChange={(e) => {
                 const r = saved.find((x) => x.id === e.target.value);
                 if (!r) return;
                 const text = body.trim() ? `${body.trimEnd()}\n\n${r.body}` : r.body;
@@ -369,7 +374,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
               </NativeSelect>
             )}
           </div>
-          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={c.channel === 'email' ? 6 : 3} maxLength={longest} value={body} readOnly={busy || assistant.asking === 'draft'} disabled={kind === 'reply' && c.reply !== 'yes'} onChange={(e) => setBody(e.target.value)}
+          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={c.channel === 'email' ? 6 : 3} maxLength={longest} value={body} readOnly={busy || drafting} disabled={kind === 'reply' && c.reply !== 'yes'} onChange={(e) => setBody(e.target.value)}
             placeholder={kind === 'reply' ? 'Write an answer…' : 'Only the team sees this…'}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
           {kind === 'reply' && attached.length > 0 && (
@@ -388,16 +393,16 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {kind === 'reply' && c.channel !== 'chat' && features?.files && (
               <>
                 <input ref={picker} type="file" multiple={most > 1} accept={ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { const chosen = [...(e.target.files ?? [])]; e.target.value = ''; void attach(chosen); }} />
-                <Button type="button" variant="outline" disabled={busy || sending !== null || c.reply !== 'yes' || attached.length >= most} onClick={() => picker.current?.click()}><Paperclip /> {most > 1 ? 'Add files' : 'Add a file'}</Button>
+                <Button type="button" variant="outline" disabled={busy || drafting || sending !== null || c.reply !== 'yes' || attached.length >= most} onClick={() => picker.current?.click()}><Paperclip /> {most > 1 ? 'Add files' : 'Add a file'}</Button>
               </>
             )}
             {kind === 'reply' && c.channel === 'whatsapp' && !c.optedOut && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" variant="outline" disabled={busy} onClick={() => setPicking(true)}>Send a template</Button>}
             {kind === 'reply' && assistant.ready && messages.length > 0 && (
               <Button type="button" variant="outline" title="What you have written so far tells it what to say" disabled={busy || assistant.asking !== null || c.reply !== 'yes' || body.trim().length > 300} onClick={() => void draft(longest)}><Sparkles /> {assistant.asking === 'draft' ? 'Drafting…' : 'Draft an answer'}</Button>
             )}
-            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setBody(replaced); setReplaced(null); }}>Back to what I wrote</Button>}
+            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text</Button>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
-            <Button type="submit" className="ml-auto" disabled={busy || sending !== null || assistant.asking === 'draft' || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
+            <Button type="submit" className="ml-auto" disabled={busy || sending !== null || drafting || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>
         </form>
       )}

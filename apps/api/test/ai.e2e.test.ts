@@ -49,6 +49,7 @@ beforeAll(async () => {
   viewer = await join('viewer');
   workspaceId = (await call('GET', '/v1/auth/me')).json().workspace.id;
   lead = (await call('POST', '/v1/leads', { name: 'Asha', email: 'asha@secret.test', phone: '+919800000001', source: 'Fair' })).json().id;
+  await pg.query(`update leads set details = '{"phoneAsTyped": "98-0000-0002 after 6", "budget": "2 lakh"}' where id = $1`, [lead]);
   contact = (await call('POST', '/v1/contacts', { name: 'Ravi' })).json().id;
   await call('POST', '/v1/notes', { id: newId(), entity: 'lead', recordId: lead, kind: 'note', body: 'Wants a website by March' });
   conversation = newId();
@@ -66,11 +67,13 @@ it('is off until an owner or admin switches it on', async () => {
   expect((await call('GET', '/v1/ai', undefined, viewer)).json()).toEqual({ on: true, enabled: false, answering: true, pricePaise: 500, monthlyLimit: 200, usedThisMonth: 0 });
   expect((await ask()).json().error.code).toBe('ai_off');
   expect(asked).toEqual([]);
-  const settings = { enabled: true, monthlyLimit: 50 };
+  const settings = { enabled: true, monthlyLimit: 50, was: { enabled: false, monthlyLimit: 200 } };
   expect((await call('PUT', '/v1/ai', settings, member)).statusCode).toBe(403);
   expect((await call('PUT', '/v1/ai', { ...settings, monthlyLimit: 0 })).statusCode).toBe(400);
   expect((await call('PUT', '/v1/ai', { ...settings, pricePaise: 1 })).statusCode).toBe(400);
-  expect((await call('PUT', '/v1/ai', settings)).json()).toMatchObject({ enabled: true, monthlyLimit: 50 });
+  // The second is a save whose answer was lost; the third is from a page that was open before it.
+  for (let i = 0; i < 2; i++) expect((await call('PUT', '/v1/ai', settings)).json()).toMatchObject({ enabled: true, monthlyLimit: 50 });
+  expect((await call('PUT', '/v1/ai', { ...settings, monthlyLimit: 900 })).json().error.code).toBe('stale');
   expect((await call('GET', '/v1/ai', undefined, other)).json().enabled).toBe(false);
 });
 
@@ -91,7 +94,8 @@ it('drafts an answer and sends nothing', async () => {
 it('sums up a lead, a contact and a conversation without addresses', async () => {
   expect((await ask()).statusCode).toBe(200);
   expect(asked[0]!.messages[0]!.content).toContain('Wants a website by March');
-  expect(asked[0]!.messages[0]!.content).not.toMatch(/secret\.test|9800000001/);
+  expect(asked[0]!.messages[0]!.content).toContain('2 lakh');
+  expect(asked[0]!.messages[0]!.content).not.toMatch(/secret\.test|9800000001|98-0000/);
   expect((await ask({ about: 'contact', aboutId: contact })).statusCode).toBe(200);
   expect((await ask({ about: 'conversation', aboutId: conversation })).statusCode).toBe(200);
   expect(asked[2]!.messages[0]!.content).toContain('Difficult customer');
@@ -110,7 +114,7 @@ it('scores a lead with reasons, and saves nothing', async () => {
 
 it('refuses viewers, strangers and what does not fit', async () => {
   expect((await ask({}, viewer)).statusCode).toBe(403);
-  await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50 }, other);
+  await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50, was: { enabled: false, monthlyLimit: 200 } }, other);
   expect((await ask({}, other)).statusCode).toBe(404);
   expect((await ask({ aboutId: newId() })).statusCode).toBe(404);
   expect((await ask({ kind: 'score', about: 'contact', aboutId: contact })).statusCode).toBe(400);

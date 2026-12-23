@@ -1,8 +1,9 @@
 import { ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { aiSettings, aiSetup, AiTrouble, askAi, sql, withTenant, type AiQuestion, type Db, type Tx } from '@c2b/db';
-import { aiScore, type AiAnswer, type AiSettings, type AskAiInput, type SaveAiInput } from '@c2b/schemas';
+import { aiScore, type AiAnswer, type AiSettings, type AskAiInput, type ChangeAiInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
 
 /** An answer has one price, so what is read for it has a limit. */
@@ -14,6 +15,7 @@ const WHY: Record<string, [string, string]> = {
   off: ['ai_off', 'The assistant is switched off for this workspace.'],
   limit: ['ai_limit', 'The monthly limit of the assistant is reached. An owner or admin can raise it in Settings.'],
   taken: ['id_taken', 'This id is already used'],
+  busy: ['ai_busy', 'The assistant is still working on this question. Try again in a minute.'],
   empty: ['wallet_empty', 'The wallet is empty. Top it up under Plan and billing.'],
   capped: ['wallet_capped', 'The spending limit of this month is reached.'],
 };
@@ -51,14 +53,19 @@ export class AiService {
     });
   }
 
-  async save(ctx: AuthContext, input: SaveAiInput, meta: RequestMeta): Promise<AiSettings> {
+  async save(ctx: AuthContext, { was, ...input }: ChangeAiInput, meta: RequestMeta): Promise<AiSettings> {
     assertCan(ctx.role, 'ai.manage');
     if (input.enabled && !this.on) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
     await this.inTenant(ctx, async (tx) => {
       // Named columns only: the role may not write the rest, not even as defaults.
-      await tx.execute(sql`insert into ai_settings (workspace_id, enabled, monthly_limit) values (${ctx.workspaceId}, ${input.enabled}, ${input.monthlyLimit})
-        on conflict (workspace_id) do update set enabled = excluded.enabled, monthly_limit = excluded.monthly_limit`);
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, input.enabled ? 'ai.turned_on' : 'ai.turned_off', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['enabled', 'monthly_limit'] } });
+      await tx.execute(sql`insert into ai_settings (workspace_id, enabled, monthly_limit) values (${ctx.workspaceId}, false, 200) on conflict (workspace_id) do nothing`);
+      const [had] = await tx.select({ enabled: aiSettings.enabled, monthlyLimit: aiSettings.monthlyLimit }).from(aiSettings).for('update');
+      const is = (s: typeof was) => had!.enabled === s.enabled && had!.monthlyLimit === s.monthlyLimit;
+      if (is(input)) return; // a save whose answer was lost
+      if (!is(was)) throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      const verb = had!.enabled === input.enabled ? 'ai.settings_changed' : input.enabled ? 'ai.turned_on' : 'ai.turned_off';
+      await tx.update(aiSettings).set(input);
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, verb, meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: [...(had!.enabled !== input.enabled ? ['enabled'] : []), ...(had!.monthlyLimit !== input.monthlyLimit ? ['monthly_limit'] : [])] } });
     });
     return this.settings(ctx);
   }
@@ -70,7 +77,7 @@ export class AiService {
     if (Date.now() < this.restUntil) throw down();
     const question = await this.inTenant(ctx, async (tx): Promise<AiQuestion> => {
       const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary') : await this.record(tx, input.about, input.aboutId);
-      const [r] = rows<{ r: string }>(await tx.execute(sql`select ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}) as r`));
+      const [r] = rows<{ r: string }>(await tx.execute(sql`select ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)}) as r`));
       const why = WHY[r!.r];
       if (why) throw refuse(...why);
       return { task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
@@ -89,7 +96,8 @@ export class AiService {
       if (err instanceof AiTrouble && err.down) { this.restUntil = Date.now() + REST; throw down(); }
       throw new ServiceUnavailableException({ error: { code: 'ai_no_answer', message: 'The assistant had no answer to this one. You were not charged.' } });
     } finally {
-      await this.inTenant(ctx, (tx) => tx.execute(sql`select ai_end(${input.id}::uuid, ${answer !== null})`));
+      // What it left open is given back by the sweep, so this never takes the place of the answer.
+      await this.inTenant(ctx, (tx) => tx.execute(sql`select ai_end(${input.id}::uuid, ${answer !== null})`)).catch(() => this.log.error(`Request ${input.id} was not closed`));
     }
   }
 
@@ -105,7 +113,7 @@ export class AiService {
     const lead = about === 'lead';
     // Not their address or number: it does not need them.
     const [r] = rows<Record<string, unknown>>(await tx.execute(lead
-      ? sql`select l.name, l.company_name as company, l.source, l.status, l.details, l.custom, l.email is not null as "hasEmail", l.phone is not null as "hasPhone", l.created_at as since, now() as today
+      ? sql`select l.name, l.company_name as company, l.source, l.status, l.details - 'phoneAsTyped' - 'meetLink' as details, l.custom, l.email is not null as "hasEmail", l.phone is not null as "hasPhone", l.created_at as since, now() as today
           from leads l where l.id = ${id} and l.deleted_at is null`
       : sql`select c.name, o.name as company, c.source, c.custom, c.email is not null as "hasEmail", c.phone is not null as "hasPhone", c.created_at as since, now() as today
           from contacts c left join companies o on o.workspace_id = c.workspace_id and o.id = c.company_id and o.deleted_at is null where c.id = ${id} and c.deleted_at is null`));

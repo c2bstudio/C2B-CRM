@@ -2262,7 +2262,9 @@ export interface SegmentPreview { count: number; sample: { id: string; name: str
 export const AI_KINDS = ['draft', 'summary', 'score'] as const;
 export type AiKind = (typeof AI_KINDS)[number];
 export const saveAiInput = z.strictObject({ enabled: z.boolean(), monthlyLimit: z.number('Enter a number').check(z.int('Use a whole number'), z.minimum(1, 'Allow at least 1 answer'), z.maximum(100_000, 'At most 100,000 answers')) });
-export type SaveAiInput = z.infer<typeof saveAiInput>;
+/** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
+export const changeAiInput = z.extend(saveAiInput, { was: saveAiInput });
+export type ChangeAiInput = z.infer<typeof changeAiInput>;
 export interface AiSettings {
   /** False while this server has no key for it. */
   on: boolean;

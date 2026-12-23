@@ -11,8 +11,8 @@ export function useAssistant(canWrite: boolean) {
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [asking, setAsking] = useState<Question['kind'] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** An answer that got lost on its way is asked for again under the same id, and paid once. */
-  const lost = useRef({ key: '', id: '' });
+  /** Ids by question: an answer that got lost on its way is asked for again under the same id, and paid once. */
+  const lost = useRef(new Map<string, string>());
   const live = useRef(true);
   useEffect(() => {
     live.current = true;
@@ -23,15 +23,17 @@ export function useAssistant(canWrite: boolean) {
   /** Null when there is no answer, or nobody waits for it any more. */
   async function ask(question: Question): Promise<AiAnswer | null> {
     const key = JSON.stringify(question);
-    if (lost.current.key !== key) lost.current = { key, id: uuidv7() };
+    const id = lost.current.get(key) ?? uuidv7();
+    lost.current.set(key, id);
     setAsking(question.kind);
     setError(null);
     try {
-      const answer = await api<AiAnswer>('/v1/ai/ask', { method: 'POST', body: { ...question, id: lost.current.id } });
-      lost.current = { key: '', id: '' };
+      const answer = await api<AiAnswer>('/v1/ai/ask', { method: 'POST', body: { ...question, id } });
+      lost.current.delete(key);
       return live.current ? answer : null;
     } catch (err) {
-      if (err instanceof ApiFailure) lost.current = { key: '', id: '' }; // the server said no: next time is a new question
+      // Our server said no: next time is a new question. A gateway that gave up (code 'error') or 'ai_busy' says nothing about the answer.
+      if (err instanceof ApiFailure && err.code !== 'error' && err.code !== 'ai_busy') lost.current.delete(key);
       if (live.current) setError(errorMessage(err));
       return null;
     } finally {

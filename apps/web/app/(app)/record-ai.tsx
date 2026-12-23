@@ -19,10 +19,12 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
   if (!ready) return null;
 
   async function sumUp() {
+    setFailed(null);
     const a = await ask({ kind: 'summary', about, aboutId: id });
     if (a && 'text' in a) setSummary(a.text);
   }
   async function judge() {
+    setFailed(null);
     const a = await ask({ kind: 'score', about: 'lead', aboutId: id });
     if (a && 'score' in a) setScore(a);
   }
@@ -44,7 +46,7 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
           {onScore && <Button variant="outline" disabled={busy} onClick={() => void judge()}><Gauge /> {asking === 'score' ? 'Reading…' : 'Suggest a score'}</Button>}
         </div>
         {(error ?? failed) && <p role="alert" className="text-sm text-destructive">{error ?? failed}</p>}
-        <div aria-live="polite" className="grid gap-4 empty:hidden">
+        <div aria-live="polite" className="grid gap-4">
           {summary && <p className="rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}
           {score && (
             <div className="grid gap-2 rounded-md border p-3 text-sm">

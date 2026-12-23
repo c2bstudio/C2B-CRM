@@ -2774,6 +2774,7 @@ export const aiUses = pgTable('ai_uses', {
   userId: uuid('user_id'),
   kind: text('kind', { enum: ['draft', 'summary', 'score'] }).notNull(),
   aboutId: uuid('about_id').notNull(),
+  asked: bytea('asked'),
   status: text('status', { enum: ['started', 'done', 'failed'] }).notNull().default('started'),
   tries: integer('tries').notNull().default(1),
   startedAt: ts('started_at').notNull().defaultNow(),
@@ -2784,10 +2785,12 @@ export const aiUses = pgTable('ai_uses', {
   foreignKey({ name: 'fk_ai_uses_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_ai_uses_ws_id').on(t.workspaceId, t.id),
   check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score'])`),
+  check('ai_uses_asked_check', sql`octet_length(asked) = 32`),
   check('ai_uses_status_check', sql`status = any (array['started', 'done', 'failed'])`),
   check('ai_uses_tries_check', sql`tries >= 1 and tries <= 3`),
   index('idx_ai_uses_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_ai_uses_user').on(t.workspaceId, t.userId),
+  index('idx_ai_uses_created').on(t.createdAt),
   index('idx_ai_uses_started').on(t.startedAt).where(sql`status = 'started'`),
 ]);
 

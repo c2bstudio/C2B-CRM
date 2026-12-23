@@ -46,6 +46,7 @@ function LeadView({ id }: { id: string }) {
   const [dirty, setDirty] = useState(false);
   /** A save in flight: converting now would use the details from before it. */
   const [saving, setSaving] = useState(false);
+  const [scoring, setScoring] = useState(false);
   /** Set after converting here: whether a new contact was made or an existing one linked. */
   const [conversion, setConversion] = useState<boolean | null>(null);
   const here = useRef(true);
@@ -162,7 +163,7 @@ function LeadView({ id }: { id: string }) {
               key={saved}
               lead={lead}
               members={members}
-              disabled={!canWrite || converting}
+              disabled={!canWrite || converting || scoring}
               submitLabel="Save changes"
               onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
@@ -203,7 +204,7 @@ function LeadView({ id }: { id: string }) {
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
                 : canWrite && (
                   <div className="grid gap-2">
-                    <Button onClick={() => void convert()} disabled={converting || dirty || saving} className="justify-self-start">
+                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || scoring} className="justify-self-start">
                       <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
                     </Button>
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
@@ -242,10 +243,13 @@ function LeadView({ id }: { id: string }) {
       </div>
 
       <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || converting} onScore={async (score) => {
-        const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });
-        if (!here.current) return;
-        setLead(next);
-        setSaved((n) => n + 1);
+        setScoring(true);
+        try {
+          const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });
+          if (!here.current) return;
+          setLead(next);
+          setSaved((n) => n + 1);
+        } finally { if (here.current) setScoring(false); }
       }} />
       <TaskPanel key={`tasks/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
       <RecordMail key={`mail/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} email={lead.email} phone={lead.phone} canWrite={canWrite} />

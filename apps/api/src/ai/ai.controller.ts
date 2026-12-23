@@ -1,6 +1,6 @@
 import { Body, Controller, Get, HttpCode, Post, Put, Req, UseGuards } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
-import { askAiInput, saveAiInput, type AiAnswer, type AiSettings, type AskAiInput, type SaveAiInput } from '@c2b/schemas';
+import { askAiInput, changeAiInput, type AiAnswer, type AiSettings, type AskAiInput, type ChangeAiInput } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
@@ -19,7 +19,7 @@ export class AiController {
   }
 
   @Put()
-  save(@Auth() auth: AuthContext, @Body(new ZodPipe(saveAiInput)) body: SaveAiInput, @Req() req: FastifyRequest): Promise<AiSettings> {
+  save(@Auth() auth: AuthContext, @Body(new ZodPipe(changeAiInput)) body: ChangeAiInput, @Req() req: FastifyRequest): Promise<AiSettings> {
     return this.ai.save(auth, body, requestMeta(req));
   }
 

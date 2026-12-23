@@ -1,3 +1,5 @@
+import { readText } from './answer.js';
+
 /** Asks Claude for words. It gets no tools: whatever it is told to do by what it reads, all it can do is answer. */
 
 const MODEL = 'claude-opus-5-6';
@@ -34,7 +36,7 @@ export async function askAi(setup: AiSetup, q: AiQuestion, go: typeof fetch = fe
       redirect: 'error',
     });
     if (!res.ok) throw new AiTrouble(`Claude answered ${res.status}`, res.status !== 400 && res.status !== 413);
-    body = (await res.json()) as typeof body;
+    body = JSON.parse(await readText(res)) as typeof body;
   } catch (err) {
     throw err instanceof AiTrouble ? err : new AiTrouble('Claude did not answer', true);
   }

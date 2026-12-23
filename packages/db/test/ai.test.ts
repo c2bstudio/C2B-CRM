@@ -17,8 +17,8 @@ const as = <T>(w: typeof a, fn: Parameters<typeof withTenant<T>>[2], actorId = w
 const all = async <T = Record<string, unknown>>(q: string, p: unknown[] = []) => (await pg.query<T>(q, p)).rows;
 const failsWith = (work: Promise<unknown>) => work.then(() => 'none', (err: { cause?: { code?: string }; code?: string }) => err.cause?.code ?? err.code);
 const about = newId();
-const begin = (id: string, over: { w?: typeof a; kind?: string; about?: string; actor?: string } = {}) =>
-  as(over.w ?? a, async (tx) => ((await tx.execute(sql`select ai_begin(${id}::uuid, ${over.kind ?? 'draft'}, ${over.about ?? about}::uuid, 300) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r, over.actor);
+const begin = (id: string, over: { w?: typeof a; kind?: string; about?: string; actor?: string; asked?: number } = {}) =>
+  as(over.w ?? a, async (tx) => ((await tx.execute(sql`select ai_begin(${id}::uuid, ${over.kind ?? 'draft'}, ${over.about ?? about}::uuid, 300, ${Buffer.alloc(32, over.asked ?? 1)}) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r, over.actor);
 const end = (id: string, ok: boolean, w = a) => as(w, (tx) => tx.execute(sql`select ai_end(${id}::uuid, ${ok})`));
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
 const status = async (id: string) => (await all<{ status: string }>('select status from ai_uses where id = $1', [id]))[0]?.status;
@@ -41,8 +41,12 @@ it('is paid once, however often the answer is asked for again', async () => {
   const id = newId();
   expect(await begin(id)).toBe('ok');
   expect(await balance()).toBe(700);
+  expect(await begin(id)).toBe('busy');
   await end(id, true);
+  expect(await begin(id, { asked: 2 })).toBe('taken'); // another hint is another question
   expect(await begin(id)).toBe('ok');
+  await end(id, false); // one answer was given, so it stays paid
+  expect([await balance(), await status(id)]).toEqual([700, 'done']);
   expect(await begin(id)).toBe('ok');
   expect(await begin(id)).toBe('taken');
   expect(await balance()).toBe(700);
