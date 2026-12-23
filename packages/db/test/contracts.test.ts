@@ -18,7 +18,7 @@ let n = 0;
 
 const as = <T,>(actorId: string, fn: (tx: Tx) => Promise<T>, workspaceId = a.workspaceId) => withTenant(db, { workspaceId, actorId }, fn);
 const asClient = async (contact: string, query: ReturnType<typeof sql>, workspaceId = a.workspaceId) =>
-  withTenant(db, { workspaceId, actorId: clients[contact]!, role: 'portal' }, async (tx) => ((await tx.execute(query)) as unknown as { rows: Record<string, unknown>[] }).rows);
+  withTenant(db, { workspaceId, actorId: clients[contact]!, role: 'portal', portalSession: session(clients[contact]!) }, async (tx) => ((await tx.execute(query)) as unknown as { rows: Record<string, unknown>[] }).rows);
 const draft = async (contact: string | null = mine, body = 'We do the work.') => {
   const id = newId();
   await as(a.ownerId, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, body, create_hash) values (${id}, ${a.workspaceId}, ${++n}, 'Site', ${contact}, ${body}, sha256('x'))`));
@@ -29,6 +29,13 @@ const version = async (id: string, contact = mine) => (await asClient(contact, s
 const sign = async (id: string, v: string, contact = mine, name = 'Asha Rao') =>
   (await asClient(contact, sql`select portal_sign(${id}::uuid, ${v}, true, ${name}, null, '10.0.0.1'::inet, 'Browser') as said`))[0]!.said;
 const row = async (id: string) => (await pg.query<Record<string, unknown>>('select * from contracts where id = $1', [id])).rows[0]!;
+/** Everyone's session: its token hash is their id, twice. */
+const session = (user: string) => user.replaceAll('-', '').repeat(2);
+const join = async (contact: string, workspaceId: string) => {
+  const user = clients[contact] = newId();
+  await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, $4)`, [user, workspaceId, contact, `${contact}@x.test`]);
+  await pg.query(`insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (decode($1, 'hex'), $2, $3, now() + interval '1 day')`, [session(user), workspaceId, user]);
+};
 /** The database's own words for a refusal. */
 const refused = async (work: Promise<unknown>) => { try { await work; } catch (e) { const err = (e as { cause?: Error }).cause ?? (e as Error); return err.message; } return 'allowed'; };
 
@@ -42,8 +49,7 @@ beforeAll(async () => {
   [mine, theirs, far] = [newId(), newId(), newId()];
   for (const [contact, w] of [[mine, a], [theirs, a], [far, b]] as const) {
     await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Asha', $3)`, [contact, w.workspaceId, `${contact}@x.test`]);
-    clients[contact] = newId();
-    await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, $4)`, [clients[contact], w.workspaceId, contact, `${contact}@x.test`]);
+    await join(contact, w.workspaceId);
   }
 });
 
@@ -134,8 +140,7 @@ describe('the client', () => {
   it('outlives a contact who is removed', async () => {
     const [contact, id] = [newId(), newId()];
     await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Gone', 'gone@x.test')`, [contact, a.workspaceId]);
-    clients[contact] = newId();
-    await pg.query(`insert into portal_users (id, workspace_id, contact_id, email) values ($1, $2, $3, 'gone@x.test')`, [clients[contact], a.workspaceId, contact]);
+    await join(contact, a.workspaceId);
     await as(a.ownerId, (tx) => tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, body, create_hash) values (${id}, ${a.workspaceId}, ${++n}, 'Site', ${contact}, 'Text', sha256('x'))`));
     await send(id);
     expect(await sign(id, await version(id, contact), contact, 'Gone')).toBe('ok');
