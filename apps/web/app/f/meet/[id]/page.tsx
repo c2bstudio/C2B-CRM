@@ -97,9 +97,10 @@ function Booker({ id }: { id: string }) {
       </header>
       <TimePicker key={round} pageId={page.id} daysAhead={page.daysAhead} zone={zone} onZone={setZone} picked={picked} onPick={(t) => { setPicked(t); setError(null); }} />
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
-      {picked && (
-        <form onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-4 border-t pt-4">
-          <p className="font-medium">{meetingTime(picked, zone)}</p>
+      {/* Stays when the time was just taken, with what they typed. */}
+      {(picked || round > 0) && (
+        <form hidden={!picked} onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-4 border-t pt-4">
+          <p className="font-medium">{picked && meetingTime(picked, zone)}</p>
           <Field label="Your name *" htmlFor="b-name" error={errorFor('name')}><Input id="b-name" name="name" autoComplete="name" maxLength={200} aria-required /></Field>
           <Field label="Email *" htmlFor="b-email" error={errorFor('email')}><Input id="b-email" name="email" type="email" autoComplete="email" maxLength={254} aria-required /></Field>
           <Field label="Phone" htmlFor="b-phone" error={errorFor('phone')}><Input id="b-phone" name="phone" type="tel" autoComplete="tel" maxLength={40} /></Field>

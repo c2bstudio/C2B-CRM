@@ -54,6 +54,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
 
   async function set(b: Booking, status: 'cancelled' | 'no_show') {
     if (busy || (status === 'cancelled' && !confirm(`Cancel the meeting with ${b.name}? Tell them yourself: the CRM does not send emails yet.`))) return;
+    gen.current++; // a list still on its way is older than this
     setBusy(true);
     setError(null);
     try {

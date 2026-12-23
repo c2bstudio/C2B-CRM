@@ -204,7 +204,8 @@ declare
   lead uuid;
   day date;
 begin
-  select b.* into p from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null where b.id = p_page and b.archived_at is null;
+  select b.* into p from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null where b.id = p_page and b.archived_at is null
+    for share of b; -- it keeps its owner until we are done
   if not found then return 'closed'; end if;
   perform pg_advisory_xact_lock(hashtextextended('booking:' || p.workspace_id::text || coalesce(p.owner_id::text, ''), 0));
   select * into had from bookings b where b.id = p_id;
@@ -247,7 +248,7 @@ begin
   select * into b from bookings x where x.id = p_id;
   if not found then return 'not_found'; end if;
   select p.owner_id, (p_start at time zone known_time_zone(p.time_zone))::date into page_owner, day
-    from booking_pages p where p.workspace_id = b.workspace_id and p.id = b.page_id;
+    from booking_pages p where p.workspace_id = b.workspace_id and p.id = b.page_id for share; -- it keeps its owner until we are done
   -- Booking takes the same lock first, so a time is judged with nobody else half way.
   perform pg_advisory_xact_lock(hashtextextended('booking:' || b.workspace_id::text || coalesce(page_owner::text, ''), 0));
   select * into b from bookings x where x.id = p_id for update;
@@ -268,11 +269,11 @@ begin
   return 'ok';
 end $$;
 
-grant select on booking_pages to auth_definer;
+grant select, update (revision) on booking_pages to auth_definer; -- update: to lock one
 grant select, insert, update on bookings to auth_definer;
 grant update (due_at, assignee_id, deleted_at, revision) on tasks to auth_definer;
 grant delete on notifications to auth_definer;
-create policy auth_definer_booking_pages on booking_pages for select to auth_definer using (true);
+create policy auth_definer_booking_pages on booking_pages for all to auth_definer using (true) with check (true);
 create policy auth_definer_bookings on bookings for all to auth_definer using (true) with check (true);
 create policy auth_definer_notifications_booked on notifications for delete to auth_definer using (true);
 
