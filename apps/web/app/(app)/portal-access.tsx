@@ -41,7 +41,8 @@ export function PortalAccessCard({ contactId, email, canWrite, onChange }: { con
     try {
       made = await ask();
     } catch (err) {
-      if (!(err instanceof ApiFailure && err.code === 'check_person') || !confirm(`${err.message}\n\nIf not, make a new contact for them instead.`)) throw err;
+      if (!(err instanceof ApiFailure && err.code === 'check_person')) throw err;
+      if (!confirm(`${err.message}\n\nIf not, make a new contact for them instead.`)) return;
       made = await ask(String(err.details.email));
     }
     setRound((n) => n + 1);
