@@ -803,7 +803,10 @@ export const sendContractInput = z.strictObject({ expectedRevision: z.int().chec
 export type SendContractInput = z.infer<typeof sendContractInput>;
 export const reopenContractInput = z.strictObject({ expectedRevision: z.int().check(z.minimum(0)) });
 export type ReopenContractInput = z.infer<typeof reopenContractInput>;
-export const listContractsQuery = z.object({ ...listContactsQuery.shape, status: z.optional(contractStatus) });
+export const listContractsQuery = z.strictObject({
+  q: listContactsQuery.shape.q, cursor: listContactsQuery.shape.cursor, status: z.optional(contractStatus),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+});
 export type ListContractsQuery = z.infer<typeof listContractsQuery>;
 
 export interface ContractParty { name: string; contact: string | null; gstin: string | null; address: Record<string, string>; email: string | null; phone: string | null }

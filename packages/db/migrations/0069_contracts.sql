@@ -30,6 +30,8 @@ create table contracts (
   declined_at    timestamptz,
   decline_reason text check (btrim(decline_reason) <> '' and char_length(decline_reason) <= 2000),
   revision       integer not null default 0 check (revision >= 0),
+  -- What the create asked for, so a retry is known also after the contract was changed.
+  create_hash    bytea not null check (octet_length(create_hash) = 32),
   created_at     timestamptz not null default now(),
   updated_at     timestamptz not null default now(),
   deleted_at     timestamptz,
@@ -87,7 +89,7 @@ create trigger trg_contracts_updated before update on contracts for each row exe
 
 -- What signing writes is not granted, so only portal_sign() below can record it.
 grant select on contracts to app_user;
-grant insert (id, workspace_id, number, title, contact_id, quote_id, body) on contracts to app_user;
+grant insert (id, workspace_id, number, title, contact_id, quote_id, body, create_hash) on contracts to app_user;
 grant update (title, contact_id, quote_id, body, status, sender_name, revision, deleted_at, updated_at) on contracts to app_user;
 alter table contracts enable row level security;
 alter table contracts force row level security;
@@ -139,7 +141,7 @@ begin
   select * into k from contracts t where t.workspace_id = ws and t.id = p_contract and t.contact_id = client.id and t.status <> 'draft' and t.deleted_at is null for update;
   if not found then return 'not_found'; end if;
   digest := contract_digest(k.number, k.title, k.body, k.parties, k.sender_name, k.sent_at);
-  if contract_version(digest, app_portal_who()) <> p_version then return 'stale'; end if;
+  if contract_version(digest, app_portal_who()) is distinct from p_version then return 'stale'; end if;
   if k.status = 'signed' then return case when p_sign and k.signed_name = p_name and k.signed_email = me.email::text then 'ok' else 'answered' end; end if;
   if k.status = 'declined' then return case when not p_sign and k.decline_reason is not distinct from p_reason then 'ok' else 'answered' end; end if;
 

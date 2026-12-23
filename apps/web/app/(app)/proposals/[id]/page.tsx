@@ -214,7 +214,7 @@ function ProposalView({ id }: { id: string }) {
                 <Button onClick={() => void invoice()} disabled={writing || dirty || notesDirty}><Receipt /> Create invoice</Button>
               )}
               {quote.status === 'accepted' && (
-                <Button variant="outline" onClick={() => void contract()} disabled={moving || saving || dirty || notesDirty}><Signature /> Make a contract</Button>
+                <Button variant="outline" onClick={() => void contract()} disabled={writing || dirty || notesDirty}><Signature /> Make a contract</Button>
               )}
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
                 <Button key={to} variant={variant} onClick={() => void move(to)} disabled={writing || dirty || notesDirty}><Icon /> {label}</Button>

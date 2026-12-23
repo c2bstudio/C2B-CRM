@@ -512,6 +512,7 @@ export const contracts = pgTable('contracts', {
   declinedAt: ts('declined_at'),
   declineReason: text('decline_reason'),
   revision: integer('revision').notNull().default(0),
+  createHash: bytea('create_hash').notNull(),
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
@@ -532,6 +533,7 @@ export const contracts = pgTable('contracts', {
   check('contracts_signed_agent_check', sql`char_length(signed_agent) <= 500`),
   check('contracts_decline_reason_check', sql`btrim(decline_reason) <> '' and char_length(decline_reason) <= 2000`),
   check('contracts_revision_check', sql`revision >= 0`),
+  check('contracts_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('ck_contracts_sent', sql`(status = 'draft') = (sent_at is null) and (sent_at is null) = (parties is null) and (sent_at is null) = (sender_name is null)`),
   check('ck_contracts_text', sql`status = 'draft' or btrim(body) <> ''`),
   check('ck_contracts_signed', sql`(status = 'signed') = (signed_at is not null) and (signed_at is null) = (signed_name is null)

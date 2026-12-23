@@ -9,7 +9,7 @@ import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.se
 import { webOrigin } from '../brand/host.js';
 import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockContact } from '../paging.js';
+import { decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
 
 const fail = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const notFound = (what = 'Contract') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
@@ -25,11 +25,11 @@ const rowColumns = { id: contracts.id, number: contracts.number, title: contract
 const columns = {
   ...rowColumns, quoteId: contracts.quoteId, body: contracts.body, parties: contracts.parties, senderName: contracts.senderName, sentAt: contracts.sentAt,
   signedAt: contracts.signedAt, signedName: contracts.signedName, signedEmail: contracts.signedEmail, signedDigest: contracts.signedDigest, signedIp: contracts.signedIp, signedAgent: contracts.signedAgent,
-  declinedAt: contracts.declinedAt, declineReason: contracts.declineReason, revision: contracts.revision, updatedAt: contracts.updatedAt, deletedAt: contracts.deletedAt,
+  declinedAt: contracts.declinedAt, declineReason: contracts.declineReason, revision: contracts.revision, updatedAt: contracts.updatedAt, deletedAt: contracts.deletedAt, createHash: contracts.createHash,
 };
 type Found = Awaited<ReturnType<ContractsService['find']>>;
 
-const toContract = ({ signedAt, signedName, signedEmail, signedDigest, signedIp, signedAgent, deletedAt: _, ...k }: NonNullable<Found>): Contract => ({
+const toContract = ({ signedAt, signedName, signedEmail, signedDigest, signedIp, signedAgent, deletedAt: _, createHash: _hash, ...k }: NonNullable<Found>): Contract => ({
   ...k, number: contractNumber(k.number), parties: k.parties as SharedContract['parties'],
   signed: signedAt ? { name: signedName!, email: signedEmail!, at: signedAt.toISOString(), digest: signedDigest! } : null,
   signedFrom: signedAt ? { ip: signedIp, browser: signedAgent } : null,
@@ -81,19 +81,20 @@ export class ContractsService {
   /** A draft with the workspace's starting text, filled in from the client and the quote. */
   async create(ctx: AuthContext, input: CreateContractInput, meta: RequestMeta): Promise<{ contract: Contract; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
+    const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
       // One number at a time per workspace; a second try of the same create waits here for the first.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('contract_number:' || ${ctx.workspaceId}, 0))`);
       const had = await this.find(tx, input.id);
       if (had?.deletedAt) throw new GoneException({ error: { code: 'contract_deleted', message: 'This contract was created and has since been deleted' } });
+      if (had) { // before the proposal is read: it may be changed or gone by the time of a retry
+        assertSameCreate(had.createHash, hash);
+        return { contract: toContract(had), created: false };
+      }
       const [quote] = input.quoteId ? await tx.select().from(quotes).where(and(eq(quotes.id, input.quoteId), isNull(quotes.deletedAt))) : [];
       if (input.quoteId && !quote) throw notFound('Proposal');
       const title = input.title ?? quote!.title;
       const contactId = input.contactId ?? quote?.contactId ?? null;
-      if (had) {
-        if (had.title !== title || had.contactId !== contactId || had.quoteId !== (input.quoteId ?? null)) throw fail('id_taken', 'Use a new id for this contract');
-        return { contract: toContract(had), created: false };
-      }
       if (contactId) await lockContact(tx, contactId);
       const [client] = contactId ? await tx.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, contactId)) : [];
       const [ws] = await tx.select({ name: workspaces.name, legalName: workspaces.legalName, timezone: workspaces.timezone }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
@@ -107,8 +108,8 @@ export class ContractsService {
       }).slice(0, MAX_CONTRACT);
       const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${contracts.number}), 0) + 1` }).from(contracts) as [{ next: number }];
       // Named columns only: the role may not write the rest, not even as defaults.
-      const made = await tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, quote_id, body)
-        values (${input.id}, ${ctx.workspaceId}, ${Number(next)}, ${title}, ${contactId}, ${input.quoteId ?? null}, ${body}) on conflict (id) do nothing returning id`);
+      const made = await tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, quote_id, body, create_hash)
+        values (${input.id}, ${ctx.workspaceId}, ${Number(next)}, ${title}, ${contactId}, ${input.quoteId ?? null}, ${body}, ${hash}) on conflict (id) do nothing returning id`);
       if (!(made as unknown as { rows: unknown[] }).rows.length) throw fail('id_taken', 'Use a new id for this contract');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contract.created', meta, { type: 'contract', id: input.id });
       return { contract: await this.read(tx, input.id), created: true };

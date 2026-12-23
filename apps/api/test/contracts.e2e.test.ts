@@ -53,6 +53,10 @@ describe('writing one', () => {
     expect(k.body).toContain('₹41,300.00, taxes included');
     expect(contractGaps(k.body)).toContain('[city]');
 
+    const again = { id: newId(), quoteId: q.id };
+    await made('/v1/contracts', again);
+    await call('DELETE', `/v1/quotes/${q.id}`);
+    expect((await call('POST', '/v1/contracts', again)).statusCode).toBe(200); // a retry after the proposal is gone
     const look = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null };
     expect((await call('PUT', '/v1/document-settings', { ...look, expectedRevision: 0, contractText: 'Ours: {{client}}, {{title}}.' })).statusCode).toBe(200);
     expect((await start(c.id)).body).toBe('Ours: Lotus Dental, Website.');
@@ -65,7 +69,7 @@ describe('writing one', () => {
     const body = { id, title: 'Once' };
     const both = await Promise.all([call('POST', '/v1/contracts', body), call('POST', '/v1/contracts', body)]);
     expect(both.map((r) => r.statusCode).sort()).toEqual([200, 201]);
-    expect(code(await call('POST', '/v1/contracts', { id, title: 'Other' }))).toBe('id_taken');
+    expect(code(await call('POST', '/v1/contracts', { id, title: 'Other' }))).toBe('id_reused');
     expect(code(await call('POST', '/v1/contracts', { id, title: 'Once' }, other))).toBe('id_taken');
     const [x, y] = await Promise.all([start(), start()]);
     expect(x.number).not.toBe(y.number);
@@ -76,7 +80,7 @@ describe('writing one', () => {
     for (const bad of [{ id: newId() }, { id: newId(), title: ' ' }, { id: newId(), title: 'x', status: 'signed' }, { id: 'x', title: 'x' }]) expect((await call('POST', '/v1/contracts', bad)).statusCode).toBe(400);
     expect((await call('PATCH', `/v1/contracts/${k.id}`, { expectedRevision: 0, body: 'x'.repeat(30_001) })).statusCode).toBe(400);
     const c = await contact('Mine');
-    expect((await call('POST', '/v1/contracts', { id: newId(), title: 'x', contactId: c.id }, other)).statusCode).toBeGreaterThanOrEqual(400);
+    expect((await call('POST', '/v1/contracts', { id: newId(), title: 'x', contactId: c.id }, other)).statusCode).toBe(400); // as for any client that is not theirs
     for (const [method, url, body] of [
       ['GET', '', undefined], ['PATCH', '', { expectedRevision: 0, title: 'x' }], ['POST', '/send', { expectedRevision: 0, senderName: 'x' }], ['POST', '/reopen', { expectedRevision: 0 }], ['DELETE', '', undefined],
     ] as const) {
@@ -91,6 +95,10 @@ describe('writing one', () => {
     const edit = (body: string) => call('PATCH', `/v1/contracts/${k.id}`, { expectedRevision: k.revision, body });
     expect((await edit('One')).json()).toMatchObject({ body: 'One', revision: 1 });
     expect((await edit('One')).statusCode).toBe(200); // sent again
+    const race = await Promise.all(['Three', 'Four'].map((body) => call('PATCH', `/v1/contracts/${k.id}`, { expectedRevision: 1, body })));
+    expect(race.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    expect((await call('POST', '/v1/contracts', { id: k.id, title: 'Findable' })).statusCode).toBe(200); // the create again, after edits
+    expect((await call('GET', '/v1/contracts?owner=me')).statusCode).toBe(400);
     expect(code(await edit('Two'))).toBe('stale');
     const list = async (q: string) => ((await call('GET', `/v1/contracts?${q}`)).json() as ContractPage).items.map((i) => i.id);
     expect(await list('q=findab')).toEqual([k.id]);
