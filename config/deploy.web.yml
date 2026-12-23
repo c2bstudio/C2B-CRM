@@ -25,7 +25,7 @@ registry:
     - KAMAL_REGISTRY_PASSWORD
 
 builder:
-  arch: amd64
+  arch: <%= ENV.fetch("KAMAL_ARCH", "amd64") %>
   dockerfile: apps/web/Dockerfile
   context: .
   args:

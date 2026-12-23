@@ -159,6 +159,15 @@ export async function whatsappDeleteTemplate(token: string, wabaId: string, meta
   await graph(token, 'DELETE', `${wabaId}/message_templates?${new URLSearchParams({ hsm_id: metaId, name })}`, undefined, go);
 }
 
+/** A sign-in code, in an approved template of the category "Authentication" with a "Copy code" button. */
+export async function whatsappSignInCode(token: string, numberId: string, template: string, to: string, code: string, go: typeof fetch = fetch): Promise<void> {
+  const parameters = [{ type: 'text', text: code }];
+  await graph(token, 'POST', `${numberId}/messages`, {
+    messaging_product: 'whatsapp', recipient_type: 'individual', to: to.slice(1), type: 'template',
+    template: { name: template, language: { code: 'en' }, components: [{ type: 'body', parameters }, { type: 'button', sub_type: 'url', index: '0', parameters }] },
+  }, go, 8000);
+}
+
 /** Sealed with a server key we no longer have: as good as refused, only connecting again helps. */
 function tokenOf(setup: WhatsappSetup, id: string, secret: Uint8Array): string {
   try { return (JSON.parse(openCredential(setup.key, whatsappOwner(id), secret)) as { token: string }).token; } catch { throw new MetaRefused('This token cannot be read any more'); }

@@ -15,10 +15,12 @@ permissions:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # An image for an ARM server is built on one: imitating it takes several times as long.
+    runs-on: ${{ vars.KAMAL_ARCH == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     timeout-minutes: 30
     environment: production
     env:
+      KAMAL_ARCH: ${{ vars.KAMAL_ARCH || 'amd64' }}
       KAMAL_HOST: ${{ vars.KAMAL_HOST }}
       API_HOST: ${{ vars.API_HOST }}
       WEB_HOST: ${{ vars.WEB_HOST }}
@@ -40,6 +42,8 @@ jobs:
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
       META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
       WHATSAPP_VERIFY_TOKEN: ${{ secrets.WHATSAPP_VERIFY_TOKEN }}
+      SIGNIN_WHATSAPP_TOKEN: ${{ secrets.SIGNIN_WHATSAPP_TOKEN }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       MSG91_AUTH_KEY: ${{ secrets.MSG91_AUTH_KEY }}
       MSG91_WEBHOOK_KEY: ${{ secrets.MSG91_WEBHOOK_KEY }}
@@ -64,6 +68,9 @@ jobs:
       WHATSAPP_CONFIG_ID: ${{ vars.WHATSAPP_CONFIG_ID }}
       CUSTOM_DOMAIN_TARGET: ${{ vars.CUSTOM_DOMAIN_TARGET }}
       CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+      SIGNIN_WHATSAPP_NUMBER_ID: ${{ vars.SIGNIN_WHATSAPP_NUMBER_ID }}
+      SIGNIN_WHATSAPP_TEMPLATE: ${{ vars.SIGNIN_WHATSAPP_TEMPLATE || 'sign_in_code' }}
+      AI_PRICE_PAISE: ${{ vars.AI_PRICE_PAISE || '500' }}
       SMS_PRICE_PAISE: ${{ vars.SMS_PRICE_PAISE || '30' }}
       AI_PRICE_PAISE: ${{ vars.AI_PRICE_PAISE || '500' }}
       INBOUND_EMAIL_BUCKET: ${{ vars.INBOUND_EMAIL_BUCKET }}

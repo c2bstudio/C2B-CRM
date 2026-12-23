@@ -47,7 +47,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean; /** Sign-in codes on WhatsApp. */ codes: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -62,7 +62,9 @@ export const me = z.object({
   workspace: z.object({ id: z.uuid(), name: z.string(), slug: z.string() }),
   role,
   mfaEnabled: z.boolean(),
-  /** Owners and admins must turn on two-factor sign-in. */
+  /** The last four digits of the number their codes go to on WhatsApp; null with an authenticator app. */
+  mfaPhone: z.nullable(z.string()),
+  /** Owners and admins must use an authenticator app. */
   mfaSetupRequired: z.boolean(),
   /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
   confirmEmail: z.boolean(),
@@ -110,11 +112,11 @@ export type AcceptAsNewUserInput = z.infer<typeof acceptAsNewUserInput>;
 export interface InvitationPreview { workspaceName: string; inviterName: string | null; email: string; role: Role; expiresAt: string; accountExists: boolean }
 
 // Two-factor sign-in ------------------------------------------------------------
-/** A 6-digit authenticator code, or a recovery code such as abcde-fghij. */
+/** A 6-digit code from an authenticator app or WhatsApp, or a recovery code such as abcde-fghij. */
 export const mfaCode = z.string().check(
   z.trim(),
   z.toLowerCase(),
-  z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code from your app, or a recovery code'),
+  z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code, or a recovery code'),
 );
 export const mfaCodeInput = z.object({ code: mfaCode });
 export type MfaCodeInput = z.infer<typeof mfaCodeInput>;
@@ -125,7 +127,9 @@ export interface MfaSetup { otpauthUrl: string; qrSvg: string; secret: string }
 export type InviteOutcome = 'joined' | 'already_member' | 'invalid' | 'email_mismatch';
 export interface SessionIssued { token: string; expiresAt: string; invite?: InviteOutcome }
 /** Sign-in either issues a session or asks for the second factor. */
-export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
+export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string; /** Codes come on WhatsApp: the end of the number, and whether one is on its way. */ whatsapp?: { to: string; sent: boolean } };
+export const mfaResendInput = z.strictObject({ challenge: mfaVerifyInput.shape.challenge });
+export type MfaResendInput = z.infer<typeof mfaResendInput>;
 
 // Contacts ----------------------------------------------------------------------
 /** E.164, after removing spaces, dashes, dots and brackets people type. */
@@ -133,6 +137,10 @@ export const phone = z.string().check(
   z.overwrite((v) => v.replace(/[\s().-]/g, '')),
   z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
 );
+/** The number to turn sign-in codes on for; left out to get a code on the one in use. */
+export const mfaPhoneInput = z.strictObject({ phone: z.optional(phone) });
+export type MfaPhoneInput = z.infer<typeof mfaPhoneInput>;
+
 const contactName = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200));
 /** Optional text: blank means "none". */
 const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);

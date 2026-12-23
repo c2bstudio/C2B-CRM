@@ -11,6 +11,7 @@ import { pendingInvite } from '@/lib/pending-invite';
 import { noteSignedIn } from '@/lib/signed-in';
 import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
+import { SendCode } from '../whatsapp-codes';
 
 /** Only same-site paths, so a crafted link cannot send people elsewhere after sign-in. */
 const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*(?:\?workspace=[\w-]+)?$/.test(value) ? value : '/');
@@ -24,7 +25,7 @@ function SignIn() {
   // Coming from an invitation: accept it as part of signing in. This is also
   // how someone with no workspace left gets back in.
   const invite = params.get('invite') ? pendingInvite.peek() ?? undefined : undefined;
-  const [challenge, setChallenge] = useState<string | null>(null);
+  const [step, setStep] = useState<Extract<SignInResult, { mfaRequired: true }> | null>(null);
   const done = (res: SessionIssued) => {
     noteSignedIn(true);
     if (!res.invite) return router.replace(next);
@@ -35,9 +36,14 @@ function SignIn() {
     window.location.assign('/');
   };
 
-  if (challenge) {
+  if (step) {
+    const { challenge, whatsapp } = step;
     return (
-      <AuthShell title="Enter your code" intro="Open your authenticator app and enter the 6-digit code. Lost your phone? Use a recovery code.">
+      <AuthShell title="Enter your code" intro={!whatsapp
+        ? 'Open your authenticator app and enter the 6-digit code. Lost your phone? Use a recovery code.'
+        : whatsapp.sent
+          ? `We sent a 6-digit code on WhatsApp to the number ending in ${whatsapp.to}. Lost your phone? Use a recovery code.`
+          : `We could not send a code on WhatsApp to the number ending in ${whatsapp.to}. Ask for another, or use a recovery code.`}>
         <AuthForm
           key="code"
           schema={mfaCodeInput}
@@ -47,7 +53,8 @@ function SignIn() {
             done(await api<SessionIssued>('/v1/auth/2fa/verify', { method: 'POST', body: { challenge, code } }));
           }}
         />
-        <Button variant="link" className="mt-4 self-start px-0" onClick={() => setChallenge(null)}>Back to password</Button>
+        {whatsapp && <div className="mt-4"><SendCode label="Send another code" ask={() => api('/v1/auth/2fa/resend', { method: 'POST', body: { challenge } })} /></div>}
+        <Button variant="link" className="mt-4 self-start px-0" onClick={() => setStep(null)}>Back to password</Button>
       </AuthShell>
     );
   }
@@ -64,7 +71,7 @@ function SignIn() {
         ]}
         submit={async (body) => {
           const res = await api<SignInResult>('/v1/auth/sign-in', { method: 'POST', body: { ...body, invite } });
-          if ('mfaRequired' in res) setChallenge(res.challenge);
+          if ('mfaRequired' in res) setStep(res);
           else done(res);
         }}
         footer={brand.custom ? undefined : { text: `New to ${brand.name}?`, href: '/sign-up', link: 'Create an account' }}

@@ -1,8 +1,8 @@
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res, UnauthorizedException, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  forgotPasswordInput, mfaVerifyInput, resetPasswordInput, signInInput, signUpInput, switchWorkspaceInput, verifyEmailInput,
-  type ForgotPasswordInput, type Me, type MfaVerifyInput, type ResetPasswordInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput, type VerifyEmailInput, type VerifyEmailSent,
+  forgotPasswordInput, mfaResendInput, mfaVerifyInput, resetPasswordInput, signInInput, signUpInput, switchWorkspaceInput, verifyEmailInput,
+  type ForgotPasswordInput, type Me, type MfaResendInput, type MfaVerifyInput, type ResetPasswordInput, type SessionIssued, type SignInInput, type SignInResult, type SignUpInput, type SwitchWorkspaceInput, type VerifyEmailInput, type VerifyEmailSent,
 } from '@c2b/schemas';
 import { ZodPipe } from '../zod.pipe.js';
 import { CONFIG } from '../tokens.js';
@@ -11,7 +11,7 @@ import { clientIp } from '../client-ip.js';
 import { MfaService } from '../mfa/mfa.service.js';
 import { readChallenge } from '../mfa/totp.js';
 import { AuthService, type AuthContext } from './auth.service.js';
-import { clearAccountLimit, clearMfaLimit, limitAuth, limitForgot, limitMfa, limitVerifySend } from './rate-limit.js';
+import { clearAccountLimit, clearMfaLimit, limitAuth, limitCodeSends, limitForgot, limitMfa, limitVerifySend } from './rate-limit.js';
 import { Auth, SESSION_COOKIE, SessionGuard, sessionToken } from './session.guard.js';
 import { requestMeta, sendSession } from './session-cookie.js';
 
@@ -44,7 +44,7 @@ export class AuthController {
     await limitAuth(clientIp(req), body.email);
     const result = await this.auth.signIn(body, requestMeta(req));
     await clearAccountLimit(clientIp(req), body.email);
-    if ('challenge' in result) return { mfaRequired: true, challenge: result.challenge };
+    if ('challenge' in result) return { mfaRequired: true, ...result };
     return sendSession(res, result.session, this.config);
   }
 
@@ -62,10 +62,20 @@ export class AuthController {
     await limitMfa(clientIp(req), userId);
     const session = await this.auth.completeSignIn(userId, passwordStamp, requestMeta(req), {
       inviteHash: invite,
-      verify: (tx) => this.mfa.verifySignIn(tx, body.code, mfaStamp),
+      verify: (tx) => this.mfa.verifySignIn(tx, userId, body.code, mfaStamp),
     });
     await clearMfaLimit(userId);
     return sendSession(res, session, this.config);
+  }
+
+  /** Another code on WhatsApp for a sign-in that is under way. */
+  @Post('2fa/resend')
+  @HttpCode(204)
+  async resend(@Body(new ZodPipe(mfaResendInput)) body: MfaResendInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitCodeSends(clientIp(req));
+    const challenge = readChallenge(body.challenge, this.config.SESSION_SECRET);
+    if (!challenge) throw new UnauthorizedException({ error: { code: 'challenge_expired', message: 'Sign-in timed out. Enter your password again.' } });
+    await this.mfa.resend(challenge.userId, challenge.mfaStamp);
   }
 
   /** Always the same answer, whether the address has an account or not. */

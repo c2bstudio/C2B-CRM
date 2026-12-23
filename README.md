@@ -97,6 +97,16 @@ Each workspace connects its own WhatsApp number through Meta's Cloud API, and pa
 
 Someone who writes STOP, or whom your team notes as not wanting messages, gets nothing more: no templates, no campaigns and no answers. When they write to you again after that, someone on the team can answer them by hand for 24 hours, and the inbox says that they opted out. Templates and campaigns stay off until they write START, or your team notes that they agreed again. Campaigns and workflows send approved templates only, and only to people who wrote to that number before or agreed to it.
 
+### Sign-in codes on WhatsApp
+
+Members and viewers may get their second sign-in step on WhatsApp instead of from an authenticator app (Settings, Security). Owners and admins may not, because they protect every client's data. The codes come from the product's own number, not from a customer's. Off until `SIGNIN_WHATSAPP_NUMBER_ID` and `SIGNIN_WHATSAPP_TOKEN` are set for the API.
+
+1. In your Meta app, under WhatsApp, take the id of the phone number ("Phone number ID"). Meta's free test number works for up to five phones you list there.
+2. In WhatsApp Manager, make a template named `sign_in_code`, language English (`en`), category Authentication, with a "Copy code" button and an expiry of 10 minutes. Another name goes in `SIGNIN_WHATSAPP_TEMPLATE`.
+3. In Meta Business settings, make a system user with access to the WhatsApp account and the permission `whatsapp_business_messaging`, and a token for it that does not expire. That is `SIGNIN_WHATSAPP_TOKEN`.
+
+A code lasts 10 minutes and works once. A person gets at most five an hour, with a minute between two. If WhatsApp is down, their recovery codes still work, and an owner can reset their second step in Settings, Team. Meta charges you for each code.
+
 ### SMS
 
 SMS go to Indian mobile numbers through one MSG91 account that all workspaces share. Each one is paid from the wallet of the workspace's agency (`SMS_PRICE_PAISE` for each part), so billing must be set up too. Off until `MSG91_AUTH_KEY` and `MSG91_WEBHOOK_KEY` are set (API and worker).
@@ -234,9 +244,9 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_STATUS_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Variables | `KAMAL_HOST`, `KAMAL_ARCH` (`arm64` for an ARM server, else leave it out), `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `SIGNIN_WHATSAPP_NUMBER_ID`, `SIGNIN_WHATSAPP_TEMPLATE`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_STATUS_URL`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
 | Variables with a default, or of one feature | `SMS_PRICE_PAISE`, `AI_PRICE_PAISE`, `EMAIL_FROM`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_TOPIC_ARN`, `ACCOUNT_EMAIL_REGION`, `ACCOUNT_SES_CONFIGURATION_SET`, `INBOUND_EMAIL_DOMAIN`, `INBOUND_EMAIL_BUCKET`, `SES_INBOUND_TOPIC_ARN`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `CLOUDFLARE_API_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `ANTHROPIC_API_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `SIGNIN_WHATSAPP_TOKEN`, `ANTHROPIC_API_KEY`, `CLOUDFLARE_API_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 
@@ -250,6 +260,19 @@ Kamal also needs the three values the workflow fills in itself:
 | `KAMAL_REGISTRY_USERNAME` | your GitHub username (images go to ghcr.io) |
 | `KAMAL_REGISTRY_PASSWORD` | a GitHub token with `write:packages` |
 | `GIT_SHA` | `git rev-parse HEAD`, reported by the app as its release |
+
+### On free plans
+
+Enough to try everything and for the first few customers. Check the providers' current limits before you rely on them.
+
+| Part | Where | Mind |
+|---|---|---|
+| Web, API, worker | One Oracle Cloud Always Free ARM server (Ubuntu), `KAMAL_ARCH=arm64` | Oracle may take back a server that stands idle. Open no ports but SSH: visitors come through the tunnel. |
+| Address, TLS, protection | Cloudflare Free with a Tunnel to `http://localhost:80` | The domain's name servers must be Cloudflare's. |
+| Files | Cloudflare R2 | Production needs the virus scanner with it, which takes 3 to 4 GB of memory. |
+| Database | Supabase Free, region Mumbai | It pauses after a week without use and has no backups: move to a paid plan before real customer data goes in. |
+
+Supabase's direct address answers only over IPv6 on the free plan, and GitHub Actions has only IPv4. Use the address of its shared pooler in **session mode** (port 5432) for all three logins, copied from "Connect" in its dashboard, with the project's reference after the role: `postgres.<project-ref>` in `MIGRATION_DATABASE_URL`, `crm_app.<project-ref>` in `DATABASE_URL` and `crm_worker.<project-ref>` in `WORKER_DATABASE_URL`. Set the passwords of the two roles first (see Production database logins).
 
 Release rules:
 

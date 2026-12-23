@@ -129,7 +129,7 @@ export const TOPICS: Topic[] = [
   {
     id: 'two-factor', group: 'Account and data', title: 'Two-factor sign-in and lost phones', intro: 'A second step, so a stolen password is not enough.',
     steps: [
-      'Open Settings, Security and scan the code with an authenticator app.',
+      'Open Settings, Security and scan the code with an authenticator app. Members and viewers can get their codes on WhatsApp instead, where that is set up.',
       'Keep the recovery codes somewhere other than your phone. Each works once.',
       'If your phone is lost, sign in with a recovery code and set up the new phone.',
       'No codes left? An owner of your workspace can reset your second step in Settings, Team.',

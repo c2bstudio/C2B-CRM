@@ -72,6 +72,7 @@ import { HealthController } from './health.controller.js';
 import { InvitationsController, MembersController } from './members/members.controller.js';
 import { MembersService } from './members/members.service.js';
 import { MfaController } from './mfa/mfa.controller.js';
+import { PhoneCodesService } from './mfa/phone-codes.service.js';
 import { MfaService } from './mfa/mfa.service.js';
 import { ProfileController } from './profile/profile.controller.js';
 import { ProfileService } from './profile/profile.service.js';
@@ -119,6 +120,7 @@ export class AppModule {
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
         AuthService,
+        PhoneCodesService,
         MfaService,
         MembersService,
         ContactsService,

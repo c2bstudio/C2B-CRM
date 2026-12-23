@@ -11,6 +11,7 @@ import type { Config } from '../config.js';
 import { botCheck } from '../bot-check.js';
 import { mfaStampOf, signChallenge } from '../mfa/totp.js';
 import { callsOut, callsOver } from '../public-api/calls-out.js';
+import { PhoneCodesService } from '../mfa/phone-codes.service.js';
 import { isDisposable } from './disposable.js';
 
 /** Idle sessions expire after 14 days; activity slides that window. */
@@ -60,6 +61,7 @@ export class AuthService {
   constructor(
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
+    private readonly codes: PhoneCodesService,
   ) {}
 
   /** Tests answer for the web app. */
@@ -99,7 +101,7 @@ export class AuthService {
   }
 
   /** Step one. Users with two-factor sign-in get a challenge instead of a session. */
-  async signIn(input: SignInInput, meta: RequestMeta): Promise<{ session: IssuedSession } | { challenge: string }> {
+  async signIn(input: SignInInput, meta: RequestMeta): Promise<{ session: IssuedSession } | { challenge: string; whatsapp?: { to: string; sent: boolean } }> {
     const [user] = await withoutTenant(this.db, async (tx) =>
       rows<{ id: string; password_hash: string | null; mfa_enabled: boolean }>(
         await tx.execute(sql`select id, password_hash, mfa_enabled from auth_find_user(${input.email})`),
@@ -112,7 +114,15 @@ export class AuthService {
     const challenge = async () => {
       // Ties the challenge to this 2FA setup: after a reset or a new setup it is refused.
       const [mfa] = await withoutTenant(this.db, async (tx) =>
-        rows<{ secret: Buffer | Uint8Array | null }>(await tx.execute(sql`select secret from auth_mfa_state()`)), { actorId: user.id });
+        rows<{ secret: Buffer | Uint8Array | null; phone: string | null }>(await tx.execute(sql`select secret, phone from auth_mfa_state()`)), { actorId: user.id });
+      if (mfa?.phone) {
+        const outcome = await this.codes.send(user.id);
+        return {
+          // As long as the code lasts: a message can take a while.
+          challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp, mfaStamp: this.codes.stamp(mfa.phone) }, this.config.SESSION_SECRET, 10 * 60_000),
+          whatsapp: { to: mfa.phone.slice(-4), sent: outcome === 'sent' || outcome === 'wait' },
+        };
+      }
       // No secret (2FA turned off in between): a stamp no setup can match.
       const mfaStamp = mfa?.secret ? mfaStampOf(mfa.secret) : 'none';
       return { challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp, mfaStamp }, this.config.SESSION_SECRET) };
@@ -314,6 +324,7 @@ export class AuthService {
           user: { id: users.id, email: users.email, name: users.name },
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
+          mfaPhone: sql<string | null>`(select right(phone, 4) from auth_mfa_state())`,
           emailVerifiedAt: users.emailVerifiedAt,
           mustConfirm: users.mustConfirm,
           operator: sql<boolean>`is_operator()`,
@@ -335,7 +346,8 @@ export class AuthService {
         agency: row.agency,
         brand: row.brand,
         mfaEnabled: row.mfaEnabled,
-        mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
+        mfaPhone: row.mfaPhone,
+        mfaSetupRequired: (!row.mfaEnabled || row.mfaPhone !== null) && (auth.role === 'owner' || auth.role === 'admin'),
         confirmEmail: !!this.config.EMAIL_FROM && row.mustConfirm && !row.emailVerifiedAt && auth.role === 'owner',
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),
       };
