@@ -81,7 +81,8 @@ export class PdfService {
       throw Object.assign(busy(), { cause: err });
     } finally {
       clearTimeout(timer);
-      const gone = chrome.exitCode !== null || chrome.pid === undefined ? undefined : new Promise((done) => chrome.once('exit', done));
+      const ended = chrome.exitCode !== null || chrome.signalCode !== null || chrome.pid === undefined;
+      const gone = ended ? undefined : new Promise((done) => chrome.once('exit', done));
       chrome.kill('SIGKILL');
       await gone;
       await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
