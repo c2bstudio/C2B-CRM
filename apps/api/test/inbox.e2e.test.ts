@@ -6,6 +6,7 @@ import type { ChatWidget, Conversation, ConversationPage, MessagePage, PublicCha
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
+let pg: Awaited<ReturnType<typeof testApp>>['pg'];
 let base = '';
 let ip = 0;
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'PUT', url: string, body?: object, token?: string, from = `10.41.${Math.floor(++ip / 250)}.${ip % 250}`, chat?: string) =>
@@ -57,7 +58,7 @@ async function stream(path: string, headers: Record<string, string>) {
 }
 
 beforeAll(async () => {
-  ({ app } = await testApp());
+  ({ app, pg } = await testApp());
   await app.listen(0, '127.0.0.1');
   base = `http://127.0.0.1:${(app.getHttpServer().address() as AddressInfo).port}`;
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@inbox.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
@@ -195,6 +196,13 @@ describe('the inbox', () => {
     expect((await reply(d.id, 'See this', { ...noted, mentions: [memberId] })).statusCode).toBe(201);
     expect((await reply(d.id, 'See this', { ...noted, mentions: [] })).json().error.code).toBe('id_taken');
     expect((await reply(d.id, 'See this', { ...noted, mentions: [memberId] })).statusCode).toBe(200);
+    // Also when they left the team in between: it was saved.
+    const [leaver, last] = [newId(), { id: newId(), kind: 'note' }];
+    await pg.query(`insert into users (id, name, email) values ($1, 'Leaver', 'leaver@inbox.test')`, [leaver]);
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) select $1, workspace_id, $2, 'member' from memberships where user_id = $3`, [newId(), leaver, memberId]);
+    expect((await reply(d.id, 'Bye', { ...last, mentions: [leaver] })).statusCode).toBe(201);
+    await pg.query('delete from memberships where user_id = $1', [leaver]);
+    expect((await reply(d.id, 'Bye', { ...last, mentions: [leaver] })).statusCode).toBe(200);
     const page = (await call('GET', `/v1/inbox/${c.id}/messages?limit=1`, undefined, owner)).json() as MessagePage;
     const rest = (await call('GET', `/v1/inbox/${c.id}/messages?limit=1&cursor=${encodeURIComponent(page.nextCursor!)}`, undefined, owner)).json() as MessagePage;
     expect([page.items[0]!.body, rest.items[0]!.body, rest.nextCursor]).toEqual(['Hi', 'Hello', null]);

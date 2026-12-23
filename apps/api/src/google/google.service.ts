@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import {
-  and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleRevoke, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db,
+  and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db,
 } from '@c2b/db';
 import type { FinishGoogleInput, GoogleConnection, StartGoogleInput, UpdateGoogleInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -66,10 +66,9 @@ export class GoogleService {
     if (!grant) throw new BadRequestException({ error: { code: 'google_refused', message: 'Google did not accept this. Connect again.' } });
     const calendar = uses.includes('c');
     const mail = uses.includes('m');
-    if ((calendar && !grant.allowed.includes('calendar')) || (mail && !grant.allowed.includes('mail'))) {
-      await googleRevoke(grant.refreshToken);
+    // Dropped, not revoked: Google would end everything this person allowed us, in their other workspaces too.
+    if ((calendar && !grant.allowed.includes('calendar')) || (mail && !grant.allowed.includes('mail')))
       throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick every box on Google’s page: each is needed for what you picked.' } });
-    }
     await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('google:' || app_workspace_id()::text || ${ctx.userId}, 0))`);
       const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email, mail: googleAccounts.mail }).from(googleAccounts).for('update');

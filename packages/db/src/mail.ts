@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { readBytes, readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
-import type { EmailPost, EmailSetup } from './email.js';
+import { sesId, type EmailPost, type EmailSetup } from './email.js';
 import { googleCall, GoogleRefused, GoogleTrouble, type GoogleAccount, type GoogleSetup } from './google.js';
 import { decodeWords, htmlToText, oneLine, readAddresses, readIds, readMail, tidyText, writeMail, type MailFile } from './mime.js';
 import { FILE_KINDS, putIncoming, readStored, type StorageSetup } from './storage.js';
@@ -52,7 +53,7 @@ const leftOut = (text: string, left: string[]) => (left.length ? `${text}\n\n[No
 
 interface Email {
   external: string; thread: string; rfc: string | null; refs: string[]; mine: boolean; name: string | null; email: string | null; sender: string | null; subject: string; body: string; at: string;
-  marker: string | null; files: KeptFile[]; box?: string;
+  marker: string | null; files: KeptFile[]; box?: string; lease?: number;
 }
 const save = async (db: Db, workspaceId: string, accountId: string | null, mail: Email): Promise<void> => {
   await asJobRunner(db, (tx) => tx.execute(sql`select mail_in(${workspaceId}::uuid, ${accountId}::uuid, ${JSON.stringify(mail)}::jsonb)`));
@@ -139,7 +140,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
     await save(db, box.workspace_id, box.id, {
       external, thread: m.threadId, rfc: readIds(h.get('message-id'))[0] ?? null, refs: [], mine, name: other && (other.name ?? (from?.email === other.email ? from.name : null)), email: other?.email ?? null,
       sender: from && (from.name ?? from.email), subject: oneLine(decodeWords(h.get('subject') ?? ''), 300), body: leftOut(tidyText(plain.join('\n').trim() ? plain.join('\n') : htmlToText(html.join('\n'))), left),
-      at: new Date(Number(m.internalDate) || Date.now()).toISOString(), marker: mine ? markOf(h.get(MARK.toLowerCase())) : null, files: kept,
+      at: new Date(Number(m.internalDate) || Date.now()).toISOString(), marker: mine ? markOf(h.get(MARK.toLowerCase())) : null, files: kept, lease: box.lease,
     });
   };
 
@@ -205,7 +206,7 @@ export async function readInbound(db: Db, setup: MailSetup): Promise<number> {
       const url = new URL(`https://${inbound.bucket}.s3.${inbound.region}.amazonaws.com/${e.payload.object.split('/').map(encodeURIComponent).join('/')}`);
       const res = await go(url, { headers: signAws(inbound.key, inbound.region, 's3', 'GET', url, {}, ''), signal: AbortSignal.timeout(60_000), redirect: 'error' });
       if (!res.ok) throw new Error(`storage answered ${res.status}`);
-      const m = readMail(Buffer.from(await res.arrayBuffer()));
+      const m = readMail(await readBytes(res, 50_000_000)); // SES takes 40 MB at most
       const who = m.replyTo ?? m.from;
       const external = `ses:${m.messageId ?? e.payload.object}`.slice(0, 300);
       const { kept, left } = await keepFiles(setup, e.workspace_id, external, m.files.map((f) => ({ name: f.name, size: f.body.length, type: f.type, read: async () => f.body })));
@@ -222,10 +223,11 @@ export async function readInbound(db: Db, setup: MailSetup): Promise<number> {
 // Answers -----------------------------------------------------------------------------
 interface Out {
   id: string; workspace_id: string; conversation_id: string; lease: number; body: string; author: string | null; business: string; account_id: string | null; refresh_token: Uint8Array | null; mailbox: string; thread: string | null;
-  subject: string; to_email: string | null; to_name: string | null; refs: string[]; stopped: boolean; wanted: number; files: { id: string; name: string; type: string; size: string | number }[];
+  subject: string; to_email: string | null; to_name: string | null; refs: string[]; stopped: boolean; wanted: number; files: { id: string; copy: number; name: string; type: string; size: string | number }[];
 }
 interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; rfc?: string; thread?: string; error?: string }
 const UNSURE = 'We do not know whether this was sent. Look in your sent mail before trying again.';
+const ASK = 'We do not know whether this was sent. Ask before sending it again.';
 
 async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post: EmailPost): Promise<Sent> {
   if (!m.to_email) return { result: 'failed', error: 'There is no address to answer to.' };
@@ -236,7 +238,7 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
   const files: MailFile[] = [];
   if (m.files.length) {
     if (!setup.storage) return { result: 'retry', error: 'Files are not set up on this server.' };
-    for (const f of m.files) files.push({ name: f.name, type: f.type, body: await readStored(setup.storage, m.workspace_id, f.id, setup.go) });
+    for (const f of m.files) files.push({ name: f.name, type: f.type, body: await readStored(setup.storage, m.workspace_id, f.id, f.copy, setup.go) });
   }
   const subject = m.refs.length && !/^re:/i.test(m.subject) ? `Re: ${m.subject}` : m.subject || '(no subject)';
   const common = { to: { name: m.to_name, email: m.to_email }, subject, refs: m.refs.toReversed(), text: m.body, files, headers: { [MARK]: m.id } };
@@ -249,7 +251,8 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
       files.length ? { type: `multipart/related; boundary=${m.id}`, bytes: Buffer.concat([
         Buffer.from(`--${m.id}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(thread)}\r\n--${m.id}\r\nContent-Type: message/rfc822\r\n\r\n`), raw, Buffer.from(`\r\n--${m.id}--\r\n`),
       ]) } : { raw: raw.toString('base64url'), ...thread }, setup.go ?? fetch, 90_000);
-    if (a.status === 200) return { result: 'sent', external: `${m.mailbox.toLowerCase()}:${String(a.body.id)}`, thread: String(a.body.threadId), rfc: undefined };
+    // Without its id it went all the same: reading the mailbox finds it by our mark.
+    if (a.status === 200) return { result: 'sent', external: typeof a.body.id === 'string' ? `${m.mailbox.toLowerCase()}:${a.body.id}` : undefined, thread: typeof a.body.threadId === 'string' ? a.body.threadId : undefined };
     const said = a.body.error as { message?: unknown; errors?: { reason?: string }[] } | undefined;
     if (a.status === 403 && said?.errors?.some((e) => /rateLimitExceeded/i.test(e.reason ?? ''))) return { result: 'retry', error: 'Gmail takes no more mail right now.' };
     return { result: 'failed', error: `Gmail did not take it: ${oneLine(String(said?.message ?? a.status), 200)}` };
@@ -262,19 +265,22 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
   try {
     res = await post(url, signAws(email.key, email.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
   } catch {
-    return { result: 'failed', error: 'We do not know whether this was sent. Ask before sending it again.' };
+    return { result: 'failed', error: ASK };
   }
   if (res.status === 200) {
-    const id = String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '');
+    const id = sesId(res.body);
+    if (!id) return { result: 'sent', thread: m.conversation_id };
     // SES puts its own Message-ID on the mail; answers will name that one.
     return { result: 'sent', external: `ses:${id}`, rfc: `<${id}@${email.region === 'us-east-1' ? 'email' : email.region}.amazonses.com>`, thread: m.conversation_id };
   }
+  // It may have gone before the trouble began.
+  if (res.status >= 500) return { result: 'failed', error: ASK };
   return res.status === 400 ? { result: 'failed', error: 'The mail service did not take this email.' } : { result: 'retry', error: 'The mail service is not taking mail right now.' };
 }
 
 const postAws: EmailPost = async (url, headers, body) => {
   const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(90_000), redirect: 'error' });
-  return { status: res.status, body: await res.text() };
+  return { status: res.status, body: await readText(res) };
 };
 
 /** Sends the answers that wait. Answers how many it tried. */

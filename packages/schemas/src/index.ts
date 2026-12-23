@@ -1937,6 +1937,8 @@ export const sendMessageInput = z.strictObject({
   body: mailBody,
   /** Files already added to this conversation; only for an email. */
   fileIds: z._default(mailFiles, []),
+  /** An answer to an email names the address it was written to: someone else in the thread can write meanwhile. */
+  to: z.optional(z.string().check(z.maxLength(254))),
   /** The people a note is for. */
   mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
 }).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'), z.refine((v) => v.kind === 'reply' || v.fileIds.length === 0, 'A note has no files'));
@@ -1995,9 +1997,12 @@ export const savedReplyInput = z.strictObject({
   body: z.string().check(z.trim(), z.minLength(1, 'Write the answer'), z.maxLength(5000, 'Keep it under 5,000 characters')),
 });
 export const createSavedReplyInput = z.extend(savedReplyInput, { id: v7Id });
-export type SavedReplyInput = z.infer<typeof savedReplyInput>;
+export const updateSavedReplyInput = z.extend(savedReplyInput, { expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export const removeSavedReplyQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type UpdateSavedReplyInput = z.infer<typeof updateSavedReplyInput>;
+export type RemoveSavedReplyQuery = z.infer<typeof removeSavedReplyQuery>;
 export type CreateSavedReplyInput = z.infer<typeof createSavedReplyInput>;
-export interface SavedReply { id: string; name: string; body: string }
+export interface SavedReply { id: string; name: string; body: string; revision: number }
 export const MAX_SAVED_REPLIES = 200;
 
 /** What a visitor sends. The first message starts the conversation. */

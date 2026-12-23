@@ -93,10 +93,18 @@ it('sends from the workspace’s address and from a person’s own, once', async
   expect((await call('POST', '/v1/mail', own)).json()).toMatchObject({ mailbox: 'me@g.test', reply: 'yes' });
   const seen = (await call('GET', `/v1/inbox/${own.id}`, undefined, member)).json() as Conversation;
   expect(seen.reply).toBe('not_yours');
-  const answer = (token: string, over = {}) => call('POST', `/v1/inbox/${own.id}/messages`, { id: newId(), kind: 'reply', body: 'More', ...over }, token);
+  const answer = (token: string, over = {}) => call('POST', `/v1/inbox/${own.id}/messages`, { id: newId(), kind: 'reply', body: 'More', ...((over as { kind?: string }).kind !== 'note' && { to: own.to }), ...over }, token);
   expect((await answer(member)).json().error.code).toBe('cannot_reply');
   expect((await answer(member, { kind: 'note' })).statusCode).toBe(201);
   expect((await answer(owner)).json()).toMatchObject({ delivery: 'queued', files: [] });
+  // Someone who was copied in wrote while the answer was being typed: it does not go to them unseen.
+  const sent = { id: newId(), to: own.to.toUpperCase() };
+  expect((await answer(owner, sent)).statusCode).toBe(201);
+  await pg.query("update conversations set email = 'copied@else.test' where id = $1", [own.id]);
+  for (const to of [own.to, undefined]) expect((await answer(owner, { to })).json().error.code).toBe('stale');
+  expect((await answer(owner, sent)).statusCode).toBe(200);
+  expect((await answer(owner, { to: 'copied@else.test' })).statusCode).toBe(201);
+  await pg.query('update conversations set email = $2 where id = $1', [own.id, own.to]);
   expect((await call('GET', `/v1/inbox/${own.id}`, undefined, other)).statusCode).toBe(404);
 
   // A failed one can be tried again by who may send it.
@@ -113,13 +121,23 @@ it('sends from the workspace’s address and from a person’s own, once', async
   expect(((await call('GET', `/v1/inbox/${own.id}`)).json() as Conversation).reply).toBe('gone');
 });
 
+it('sends an address twenty emails a day at most from the workspace, whoever writes them', async () => {
+  const say = (to: string, token = owner) => call('POST', '/v1/mail', email({ to }), token);
+  for (let n = 0; n < 20; n++) expect((await say('many@new.test', n % 2 ? owner : member)).statusCode).toBe(201);
+  const over = await say('MANY@new.test');
+  expect([over.statusCode, over.json().error.code]).toEqual([403, 'email_limit']);
+  expect((await say('someone@new.test')).statusCode).toBe(201);
+  // A row that is refused leaves no empty conversation behind.
+  expect((await pg.query("select 1 from conversations where email = 'many@new.test'")).rows).toHaveLength(20);
+});
+
 it('sends files of the conversation, once they are checked', async () => {
   const mail = email();
   await call('POST', '/v1/mail', mail);
   const { rows: [who] } = await pg.query<{ workspace_id: string }>('select workspace_id from conversations where id = $1', [mail.id]);
   const file = newId();
   await pg.query("insert into files (id, workspace_id, conversation_id, name, content_type, size_bytes, status) values ($1, $2, $3, 'a.pdf', 'application/pdf', 10, 'checking')", [file, who!.workspace_id, mail.id]);
-  const body = { id: newId(), kind: 'reply', body: 'With it', fileIds: [file] };
+  const body = { id: newId(), kind: 'reply', body: 'With it', fileIds: [file], to: mail.to };
   const url = `/v1/inbox/${mail.id}/messages`;
   expect((await call('POST', url, body)).json().error.code).toBe('file_not_ready');
   expect((await call('POST', url, { ...body, kind: 'note' })).statusCode).toBe(400);
@@ -159,10 +177,19 @@ it('keeps saved answers for the team', async () => {
   expect((await call('POST', '/v1/saved-replies', { ...input, id: newId(), name: 'prices' })).json().error.code).toBe('name_taken');
   expect((await call('POST', '/v1/saved-replies', { ...input, id: newId() }, viewer)).statusCode).toBe(403);
   expect((await call('POST', '/v1/saved-replies', { ...input, name: '' })).statusCode).toBe(400);
-  expect((await call('PATCH', `/v1/saved-replies/${input.id}`, { name: 'Price', body: 'B' })).json()).toEqual({ id: input.id, name: 'Price', body: 'B' });
-  expect((await call('PATCH', `/v1/saved-replies/${input.id}`, { name: 'Price', body: 'B' }, other)).statusCode).toBe(404);
+  const change = { name: 'Price', body: 'B', expectedRevision: 0 };
+  // Two at once: one wins, the other is told.
+  const both = await Promise.all([change, change].map((x) => call('PATCH', `/v1/saved-replies/${input.id}`, x)));
+  expect(both.map((r) => r.statusCode).toSorted()).toEqual([200, 409]);
+  expect(both.find((r) => r.statusCode === 200)!.json()).toEqual({ id: input.id, name: 'Price', body: 'B', revision: 1 });
+  expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+  expect((await call('PATCH', `/v1/saved-replies/${input.id}`, { ...change, expectedRevision: 1 }, other)).statusCode).toBe(404);
+  // Sent again after someone changed it, it is still the one that was made.
+  expect((await call('POST', '/v1/saved-replies', input, member)).json()).toMatchObject({ name: 'Price', revision: 1 });
   expect(((await call('GET', '/v1/saved-replies', undefined, viewer)).json() as SavedReply[])).toHaveLength(1);
   expect((await call('GET', '/v1/saved-replies', undefined, other)).json()).toEqual([]);
-  expect((await call('DELETE', `/v1/saved-replies/${input.id}`, undefined, other)).statusCode).toBe(404);
-  expect((await call('DELETE', `/v1/saved-replies/${input.id}`)).statusCode).toBe(204);
+  expect((await call('DELETE', `/v1/saved-replies/${input.id}?expectedRevision=1`, undefined, other)).statusCode).toBe(404);
+  expect((await call('DELETE', `/v1/saved-replies/${input.id}`)).statusCode).toBe(400);
+  expect((await call('DELETE', `/v1/saved-replies/${input.id}?expectedRevision=0`)).statusCode).toBe(409);
+  expect((await call('DELETE', `/v1/saved-replies/${input.id}?expectedRevision=1`)).statusCode).toBe(204);
 });

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Check, Copy, Trash2 } from 'lucide-react';
-import { createSavedReplyInput, savedReplyInput, type CreateSavedReplyInput, type MailSettings, type SavedReply, type SavedReplyInput } from '@c2b/schemas';
+import { createSavedReplyInput, updateSavedReplyInput, type CreateSavedReplyInput, type MailSettings, type SavedReply, type UpdateSavedReplyInput } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -88,7 +88,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
           </CardHeader>
           <CardContent className="grid gap-6">
             {replies.length === 0 && <p className="text-sm text-muted-foreground">None yet.</p>}
-            {replies.map((r) => <Reply key={`${r.id}:${r.name}:${r.body}`} reply={r} canWrite={canWrite} onChanged={load} />)}
+            {replies.map((r) => <Reply key={r.id} reply={r} canWrite={canWrite} onChanged={load} />)}
             {canWrite && <NewReply key={added} onAdded={async () => { await load(); setAdded((n) => n + 1); }} />}
           </CardContent>
         </Card>
@@ -113,12 +113,18 @@ function Address({ address }: { address: string }) {
 }
 
 function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: boolean; onChanged: () => Promise<void> }) {
-  const { error, busy, done, run } = useSave(savedReplyInput);
+  const { error, busy, done, run } = useSave(updateSavedReplyInput);
+  /** What the fields started from. */
+  const [base, setBase] = useState(reply);
   const [name, setName] = useState(reply.name);
   const [body, setBody] = useState(reply.body);
   const [note, setNote] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
-  const dirty = name !== reply.name || body !== reply.body;
+  const dirty = name !== base.name || body !== base.body;
+  const take = (r: SavedReply) => { setBase(r); setName(r.name); setBody(r.body); };
+  // A newer version fills the fields, but never over what is being typed: then it is shown next to it.
+  const newer = reply.revision !== base.revision;
+  if (newer && !dirty && !busy) take(reply);
   useUnloadWarning(dirty);
   const off = busy || deleting || !canWrite;
   async function remove() {
@@ -126,10 +132,11 @@ function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: bo
     setDeleting(true);
     setNote(null);
     try {
-      await api(`/v1/saved-replies/${reply.id}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
+      await api(`/v1/saved-replies/${reply.id}?expectedRevision=${reply.revision}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
       await onChanged();
     } catch (err) {
       setNote(errorMessage(err));
+      if (err instanceof ApiFailure && err.status === 409) await onChanged();
     } finally {
       setDeleting(false);
     }
@@ -137,10 +144,24 @@ function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: bo
   return (
     <form noValidate className="grid gap-3 border-b pb-6 last:border-0" onSubmit={(e: FormEvent) => {
       e.preventDefault();
-      void run({ name, body }, async (data: SavedReplyInput) => { await api(`/v1/saved-replies/${reply.id}`, { method: 'PATCH', body: data }); await onChanged(); });
+      setNote(null);
+      void run({ name, body, expectedRevision: reply.revision }, async (data: UpdateSavedReplyInput) => {
+        try { take(await api<SavedReply>(`/v1/saved-replies/${reply.id}`, { method: 'PATCH', body: data })); } catch (err) {
+          if (err instanceof ApiFailure && err.status === 409) await onChanged();
+          throw err;
+        }
+        await onChanged();
+      });
     }}>
       <Field label="Name" htmlFor={`n-${reply.id}`}><Input id={`n-${reply.id}`} maxLength={100} value={name} disabled={off} onChange={(e) => setName(e.target.value)} /></Field>
       <Field label="Answer" htmlFor={`b-${reply.id}`}><Textarea id={`b-${reply.id}`} rows={3} maxLength={5000} value={body} disabled={off} onChange={(e) => setBody(e.target.value)} /></Field>
+      {newer && dirty && !busy && (
+        <div className="grid gap-2 rounded-md border p-3 text-sm">
+          <p>Someone else saved this version. Saving yours replaces it.</p>
+          <p className="break-words whitespace-pre-wrap text-muted-foreground"><span className="font-medium">{reply.name}</span>{'\n'}{reply.body}</p>
+          <Button type="button" size="sm" variant="outline" className="w-fit" onClick={() => take(reply)}>Use theirs</Button>
+        </div>
+      )}
       {(error ?? note) && <p role="alert" className="text-sm text-destructive">{error ?? note}</p>}
       {canWrite && (
         <div className="flex items-center justify-between gap-2">

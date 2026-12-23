@@ -26,6 +26,14 @@ alter table google_accounts
 create index idx_google_accounts_mail on google_accounts (mail_next_at) where mail and not broken;
 grant select (mail, mail_all, mail_at, mail_page), insert (mail, mail_all), update (mail, mail_all, mail_history, mail_page, mail_next_at) on google_accounts to app_user;
 
+/** Connected again, or told to read more: a reading begun before that says nothing about where to go on. */
+create function mail_restart() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$ begin new.mail_lease := old.mail_lease + 1; return new; end $$;
+create trigger trg_google_accounts_restart before update on google_accounts for each row
+  when ((new.refresh_token, new.mail, new.mail_all) is distinct from (old.refresh_token, old.mail, old.mail_all)) execute function mail_restart();
+
 /** The address people forward their mail to: <local>@ the server's mail domain. */
 create table mail_addresses (
   workspace_id uuid primary key references workspaces (id) on delete restrict,
@@ -74,6 +82,8 @@ alter table messages
   -- Who it goes to, as it was when written: the conversation can turn to someone else before it is sent.
   add column to_email    citext check (char_length(to_email::text) <= 254),
   -- A worker has it in hand. One that never said how it went may have sent it.
+  -- Who had us send it from the workspace's address, for the limits of a day. Not a link: leaving does not start the count again.
+  add column sent_by     uuid,
   add column sending     boolean not null default false,
   add column lease       integer not null default 0 check (lease >= 0),
   add column tries       integer not null default 0 check (tries >= 0),
@@ -85,6 +95,21 @@ create index idx_messages_rfc on messages (workspace_id, rfc_id) where rfc_id is
 create index idx_messages_queued on messages (next_at) where delivery = 'queued';
 -- A bounce names only the id SES gave.
 create index idx_messages_ses on messages (external_id) where direction = 'out' and external_id like 'ses:%';
+
+create index idx_messages_sent_day on messages (workspace_id, created_at) where sent_by is not null;
+create index idx_messages_sender_day on messages (sent_by, created_at) where sent_by is not null;
+create index idx_messages_sent_to on messages (to_email, created_at) where sent_by is not null;
+
+/** Webhooks were set up for what website visitors write: a customer's question to us stays here, and so does people's email. */
+create or replace function support_stays_here() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from conversations c where c.workspace_id = new.workspace_id and c.id = (new.data ->> 'conversationId')::uuid
+      and (c.customer_workspace_id is not null or c.token_hash = support_token() or c.channel <> 'chat')) then return null; end if;
+  return new;
+end $$;
 
 -- Mail that is days old is no news: the first reading of a mailbox stays quiet.
 drop trigger trg_messages_webhooks on messages;
@@ -108,6 +133,8 @@ create table saved_replies (
   workspace_id uuid not null references workspaces (id) on delete restrict,
   name         text not null check (btrim(name) = name and name <> '' and char_length(name) <= 100),
   body         text not null check (btrim(body) <> '' and char_length(body) <= 5000),
+  create_hash  bytea not null check (octet_length(create_hash) = 32),
+  revision     integer not null default 0 check (revision >= 0),
   created_by   uuid,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
@@ -136,7 +163,7 @@ create index idx_channel_events_due on channel_events (kind, next_at);
 
 grant select on mail_addresses to app_user;
 grant insert (workspace_id, local) on mail_addresses to app_user;
-grant select, insert, update (name, body), delete on saved_replies to app_user;
+grant select, insert, update (name, body, revision), delete on saved_replies to app_user;
 grant insert (id, workspace_id, channel, account_id, mailbox, thread_key, subject, email, name, contact_id, lead_id, assignee_id, assigned_at, status, preview, last_message_at) on conversations to app_user;
 grant update (delivery, error, tries, next_at) on messages to app_user;
 do $$
@@ -183,7 +210,8 @@ create function mail_claim(p_limit integer) returns table (id uuid, workspace_id
   set search_path = public, pg_temp
   as $$
     with due as (
-      select g.id from google_accounts g where g.mail and not g.broken and g.mail_next_at <= now() order by g.mail_next_at limit least(p_limit, 20) for update skip locked
+      select g.id from google_accounts g join workspaces w on w.id = g.workspace_id and w.deleted_at is null
+        where g.mail and not g.broken and g.mail_next_at <= now() order by g.mail_next_at limit least(p_limit, 20) for update of g skip locked
     )
     update google_accounts g set mail_lease = g.mail_lease + 1, mail_next_at = now() + interval '5 minutes'
       from due where g.id = due.id returning g.id, g.workspace_id, g.user_id, g.email::text, g.refresh_token, g.mail_history, g.mail_page, g.mail_all, g.mail_lease, g.mail_tries
@@ -244,7 +272,7 @@ create trigger trg_google_accounts_again after insert on google_accounts for eac
  * Saves one email that came in, or that its owner sent from Gmail itself: 'saved',
  * or 'had' when it is there already. p_account is null for the workspace's own
  * address. p_mail: {external, thread, rfc, refs, mine, name, email, sender,
- * subject, body, at, marker, files: [{id, name, type, size}]}.
+ * subject, body, at, marker, lease, files: [{id, name, type, size}]}.
  */
 create function mail_in(p_workspace uuid, p_account uuid, p_mail jsonb) returns text
   language plpgsql volatile security definer
@@ -271,6 +299,14 @@ begin
     select g.email, g.user_id into box, owner from google_accounts g where g.workspace_id = p_workspace and g.id = p_account and g.mail;
   end if;
   if box is null then return 'had'; end if;
+  if owner is not null then
+    -- The person before the conversation, as removing them does. Their account goes with them.
+    perform member_lock(owner);
+    -- Turned off, narrowed to people we know or connected again while a worker was reading: what it still holds is not
+    -- saved, and the next reading looks at it with the settings of now.
+    perform from google_accounts g where g.id = p_account and g.mail and (p_mail ->> 'lease' is null or g.mail_lease = (p_mail ->> 'lease')::int) for share;
+    if not found then return 'had'; end if;
+  end if;
   perform pg_advisory_xact_lock(hashtextextended('mail:' || p_workspace::text || coalesce(p_account::text, ''), 0));
   -- One we sent ourselves comes back from Gmail with our mark on it.
   if p_mail ->> 'marker' is not null and p_account is not null then
@@ -299,9 +335,9 @@ begin
     end if;
   end if;
   if conv.id is null or num_nonnulls(conv.contact_id, conv.lead_id) = 0 then
-    select c.id into contact from contacts c where c.workspace_id = p_workspace and c.email = with_email and c.deleted_at is null limit 1;
+    select c.id into contact from contacts c where c.workspace_id = p_workspace and c.email = with_email and c.deleted_at is null limit 1 for share;
     if contact is null then
-      select l.id into lead from leads l where l.workspace_id = p_workspace and l.email = with_email and l.deleted_at is null order by l.created_at desc, l.id desc limit 1;
+      select l.id into lead from leads l where l.workspace_id = p_workspace and l.email = with_email and l.deleted_at is null order by l.created_at desc, l.id desc limit 1 for share;
     end if;
   end if;
   if conv.id is null then
@@ -311,6 +347,8 @@ begin
       returning * into conv;
   end if;
 
+  -- Two at once must not both take the last of the space.
+  if jsonb_array_length(p_mail -> 'files') > 0 then perform pg_advisory_xact_lock(hashtextextended('files:' || p_workspace::text, 0)); end if;
   select coalesce(sum(f.size_bytes), 0) + coalesce((select sum((x ->> 'size')::bigint) from jsonb_array_elements(p_mail -> 'files') x), 0) <= 5368709120
     into room from files f where f.workspace_id = p_workspace and f.deleted_at is null;
   if not room and jsonb_array_length(p_mail -> 'files') > 0 then
@@ -345,13 +383,17 @@ create function mail_out_claim(p_limit integer) returns table (id uuid, workspac
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with lost as (
-      update messages m set delivery = 'failed', sending = false, error = case when not m.sending then 'Google no longer lets us in. Connect it again in Settings.'
-          when g.id is null then 'We do not know whether this was sent. Ask before sending it again.' else 'We do not know whether this was sent. Look in your sent mail before trying again.' end
-        from conversations c left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
-        where c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'email' and m.delivery = 'queued' and m.next_at <= now() and (m.sending or not g.mail or g.broken)
+    with stuck as (
+      select m.id, case when not m.sending then 'Google no longer lets us in. Connect it again in Settings.'
+          when g.id is null then 'We do not know whether this was sent. Ask before sending it again.' else 'We do not know whether this was sent. Look in your sent mail before trying again.' end as why
+        from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'email'
+        left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
+        where m.delivery = 'queued' and m.next_at <= now() and (m.sending or not g.mail or g.broken) order by m.next_at limit 50 for update of m skip locked
+    ), lost as (
+      update messages m set delivery = 'failed', sending = false, error = stuck.why from stuck where m.id = stuck.id
     ), due as (
       select m.id from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'email'
+        join workspaces w on w.id = m.workspace_id and w.deleted_at is null
         left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
         where m.delivery = 'queued' and not m.sending and m.next_at <= now() and (g.id is null or (g.mail and not g.broken))
         order by m.next_at limit least(p_limit, 50) for update of m skip locked
@@ -361,7 +403,7 @@ create function mail_out_claim(p_limit integer) returns table (id uuid, workspac
     select t.id, t.workspace_id, t.conversation_id, t.lease, t.body, u.name, w.name, g.id, g.refresh_token, c.mailbox::text, c.thread_key, coalesce(c.subject, ''), t.to_email::text, case when c.email = t.to_email then c.name end,
         array(select x.rfc_id from messages x where x.workspace_id = t.workspace_id and x.conversation_id = t.conversation_id and x.rfc_id is not null order by x.created_at desc, x.id desc limit 10),
         c.account_id is null and email_stopped(t.workspace_id, t.to_email, false), cardinality(t.file_ids),
-        coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'name', f.name, 'type', f.content_type, 'size', f.size_bytes)) from files f
+        coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'copy', f.attempts, 'name', f.name, 'type', f.content_type, 'size', f.size_bytes)) from files f
           where f.workspace_id = t.workspace_id and f.id = any (t.file_ids) and f.status = 'ready' and f.deleted_at is null), '[]'::jsonb)
       from taken t join conversations c on c.workspace_id = t.workspace_id and c.id = t.conversation_id
       join workspaces w on w.id = t.workspace_id
@@ -391,18 +433,32 @@ begin
   end if;
 end $$;
 
-/** Mail from the workspace's own address goes out in our name, so an owner has to be known first. Also notes who it goes to. */
+/**
+ * Mail from the workspace's own address goes out in our name, so an owner has to be known first, and a day has its limits
+ * (as in email_limit): all workspaces share one sender, and anyone may sign up and write to any address. Also notes who it goes to.
+ */
 create function mail_needs_owner() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
+declare
+  ours boolean;
 begin
-  if exists (select from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email' and c.account_id is null) and not exists (
-    select from memberships m join users u on u.id = m.user_id where m.workspace_id = new.workspace_id and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null
-  ) then
+  select c.email, c.account_id is null into new.to_email, ours from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
+  new.sent_by := case when ours then app_actor_id() end;
+  if ours is not true then return new; end if;
+  if not owner_confirmed(new.workspace_id) then
     raise exception using errcode = 'CP002', message = 'Confirm your own email address first. The link is in the email we sent you when you signed up.';
   end if;
-  select c.email into new.to_email from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
+  perform pg_advisory_xact_lock(hashtextextended('answers:' || new.workspace_id::text, 0));
+  perform pg_advisory_xact_lock(hashtextextended('answers-by:' || new.sent_by::text, 0));
+  perform pg_advisory_xact_lock(hashtextextended('answers-to:' || lower(new.to_email::text), 0));
+  if (select count(*) filter (where m.workspace_id = new.workspace_id or m.sent_by = new.sent_by) >= 20 or count(*) >= 60 from messages m
+      where m.to_email = new.to_email and m.sent_by is not null and m.created_at > now() - interval '1 day')
+    or greatest((select count(*) from messages m where m.workspace_id = new.workspace_id and m.sent_by is not null and m.created_at > now() - interval '1 day'),
+      (select count(*) from messages m where m.sent_by = new.sent_by and m.created_at > now() - interval '1 day')) >= 200 then
+    raise exception using errcode = 'CP003', message = 'A limit on emails in a day was reached. Try again tomorrow, or write from your own Gmail.';
+  end if;
   return new;
 end $$;
 create trigger trg_messages_need_owner before insert on messages for each row when (new.delivery = 'queued') execute function mail_needs_owner();
@@ -420,7 +476,7 @@ begin
     select e.workspace_id from emails e where (e.provider_id = p_provider or e.id = p_id) and e.to_email = p_email
     union
     select c.workspace_id from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
-      where m.direction = 'out' and m.external_id like 'ses:%' and m.external_id = 'ses:' || p_provider and m.to_email = p_email
+      where m.direction = 'out' and ((m.external_id like 'ses:%' and m.external_id = 'ses:' || p_provider) or m.id = p_id) and m.to_email = p_email
   ), stopped as (
     insert into email_suppressions (id, workspace_id, email, reason) select gen_random_uuid(), a.workspace_id, p_email, p_reason from about a on conflict do nothing
   )

@@ -70,13 +70,6 @@ export async function googleExchange(setup: GoogleSetup, code: string, verifier:
   return { email: said.email, refreshToken: body.refresh_token, accessToken: body.access_token, allowed: (['calendar', 'mail'] as const).filter((u) => SCOPES[u].every((s) => scopes.has(s))) };
 }
 
-/** Tells Google to forget us. Best effort: the token is gone from here either way. */
-export async function googleRevoke(token: string, go: typeof fetch = fetch): Promise<void> {
-  await go('https://oauth2.googleapis.com/revoke', {
-    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5_000), headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ token }).toString(),
-  }).catch(() => {});
-}
-
 export interface GoogleAccount { id: string; refresh_token: Uint8Array }
 /** Access tokens last an hour; each is used for up to 50 minutes by this process. */
 const tokens = new Map<string, { of: string; token: string; until: number }>();
@@ -108,7 +101,7 @@ export async function googleCall(setup: GoogleSetup, key: Buffer, account: Googl
       res = await go(url, {
         method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': raw?.type ?? 'application/json' }) }, ...(body && { body: raw ? new Uint8Array(raw.bytes) : JSON.stringify(body) }),
       });
-      text = await readText(res);
+      text = await readText(res, 60_000_000); // a mail with its files
     } catch {
       throw new GoogleTrouble('Google could not be reached', true);
     }

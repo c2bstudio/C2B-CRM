@@ -59,7 +59,8 @@ it('connects only in the session that started it', async () => {
   const all = scope;
   scope = 'openid email';
   expect((await finish({ code: 'c', state })).json().error.code).toBe('google_scopes');
-  expect(forms.at(-1)).toEqual({ revoke: 'rt' });
+  // Revoking one ends all this person allowed us, also from another workspace.
+  expect(forms.filter((f) => 'revoke' in f)).toEqual([]);
   scope = all;
   const res = await finish({ code: 'c', state });
   expect([res.statusCode, res.json().account]).toEqual([200, { email: 'host@g.test', broken: false, connectedAt: expect.any(String), calendar: true, mail: false, mailAll: false, mailAt: null, reading: false }]);

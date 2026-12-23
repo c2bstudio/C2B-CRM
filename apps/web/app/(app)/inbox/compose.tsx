@@ -69,7 +69,7 @@ export function ComposeDialog({ start = {}, onClose, onSent }: { start?: Draft; 
           <form onSubmit={submit} noValidate className="grid gap-4">
             <fieldset disabled={busy} className="grid min-w-0 gap-4">
               <Field label="From" htmlFor="m-from">
-                <NativeSelect id="m-from" value={from} onChange={(e) => setFrom(e.target.value as typeof from)}>
+                <NativeSelect id="m-from" value={from} onChange={(e) => { guard.touch(); setFrom(e.target.value as typeof from); }}>
                   {settings.from.mine && <option value="mine">{settings.from.mine} (your Gmail)</option>}
                   {settings.from.team && <option value="team">The workspace</option>}
                 </NativeSelect>
@@ -81,7 +81,7 @@ export function ComposeDialog({ start = {}, onClose, onSent }: { start?: Draft; 
                 <ul aria-label="Files" className="grid gap-1 text-sm">
                   {files.map((f) => (
                     <li key={f.id} className="flex items-center justify-between gap-2"><span className="flex min-w-0 items-center gap-1.5"><Paperclip className="size-4 shrink-0" aria-hidden /><span className="truncate">{f.name}</span></span>
-                      <Button type="button" size="sm" variant="ghost" aria-label={`Take out ${f.name}`} onClick={() => setFiles((had) => had.filter((x) => x.id !== f.id))}>Take out</Button></li>
+                      <Button type="button" size="sm" variant="ghost" aria-label={`Take out ${f.name}`} onClick={() => { guard.touch(); setFiles((had) => had.filter((x) => x.id !== f.id)); }}>Take out</Button></li>
                   ))}
                 </ul>
               )}

@@ -46,6 +46,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const picker = useRef<HTMLInputElement>(null);
   /** The same words sent again keep their id, so a lost answer never sends them twice. */
   const tried = useRef({ key: '', id: '' });
+  /** Who the answer is for: the address on screen when it was begun, until the person was told it changed. */
+  const writtenTo = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!body.trim() || writtenTo.current === undefined) writtenTo.current = conversation?.email;
+  }, [body, conversation]);
   const gen = useRef(0);
   const box = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -109,10 +114,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   useEffect(() => {
     if (!checking) return;
     let live = true;
-    let asked = 0;
+    let asking = false; // one question at a time, so slow answers are not thrown away for ever
     const timer = setInterval(() => {
-      const n = ++asked;
-      api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live && n === asked) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {});
+      if (asking) return;
+      asking = true;
+      api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {}).finally(() => { asking = false; });
     }, 3000);
     return () => { live = false; clearInterval(timer); };
   }, [checking, id]);
@@ -129,6 +135,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       }
     }
     setSending(null);
+    if (chosen.length > 10 - attached.length) setError({ text: 'An answer takes 10 files. The others were not added.' });
   }
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
@@ -152,7 +159,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     setBusy(true);
     setError(null);
     try {
-      const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named, fileIds } });
+      const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named, fileIds, ...(kind === 'reply' && conversation?.channel === 'email' && writtenTo.current && { to: writtenTo.current }) } });
       if (kind === 'reply') setAttached([]);
       tried.current = { key: '', id: '' };
       atEnd.current = true;
@@ -161,6 +168,10 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       setMentions([]);
       onChanged();
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') {
+        writtenTo.current = undefined;
+        await load(); // the new address, with the reason above it
+      }
       setError({ text: errorMessage(err) });
     } finally {
       setBusy(false);

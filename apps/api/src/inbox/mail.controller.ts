@@ -1,8 +1,8 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  composeEmailInput, createSavedReplyInput, savedReplyInput,
-  type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type SavedReply, type SavedReplyInput,
+  composeEmailInput, createSavedReplyInput, removeSavedReplyQuery, updateSavedReplyInput,
+  type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type RemoveSavedReplyQuery, type SavedReply, type UpdateSavedReplyInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -51,13 +51,13 @@ export class MailController {
   }
 
   @Patch('saved-replies/:id')
-  updateReply(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(savedReplyInput)) body: SavedReplyInput, @Req() req: FastifyRequest): Promise<SavedReply> {
+  updateReply(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(updateSavedReplyInput)) body: UpdateSavedReplyInput, @Req() req: FastifyRequest): Promise<SavedReply> {
     return this.mail.updateReply(auth, id, body, requestMeta(req));
   }
 
   @Delete('saved-replies/:id')
   @HttpCode(204)
-  removeReply(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.mail.removeReply(auth, id, requestMeta(req));
+  removeReply(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(removeSavedReplyQuery)) query: RemoveSavedReplyQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.mail.removeReply(auth, id, query.expectedRevision, requestMeta(req));
   }
 }

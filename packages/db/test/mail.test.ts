@@ -35,6 +35,7 @@ let clock = 100;
 let oldest = 0;
 let trouble: 'revoked' | 'down' | 'busy' | 'silent' | null = null;
 let fullReads = 0;
+let onFullRead: (() => Promise<unknown>) | null = null;
 const sent: { raw: Buffer; threadId?: string }[] = [];
 const bucket = new Map<string, Buffer>();
 const PDF = Buffer.from('%PDF-1.4 test');
@@ -92,7 +93,7 @@ const go = (async (input: string | URL, init: RequestInit = {}) => {
     return json(200, { messages: list.slice(from, from + 2).map((m) => ({ id: m.id })), ...(from + 2 < list.length && { nextPageToken: String(from + 2) }) });
   }
   if (path.endsWith('/attachments/att')) return json(200, { data: PDF.toString('base64url') });
-  if (url.searchParams.get('format') === 'full') fullReads++;
+  if (url.searchParams.get('format') === 'full') { fullReads++; await onFullRead?.(); }
   const had = box.get(path.split('/')[1]!);
   return had ? json(200, had) : json(404, {});
 }) as typeof fetch;
@@ -102,11 +103,13 @@ const setup: MailSetup = {
   google: { clientId: 'client', clientSecret: 'secret' }, key: KEY, inbound, go,
   storage: storageSetup({ S3_BUCKET: 'crm-files', S3_ENDPOINT: 'https://s3.test', S3_ACCESS_KEY_ID: 'AK', S3_SECRET_ACCESS_KEY: 'shh' }),
 };
-const ses: EmailSetup = { from: 'crm@us.test', region: 'ap-south-1', key: { id: 'AK', secret: 'shh' }, configurationSet: 'crm', webOrigin: 'https://w.test', apiOrigin: 'https://a.test', linkKey: KEY };
+const ses: EmailSetup = { from: 'crm@us.test', region: 'ap-south-1', accountRegion: 'ap-south-1', key: { id: 'AK', secret: 'shh' }, configurationSet: 'crm', accountConfigurationSet: null, webOrigin: 'https://w.test', apiOrigin: 'https://a.test', linkKey: KEY };
 const posts: ReturnType<typeof readMail>[] = [];
+let sesSays: { status: number; body: string } | null = null;
 const post = async (_url: string, _h: Record<string, string>, body: string) => {
+  expect(JSON.parse(body).EmailTags).toEqual([{ Name: 'email_id', Value: expect.stringMatching(/^[0-9a-f-]{36}$/) }]);
   posts.push(readMail(Buffer.from(JSON.parse(body).Content.Raw.Data, 'base64')));
-  return { status: 200, body: JSON.stringify({ MessageId: `ses-${posts.length}` }) };
+  return sesSays ?? { status: 200, body: JSON.stringify({ MessageId: `ses-${posts.length}` }) };
 };
 /** Reads until there is nothing left to go on with. */
 const sync = async (rounds = 10) => {
@@ -177,7 +180,7 @@ it('answers from the person’s own mailbox in the same thread, and never twice'
   const [{ id }] = await all<{ id: string }>("select id from conversations where subject = 'Quote'") as [{ id: string }];
   const [file] = await all<{ id: string }>('select id from files');
   await pg.query("update files set status = 'ready'");
-  bucket.set(`files/${a.workspaceId}/${file!.id}`, PDF);
+  bucket.set(`files/${a.workspaceId}/${file!.id}-0`, PDF);
   const one = await answer(id, 'Dear Asha,\nyes ₹5', { files: [file!.id] });
   expect(await send()).toBe(1);
   expect(sent[0]!.threadId).toBe('t-m1');
@@ -289,6 +292,7 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   const [conversation] = await all<{ id: string }>("select id, mailbox::text, email::text, status from conversations where subject = 'Price?'");
   expect(conversation).toMatchObject({ mailbox: 'alpha123456789@in.crm.test', email: 'vic@new.test', status: 'open' });
 
+  await pg.query('update users set must_confirm = true'); // signed up with a link to confirm
   await refused(answer(conversation!.id, 'Not yet'), /Confirm your own email/);
   await pg.query('update users set email_verified_at = now()');
   const id = await answer(conversation!.id, 'Ten');
@@ -312,11 +316,28 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   await readInbound(db, setup);
   expect(await all('select lease from channel_events')).toEqual([{ lease: 1 }]);
 
+  // Taken, but the answer cannot be read; and trouble after it may have been taken. Neither goes out twice.
+  for (const [says, went] of [[{ status: 200, body: 'not json' }, 'sent'], [{ status: 200, body: '{}' }, 'sent'], [{ status: 500, body: '' }, 'failed']] as const) {
+    sesSays = says;
+    const once = await answer(conversation!.id, 'Once');
+    const before = posts.length;
+    await send();
+    await send();
+    expect(posts).toHaveLength(before + 1);
+    expect(await message(once)).toMatchObject({ delivery: went, external_id: null, rfc_id: null });
+  }
+  sesSays = null;
+  const sentSoFar = posts.length;
+
   await as(a, (tx) => tx.execute(sql`select email_feedback('ses-1', 'vic@new.test'::citext, 'bounce')`));
+  expect(await message(id)).toMatchObject({ delivery: 'failed', error: expect.stringMatching(/came back/) });
+  // Also when the answer with Amazon's id was lost: ours goes along with the mail.
+  await all(`update messages set external_id = null, error = 'We do not know' where id = $1`, [id]);
+  await as(a, (tx) => tx.execute(sql`select email_feedback('never-saved', 'vic@new.test'::citext, 'bounce', ${id}::uuid)`));
   expect(await message(id)).toMatchObject({ delivery: 'failed', error: expect.stringMatching(/came back/) });
   const next = await answer(conversation!.id, 'Again');
   await send();
-  expect(posts).toHaveLength(1);
+  expect(posts).toHaveLength(sentSoFar);
   expect(await message(next)).toMatchObject({ delivery: 'failed', error: expect.stringMatching(/came back before/) });
 });
 
@@ -327,7 +348,7 @@ it('keeps workspaces and roles apart', async () => {
   const viewer = newId();
   await pg.query("insert into users (id, email, name) values ($1, 'viewer@x.test', 'V')", [viewer]);
   await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), a.workspaceId, viewer]);
-  const reply = (w: typeof a, by: string) => as(w, (tx) => tx.execute(sql`insert into saved_replies (id, workspace_id, name, body, created_by) values (${newId()}, ${a.workspaceId}, ${`R${by}`}, 'x', ${by})`), by);
+  const reply = (w: typeof a, by: string) => as(w, (tx) => tx.execute(sql`insert into saved_replies (id, workspace_id, name, body, create_hash, created_by) values (${newId()}, ${a.workspaceId}, ${`R${by}`}, 'x', sha256('x'), ${by})`), by);
   await reply(a, a.ownerId);
   await refused(reply(a, viewer), /row-level security/);
   await refused(reply(b, b.ownerId), /row-level security/);
@@ -347,4 +368,46 @@ it('keeps workspaces and roles apart', async () => {
   await pg.query('delete from contacts');
   expect(await all("select 1 as x from conversations where subject = 'Quote'")).toEqual([]);
   expect((await all('select 1 as x from file_removals')).length).toBe(1);
+});
+
+it('a reading begun before a change does not undo it, and a deleted workspace is not read', async () => {
+  const id = newId();
+  await as(b, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${b.workspaceId}, ${b.ownerId}, 'b@g.test', ${sealCredential(KEY, googleOwner(id), 'rt')}, false, true)`));
+  const claim = async () => { await pg.query(`update google_accounts set mail_next_at = now() - interval '1 second'`); return (await all<{ id: string; lease: number }>('select id, lease from mail_claim(20)')).find((c) => c.id === id); };
+  const history = async () => (await all<{ h: string | null }>('select mail_history as h from google_accounts where id = $1', [id]))[0]!.h;
+  const first = (await claim())!;
+  await pg.query('select mail_read($1, $2, $3, null, false)', [id, first.lease, '70']);
+  expect(await history()).toBe('70');
+  const old = (await claim())!;
+  await as(b, (tx) => tx.execute(sql`update google_accounts set mail_all = true, mail_history = null, mail_page = null where id = ${id}`));
+  await pg.query('select mail_read($1, $2, $3, null, false)', [id, old.lease, '80']);
+  expect(await history()).toBeNull();
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [b.workspaceId]);
+  expect(await claim()).toBeUndefined();
+  await pg.query('update workspaces set deleted_at = null where id = $1', [b.workspaceId]);
+  expect(await claim()).toBeDefined();
+});
+
+it('tells webhooks nothing of email: they were set up for the chat', async () => {
+  await pg.query(`insert into webhooks (id, workspace_id, url, events, create_hash) values (gen_random_uuid(), $1, 'https://x.example.com/mail', array['message.received'], sha256('mail'))`, [a.workspaceId]);
+  const mail = { external: 'ses:quiet', thread: 'ses:quiet', rfc: '<quiet@out.test>', refs: [], mine: false, name: 'Q', email: 'q@out.test', sender: 'Q', subject: 'Private', body: 'Private words', at: new Date().toISOString(), marker: null, files: [], box: 'x@in.crm.test' };
+  const before = (await all('select 1 from webhook_deliveries')).length;
+  expect(await all('select mail_in($1, null, $2) as r', [a.workspaceId, JSON.stringify(mail)])).toEqual([{ r: 'saved' }]);
+  expect(await all('select 1 from webhook_deliveries')).toHaveLength(before);
+});
+
+it('brings in nobody a person has just left out, though a worker was reading', async () => {
+  const at = (await all<{ id: string }>("select id from google_accounts where workspace_id = $1 and mail and not broken", [a.workspaceId]))[0]!.id;
+  await pg.query('delete from google_accounts where id <> $1', [at]); // so that the first full read is this one's
+  await sync();
+  await pg.query('update google_accounts set mail_all = true where id = $1', [at]);
+  put('late1', { from: 'Bank <no-reply@bank.test>', subject: 'Statement' });
+  await as(a, (tx) => tx.insert(contacts).values({ id: newId(), workspaceId: a.workspaceId, name: 'Nila', email: 'nila@client.test' }));
+  put('late2', { from: 'Nila <nila@client.test>', subject: 'After the statement' });
+  onFullRead = async () => { onFullRead = null; await pg.query('update google_accounts set mail_all = false where id = $1', [at]); };
+  await sync(1);
+  const there = () => all("select subject from conversations where workspace_id = $1 and subject in ('Statement', 'After the statement')", [a.workspaceId]);
+  expect(await there()).toEqual([]);
+  await sync();
+  expect(await there()).toEqual([{ subject: 'After the statement' }]);
 });

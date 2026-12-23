@@ -1,11 +1,12 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, conversations, eq, googleAccounts, mailAddresses, messages, savedReplies, sql, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
-import { MAX_SAVED_REPLIES, type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type SavedReply, type SavedReplyInput } from '@c2b/schemas';
+import { MAX_SAVED_REPLIES, type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type SavedReply, type UpdateSavedReplyInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { EmailService } from '../email/email.service.js';
+import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
 import { checkFiles, clean, InboxService, team } from './inbox.service.js';
 import { LiveHub } from './live.js';
@@ -14,7 +15,8 @@ const notFound = () => new NotFoundException({ error: { code: 'not_found', messa
 const nameTaken = () => new ConflictException({ error: { code: 'name_taken', message: 'There is a saved answer with that name' } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
-const replyColumns = { id: savedReplies.id, name: savedReplies.name, body: savedReplies.body };
+const replyColumns = { id: savedReplies.id, name: savedReplies.name, body: savedReplies.body, revision: savedReplies.revision };
+const stale = () => new ConflictException({ error: { code: 'stale', message: 'Someone changed this answer since you opened it' } });
 
 /** Email in the inbox: the workspace's address, new emails, and saved answers. */
 @Injectable()
@@ -113,33 +115,40 @@ export class MailService {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
-      const [had] = await tx.select(replyColumns).from(savedReplies).where(eq(savedReplies.id, input.id));
+      const createHash = bodyHash(input);
+      const [had] = await tx.select({ ...replyColumns, hash: savedReplies.createHash }).from(savedReplies).where(eq(savedReplies.id, input.id));
       if (had) {
-        if (had.name !== input.name || had.body !== input.body) throw idTaken();
-        return { reply: had, created: false };
+        const { hash, ...reply } = had;
+        if (!createHash.equals(hash)) throw idTaken();
+        return { reply, created: false };
       }
       if ((await tx.$count(savedReplies)) >= MAX_SAVED_REPLIES) throw new ConflictException({ error: { code: 'too_many', message: `You can keep ${MAX_SAVED_REPLIES} saved answers. Delete some first.` } });
-      const [made] = await this.unique(() => tx.transaction((sp) => sp.insert(savedReplies).values({ ...input, workspaceId: ctx.workspaceId, createdBy: ctx.userId }).returning(replyColumns)));
+      const [made] = await this.unique(() => tx.transaction((sp) => sp.insert(savedReplies).values({ ...input, createHash, workspaceId: ctx.workspaceId, createdBy: ctx.userId }).returning(replyColumns)));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.created', meta, { type: 'saved_reply', id: input.id });
       return { reply: made!, created: true };
     });
   }
 
-  async updateReply(ctx: AuthContext, id: string, input: SavedReplyInput, meta: RequestMeta): Promise<SavedReply> {
+  async updateReply(ctx: AuthContext, id: string, { expectedRevision, ...input }: UpdateSavedReplyInput, meta: RequestMeta): Promise<SavedReply> {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
-      const [saved] = await this.unique(() => tx.transaction((sp) => sp.update(savedReplies).set(input).where(eq(savedReplies.id, id)).returning(replyColumns)));
-      if (!saved) throw notFound();
+      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(eq(savedReplies.id, id)).for('update');
+      if (!now) throw notFound();
+      if (now.revision !== expectedRevision) throw stale();
+      const [saved] = await this.unique(() => tx.transaction((sp) => sp.update(savedReplies).set({ ...input, revision: expectedRevision + 1 }).where(eq(savedReplies.id, id)).returning(replyColumns)));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.updated', meta, { type: 'saved_reply', id, diff: { fields: Object.keys(input) } });
-      return saved;
+      return saved!;
     });
   }
 
-  async removeReply(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async removeReply(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'inbox.write');
     await this.inTenant(ctx, async (tx) => {
-      if (!(await tx.delete(savedReplies).where(eq(savedReplies.id, id)).returning({ id: savedReplies.id })).length) throw notFound();
+      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(eq(savedReplies.id, id)).for('update');
+      if (!now) throw notFound();
+      if (now.revision !== expectedRevision) throw stale();
+      await tx.delete(savedReplies).where(eq(savedReplies.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.deleted', meta, { type: 'saved_reply', id });
     });
   }

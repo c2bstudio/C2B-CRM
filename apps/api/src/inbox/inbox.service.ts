@@ -134,20 +134,22 @@ export class InboxService {
     if (!body) throw new BadRequestException({ error: { code: 'invalid_input', message: 'body: Write a message' } });
     const mentions = [...new Set(input.mentions.map((m) => m.toLowerCase()))];
     const saved = await this.inTenant(ctx, async (tx) => {
-      const [conversation] = await tx.select({ channel: conversations.channel, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
+      const [conversation] = await tx.select({ channel: conversations.channel, email: conversations.email, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
       if (!conversation) throw notFound();
       const mail = direction === 'out' && conversation.channel === 'email';
       if (input.fileIds.length && !mail) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email' } });
-      if (mentions.length) await this.checkMembers(tx, mentions);
       const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
       if (had) {
         if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.fileIds.join() !== input.fileIds.join()
           || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
         return { message: (await toMessages(tx, [had]))[0]!, created: false };
       }
+      if (mentions.length) await this.checkMembers(tx, mentions);
       if (mail) {
         assertReply(conversation.reply);
         await checkFiles(tx, input.fileIds);
+        if (conversation.channel === 'email' && input.to?.toLowerCase() !== conversation.email?.toLowerCase())
+          throw new ConflictException({ error: { code: 'stale', message: 'Someone else in this conversation wrote meanwhile, so your answer would go to them. Check the address, then send it again.' } });
       }
       const [made] = await tx.insert(messages).values({
         id: input.id, workspaceId: ctx.workspaceId, conversationId: id, direction, authorId: ctx.userId, body, mentions, createdAt: sql`clock_timestamp()`, ...(mail && { delivery: 'queued' as const, fileIds: input.fileIds }),

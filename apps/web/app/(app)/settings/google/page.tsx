@@ -84,7 +84,7 @@ function GoogleSettings() {
     try { setAccount(await work()); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const update = (body: UpdateGoogleInput, ask: string | null = null) => change(ask, async () => (await api<Mine>('/v1/google', { method: 'PATCH', body })).account);
-  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Mail already in the inbox stays.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
+  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
   const off = busy || !features?.google;
 
   return (
