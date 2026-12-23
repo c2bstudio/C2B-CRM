@@ -66,7 +66,7 @@ it('lets texts in only once the sender id is ready, and only the operator says s
     await tx.insert(smsTemplates).values({ id, workspaceId: w.workspaceId, senderId: sender ?? s!.id, name: 'Order', kind: 'service', dltId: '1207160000000000001', providerId: 'p1', body: 'Hello {#var#}', blanks: 1 });
     return id;
   }, actor);
-  const save = (header: string) => as(a, (tx) => tx.execute(sql`select sms_sender_save(${newId()}::uuid, ${header}, '1201160000000000001') as ok`));
+  const save = (header: string, seen: string | null = null) => as(a, (tx) => tx.execute(sql`select sms_sender_save(${newId()}::uuid, ${header}, '1201160000000000001', ${seen}, ${seen && '1201160000000000001'}) as ok`));
   await save('ALPHAA');
   expect(await failsWith(add())).toBe('42501');
   const ready = (w: typeof a, header: string, entity = '1201160000000000001') => as(w, async (tx) => ((await tx.execute(sql`select sms_sender_ready(${a.workspaceId}::uuid, ${header}, ${entity}) as ok`)) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok);
@@ -84,6 +84,8 @@ it('lets texts in only once the sender id is ready, and only the operator says s
   expect(await as(b, (tx) => tx.select().from(smsSenders))).toHaveLength(0);
   expect(await failsWith(add(b, b.ownerId, s!.id))).toBe('42501');
   await save('ALPHAB');
+  expect(await as(a, (tx) => tx.select().from(smsTemplates))).toHaveLength(1); // not the one they saw
+  await save('ALPHAB', 'ALPHAA');
   expect(await as(a, (tx) => tx.select().from(smsTemplates))).toHaveLength(0);
   await ready(b, 'ALPHAB');
   text = await add();
@@ -123,6 +125,11 @@ it('never sends again what a stopped worker may have sent, and waits when our ac
   await sendSms(db, setup, go);
   expect(calls).toEqual([]);
   expect(await state(id)).toMatchObject({ status: 'failed', error: expect.stringContaining('do not know') });
+  // It may have gone out, so its price is not given back before the provider had time to tell.
+  expect(await balance()).toBe(before);
+  await pg.exec(`update sms_messages set next_at = now() - interval '4 days' where unsure`);
+  await sendSms(db, setup, go);
+  await sendSms(db, setup, go);
   expect(await balance()).toBe(before + 30);
   const other = await queue();
   for (const body of ['null', '{"type":"error","message":"Authentication failure"}']) {
@@ -185,6 +192,14 @@ it('tries again while MSG91 is down, but never when it may have gone out', async
   // It did go out after all.
   await told(unsure, 'delivered');
   expect(await state(unsure)).toMatchObject({ status: 'delivered', error: null });
+  expect(await balance()).toBe(before - 30);
+  // This one never left: the provider says so.
+  const back = await queue();
+  await sendSms(db, setup, go);
+  await told(back, 'rejected');
+  await told(back, 'rejected');
+  expect((await state(back)).status).toBe('failed');
+  expect(await balance()).toBe(before - 30);
 });
 
 it('stops for people who said STOP, and for a text that was deleted', async () => {
@@ -201,6 +216,12 @@ it('stops for people who said STOP, and for a text that was deleted', async () =
   expect((await state(gone)).error).toContain('deleted');
   expect(await all('select workspace_id, state, source from channel_consents')).toEqual([{ workspace_id: a.workspaceId, state: 'out', source: 'person' }]);
   await word('in');
+  // Nothing more goes out for a workspace that was deleted.
+  const closed = await queue();
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
+  await sendSms(db, setup, go);
+  await pg.query('update workspaces set deleted_at = null where id = $1', [a.workspaceId]);
+  expect([calls.length, (await state(closed)).status]).toEqual([0, 'failed']);
   const again = await queue();
   await sendSms(db, setup, go);
   await told(again, 'rejected', ASHA, true);
@@ -226,5 +247,7 @@ it('reads reports only with our key', () => {
   expect(report({ telNum: '1' })).toEqual([]);
   expect(report({ text: ' stop. please' })).toEqual([{ kind: 'word', phone: ASHA, state: 'out' }]);
   expect(report({ text: 'Start' })).toEqual([{ kind: 'word', phone: ASHA, state: 'in' }]);
+  expect(report({ text: 'Start date please' })).toEqual([]);
+  expect(report({ text: 'Stop it now' })).toEqual([{ kind: 'word', phone: ASHA, state: 'out' }]);
   expect(report({ text: 'When do you stop?' })).toEqual([]);
 });

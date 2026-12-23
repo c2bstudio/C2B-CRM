@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { sql } from 'drizzle-orm';
+import { readText } from './answer.js';
 import { oneLine } from './mime.js';
 import { asJobRunner, type Db } from './tenant.js';
 
@@ -68,7 +69,7 @@ async function ask(setup: SmsSetup, path: string, body: object | FormData, go: t
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(20_000), headers: { authkey: setup.authKey, accept: 'application/json', ...(!(body instanceof FormData) && { 'content-type': 'application/json' }) },
       body: body instanceof FormData ? body : JSON.stringify(body),
     });
-    text = await res.text();
+    text = await readText(res);
   } catch (err) {
     // No connection at all means that nothing was asked.
     const code = (err as { cause?: { code?: string } }).cause?.code ?? '';
@@ -82,7 +83,7 @@ async function ask(setup: SmsSetup, path: string, body: object | FormData, go: t
   if (typeof said !== 'object' || said === null) throw new SmsTrouble('MSG91 answered something else', true);
   if (!res.ok || said.type === 'error' || said.hasError === true || said.status === 'error' || said.status === 'fail') {
     const why = Array.isArray(said.errors) ? said.errors.join('; ') : typeof said.errors === 'string' ? said.errors : typeof said.message === 'string' ? said.message : `It answered ${res.status}`;
-    // About our account, not about this message: it waits until the operator has put it right.
+    // About our account, not about this message: it is tried again for a few hours, so that the operator can put it right.
     if (/authenticat|auth ?key|unauthori[sz]ed|\bip\b|balance|credits?\b/i.test(why)) throw new SmsTrouble(`MSG91 has trouble with our account: ${oneLine(why, 100)}`);
     throw new SmsRefused(oneLine(why, 250) || 'It gave no reason');
   }
@@ -110,11 +111,12 @@ const MAY = { unsure: UNSURE, stopped: 'They asked not to get SMS from you.', go
 
 /** Sends what waits. Answers how many it tried. */
 export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch): Promise<number> {
+  await asJobRunner(db, (tx) => tx.execute(sql`select sms_unsure_back()`));
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(20)`))) as unknown as { rows: Due[] };
   await Promise.all(rows.map(async (m) => {
-    let [result, request, error]: ['sent' | 'retry' | 'failed', string | null, string | null] = ['sent', null, null];
+    let [result, request, error]: ['sent' | 'retry' | 'failed' | 'unsure', string | null, string | null] = ['sent', null, null];
     try {
-      if (m.may !== 'yes') [result, error] = ['failed', MAY[m.may]];
+      if (m.may !== 'yes') [result, error] = [m.may === 'unsure' ? 'unsure' : 'failed', MAY[m.may]];
       else {
         const said = await ask(setup, 'flow', { template_id: m.template, short_url: '0', recipients: [{ mobiles: m.phone.slice(1), CRQID: m.id, ...Object.fromEntries(m.params.map((p, i) => [`VAR${i + 1}`, p])) }] }, go);
         request = typeof said.message === 'string' ? said.message.slice(0, 100) : null;
@@ -122,7 +124,7 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
     } catch (err) {
       if (err instanceof SmsRefused) [result, error] = ['failed', `MSG91 did not take it: ${err.message}`];
       // Never twice. If it did go out, the report puts this right.
-      else if (err instanceof SmsTrouble && err.unsure) [result, error] = ['failed', UNSURE];
+      else if (err instanceof SmsTrouble && err.unsure) [result, error] = ['unsure', UNSURE];
       else if (err instanceof SmsTrouble) [result, error] = ['retry', 'The SMS service could not be used.'];
       else throw err;
     }
@@ -154,8 +156,9 @@ export function readSmsReport(setup: SmsSetup, body: unknown): SmsReport[] | nul
   const phone = indian(b.telNum);
   if (!phone) return [];
   if (typeof b.text === 'string' && b.text) {
-    const word = b.text.trim().split(/\s+/)[0]!.toUpperCase().replace(/\W+$/, '');
-    return word === 'STOP' || word === 'UNSUBSCRIBE' ? [{ kind: 'word', phone, state: 'out' }] : word === 'START' ? [{ kind: 'word', phone, state: 'in' }] : [];
+    const words = b.text.trim().toUpperCase().split(/\s+/).map((w) => w.replace(/\W+$/, ''));
+    // STOP counts with words after it; START only alone, as "Start date please" is no consent.
+    return words[0] === 'STOP' || words[0] === 'UNSUBSCRIBE' ? [{ kind: 'word', phone, state: 'out' }] : words.length === 1 && words[0] === 'START' ? [{ kind: 'word', phone, state: 'in' }] : [];
   }
   const status = STATUS[String(b.status)];
   if (!status || typeof b.CRQID !== 'string' || !UUID.test(b.CRQID)) return [];

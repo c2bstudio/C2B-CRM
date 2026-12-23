@@ -2090,6 +2090,8 @@ const dltNumber = (what: string) => z.string().check(z.trim(), z.regex(/^\d{10,2
 export const saveSmsSenderInput = z.strictObject({
   header: z.string().check(z.trim(), z.toUpperCase(), z.regex(/^([A-Z]{6}|\d{6})$/, 'A sender id has 6 letters, like CODBLD, or 6 numbers for advertising')),
   entityId: dltNumber('entity id'),
+  /** What was there on the screen: another one takes its texts along. */
+  seen: z.nullable(z.strictObject({ header: z.string().check(z.maxLength(20)), entityId: z.string().check(z.maxLength(25)) })),
 });
 export type SaveSmsSenderInput = z.infer<typeof saveSmsSenderInput>;
 export interface SmsSettings {
@@ -2120,6 +2122,7 @@ export const sendSmsInput = z.strictObject({
   params: z._default(z.array(z.string().check(z.overwrite((v) => v.replace(/\s+/g, ' ')), z.trim(), z.minLength(1, 'Fill in every blank'), z.maxLength(40, 'A blank takes at most 40 characters'))).check(z.maxLength(20)), []),
   /** The sender says that this person agreed to advertising by SMS. Needed the first time. */
   agreed: z._default(z.boolean(), false),
+  phone: seenPhone,
 });
 export type SendSmsInput = z.infer<typeof sendSmsInput>;
 export interface SmsMessage {

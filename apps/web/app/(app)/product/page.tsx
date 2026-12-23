@@ -77,7 +77,7 @@ function SmsSenders() {
     <Card>
       <CardHeader><CardTitle>SMS sender ids to add</CardTitle><CardDescription>Add each one at the SMS provider first, then say so here.</CardDescription></CardHeader>
       <CardContent className="grid gap-3">
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => { setError(null); void load(); }}>Try again</Button></div>}
         {waiting.length > 0 && (
           <ul className="divide-y rounded-lg border">
             {waiting.map((w) => (

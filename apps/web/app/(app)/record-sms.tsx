@@ -84,7 +84,11 @@ export function RecordSms({ entity, recordId, name, phone, canWrite }: { entity:
     noted.current++; // what is being read now is older than this
     setBusy(true);
     setError(null);
-    try { setConsents(await api<Consents>(`/v1/consents/${entity}/${recordId}`, { method: 'PUT', body: { channel: 'sms', state } })); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    const url = `/v1/consents/${entity}/${recordId}`;
+    try { setConsents(await api<Consents>(url, { method: 'PUT', body: { channel: 'sms', state, seen: consents?.sms?.state, phone: consents?.phone } })); } catch (err) {
+      setError(errorMessage(err));
+      await api<Consents>(url).then(setConsents, () => {}); // they may have said something since
+    } finally { setBusy(false); }
   }
   if (!consents) return null;
   const { sms } = consents;
@@ -103,12 +107,12 @@ export function RecordSms({ entity, recordId, name, phone, canWrite }: { entity:
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <SmsList query={`&${entity}Id=${recordId}`} version={version} />
       </CardContent>
-      {writing && <SmsDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} asked={sms !== null} pricePaise={price} onClose={() => setWriting(false)} onSent={() => { setWriting(false); setVersion((v) => v + 1); }} />}
+      {writing && <SmsDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} phone={consents.phone ?? undefined} asked={sms !== null} pricePaise={price} onClose={() => setWriting(false)} onSent={() => { setWriting(false); setVersion((v) => v + 1); }} />}
     </Card>
   );
 }
 
-function SmsDialog({ to, name, asked, pricePaise, onClose, onSent }: { to: SendSmsInput['to']; name: string; asked: boolean; pricePaise: number; onClose: () => void; onSent: () => void }) {
+function SmsDialog({ to, name, phone, asked, pricePaise, onClose, onSent }: { to: SendSmsInput['to']; name: string; phone?: string; asked: boolean; pricePaise: number; onClose: () => void; onSent: () => void }) {
   const guard = useDirtyGuard(onClose);
   const { error, busy, run } = useSave(sendSmsInput);
   const [id] = useState(uuidv7); // the same on every try, so it is sent once
@@ -128,7 +132,7 @@ function SmsDialog({ to, name, asked, pricePaise, onClose, onSent }: { to: SendS
   const preview = t?.body.replace(SMS_BLANK, () => params[at++] || '____');
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run({ id, to, templateId: picked, params, agreed }, async (data: SendSmsInput) => {
+    void run({ id, to, templateId: picked, params, agreed, phone }, async (data: SendSmsInput) => {
       await api('/v1/sms/messages', { method: 'POST', body: data });
       guard.clean();
       onSent();
@@ -138,7 +142,7 @@ function SmsDialog({ to, name, asked, pricePaise, onClose, onSent }: { to: SendS
     <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>SMS to {name}</DialogTitle>
+          <DialogTitle>SMS to {name}{phone && `, ${phone}`}</DialogTitle>
           <DialogDescription>{formatMoney(pricePaise, 'INR')} from the wallet for each SMS of up to 160 letters, 70 in Hindi, Tamil and the like.</DialogDescription>
         </DialogHeader>
         {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}

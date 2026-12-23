@@ -63,18 +63,22 @@ create table sms_messages (
   tries        integer not null default 0 check (tries >= 0),
   -- Being tried now. Still so when it is due again: the worker stopped half way, and it may have gone out.
   held         boolean not null default false,
+  -- Nobody knows whether it went out. Its price stays taken until the provider tells, or three days have gone by.
+  unsure       boolean not null default false,
   next_at      timestamptz not null default now(),
   sent_at      timestamptz,
   created_at   timestamptz not null default now(),
   constraint uq_sms_messages_ws_id unique (workspace_id, id),
   constraint ck_sms_messages_about check (num_nonnulls(contact_id, lead_id) <= 1),
   constraint ck_sms_messages_failed check ((status = 'failed') = (error is not null)),
+  constraint ck_sms_messages_unsure check (not unsure or status = 'failed'),
   constraint fk_sms_messages_template foreign key (workspace_id, template_id) references sms_templates (workspace_id, id) on delete set null (template_id),
   constraint fk_sms_messages_contact foreign key (workspace_id, contact_id) references contacts (workspace_id, id) on delete set null (contact_id),
   constraint fk_sms_messages_lead foreign key (workspace_id, lead_id) references leads (workspace_id, id) on delete set null (lead_id),
   constraint fk_sms_messages_author foreign key (workspace_id, author_id) references memberships (workspace_id, user_id) on delete set null (author_id)
 );
 create index idx_sms_messages_due on sms_messages (next_at) where status = 'queued';
+create index idx_sms_messages_unsure on sms_messages (next_at) where unsure;
 create index idx_sms_messages_ws on sms_messages (workspace_id, created_at desc, id desc);
 create index idx_sms_messages_contact on sms_messages (workspace_id, contact_id, created_at desc, id desc) where contact_id is not null;
 create index idx_sms_messages_lead on sms_messages (workspace_id, lead_id, created_at desc, id desc) where lead_id is not null;
@@ -104,16 +108,20 @@ create policy sms_templates_delete on sms_templates for delete to app_user
 create policy sms_messages_insert on sms_messages for insert to app_user
   with check (workspace_id = (select app_workspace_id()) and author_id = (select app_actor_id()) and (select app_role()) in ('owner', 'admin', 'member'));
 
-/** Names the sender id, or another one. The texts belong to the old one, so they go. Owners and admins only; false for anyone else. */
-create function sms_sender_save(p_id uuid, p_header text, p_entity text) returns boolean
+/** Names the sender id, or another one. The texts belong to the old one, so they go. Owners and admins only; null for anyone else. False when it is not the one they saw any more. */
+create function sms_sender_save(p_id uuid, p_header text, p_entity text, p_seen_header text, p_seen_entity text) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-declare ws uuid := app_workspace_id();
+declare
+  ws uuid := app_workspace_id();
+  now_there text;
 begin
-  if ws is null or app_role() is null or app_role() not in ('owner', 'admin') then return false; end if;
+  if ws is null or app_role() is null or app_role() not in ('owner', 'admin') then return null; end if;
   perform pg_advisory_xact_lock(hashtextextended('sms_sender:' || ws::text, 0));
   if exists (select from sms_senders s where s.workspace_id = ws and s.header = p_header and s.entity_id = p_entity) then return true; end if;
+  select s.header || ' ' || s.entity_id into now_there from sms_senders s where s.workspace_id = ws;
+  if now_there is distinct from p_seen_header || ' ' || p_seen_entity then return false; end if;
   delete from sms_templates t where t.workspace_id = ws;
   update sms_senders s set header = p_header, entity_id = p_entity, ready_at = null, created_by = app_actor_id() where s.workspace_id = ws;
   if not found then insert into sms_senders (id, workspace_id, header, entity_id, created_by) values (p_id, ws, p_header, p_entity, app_actor_id()); end if;
@@ -170,26 +178,26 @@ create function sms_claim(p_limit integer) returns table (id uuid, tries integer
     )
     select h.id, h.tries, h.phone, h.params, t.provider_id,
         case when h.cut_off then 'unsure' when exists (select from channel_consents c where c.workspace_id = h.workspace_id and c.channel = 'sms' and c.phone = h.phone and c.state = 'out') then 'stopped'
-          when t.id is null then 'gone' else 'yes' end
+          when t.id is null or exists (select from workspaces w where w.id = h.workspace_id and w.deleted_at is not null) then 'gone' else 'yes' end
       from held h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
   $$;
 
-/** How a try went: 'sent', 'retry' or 'failed'. What did not go out is paid back. */
+/** How a try went: 'sent', 'retry', 'failed' or 'unsure'. What did not go out is paid back. */
 create function sms_done(p_id uuid, p_tries integer, p_result text, p_request text, p_error text) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   waits interval[] := array['1 minute', '5 minutes', '30 minutes', '2 hours'];
-  over boolean := p_result = 'failed' or p_result = 'retry' and p_tries > cardinality(waits);
+  over boolean := p_result = any (array['failed', 'unsure']) or p_result = 'retry' and p_tries > cardinality(waits);
 begin
-  update sms_messages m set held = false,
+  update sms_messages m set held = false, unsure = p_result = 'unsure',
       status = case when p_result = 'sent' then 'sent' when over then 'failed' else 'queued' end,
       sent_at = case when p_result = 'sent' then now() end, request_id = coalesce(p_request, m.request_id),
       error = case when over then left(coalesce(nullif(btrim(p_error), ''), 'It could not be sent.'), 300) end,
       next_at = case when p_result = 'retry' and not over then now() + waits[p_tries] else m.next_at end
     where m.id = p_id and m.status = 'queued' and m.tries = p_tries;
-  if found and over then perform wallet_return('sms', 'sms:' || p_id); end if;
+  if found and over and p_result <> 'unsure' then perform wallet_return('sms', 'sms:' || p_id); end if;
 end $$;
 
 /**
@@ -206,12 +214,26 @@ begin
   select * into m from sms_messages x where x.id = p_id and x.phone = p_phone for update;
   if not found then return; end if;
   if p_blocked then perform consent_note(m.workspace_id, 'sms', m.phone, 'out', 'provider'); end if;
-  if m.status = 'delivered' or m.status = 'failed' and p_status <> 'delivered' then return; end if;
-  update sms_messages x set
+  if m.status = 'delivered' or m.status = 'failed' and p_status <> 'delivered' and not m.unsure then return; end if;
+  update sms_messages x set unsure = false,
       status = case p_status when 'rejected' then 'failed' else p_status end, sent_at = coalesce(x.sent_at, now()),
       error = case when p_status = any (array['failed', 'rejected']) then left(coalesce(nullif(btrim(p_error), ''), 'It was not delivered.'), 300) end
     where x.id = m.id;
   if p_status = 'rejected' then perform wallet_return('sms', 'sms:' || p_id); end if;
+end $$;
+
+/** Pays back what may have gone out, once the provider has said nothing about it for three days. */
+create function sms_unsure_back() returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  gone uuid;
+begin
+  for gone in update sms_messages m set unsure = false
+      where m.id in (select x.id from sms_messages x where x.unsure and x.next_at < now() - interval '3 days' order by x.next_at limit 100 for update skip locked) returning m.id loop
+    perform wallet_return('sms', 'sms:' || gone);
+  end loop;
 end $$;
 
 /** Someone wrote STOP or START to the number we all share: it counts for everyone who sent them something in the last 90 days. */
@@ -236,7 +258,7 @@ declare
   n name;
   app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready', 'sms_told', 'sms_word'];
 begin
-  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_claim', 'sms_done']) loop
+  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_claim', 'sms_done', 'sms_unsure_back']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' else 'job_runner' end);

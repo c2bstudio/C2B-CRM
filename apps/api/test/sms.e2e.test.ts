@@ -27,15 +27,17 @@ const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: obj
   app.inject({ method, url, payload: body, remoteAddress: `10.61.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@sms.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token as string;
 let answer: object | null = null;
+let meanwhile: (() => Promise<unknown>) | null = null;
 let status = 200;
 const asked: string[] = [];
 const go = async (input: string | URL) => {
   const { host, pathname } = new URL(input);
   if (host !== 'control.msg91.com') throw new Error(`Asked ${host}`);
   asked.push(pathname);
+  await meanwhile?.();
   return new Response(JSON.stringify(answer ?? (pathname.endsWith('/flow') ? { type: 'success', message: 'req1' } : { status: 'success', data: { template_id: `p${asked.length}` } })), { status });
 };
-const sender = { header: 'hostst', entityId: '1201160000000000001' };
+const sender = { header: 'hostst', entityId: '1201160000000000001', seen: null };
 const text = (over: object = {}) => ({ id: newId(), name: 'Order ready', kind: 'service', dltId: '1207160000000000001', body: 'Hello {#var#}, your order is ready. Host Studio', ...over });
 const sms = (over: object = {}) => ({ id: newId(), to: { contactId: contact }, templateId: service, params: ['Asha'], ...over });
 const report = (over: object) => call('POST', '/v1/webhooks/msg91', { key: KEY, telNum: PHONE.slice(1), ...over }, '');
@@ -71,6 +73,9 @@ it('takes a sender id, which the operator then makes ready', async () => {
   expect((await call('PUT', '/v1/sms/sender', { ...sender, header: 'AB12' })).statusCode).toBe(400);
   expect((await call('PUT', '/v1/sms/sender', { ...sender, ready: true })).statusCode).toBe(400);
   expect((await call('PUT', '/v1/sms/sender', sender)).json().sender).toEqual({ header: 'HOSTST', entityId: sender.entityId, ready: false });
+  // Someone who has not seen that one does not replace it; the same again is fine.
+  expect((await call('PUT', '/v1/sms/sender', { ...sender, header: 'OTHERS' })).json().error.code).toBe('stale');
+  expect((await call('PUT', '/v1/sms/sender', sender)).statusCode).toBe(200);
   expect((await call('POST', '/v1/sms/templates', text())).json().error.code).toBe('sender_not_ready');
   expect((await call('GET', '/v1/sms/senders')).statusCode).toBe(403);
   const [w] = (await call('GET', '/v1/sms/senders', undefined, other)).json<WaitingSmsSender[]>();
@@ -131,12 +136,14 @@ it('sends for money that is there, once', async () => {
 it('asks for consent before advertising, and stops after STOP', async () => {
   const ad = sms({ templateId: advert, params: [] });
   expect((await call('POST', '/v1/sms/messages', ad, member)).json().error.code).toBe('consent_needed');
-  expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true }, member)).statusCode).toBe(201);
+  for (const phone of ['+919800000099', undefined]) expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone }, member)).json().error.code).toBe('stale');
+  expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone: PHONE }, member)).statusCode).toBe(201);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'in', source: 'team' });
   expect((await report({ text: 'STOP' })).statusCode).toBe(200);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'out', source: 'person' });
   expect((await call('POST', '/v1/sms/messages', sms())).json().error.code).toBe('opted_out');
-  await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in' });
+  expect((await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('stale');
+  await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE, seen: 'out' });
   expect((await call('POST', '/v1/sms/messages', sms())).statusCode).toBe(201);
 });
 
@@ -152,4 +159,16 @@ it('pages, keeps to the monthly limit, and deletes texts', async () => {
   expect((await call('DELETE', `/v1/sms/templates/${newId()}`)).statusCode).toBe(404);
   expect((await call('DELETE', `/v1/sms/templates/${service}`)).statusCode).toBe(204);
   expect((await call('POST', '/v1/sms/messages', sms())).statusCode).toBe(404);
+});
+
+it('keeps no text for a sender id that changed while it was being registered', async () => {
+  meanwhile = async () => {
+    meanwhile = null;
+    expect((await call('PUT', '/v1/sms/sender', { ...sender, header: 'newone', seen: { header: 'HOSTST', entityId: sender.entityId } })).statusCode).toBe(200);
+    await pg.query('update sms_senders set ready_at = now() where workspace_id = $1', [workspaceId]);
+  };
+  const t = text({ dltId: '1207160000000000009' });
+  expect((await call('POST', '/v1/sms/templates', t)).json().error.code).toBe('stale');
+  expect((await call('GET', '/v1/sms/templates')).json()).toEqual([]);
+  expect((await call('POST', '/v1/sms/templates', t)).statusCode).toBe(201);
 });

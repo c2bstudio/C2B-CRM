@@ -78,7 +78,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
             </CardDescription>
           </CardHeader>
           <CardContent>
-            {!manage ? <p className="text-sm text-muted-foreground">Only owners and admins can change this.</p> : settings.on && <Button variant={sender ? 'outline' : 'default'} onClick={() => setOpen('sender')}>{sender ? 'Change the sender id' : 'Enter your sender id'}</Button>}
+            {!manage ? <p className="text-sm text-muted-foreground">Only owners and admins can change this.</p> : settings.on && <Button variant={sender ? 'outline' : 'default'} disabled={busy} onClick={() => setOpen('sender')}>{sender ? 'Change the sender id' : 'Enter your sender id'}</Button>}
           </CardContent>
         </Card>
       )}
@@ -111,7 +111,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
       )}
       {sender && (
         <Card>
-          <CardHeader><CardTitle className="text-base">Sent</CardTitle><CardDescription>What does not go out is paid back to the <Link href="/settings/billing" className="underline">wallet</Link>.</CardDescription></CardHeader>
+          <CardHeader><CardTitle className="text-base">Sent</CardTitle><CardDescription>What does not go out is paid back, within three days where MSG91 does not tell us, to the <Link href="/settings/billing" className="underline">wallet</Link>.</CardDescription></CardHeader>
           <CardContent><SmsList query="" version={history} /></CardContent>
         </Card>
       )}
@@ -128,7 +128,7 @@ function SenderDialog({ now, texts, onClose, onSaved }: { now: SmsSettings['send
   const set = (patch: Partial<typeof v>) => { guard.touch(); setV((x) => ({ ...x, ...patch })); };
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run(v, async (data: SaveSmsSenderInput) => {
+    void run({ ...v, seen: now && { header: now.header, entityId: now.entityId } }, async (data: SaveSmsSenderInput) => {
       const s = await api<SmsSettings>('/v1/sms/sender', { method: 'PUT', body: data });
       guard.clean();
       onSaved(s);

@@ -2585,6 +2585,7 @@ export const smsMessages = pgTable('sms_messages', {
   requestId: text('request_id'),
   tries: integer('tries').notNull().default(0),
   held: boolean('held').notNull().default(false),
+  unsure: boolean('unsure').notNull().default(false),
   nextAt: timestamp('next_at', { withTimezone: true }).notNull().defaultNow(),
   sentAt: timestamp('sent_at', { withTimezone: true }),
   createdAt: created(),
@@ -2606,6 +2607,7 @@ export const smsMessages = pgTable('sms_messages', {
   check('sms_messages_request_id_check', sql`char_length(request_id) <= 100`),
   check('sms_messages_tries_check', sql`tries >= 0`),
   check('ck_sms_messages_about', sql`num_nonnulls(contact_id, lead_id) <= 1`),
+  check('ck_sms_messages_unsure', sql`not unsure or status = 'failed'`),
   check('ck_sms_messages_failed', sql`(status = 'failed') = (error is not null)`),
   index('idx_sms_messages_due').on(t.nextAt).where(sql`status = 'queued'`),
   index('idx_sms_messages_ws').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
@@ -2613,6 +2615,7 @@ export const smsMessages = pgTable('sms_messages', {
   index('idx_sms_messages_lead').on(t.workspaceId, t.leadId, t.createdAt.desc(), t.id.desc()).where(sql`lead_id is not null`),
   index('idx_sms_messages_template').on(t.workspaceId, t.templateId),
   index('idx_sms_messages_author').on(t.workspaceId, t.authorId),
+  index('idx_sms_messages_unsure').on(t.nextAt).where(sql`unsure`),
   index('idx_sms_messages_phone').on(t.phone, t.createdAt.desc()),
 ]);
 
