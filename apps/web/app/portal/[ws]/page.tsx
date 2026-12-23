@@ -2,12 +2,14 @@
 
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, Circle, Download, LogOut } from 'lucide-react';
-import { portalSignInInput, type PortalFile, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
+import { portalCodeInput, portalSignInInput, type MfaSetup, type PortalFile, type PortalSignInInput, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
+import { Field } from '@c2b/ui/field';
+import { Input } from '@c2b/ui/input';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
@@ -27,6 +29,8 @@ export default function PortalPage() {
   const [home, setHome] = useState<PortalHome | null>(null);
   const [signedOut, setSignedOut] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** The email and password that were right, while the code is still to come. */
+  const [half, setHalf] = useState<PortalSignInInput | null>(null);
   const latest = useRef(0);
   const load = useCallback(async () => {
     const mine = ++latest.current;
@@ -48,6 +52,16 @@ export default function PortalPage() {
     return () => { latest.current++; };
   }, [load]);
 
+  const enter = async (body: PortalSignInInput) => { await api('/v1/portal/sign-in', { method: 'POST', body }); setHalf(null); setSignedOut(false); await load(); };
+  if (signedOut && half) {
+    return (
+      <AuthShell key="code" eyebrow="Client portal" title="Enter your code" intro="Open your authenticator app and type the 6-digit code it shows.">
+        <AuthForm key="code" schema={portalCodeInput} submitLabel="Sign in" fields={[{ name: 'code', label: 'Code', inputMode: 'numeric', autoComplete: 'one-time-code' }]} submit={({ code }) => enter({ ...half, code })} />
+        <Button variant="link" className="mt-4 justify-self-start px-0" onClick={() => setHalf(null)}>Start again</Button>
+        <p className="mt-4 text-sm text-muted-foreground">Lost your phone? Ask the business that invited you to turn this off.</p>
+      </AuthShell>
+    );
+  }
   if (signedOut) {
     return (
       <AuthShell eyebrow="Client portal" title="Sign in" intro="See your projects, proposals and invoices.">
@@ -57,7 +71,7 @@ export default function PortalPage() {
             { name: 'email', label: 'Email', type: 'email', autoComplete: 'username' },
             { name: 'password', label: 'Password', type: 'password', autoComplete: 'current-password' },
           ]}
-          submit={async (data) => { await api('/v1/portal/sign-in', { method: 'POST', body: data }); setSignedOut(false); await load(); }} />
+          submit={(data) => enter(data).catch((err: unknown) => { if (err instanceof ApiFailure && err.code === 'mfa_needed') setHalf(data); else throw err; })} />
         <p className="mt-6 text-sm text-muted-foreground">Forgot your password? Ask the business that invited you for a new link.</p>
       </AuthShell>
     );
@@ -99,8 +113,64 @@ export default function PortalPage() {
             about: [i.number, formatMoney(i.totalPaise, i.currency), i.status === 'sent' && i.dueOn && `due ${day(i.dueOn)}`],
           }))} />
         </Section>
+        <SignInSafety on={home.mfa} onChanged={load} />
       </main>
     </div>
+  );
+}
+
+/** Two-factor sign-in, when the client wants it. */
+function SignInSafety({ on, onChanged }: { on: boolean; onChanged: () => Promise<void> }) {
+  const [setup, setSetup] = useState<MfaSetup | null>(null);
+  const [asking, setAsking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function act(work: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  }
+  function turn(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const parsed = portalCodeInput.safeParse(Object.fromEntries(new FormData(e.currentTarget)));
+    if (!parsed.success) return setError(parsed.error.issues[0]!.message);
+    void act(async () => {
+      await api(`/v1/portal/2fa/${on ? 'disable' : 'enable'}`, { method: 'POST', body: parsed.data });
+      setSetup(null);
+      setAsking(false);
+      await onChanged();
+    });
+  }
+  const form = (
+    <form method="post" onSubmit={turn} noValidate className="flex flex-wrap items-end gap-2">
+      <Field label={on ? 'Current code' : 'Code'} htmlFor="p-code"><Input id="p-code" name="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} className="w-32" /></Field>
+      <Button type="submit" variant={on ? 'outline' : 'default'} disabled={busy}>{busy ? 'Please wait…' : on ? 'Turn off' : 'Turn on'}</Button>
+      <Button type="button" variant="ghost" disabled={busy} onClick={() => { setSetup(null); setAsking(false); setError(null); }}>Cancel</Button>
+    </form>
+  );
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base">Two-factor sign-in <Badge variant={on ? 'success' : 'outline'}>{on ? 'On' : 'Off'}</Badge></CardTitle>
+        <CardDescription>{on ? 'Signing in asks for a code from your authenticator app after your password.' : 'Also ask for a code from an authenticator app on your phone when you sign in.'}</CardDescription>
+      </CardHeader>
+      <CardContent className="grid justify-items-start gap-3">
+        {!on && setup ? (
+          <div className="grid gap-4 sm:grid-cols-[12rem_1fr]">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={`data:image/svg+xml;utf8,${encodeURIComponent(setup.qrSvg)}`} alt="QR code for your authenticator app" className="size-48 rounded-lg border bg-white p-2" />
+            <div className="grid min-w-0 content-start gap-3 text-sm">
+              <p>Scan this with your authenticator app, then enter the code it shows.</p>
+              <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">Can’t scan? Enter this key</summary><code className="mt-1 block break-all text-foreground">{setup.secret.match(/.{1,4}/g)?.join(' ')}</code></details>
+              {form}
+            </div>
+          </div>
+        ) : on && asking ? form : (
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => (on ? setAsking(true) : void act(async () => { setSetup(await api<MfaSetup>('/v1/portal/2fa/setup', { method: 'POST' })); }))}>{on ? 'Turn off' : busy ? 'Starting…' : 'Set it up'}</Button>
+        )}
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      </CardContent>
+    </Card>
   );
 }
 

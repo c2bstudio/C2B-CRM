@@ -2557,11 +2557,16 @@ export interface RebillingReport { rows: RebillingReportRow[] }
 
 // Client portal ----------------------------------------------------------------------
 const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
+const totpCode = z.string().check(z.trim(), z.regex(/^\d{6}$/, 'Enter the 6-digit code from your app'));
 export const portalSignInInput = z.strictObject({
   workspaceId: z.uuid({ error: 'This address is incomplete' }), email,
   password: z.string().check(z.minLength(1, 'Enter your password'), z.maxLength(200)),
+  /** Asked for after the password, by those who turned two-factor sign-in on. */
+  code: z.optional(totpCode),
 });
 export type PortalSignInInput = z.infer<typeof portalSignInInput>;
+export const portalCodeInput = z.strictObject({ code: totpCode });
+export type PortalCodeInput = z.infer<typeof portalCodeInput>;
 export const portalLinkInput = z.strictObject({ token: portalToken });
 export type PortalLinkInput = z.infer<typeof portalLinkInput>;
 export const portalPasswordInput = z.strictObject({ token: portalToken, password });
@@ -2590,10 +2595,10 @@ export interface PortalFile { id: string; name: string; size: number; createdAt:
 export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[]; files: PortalFile[] }
 export interface PortalQuote { id: string; number: string; title: string; status: QuoteStatus; currency: string; totalPaise: number; validUntil: string | null; version: string }
 export interface PortalInvoice { id: string; number: string; title: string; status: 'sent' | 'paid' | 'void'; currency: string; totalPaise: number; dueOn: string | null }
-export interface PortalHome { workspaceId: string; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
+export interface PortalHome { workspaceId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
 
 /** Seen by the team: a contact's portal access, or null when never invited. */
-export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
+export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null; mfa: boolean }
 export interface IssuedPortalLink { access: PortalAccess; url: string; emailed: boolean }
 export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; /** About the work as it is now, not an earlier version. */ current: boolean; createdAt: string }
 

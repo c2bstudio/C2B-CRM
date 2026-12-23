@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  portalAnswerInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
-  type ClientAnswer, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
+  portalAnswerInput, portalCodeInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
+  type ClientAnswer, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalCodeInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { askedHost } from '../brand/host.js';
@@ -41,6 +41,12 @@ export class PortalAccessController {
   @HttpCode(204)
   revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
     return this.portal.revoke(auth, id, requestMeta(req));
+  }
+
+  @Delete('contacts/:id/portal/2fa')
+  @HttpCode(204)
+  clearMfa(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.portal.clearMfa(auth, id, requestMeta(req));
   }
 
   @Get(':kind(projects|quotes)/:id/answers')
@@ -85,7 +91,7 @@ export class PortalSignInController {
   }
 
   private send(res: FastifyReply, s: PortalSession): PortalEntry {
-    res.setCookie(PORTAL_COOKIE, s.token, { httpOnly: true, secure: !isLocal(this.config), sameSite: 'lax', path: '/', maxAge: 30 * 86_400 });
+    if (s.token) res.setCookie(PORTAL_COOKIE, s.token, { httpOnly: true, secure: !isLocal(this.config), sameSite: 'lax', path: '/', maxAge: 30 * 86_400 });
     return { workspaceId: s.workspaceId };
   }
 }
@@ -118,6 +124,22 @@ export class PortalController {
   @Header('cache-control', 'no-store')
   file(@Portal() client: PortalContext, @Param('id', uuid) id: string): Promise<FileLink> {
     return this.portal.file(client, id);
+  }
+
+  @Post('2fa/setup')
+  @HttpCode(200)
+  @Header('cache-control', 'no-store')
+  async startMfa(@Portal() client: PortalContext, @Req() req: FastifyRequest): Promise<MfaSetup> {
+    await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
+    return this.portal.startMfa(client);
+  }
+
+  /** Both ways need a code, so a stolen session cannot turn it off. */
+  @Post('2fa/:to(enable|disable)')
+  @HttpCode(204)
+  async turnMfa(@Portal() client: PortalContext, @Param('to') to: string, @Body(new ZodPipe(portalCodeInput)) body: PortalCodeInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
+    await this.portal.turnMfa(client, to === 'enable', body.code);
   }
 
   @Post('answers')
