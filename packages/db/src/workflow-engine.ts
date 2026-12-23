@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
+import { plainName } from './email.js';
 import { newId } from './ids.js';
 import { auditLogs, contactTags, leadTags, tasks } from './schema.js';
 import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
@@ -95,12 +96,13 @@ export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type'
   return p ?? null;
 }
 /** {person} is who it goes to, {name} the record. */
-const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => (k === 'name' ? record.name : person));
+const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => plainName(k === 'name' ? record.name : person));
 
 /** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
-export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] => preview(steps, { ...record, fields: { ...record.fields } });
+export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord, person: { name: string; email: string | null } | null = null): WorkflowPreview[] =>
+  preview(steps, { ...record, fields: { ...record.fields } }, person);
 /** `record` is a copy that takes on each new status, as later conditions would find it. */
-function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
+function preview(steps: WorkflowStep[], record: WorkflowRecord, person: { name: string; email: string | null } | null): WorkflowPreview[] {
   return steps.flatMap((s): WorkflowPreview[] => {
     const line = (detail: string) => ({ stepId: s.id, kind: s.kind, detail });
     switch (s.kind) {
@@ -108,7 +110,7 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview
       case 'wait_until': return [line(`Would wait until ${s.on}`)];
       case 'if': {
         const yes = matches(record, s);
-        return [line(yes ? 'Yes' : 'No'), ...preview(yes ? s.then : s.else, record)];
+        return [line(yes ? 'Yes' : 'No'), ...preview(yes ? s.then : s.else, record, person)];
       }
       case 'create_task': return [line(`Would add the task “${taskTitle(s.title, record)}”`)];
       case 'set_status':
@@ -117,7 +119,7 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview
         return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
-      case 'send_email': return [line(`Would email “${fill(s.subject, record, record.name)}”`)];
+      case 'send_email': return [line(person?.email ? `Would email “${fill(s.subject, record, person.name)}”` : 'Would send nothing: there is no email address')];
       case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });

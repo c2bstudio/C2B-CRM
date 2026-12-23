@@ -58,13 +58,16 @@ ${c.note ? p('font-size:13px;color:#57534e', c.note) : ''}</td></tr></table>
   return { html, text };
 }
 
+/** A visitor can type any name and any address, so a name must not turn into a link in the email they cause. */
+export const plainName = (name: string): string => name.replace(/:\/\//g, ': ').replace(/\.(?=\p{L}{2})/gu, '. ');
+
 /** How SES answered. `final`: this email can never go, so it is not tried again. */
 export interface EmailResult { id: string | null; error: string | null; final: boolean }
-export type EmailPost = (url: string, headers: Record<string, string>, body: string) => Promise<{ status: number; body: string }>;
+export type EmailPost = (url: string, headers: Record<string, string>, body: string) => Promise<{ status: number; body: string; type?: string }>;
 
 const postAws: EmailPost = async (url, headers, body) => {
   const res = await fetch(url, { method: 'POST', headers, body, signal: AbortSignal.timeout(15_000), redirect: 'error' });
-  return { status: res.status, body: await res.text() };
+  return { status: res.status, body: await res.text(), type: res.headers.get('x-amzn-errortype') ?? undefined };
 };
 
 interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null }
@@ -93,8 +96,8 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
   try {
     const res = await post(url, signAws(setup.key, setup.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
     if (res.status === 200) return { id: String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '') || null, error: null, final: false };
-    // 400 is this email (a bad address); 403, 429 and 5xx are our account or SES, and pass.
-    return { id: null, error: `ses ${res.status}`, final: res.status === 400 };
+    // These two are this email (a bad address); a paused account or a limit answers 400 as well, and passes.
+    return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') };
   } catch {
     return { id: null, error: 'connection', final: false };
   }
@@ -102,6 +105,7 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
 
 /** Sends what is due, a batch at a time. Answers how many it tried. */
 export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): Promise<number> {
+  await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(due.map(async (e) => {
     const { id, error, final } = await sendEmail(setup, e, post);

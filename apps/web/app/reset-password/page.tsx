@@ -10,7 +10,7 @@ export default function ResetPasswordPage() {
   const [token, setToken] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   useEffect(() => {
-    const load = () => setToken(window.location.hash.slice(1));
+    const load = () => { setToken(window.location.hash.slice(1)); setDone(false); };
     load();
     window.addEventListener('hashchange', load);
     return () => window.removeEventListener('hashchange', load);

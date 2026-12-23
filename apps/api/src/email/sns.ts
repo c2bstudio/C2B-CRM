@@ -26,8 +26,10 @@ export async function openSns(body: unknown, topic: string, getCert: (url: strin
   if (m.TopicArn !== topic || m.SignatureVersion !== '2' || typeof m.SigningCertURL !== 'string' || !CERT.test(m.SigningCertURL)) return null;
   if (!(Math.abs(now - Date.parse(m.Timestamp)) < HOUR)) return null;
   const signed = fields.filter((f) => m[f] !== undefined).map((f) => `${f}\n${m[f]}\n`).join('');
+  // Not caught: Amazon tries again after our error, but not after a refusal.
+  const cert = await getCert(m.SigningCertURL);
   try {
-    const key = new X509Certificate(await getCert(m.SigningCertURL)).publicKey;
+    const key = new X509Certificate(cert).publicKey;
     if (!createVerify('RSA-SHA256').update(signed).verify(key, m.Signature, 'base64')) return null;
   } catch {
     return null;

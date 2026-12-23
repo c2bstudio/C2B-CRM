@@ -91,6 +91,17 @@ create function email_stopped(p_workspace uuid, p_email citext, p_optional boole
     select exists (select from email_suppressions s where s.workspace_id = p_workspace and s.email = p_email and (p_optional or s.reason <> 'unsubscribe'))
   $$;
 
+/** Gives up what nobody should get any more: a spent password link, email of a closed workspace, and what waited three days while email was off. */
+create function email_expire() returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update emails e set status = 'cancelled', content = null
+      where e.status = 'pending' and e.next_at <= now()
+        and (e.next_at < now() - interval '3 days' or (e.kind = 'password_reset' and e.created_at <= now() - interval '30 minutes')
+          or exists (select from workspaces w where w.id = e.workspace_id and w.deleted_at is not null))
+  $$;
+
 /** Takes emails that are due and holds them for two minutes, so a worker that stops half way leaves them for the next. */
 create function email_claim(p_limit integer)
   returns table (id uuid, workspace_id uuid, kind text, to_email text, subject text, content jsonb, optional boolean, attempt integer, business text, reply_to text)
@@ -201,7 +212,7 @@ begin
   return null;
 end $$;
 create trigger trg_bookings_emails after update on bookings for each row
-  when (new.status <> 'booked' or new.starts_at <> old.starts_at) execute function booking_emails_follow();
+  when (new.status <> old.status or new.starts_at <> old.starts_at) execute function booking_emails_follow();
 
 -- A missed meeting can start a workflow, to offer another.
 alter table workflow_versions drop constraint workflow_versions_trigger_kind_check;
@@ -290,6 +301,7 @@ begin
 end $$;
 
 alter function email_stopped(uuid, citext, boolean) owner to auth_definer;
+alter function email_expire() owner to auth_definer;
 alter function email_claim(integer) owner to auth_definer;
 alter function email_finish(uuid, integer, text, text, boolean) owner to auth_definer;
 alter function email_feedback(text, citext, text) owner to auth_definer;
@@ -301,9 +313,9 @@ alter function auth_forgot_password(citext, text, uuid, uuid, text, jsonb) owner
 alter function auth_reset_open(text) owner to auth_definer;
 alter function auth_reset_password(text, text, inet) owner to auth_definer;
 alter function email_sweep() owner to auth_definer;
-revoke all on function email_stopped(uuid, citext, boolean), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text), email_unsubscribe(uuid),
+revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text), email_unsubscribe(uuid),
   booking_email(uuid, text, jsonb, text, jsonb), booking_emails_follow(), workflows_on_missed(), auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text),
   auth_reset_password(text, text, inet), email_sweep() from public;
-grant execute on function email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_sweep() to job_runner;
+grant execute on function email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_sweep() to job_runner;
 grant execute on function email_feedback(text, citext, text), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
   auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text), auth_reset_password(text, text, inet) to app_user;

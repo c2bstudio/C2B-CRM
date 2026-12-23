@@ -2,7 +2,7 @@ export * as schema from './schema.js';
 export * from './schema.js';
 export { asJobRunner, enterWorkspace, withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
 export {
-  loadWorkflowRecord, previewWorkflow, runWorkflows, WORKFLOW_RECORDS,
+  loadWorkflowRecord, previewWorkflow, runWorkflows, workflowPerson, WORKFLOW_RECORDS,
   type WorkflowPreview, type WorkflowRecord, type WorkflowRecordType, type WorkflowStep,
 } from './workflow-engine.js';
 export {

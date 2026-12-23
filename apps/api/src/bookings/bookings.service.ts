@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { bookingPages, bookings, eq, newId, sql, withTenant, withoutTenant, workspaces, type Db, type EmailContent, type Tx } from '@c2b/db';
+import { bookingPages, bookings, eq, newId, plainName, sql, withTenant, withoutTenant, workspaces, type Db, type EmailContent, type Tx } from '@c2b/db';
 import {
   intakeLeadInput,
   type Booking, type BookingList, type BookingPage, type BookingReceipt, type BookingTimes, type BookingTimesQuery, type CreateBookingPageInput, type ListBookingsQuery,

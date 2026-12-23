@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { signAws } from '../src/aws.js';
-import { emailSetup, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
+import { emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { runWorkflows } from '../src/workflow-engine.js';
@@ -30,13 +30,13 @@ const queue = async (who = a.ownerId, over: { kind?: string; to?: string; subjec
 };
 const state = async (id: string) => (await pg.query<{ status: string; attempts: number; content: unknown; last_error: string | null; provider_id: string | null }>('select status, attempts, content, last_error, provider_id from emails where id = $1', [id])).rows[0]!;
 interface Sent { FromEmailAddress: string; ReplyToAddresses?: string[]; Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Html: { Data: string }; Text: { Data: string } }; Headers?: { Name: string; Value: string }[] } } }
-async function send(status = 200, answer: () => string = () => JSON.stringify({ MessageId: newId() })) {
+async function send(status = 200, answer: () => string = () => JSON.stringify({ MessageId: newId() }), type?: string) {
   const sent: Sent[] = [];
   const post: EmailPost = async (url, headers, body) => {
     expect(url).toBe('https://email.ap-south-1.amazonaws.com/v2/email/outbound-emails');
     expect(headers.authorization).toMatch(/^AWS4-HMAC-SHA256 Credential=AKID\/\d{8}\/ap-south-1\/ses\/aws4_request, SignedHeaders=content-type;host;x-amz-date, Signature=[0-9a-f]{64}$/);
     sent.push(JSON.parse(body) as Sent);
-    return { status, body: answer() };
+    return { status, body: answer(), type };
   };
   await sendEmails(db, setup, post);
   return sent;
@@ -125,8 +125,24 @@ describe('the queue', () => {
     }
     expect(await state(busy)).toMatchObject({ status: 'failed', attempts: 6, content: null });
     const bad = await queue();
-    await send(400);
-    expect(await state(bad)).toMatchObject({ status: 'failed', attempts: 1, content: null });
+    await send(400, undefined, 'SendingPausedException');
+    expect(await state(bad)).toMatchObject({ status: 'pending', attempts: 1 });
+    await pg.query('update emails set next_at = now() where id = $1', [bad]);
+    await send(400, undefined, 'MessageRejected');
+    expect(await state(bad)).toMatchObject({ status: 'failed', attempts: 2, content: null });
+  });
+
+  it('gives up what waited too long while email was off', async () => {
+    const [old, fresh] = [await queue(), await queue()];
+    await pg.query("update emails set next_at = now() - interval '4 days' where id = $1", [old]);
+    expect(await send()).toHaveLength(1);
+    expect(await state(old)).toMatchObject({ status: 'cancelled', attempts: 0, content: null });
+    expect(await state(fresh)).toMatchObject({ status: 'sent' });
+  });
+
+  it('keeps a name a visitor typed from turning into a link', () => {
+    expect(plainName('Win at https://evil.example/x')).toBe('Win at https: evil. example/x');
+    expect(plainName('Dr. A.R. Rao, v1.2')).toBe('Dr. A.R. Rao, v1.2');
   });
 });
 
