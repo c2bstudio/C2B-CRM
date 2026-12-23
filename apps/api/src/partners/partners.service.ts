@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, partnerEntries, partnerPayouts, partners, partnerTiers, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, desc, eq, inArray, partnerEntries, partnerPayouts, partners, partnerTiers, sql, withTenant, type Db, type Tx } from '@c2b/db';
 import type {
   BillingListQuery, PartnerAccount, PartnerCourse, PartnerCourseInput, PartnerCourseResult, PartnerEntryPage, PartnerHome, PartnerPayout, PartnerPayoutInput, PartnerPayoutRow,
   PartnerReferralInput, PartnerRow, PartnerTierKey, RebillingReportQuery,
@@ -73,8 +73,8 @@ export class PartnersService {
         amountPaise: partnerEntries.amountPaise, payableAt: partnerEntries.payableAt, payoutId: partnerEntries.payoutId, createdAt: partnerEntries.createdAt, at,
       }).from(partnerEntries).where(and(eq(partnerEntries.partnerId, agencyId), after ? sql`(${partnerEntries.createdAt}, ${partnerEntries.id}) < (${after[0]}::timestamptz, ${after[1]}::uuid)` : undefined))
         .orderBy(desc(partnerEntries.createdAt), desc(partnerEntries.id)).limit(PAGE + 1);
-      const names = new Map((await this.accountRows(tx)).map((a) => [a.id, a.name]));
       const items = found.slice(0, PAGE);
+      const names = new Map(items.length ? rows<{ id: string; name: string }>(await tx.execute(sql`select id, name from partner_accounts() where ${inArray(sql`id`, items.map((e) => e.agencyId))}`)).map((a) => [a.id, a.name]) : []);
       const last = found.length > PAGE ? items.at(-1)! : null;
       return {
         items: items.map(({ at: _, agencyId: account, payoutId, payableAt, createdAt, ...e }) => ({ ...e, account: names.get(account) ?? null, payableAt: iso(payableAt), paid: payoutId !== null, createdAt: iso(createdAt) })),
@@ -110,10 +110,10 @@ export class PartnersService {
 
   async list(ctx: AuthContext): Promise<PartnerRow[]> {
     type Row = { id: string; name: string; code: string; email: string; gstin: string | null; tier: PartnerTierKey; rate_bp: number; accounts: number; paying: number;
-      certified_at: string | null; stopped_at: string | null; earned_paise: string; due_paise: string; paid_paise: string; joined_at: string };
+      certified_at: string | null; stopped_at: string | null; earned_paise: string; due_paise: string; paid_paise: string; joined_at: string; as_of: string };
     return this.asUs(ctx, async (tx) => rows<Row>(await tx.execute(sql`select * from partner_list()`)).map((p) => ({
       id: p.id, name: p.name, code: p.code, email: p.email, gstin: p.gstin, tier: p.tier, rateBp: p.rate_bp, accounts: p.accounts, paying: p.paying, certifiedAt: isoOrNull(p.certified_at),
-      stoppedAt: isoOrNull(p.stopped_at), earnedPaise: Number(p.earned_paise), duePaise: Number(p.due_paise), paidPaise: Number(p.paid_paise), joinedAt: iso(p.joined_at),
+      stoppedAt: isoOrNull(p.stopped_at), earnedPaise: Number(p.earned_paise), duePaise: Number(p.due_paise), paidPaise: Number(p.paid_paise), joinedAt: iso(p.joined_at), asOf: iso(p.as_of),
     })));
   }
 
@@ -147,9 +147,9 @@ export class PartnersService {
 
   async pay(ctx: AuthContext, partnerId: string, input: PartnerPayoutInput, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
-      const said = await this.said(tx, sql`select partner_pay(${input.id}::uuid, ${partnerId}::uuid, ${input.amountPaise}::bigint, ${input.reference}) as said`);
+      const said = await this.said(tx, sql`select partner_pay(${input.id}::uuid, ${partnerId}::uuid, ${input.amountPaise}::bigint, ${input.reference}, ${input.asOf}::timestamptz) as said`);
       if (said === 'none') throw refused('nothing_due', 'Nothing is due to this partner');
-      if (said === 'changed') throw refused('stale', 'The amount due has changed. Reload and check it before you pay.');
+      if (said === 'changed') throw refused('stale', 'This is not what was due. Reload to see the amount.');
       if (said === 'id_taken') throw refused('id_taken', 'This id is already used');
       if (said === 'again') return;
       if (said !== 'done') throw forbidden();

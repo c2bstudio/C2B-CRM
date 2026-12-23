@@ -75,6 +75,7 @@ create index idx_partner_entries_charge on partner_entries (charge_id);
 create index idx_partner_entries_partner on partner_entries (partner_id, created_at desc, id desc);
 create index idx_partner_entries_agency on partner_entries (agency_id);
 create index idx_partner_entries_due on partner_entries (partner_id, payable_at) where payout_id is null;
+create index idx_partner_entries_payout on partner_entries (payout_id) where payout_id is not null;
 
 do $$
 declare
@@ -147,9 +148,11 @@ declare
   partner uuid;
   base bigint;
   back bigint;
+  back_base bigint;
 begin
   select * into c from billing_charges x where x.id = p_charge;
-  if not found or c.kind <> 'plan' then return; end if;
+  -- The ledger is in rupees.
+  if not found or c.kind <> 'plan' or c.currency <> 'INR' then return; end if;
   select r.partner_id into partner from partner_referrals r where r.agency_id = c.agency_id;
   if partner is null then
     select x.partner_id into partner from partner_entries x where x.charge_id = p_charge and x.kind = 'commission';
@@ -162,8 +165,8 @@ begin
     if c.paid_at >= (select min(x.paid_at) from billing_charges x where x.agency_id = c.agency_id and x.kind = 'plan') + interval '12 months'
       or partner_is_self(partner, c.agency_id)
       or exists (select from partners p where p.agency_id = partner and p.stopped_at is not null) then return; end if;
-    -- Prices are with 18% GST; abroad there is none.
-    base := case c.currency when 'INR' then round(c.amount_paise * 100 / 118.0) else c.amount_paise end;
+    -- Prices are with 18% GST.
+    base := round(c.amount_paise * 100 / 118.0);
     insert into partner_entries (id, partner_id, agency_id, charge_id, kind, base_paise, rate_bp, amount_paise, payable_at)
       select gen_random_uuid(), partner, c.agency_id, c.id, 'commission', base, t.rate_bp, round(base * t.rate_bp / 10000.0), c.paid_at + interval '30 days'
       from partner_tier(partner) t where round(base * t.rate_bp / 10000.0) > 0
@@ -172,11 +175,12 @@ begin
   end if;
 
   -- From the total each time, so parts add up to the whole.
-  select round(e.amount_paise * c.refunded_paise / c.amount_paise::numeric) + coalesce(sum(x.amount_paise), 0) into back
+  select round(e.amount_paise * c.refunded_paise / c.amount_paise::numeric) + coalesce(sum(x.amount_paise), 0),
+      round(e.base_paise * c.refunded_paise / c.amount_paise::numeric) - coalesce(sum(x.base_paise), 0) into back, back_base
     from partner_entries x where x.charge_id = p_charge and x.kind = 'reversal';
   if back > 0 then
     insert into partner_entries (id, partner_id, agency_id, charge_id, kind, base_paise, rate_bp, amount_paise, payable_at)
-      values (gen_random_uuid(), e.partner_id, c.agency_id, c.id, 'reversal', greatest(1, round(back * 10000.0 / e.rate_bp)), e.rate_bp, -back, e.payable_at);
+      values (gen_random_uuid(), e.partner_id, c.agency_id, c.id, 'reversal', greatest(1, back_base), e.rate_bp, -back, e.payable_at);
   end if;
 end $$;
 
@@ -254,15 +258,15 @@ create function runs_the_product() returns boolean
   as $$ select is_operator() and coalesce(app_role() in ('owner', 'admin'), false) $$;
 
 create function partner_list() returns table (id uuid, name text, code text, email text, gstin text, tier text, rate_bp integer, accounts integer, paying integer,
-    certified_at timestamptz, stopped_at timestamptz, earned_paise bigint, due_paise bigint, paid_paise bigint, joined_at timestamptz)
+    certified_at timestamptz, stopped_at timestamptz, earned_paise bigint, due_paise bigint, paid_paise bigint, joined_at timestamptz, as_of timestamptz)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     select p.agency_id, a.name, p.code, u.email::text, (select w.gstin from workspaces w where w.agency_id = p.agency_id and w.gstin is not null order by w.created_at limit 1),
       t.key, t.rate_bp, (select count(*)::int from partner_referrals r where r.partner_id = p.agency_id), t.paying,
-      p.certified_at, p.stopped_at, coalesce(e.earned, 0)::bigint, coalesce(e.due, 0)::bigint, coalesce(e.paid, 0)::bigint, p.created_at
-    from partners p join agencies a on a.id = p.agency_id join users u on u.id = p.created_by cross join lateral partner_tier(p.agency_id) t
-      left join lateral (select sum(x.amount_paise) as earned, sum(x.amount_paise) filter (where x.payout_id is null and x.payable_at <= now()) as due,
+      p.certified_at, p.stopped_at, coalesce(e.earned, 0)::bigint, coalesce(e.due, 0)::bigint, coalesce(e.paid, 0)::bigint, p.created_at, at.t
+    from (select date_trunc('milliseconds', now()) as t) at, partners p join agencies a on a.id = p.agency_id join users u on u.id = p.created_by cross join lateral partner_tier(p.agency_id) t
+      left join lateral (select sum(x.amount_paise) as earned, sum(x.amount_paise) filter (where x.payout_id is null and x.payable_at <= at.t and x.created_at <= at.t) as due,
         sum(x.amount_paise) filter (where x.payout_id is not null) as paid from partner_entries x where x.partner_id = p.agency_id) e on true
     where runs_the_product()
     order by coalesce(e.due, 0) desc, p.created_at desc, p.agency_id limit 500
@@ -323,14 +327,16 @@ begin
   if not found then return 'none'; end if;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || r.agency_id::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('partner:' || r.partner_id::text, 0));
+  -- Someone may have moved it to another partner meanwhile.
+  if not exists (select from partner_referrals x where x.agency_id = r.agency_id and x.partner_id = r.partner_id) then return 'none'; end if;
   if exists (select from partner_entries e where e.agency_id = r.agency_id and e.payout_id is not null) then return 'paid'; end if;
   delete from partner_entries e where e.agency_id = r.agency_id;
   delete from partner_referrals x where x.agency_id = r.agency_id;
   return 'done';
 end $$;
 
-/** Notes a transfer to a partner for all that is due: done, again (this very payout is noted already), changed (it is another amount by now) or none. */
-create function partner_pay(p_id uuid, p_partner uuid, p_amount bigint, p_reference text) returns text
+/** Notes a transfer to a partner for all that was due at p_as_of, when the amount was read; what came later goes into the next payout: done, again (this very payout is noted already), changed (it was another amount) or none. */
+create function partner_pay(p_id uuid, p_partner uuid, p_amount bigint, p_reference text, p_as_of timestamptz) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -344,11 +350,12 @@ begin
   if found then
     return case when before.partner_id = p_partner and before.amount_paise = p_amount and before.reference = p_reference then 'again' else 'id_taken' end;
   end if;
-  select sum(e.amount_paise) into due from partner_entries e where e.partner_id = p_partner and e.payout_id is null and e.payable_at <= now();
+  p_as_of := least(p_as_of, now());
+  select sum(e.amount_paise) into due from partner_entries e where e.partner_id = p_partner and e.payout_id is null and e.payable_at <= p_as_of and e.created_at <= p_as_of;
   if coalesce(due, 0) <= 0 then return 'none'; end if;
   if due <> p_amount then return 'changed'; end if;
   insert into partner_payouts (id, partner_id, amount_paise, reference, created_by) values (p_id, p_partner, due, p_reference, app_actor_id());
-  update partner_entries e set payout_id = p_id where e.partner_id = p_partner and e.payout_id is null and e.payable_at <= now();
+  update partner_entries e set payout_id = p_id where e.partner_id = p_partner and e.payout_id is null and e.payable_at <= p_as_of and e.created_at <= p_as_of;
   return 'done';
 end $$;
 

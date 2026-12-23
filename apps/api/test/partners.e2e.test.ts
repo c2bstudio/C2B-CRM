@@ -80,7 +80,7 @@ it('a sign-up by the link earns once it pays, and a refund takes it back', async
 it('only we credit by hand, pay and stop', async () => {
   const { me } = await home();
   const id = await agencyOf(partner);
-  const payout = { id: newId(), amountPaise: 10585, reference: 'UTR 123' };
+  const payout = { id: newId(), amountPaise: 10585, reference: 'UTR 123', asOf: new Date().toISOString() };
   for (const work of [() => call('GET', '/v1/partners'), () => call('GET', '/v1/partners/payouts?from=2026-01-01&to=2026-12-31'), () => call('POST', '/v1/partners/referrals', { code: me!.code, email: 'lost@partners.test' }),
     () => call('POST', '/v1/partners/referrals/remove', { email: 'shop@partners.test' }), () => call('POST', `/v1/partners/${id}/payouts`, payout), () => call('PATCH', `/v1/partners/${id}`, { stopped: false })]) {
     expect(await code(work())).toBe('403 forbidden');
@@ -98,6 +98,7 @@ it('only we credit by hand, pay and stop', async () => {
 
   const pay = (over: object = {}, to = id) => code(call('POST', `/v1/partners/${to}/payouts`, { ...payout, ...over }, us));
   expect(await pay({ amountPaise: 5 })).toBe('409 stale');
+  expect(await pay({ asOf: '2020-01-01T00:00:00Z' })).toBe('409 nothing_due');
   expect(await pay({ reference: ' ' })).toMatch(/^400/);
   expect(await pay({}, newId())).toBe('409 nothing_due');
   expect(await Promise.all([pay(), pay()])).toEqual(['204', '204']);

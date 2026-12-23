@@ -2279,6 +2279,7 @@ export const partnerEntries = pgTable('partner_entries', {
   index('idx_partner_entries_partner').on(t.partnerId, t.createdAt.desc(), t.id.desc()),
   index('idx_partner_entries_agency').on(t.agencyId),
   index('idx_partner_entries_due').on(t.partnerId, t.payableAt).where(sql`payout_id is null`),
+  index('idx_partner_entries_payout').on(t.payoutId).where(sql`payout_id is not null`),
   check('partner_entries_kind_check', sql`kind = any (array['commission', 'reversal'])`),
   check('partner_entries_base_paise_check', sql`base_paise > 0`),
   check('partner_entries_rate_bp_check', sql`rate_bp > 0 and rate_bp <= 5000`),

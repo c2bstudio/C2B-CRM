@@ -2836,6 +2836,8 @@ export interface PartnerCourseResult { passed: boolean; wrong: number[] }
 export interface PartnerRow {
   id: string; name: string; code: string; email: string; gstin: string | null; tier: PartnerTierKey; rateBp: number; accounts: number; paying: number;
   certifiedAt: string | null; stoppedAt: string | null; earnedPaise: number; duePaise: number; paidPaise: number; joinedAt: string;
+  /** When these amounts were read. */
+  asOf: string;
 }
 export const partnerReferralInput = z.strictObject({ email, code: z.string().check(z.trim(), z.toLowerCase(), z.regex(PARTNER_CODE, 'A partner code has 8 letters and digits')) });
 export type PartnerReferralInput = z.infer<typeof partnerReferralInput>;
@@ -2843,8 +2845,9 @@ export const removePartnerReferralInput = z.strictObject({ email });
 export type RemovePartnerReferralInput = z.infer<typeof removePartnerReferralInput>;
 export const partnerPayoutInput = z.strictObject({
   id: z.uuid({ version: 'v7', error: 'Invalid id' }),
-  /** What the screen showed; refused when it is another amount by now. */
+  /** What the screen showed and when it was read. Later refunds and commissions go into the next payout. */
   amountPaise: z.number().check(z.int(), z.minimum(1)),
+  asOf: z.iso.datetime(),
   reference: z.string().check(z.trim(), z.minLength(1, 'Enter the bank’s reference for the transfer'), z.maxLength(100), z.refine(noNullChar, 'Remove the null character')),
 });
 export type PartnerPayoutInput = z.infer<typeof partnerPayoutInput>;

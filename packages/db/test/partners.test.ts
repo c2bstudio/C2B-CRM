@@ -134,10 +134,16 @@ it('pays out what is thirty days old, once, and takes a late refund off the next
   // shop's cancel out but wait; of cafe's only the older one is due.
   expect(await due()).toBe(10_585);
   const id = newId();
-  const transfer = (amount: number, over: { id?: string; w?: W; reference?: string } = {}) => said(over.w ?? us, sql`partner_pay(${over.id ?? id}::uuid, ${partner.agency}::uuid, ${amount}::bigint, ${over.reference ?? 'UTR1'})`);
+  const transfer = (amount: number, over: { id?: string; w?: W; reference?: string; asOf?: string } = {}) => said(over.w ?? us, sql`partner_pay(${over.id ?? id}::uuid, ${partner.agency}::uuid, ${amount}::bigint, ${over.reference ?? 'UTR1'}, ${over.asOf ?? new Date().toISOString()}::timestamptz)`);
   expect(await transfer(10_585, { w: partner })).toBe('refused');
   expect(await transfer(999)).toBe('changed');
-  expect(await transfer(10_585)).toBe('done');
+  // Money given back after they read the amount and paid it: the payout is noted, and the rest comes off the next.
+  const [{ as_of: asOf }] = (await as<{ as_of: Date }>(us, sql`select as_of from partner_list() where code = ${CODE}`)) as [{ as_of: Date }];
+  await new Promise((r) => setTimeout(r, 5));
+  await refund('cafe_1', 62_450);
+  expect(await due()).toBeLessThan(10_585);
+  expect(await transfer(10_585)).toBe('changed');
+  expect(await transfer(10_585, { asOf: new Date(asOf).toISOString() })).toBe('done');
   expect(await transfer(10_585)).toBe('again');
   expect(await transfer(10_585, { reference: 'UTR2' })).toBe('id_taken');
   expect(await transfer(10_585, { id: newId() })).toBe('none');
@@ -145,6 +151,7 @@ it('pays out what is thirty days old, once, and takes a late refund off the next
 
   await refund('cafe_1', 124_900);
   expect(await due()).toBe(-10_585);
+  expect(await all("select sum(base_paise)::int as base from partner_entries where agency_id = $1 and kind = 'reversal'", [cafe])).toEqual([{ base: 105_847 }]);
   expect(await transfer(-10_585, { id: newId() })).toBe('none');
   await all("update partner_entries set payable_at = now() where agency_id = $1", [cafe]);
   expect(await due()).toBe(0);
