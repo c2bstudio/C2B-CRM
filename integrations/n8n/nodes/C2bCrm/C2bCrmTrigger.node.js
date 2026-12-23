@@ -1,7 +1,7 @@
 'use strict';
 
 const { createHmac, timingSafeEqual } = require('node:crypto');
-const { newId, request } = require('./shared.js');
+const { newId, notOurs, request } = require('./shared.js');
 
 const EVENTS = {
   'lead.created': 'New Lead', 'lead.status_changed': 'Lead Status Changed', 'contact.created': 'New Contact',
@@ -15,8 +15,11 @@ function fromTheCrm(headers, body, secret) {
   const [id, at, given] = ['webhook-id', 'webhook-timestamp', 'webhook-signature'].map((h) => String(headers[h] || ''));
   if (!secret || !(Math.abs(Date.now() / 1000 - Number(at)) <= 300)) return false;
   const want = Buffer.from(`v1,${createHmac('sha256', Buffer.from(secret.replace('whsec_', ''), 'base64')).update(`${id}.${at}.`).update(body).digest('base64')}`);
-  const got = Buffer.from(given);
-  return got.length === want.length && timingSafeEqual(got, want);
+  // For a day after a new secret there is a signature for each.
+  return given.split(' ').some((one) => {
+    const got = Buffer.from(one);
+    return got.length === want.length && timingSafeEqual(got, want);
+  });
 }
 
 class C2bCrmTrigger {
@@ -41,9 +44,12 @@ class C2bCrmTrigger {
         },
         async create() {
           const had = this.getWorkflowStaticData('node').webhookId;
-          // One that was switched off, or heard something else: it makes room for the new one.
-          if (had) await request(this, 'DELETE', `/v1/webhooks/${had}`).catch((err) => { if (Number(err.httpCode) !== 404) throw err; });
-          const { id, secret } = await request(this, 'POST', '/v1/webhooks', { body: { id: newId(), url: this.getNodeWebhookUrl('default'), events: this.getNodeParameter('events') } });
+          const url = this.getNodeWebhookUrl('default');
+          // One that was switched off, heard something else, or whose secret was lost with the answer: it makes room for the new one.
+          for (const w of (await request(this, 'GET', '/v1/webhooks')).filter((x) => x.id === had || x.url === url)) {
+            await request(this, 'DELETE', `/v1/webhooks/${w.id}`).catch((err) => { if (!notOurs(err)) throw err; });
+          }
+          const { id, secret } = await request(this, 'POST', '/v1/webhooks', { body: { id: newId(), url, events: this.getNodeParameter('events') } });
           Object.assign(this.getWorkflowStaticData('node'), { webhookId: id, secret });
           return true;
         },
@@ -53,7 +59,7 @@ class C2bCrmTrigger {
             try {
               await request(this, 'DELETE', `/v1/webhooks/${saved.webhookId}`);
             } catch (err) {
-              if (Number(err.httpCode) !== 404) return false; // removed by hand already is just as good
+              if (!notOurs(err)) return false;
             }
           }
           delete saved.webhookId;

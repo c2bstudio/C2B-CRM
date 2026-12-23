@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { sendWebhooks, webhookKey, type Db } from '@c2b/db';
+import { newId, sendWebhooks, webhookKey, type Db } from '@c2b/db';
 import { API_SCOPES, CONNECTOR_SCOPES, WEBHOOK_EVENTS, type Webhook } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -84,6 +84,7 @@ describe('Zapier', () => {
     const [stage] = await run(triggers.stage_choices.operation.perform);
     const deal = await run(creates.create_deal.operation.perform, { inputData: { title: 'Website', stage: stage.id, value: '50000.50', contactId: contact.id } });
     expect(deal).toMatchObject({ title: 'Website', valuePaise: 5000050, contactId: contact.id, stageId: stage.id.split('/')[1] });
+    await expect(run(creates.create_deal.operation.perform, { inputData: { title: 'Website', stage: stage.id, value: '50,000' } })).rejects.toThrow('not a number');
     expect(await run(creates.create_task.operation.perform, { inputData: { title: 'Call Asha', dueOn: '2030-01-05', dueTime: '14:30' } })).toMatchObject({ title: 'Call Asha', dueOn: '2030-01-05' });
     expect((await run(searches.find_contact.operation.perform, { inputData: { q: 'bala@client.test' } })).map((c: any) => c.id)).toEqual([contact.id]);
     expect((await run(searches.find_lead.operation.perform, { inputData: { q: 'Asha' } })).map((l: any) => l.id)).toEqual([lead.id]);
@@ -152,6 +153,7 @@ describe('n8n', () => {
     const [stage] = await new C2bCrm().methods.loadOptions.getStages.call(context({}));
     const [deal] = await run({ resource: 'deal', operation: 'create', title: 'App', stage: stage.value, fields: { value: 1000 } });
     expect(deal).toMatchObject({ title: 'App', valuePaise: 100000 });
+    await expect(run({ resource: 'deal', operation: 'create', title: 'App', stage: stage.value, fields: { value: '50,000' } })).rejects.toThrow('not a number');
     expect((await run({ resource: 'task', operation: 'create', title: 'Ring back', fields: { priority: 'high' } }))[0]).toMatchObject({ title: 'Ring back', priority: 'high' });
   });
 
@@ -170,6 +172,10 @@ describe('n8n', () => {
     expect(await count()).toBe(2);
     await run(params);
     expect(await count()).toBe(3);
+  });
+
+  it('sends the key over https only', async () => {
+    await expect(run({ resource: 'lead', operation: 'getAll' }, { getCredentials: async () => ({ apiUrl: 'http://api.crm.test', apiKey: key }) })).rejects.toThrow('https://');
   });
 
   it('reads past the first page', async () => {

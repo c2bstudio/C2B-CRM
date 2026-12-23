@@ -1,6 +1,6 @@
 'use strict';
 
-const { newId, request } = require('./shared.js');
+const { newId, paise, request } = require('./shared.js');
 
 const RESOURCES = { lead: 'leads', contact: 'contacts', company: 'companies', deal: 'deals', task: 'tasks' };
 const field = (displayName, name, more = {}) => ({ displayName, name, type: 'string', default: '', ...more });
@@ -106,7 +106,7 @@ async function one(context, i) {
   if (operation === 'update') return request(context, 'PATCH', record(), { body: fields });
   if (resource === 'deal') {
     const [pipelineId, stageId] = String(get('stage')).split('/');
-    Object.assign(fields, { pipelineId, stageId, ...(value !== undefined && { valuePaise: Math.round(Number(value) * 100) }) });
+    Object.assign(fields, { pipelineId, stageId, ...(value !== undefined && { valuePaise: paise(value) }) });
   }
   const called = CHANGEABLE.includes(resource) ? { name: get('name') } : { title: get('title') };
   // "Retry on fail" runs the whole node again: the same item keeps its id, so it is not added twice.

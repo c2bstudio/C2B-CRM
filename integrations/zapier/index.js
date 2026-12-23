@@ -50,7 +50,7 @@ const triggers = Object.fromEntries(Object.entries(EVENTS).map(([event, [noun, l
     performSubscribe: async (z, bundle) => (await call(z, bundle, 'GET', '/v1/webhooks')).find((w) => w.active && w.url === bundle.targetUrl && w.events.join() === event)
       || call(z, bundle, 'POST', '/v1/webhooks', { body: { id: newId(), url: bundle.targetUrl, events: [event] } }),
     performUnsubscribe: async (z, bundle) => {
-      // Removed by hand in the CRM already: just as good.
+      // Removed by hand in the CRM already, or made theirs by a person: not ours to remove.
       const res = await z.request({ method: 'DELETE', url: `${address(bundle)}/v1/webhooks/${bundle.subscribeData.id}`, headers: { 'x-ok-if-gone': '1' } });
       return { id: bundle.subscribeData.id, status: res.status };
     },
@@ -81,7 +81,7 @@ const person = [
 ];
 const create = (key, noun, path, inputFields, sample, body = filled) => ({
   key, noun, display: { label: `Create ${noun}`, description: `Adds a ${noun.toLowerCase()}.` },
-  operation: { inputFields, sample, perform: (z, bundle) => call(z, bundle, 'POST', path, { body: { id: newId(), ...body(bundle.inputData) } }) },
+  operation: { inputFields, sample, perform: async (z, bundle) => call(z, bundle, 'POST', path, { body: { id: newId(), ...body(bundle.inputData) } }) },
 });
 const find = (key, noun, path, sample) => ({
   key, noun, display: { label: `Find ${noun}`, description: `Finds a ${noun.toLowerCase()} by name, email or phone.` },
@@ -113,7 +113,9 @@ const creates = {
     { key: 'expectedClose', label: 'Expected close', type: 'string', helpText: 'Like 2026-03-31.' },
   ], DEAL, ({ stage, value, ...rest }) => {
     const [pipelineId, stageId] = String(stage).split('/');
-    return filled({ ...rest, pipelineId, stageId, valuePaise: value === undefined || value === '' ? undefined : Math.round(Number(value) * 100) });
+    const paise = value === undefined || value === null || value === '' ? undefined : Math.round(Number(value) * 100);
+    if (paise !== undefined && !Number.isSafeInteger(paise)) throw new Error('The value is not a number: give rupees, like 50000');
+    return filled({ ...rest, pipelineId, stageId, valuePaise: paise });
   }),
   create_task: create('create_task', 'Task', '/v1/tasks', [
     { key: 'title', label: 'Title', type: 'string', required: true },
@@ -133,9 +135,10 @@ const addKey = (request, z, bundle) => {
 /** Says what the CRM says, in place of a bare status code. */
 const explain = (response, z) => {
   if (response.status < 400) return response;
-  if (response.status === 404 && response.request.headers['x-ok-if-gone']) { response.skipThrowForStatus = true; return response; }
   let said;
   try { said = JSON.parse(response.content).error; } catch { /* not from the CRM itself */ }
+  const gone = response.status === 404 || (said && said.code === 'not_yours');
+  if (gone && response.request.headers['x-ok-if-gone']) { response.skipThrowForStatus = true; return response; }
   const message = (said && said.message) || `The CRM answered with ${response.status}`;
   if (response.status === 429) throw new z.errors.ThrottledError(message, Number(response.getHeader('retry-after')) || 60);
   if (response.status === 401) throw new z.errors.ExpiredAuthError(message);
