@@ -133,11 +133,14 @@ declare
   digest text;
   assignee uuid;
 begin
-  -- Held to the end: once the team is told that access has ended, nothing can still be signed.
+  -- All held to the end, in portal_answer's order: once the team is told that the client is deleted or their access has ended, nothing can still be signed.
+  select * into client from contacts c where c.workspace_id = ws and c.deleted_at is null
+    and c.id = (select u.contact_id from portal_users u where u.workspace_id = ws and u.id = app_actor_id()) for share;
+  if not found then return 'not_found'; end if;
   select * into me from portal_users u where u.workspace_id = ws and u.id = app_actor_id() and u.disabled_at is null for share;
   if not found then return 'not_found'; end if;
-  select * into client from contacts c where c.workspace_id = ws and c.id = app_portal_contact();
-  if not found then return 'not_found'; end if;
+  perform from portal_sessions s where s.workspace_id = ws and s.portal_user_id = me.id and s.token_hash = app_portal_session() for share;
+  if not found or client.id is distinct from app_portal_contact() then return 'not_found'; end if;
   select * into k from contracts t where t.workspace_id = ws and t.id = p_contract and t.contact_id = client.id and t.status <> 'draft' and t.deleted_at is null for update;
   if not found then return 'not_found'; end if;
   digest := contract_digest(k.number, k.title, k.body, k.parties, k.sender_name, k.sent_at);
@@ -154,9 +157,9 @@ begin
   insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, ip)
     values (gen_random_uuid(), ws, 'portal_user', me.id, case when p_sign then 'contract.signed' else 'contract.declined' end, 'contract', k.id, p_ip);
 
-  -- The client's owner if still here, else the longest-standing owner of the workspace.
+  -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the signature.
   select s.user_id into assignee from memberships s where s.workspace_id = ws and (s.role = 'owner' or (s.user_id = client.owner_id and s.role <> 'viewer'))
-    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1;
+    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for no key update;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, contact_id, create_hash)
     values (gen_random_uuid(), ws, btrim(left(format(case when p_sign then '%s signed: %s' else '%s declined: %s' end, left(client.name, 80), k.title), 200)),
       assignee, now(), client.id, sha256(convert_to(k.id || '/' || k.revision, 'UTF8')));
