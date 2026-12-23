@@ -52,7 +52,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
       const last = page.items[0];
       if (last && (c.unread || c.mentioned) && document.visibilityState === 'visible') {
         await api(`/v1/inbox/${id}/read`, { method: 'POST', body: { messageId: last.id } });
-        if (g === gen.current) setConversation((now) => now && { ...now, unread: false, mentioned: false });
+        if (g !== gen.current) return;
+        setConversation((now) => now && { ...now, unread: false, mentioned: false });
         onRead();
       }
     } catch (err) {

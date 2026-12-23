@@ -53,6 +53,7 @@ create index idx_conversations_ws_last on conversations (workspace_id, last_mess
 create index idx_conversations_ws_status on conversations (workspace_id, status, last_message_at desc, id desc);
 create index idx_conversations_ws_assignee on conversations (workspace_id, assignee_id, last_message_at desc, id desc);
 create index idx_conversations_ws_widget on conversations (workspace_id, widget_id);
+create index idx_conversations_ws_turn on conversations (workspace_id, assignee_id, assigned_at);
 create trigger trg_conversations_updated before update on conversations for each row execute function set_updated_at();
 
 create table messages (

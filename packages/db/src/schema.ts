@@ -1144,6 +1144,7 @@ export const conversations = pgTable('conversations', {
   index('idx_conversations_ws_status').on(t.workspaceId, t.status, t.lastMessageAt.desc(), t.id.desc()),
   index('idx_conversations_ws_assignee').on(t.workspaceId, t.assigneeId, t.lastMessageAt.desc(), t.id.desc()),
   index('idx_conversations_ws_widget').on(t.workspaceId, t.widgetId),
+  index('idx_conversations_ws_turn').on(t.workspaceId, t.assigneeId, t.assignedAt),
 ]);
 
 /** What was said, and the team's own notes. fk_messages_author clears only author_id. */

@@ -47,7 +47,7 @@ function Chat({ id }: { id: string }) {
       setError(null);
     } catch (err) {
       if (g !== gen.current) return;
-      if (err instanceof ApiFailure && err.status === 404) setOff(true);
+      if (err instanceof ApiFailure && err.status === 404) { setOff(true); setChat(null); }
       else setError(errorMessage(err));
     }
   }, [path, headers]);

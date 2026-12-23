@@ -62,8 +62,8 @@ export class SetupService {
       });
       if (fields.length) added.fields = (await tx.insert(customFields).values(fields).onConflictDoNothing().returning({ id: customFields.id })).length;
 
-      const [{ n: tagCount }] = await tx.select({ n: sql<number>`count(*)::int` }).from(tags) as [{ n: number }];
-      const newTags = set.tags.slice(0, Math.max(0, MAX_TAGS - tagCount)).map(([name, colour]) => ({ id: newId(), workspaceId, name, colour }));
+      const tagNames = (await tx.select({ name: tags.name }).from(tags)).map((t) => t.name.toLowerCase());
+      const newTags = set.tags.filter(([name]) => !tagNames.includes(name.toLowerCase())).slice(0, Math.max(0, MAX_TAGS - tagNames.length)).map(([name, colour]) => ({ id: newId(), workspaceId, name, colour }));
       if (newTags.length) added.tags = (await tx.insert(tags).values(newTags).onConflictDoNothing().returning({ id: tags.id })).length;
 
       const flows = (await tx.select({ name: workflows.name }).from(workflows).where(sql`${workflows.deletedAt} is null`)).map((w) => w.name.toLowerCase());
