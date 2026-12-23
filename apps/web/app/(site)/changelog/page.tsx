@@ -7,6 +7,7 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Claude', 'Connect Claude with a key, then ask about your leads, deals and invoices or have it add and change them.'],
       ['Proposals from a description', 'Describe the work and get the items drafted. Prices nobody named stay open for you to fill in.'],
       ['Contracts', 'Make a contract from an accepted proposal and have the client sign it in the portal.'],
       ['Progress of each client', 'A contact shows how far the work is, from enquiry to payment, and starts the next step.'],

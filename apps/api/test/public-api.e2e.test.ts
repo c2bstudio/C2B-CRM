@@ -46,6 +46,67 @@ beforeAll(async () => {
 });
 afterAll(() => app?.close());
 
+describe('an assistant (Model Context Protocol)', () => {
+  const V = '2026-07-28';
+  afterAll(() => pg.query('update api_keys set revoked_at = now() where revoked_at is null')); // a workspace has 50 at most
+  const rpc = (token: string, method: string, params: Record<string, unknown> = {}, headers: Record<string, string> = {}, version: string | null = V) => app.inject({
+    method: 'POST', url: '/v1/mcp', remoteAddress: `10.45.0.${++ip % 250}`,
+    payload: { jsonrpc: '2.0', id: 7, method, params: { ...params, ...(version && { _meta: { 'io.modelcontextprotocol/protocolVersion': version, 'io.modelcontextprotocol/clientCapabilities': {} } }) } },
+    headers: { authorization: `Bearer ${token}`, accept: 'application/json, text/event-stream', ...(version && { 'mcp-protocol-version': version, 'mcp-method': method, ...(params.name ? { 'mcp-name': String(params.name) } : {}) }), ...headers },
+  });
+  const use = async (token: string, name: string, args: object) => {
+    const res = await rpc(token, 'tools/call', { name, arguments: args });
+    expect(res.statusCode, res.body).toBe(200);
+    const { content, isError } = res.json().result as { content: { text: string }[]; isError: boolean };
+    return { isError, text: content[0]!.text };
+  };
+
+  it('offers what the key allows, without deleting or webhooks', async () => {
+    const names = async (scopes: readonly ApiScope[]) => {
+      const res = await rpc((await makeKey(scopes)).secret, 'tools/list');
+      expect(res.json().result).toMatchObject({ resultType: 'complete', cacheScope: 'private' });
+      return res.json().result.tools as { name: string; inputSchema: { type: string; properties: object; required: string[] } }[];
+    };
+    expect((await names(['leads:read'])).map((t) => t.name)).toEqual(['list_leads', 'get_lead']);
+    const all = await names(API_SCOPES);
+    expect(new Set(all.map((t) => t.name)).size).toBe(all.length);
+    expect(all.filter((t) => /delete|webhook/.test(t.name))).toEqual([]);
+    for (const t of all) expect(Object.keys(t.inputSchema.properties).length, t.name).toBeGreaterThan(0);
+    expect(all.find((t) => t.name === 'add_lead')!.inputSchema.required).toEqual(['name']);
+  });
+
+  it('adds, changes and finds records as the key\'s person, and explains a refusal', async () => {
+    const key = (await makeKey(['leads:read', 'leads:write'])).secret;
+    const added = await use(key, 'add_lead', { name: 'Meera', email: 'meera@lead.test' });
+    expect(added.isError, added.text).toBe(false);
+    const { id } = JSON.parse(added.text) as { id: string };
+    expect(JSON.parse((await use(key, 'change_lead', { id, name: 'Meera K' })).text)).toMatchObject({ id, name: 'Meera K' });
+    expect(JSON.parse((await use(key, 'list_leads', { q: 'Meera', limit: 5 })).text).items).toMatchObject([{ id }]);
+    expect(await use(key, 'add_lead', { name: '' })).toMatchObject({ isError: true, text: expect.stringContaining('invalid_input') });
+    expect(await use(key, 'add_lead', { name: 'A', role: 'admin' })).toMatchObject({ isError: true, text: expect.stringContaining('Unknown fields: role') });
+    expect(await use(key, 'get_lead', { id: '../contacts' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
+    expect(await use((await makeKey(['leads:read'], other)).secret, 'get_lead', { id })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
+    expect((await rpc(key, 'tools/call', { name: 'list_invoices', arguments: {} })).json().error.code).toBe(-32602);
+    expect((await call('GET', `/v1/leads/${id}`, undefined, owner)).json().name).toBe('Meera K');
+  });
+
+  it('speaks with older and newer clients, and refuses the rest', async () => {
+    const key = (await makeKey(['leads:read'])).secret;
+    expect((await rpc(key, 'server/discover')).json().result).toMatchObject({ supportedVersions: expect.arrayContaining([V, '2025-11-25']), capabilities: { tools: {} } });
+    expect((await rpc(key, 'initialize', { protocolVersion: '2025-06-18' }, {}, null)).json().result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'c2b-crm' } });
+    expect((await rpc(key, 'tools/list', {}, { 'mcp-protocol-version': '2025-06-18' }, null)).json().result.tools).toHaveLength(2);
+    expect((await app.inject({ method: 'POST', url: '/v1/mcp', headers: { authorization: `Bearer ${key}` }, payload: { jsonrpc: '2.0', method: 'notifications/initialized' } })).statusCode).toBe(202);
+    const wrong = async (res: ReturnType<typeof rpc>) => { const r = await res; return [r.statusCode, r.json().error.code]; };
+    expect(await wrong(rpc(key, 'tools/list', {}, {}, '1900-01-01'))).toEqual([400, -32022]);
+    expect(await wrong(rpc(key, 'tools/list', {}, { 'mcp-method': 'ping' }))).toEqual([400, -32020]);
+    expect(await wrong(rpc(key, 'resources/list'))).toEqual([404, -32601]);
+    expect(await wrong(rpc(key, 'tools/list', {}, { origin: 'https://evil.test' }))).toEqual([403, 'bad_origin']);
+    expect(await wrong(rpc(owner, 'tools/list'))).toEqual([403, 'not_a_key']); // a person's own session is not for this
+    expect(await wrong(rpc(`c2ba_${'x'.repeat(43)}`, 'tools/list'))).toEqual([401, 'invalid_api_key']);
+    expect((await call('GET', '/v1/mcp')).statusCode).toBe(405);
+  });
+});
+
 describe('API keys', () => {
   it('open every documented route, and only with the scope it names', async () => {
     const doc = (await call('GET', '/v1/openapi.json')).json() as { paths: Record<string, Record<string, { summary: string; description: string; parameters: { name: string }[]; requestBody?: object }>>; webhooks: object };
@@ -55,7 +116,7 @@ describe('API keys', () => {
     const seen = new Set<string>();
     for (const [path, methods] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(methods)) {
-        if (path === '/v1/key') continue;
+        if (path === '/v1/key' || path === '/v1/mcp') continue;
         const scope = /scope (\S+)\.$/.exec(op.description)![1] as ApiScope;
         seen.add(scope);
         const url = path.replace(/\{\w+\}/g, newId());
