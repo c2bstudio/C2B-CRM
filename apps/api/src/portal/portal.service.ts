@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
 import QRCode from 'qrcode';
-import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
+import { and, clientAnswers, contacts, contracts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
   invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalContract, type PortalContractView, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument, type SharedContract, type SignContractInput,
@@ -245,7 +245,7 @@ export class PortalService {
       // A login that ended, a password to replace, or no login so far with work already there: whoever has this address now may be someone else.
       const unsure = had ? moved || !!had.disabledAt || !!had.passwordSetAt : await this.hasWork(tx, contactId);
       if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
-        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and the proposals and invoices sent to that address, and can answer the open ones. What was sent to another address stays hidden. Is it the same client?` } });
+        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and the proposals, contracts and invoices sent to that address, and can answer the open ones. What was sent to another address stays hidden. Is it the same client?` } });
       }
       const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${reset ? 1 : 7 * 24})` };
       let row;
@@ -284,7 +284,9 @@ export class PortalService {
     const [invoice] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.contactId, contactId), ne(invoices.status, 'draft'), isNull(invoices.deletedAt))).limit(1);
     if (invoice) return true;
     const [project] = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.contactId, contactId), isNull(projects.deletedAt))).limit(1);
-    return !!project;
+    if (project) return true;
+    const [contract] = await tx.select({ id: contracts.id }).from(contracts).where(and(eq(contracts.contactId, contactId), ne(contracts.status, 'draft'), isNull(contracts.deletedAt))).limit(1);
+    return !!contract;
   }
 
   /** Ends access and every session at once. Repeating it changes nothing. */

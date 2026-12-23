@@ -186,3 +186,14 @@ describe('signing one', () => {
     expect((await client('POST', `/contracts/${k.id}/sign`, cookie, { version, sign: true, name: 'Ravi', agreed: true })).statusCode).toBe(401);
   });
 });
+
+it('asks about the person before a first portal link when a contract was already sent', async () => {
+  const c = await contact('Reused');
+  const k = await start(c.id);
+  await made(`/v1/contacts/${c.id}/portal`, {}); // a draft shows nothing yet
+  const d = await contact('Reused too');
+  await send(await start(d.id));
+  expect(k.status).toBe('draft');
+  expect(code(await call('POST', `/v1/contacts/${d.id}/portal`))).toBe('check_person');
+  await made(`/v1/contacts/${d.id}/portal`, { checkedEmail: d.email });
+});
