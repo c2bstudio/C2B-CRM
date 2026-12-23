@@ -1,5 +1,6 @@
 import type { ApiError } from '@c2b/schemas';
 import { OWN_ORIGIN } from './host-page';
+import { online } from './offline';
 
 /** The API's own address, for what other systems call (such as the lead intake URL): it outlives a customer's domain. */
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
@@ -43,6 +44,8 @@ async function ask(path: string, init: Init): Promise<Response> {
   const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
+  // The workspace above is the one the change was made in, however long it waits.
+  if (init.method && init.method !== 'GET') await online();
   const res = await fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',

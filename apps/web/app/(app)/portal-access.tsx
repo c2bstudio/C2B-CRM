@@ -90,7 +90,7 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
           {!hasEmail && <p className="text-sm text-muted-foreground">Add and save an email first.</p>}
           <div className="flex flex-wrap gap-2">
             <Button variant="outline" disabled={busy || !hasEmail} onClick={() => void invite()}><KeyRound /> {!access?.active ? 'Invite to the portal' : access.ready ? 'Make a reset link' : 'Make a new link'}</Button>
-            {access?.active && access.mfa && <Button variant="ghost" disabled={busy} onClick={() => void clearMfa()}>Turn off their two-factor sign-in</Button>}
+            {access?.active && access.mfa && <Button variant="ghost" disabled={busy} onClick={() => void clearMfa()}>Turn off two-factor</Button>}
             {access?.active && <Button variant="ghost" disabled={busy} onClick={() => void revoke()}>End access</Button>}
           </div>
         </CardContent>
