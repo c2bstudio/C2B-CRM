@@ -38,13 +38,14 @@ export class OpenApiService implements OnApplicationBootstrap {
       info: {
         title: 'C2B CRM API', version: '1',
         description: `Send your key as "Authorization: Bearer c2ba_…". A key acts as the person who made it, within its scopes, and may make ${API_CALLS_PER_MINUTE} calls a minute. `
-          + 'Money is in paise. Lists answer { items, nextCursor }; pass nextCursor back as cursor for the next page. '
-          + 'Where a create takes an id, send your own UUIDv7: sending the same request again then returns the same record.',
+          + 'Money is in paise. A list that takes a cursor answers { items, nextCursor }; pass nextCursor back as cursor for the next page. The others answer the whole list. '
+          + 'Where a create takes an id, send your own UUIDv7: sending the same request again then returns the same record, and the same id with something else is refused. '
+          + 'A key that may write a kind of record but not read it gets back only the id and, where there is one, the revision.',
       },
       paths: Object.fromEntries(Object.entries(paths).sort(([a], [b]) => a.localeCompare(b))),
       webhooks: Object.fromEntries(Object.entries(WEBHOOK_EVENTS).map(([event, { label }]) => [event, { post: {
-        summary: label,
-        description: 'Signed as standardwebhooks.com describes: check webhook-signature against webhook-id, webhook-timestamp and the body. Answer 2xx within 10 seconds. The same webhook-id can arrive twice.',
+        summary: label, security: [], // the signature stands in for a key
+        description: 'Signed as standardwebhooks.com describes: check webhook-signature against webhook-id, webhook-timestamp and the body. For a day after a new secret the header holds a signature for each, with a space between: one that matches is enough. Answer 2xx within 10 seconds. The same webhook-id can arrive twice.',
         requestBody: { content: { 'application/json': { schema: { type: 'object', required: ['id', 'type', 'createdAt', 'data'],
           properties: { id: { type: 'string', format: 'uuid' }, type: { const: event }, createdAt: { type: 'string', format: 'date-time' }, data: { type: 'object' } } } } } },
         responses: { '2XX': { description: 'Received' } },

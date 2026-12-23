@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  anyUuidParam, createApiKeyInput, createWebhookInput, listDeliveriesQuery, updateWebhookInput,
-  type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type ListDeliveriesQuery, type UpdateWebhookInput,
+  anyUuidParam, createApiKeyInput, createWebhookInput, listDeliveriesQuery, sendAgainInput, updateWebhookInput,
+  type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type ListDeliveriesQuery, type SendAgainInput, type UpdateWebhookInput,
   type Webhook, type WebhookDelivery, type WebhookDeliveryPage,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
@@ -22,7 +22,7 @@ const deliveryUuid = new ZodPipe(anyUuidParam);
 @Controller('v1/api-keys')
 @UseGuards(SessionGuard)
 export class ApiKeysController {
-  constructor(private readonly keys: ApiKeysService) {}
+  constructor(private readonly keys: ApiKeysService, private readonly webhooks: WebhooksService) {}
 
   @Get()
   list(@Auth() auth: AuthContext): Promise<ApiKey[]> {
@@ -35,8 +35,10 @@ export class ApiKeysController {
   }
 
   @Delete(':id')
-  revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<ApiKey> {
-    return this.keys.revoke(auth, id, requestMeta(req));
+  async revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<ApiKey> {
+    const key = await this.keys.revoke(auth, id, requestMeta(req));
+    await this.webhooks.callsOver(auth, 'stopped');
+    return key;
   }
 }
 
@@ -74,8 +76,8 @@ export class WebhooksController {
   }
 
   @Post(':id/test')
-  test(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<WebhookDelivery> {
-    return this.webhooks.test(auth, id);
+  test(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<WebhookDelivery> {
+    return this.webhooks.test(auth, id, requestMeta(req));
   }
 
   @Get(':id/deliveries')
@@ -85,8 +87,9 @@ export class WebhooksController {
 
   @Post(':id/deliveries/:deliveryId/again')
   @HttpCode(200)
-  again(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('deliveryId', deliveryUuid) deliveryId: string, @Req() req: FastifyRequest): Promise<WebhookDelivery> {
-    return this.webhooks.again(auth, id, deliveryId, requestMeta(req));
+  again(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('deliveryId', deliveryUuid) deliveryId: string,
+    @Body(new ZodPipe(sendAgainInput)) body: SendAgainInput, @Req() req: FastifyRequest): Promise<WebhookDelivery> {
+    return this.webhooks.again(auth, id, deliveryId, body.expectedRevision, requestMeta(req));
   }
 }
 

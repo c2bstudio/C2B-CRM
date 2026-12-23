@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, desc, eq, ilike, invoices, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals,
@@ -7,7 +7,7 @@ import {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound } from '../paging.js';
+import { contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
 const locked = () => new ConflictException({ error: { code: 'invoice_locked', message: 'An issued invoice cannot be changed. Void it and make a new one.' } });
@@ -105,10 +105,16 @@ export class InvoicesService {
    */
   async create(ctx: AuthContext, input: CreateInvoiceInput, meta: RequestMeta): Promise<{ invoice: Invoice; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
+    // What is left out comes from the proposal, and the answer shows it.
+    if (input.quoteId && ctx.scopes && !ctx.scopes.includes('proposals:read')) {
+      throw new ForbiddenException({ error: { code: 'missing_scope', message: 'This key may not read proposals, so it cannot bill one' } });
+    }
     const id = input.id ?? newId();
+    // Which version of the proposal was on the screen is a check, not part of what to make.
+    const hash = bodyHash({ ...input, quoteRevision: undefined });
     return this.inTenant(ctx, async (tx) => {
       if (input.id) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (earlier) return { invoice: earlier, created: false };
       }
       let draft: Awaited<ReturnType<InvoicesService['prepare']>>;
@@ -119,7 +125,7 @@ export class InvoicesService {
         // look, and the proposal, client or project changed after it: then
         // this is a replay, not a bad reference. Look again before refusing.
         if (input.id && (err instanceof BadRequestException || err instanceof ConflictException)) {
-          const earlier = await this.replay(tx, id);
+          const earlier = await this.replay(tx, id, hash);
           if (earlier) return { invoice: earlier, created: false };
         }
         throw err;
@@ -127,13 +133,13 @@ export class InvoicesService {
       const { title, contactId, currency, items } = draft;
       const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
       const [row] = await this.mapErrors(() => tx.insert(invoices).values({
-        id, workspaceId: ctx.workspaceId, title, contactId, quoteId: input.quoteId ?? null,
+        id, workspaceId: ctx.workspaceId, createHash: hash, title, contactId, quoteId: input.quoteId ?? null,
         projectId: input.projectId ?? null, currency, items, subtotalPaise, taxPaise, totalPaise,
         notes: input.notes ?? null, dueOn: input.dueOn ?? null, placeOfSupply: input.placeOfSupply ?? null,
       }).onConflictDoNothing({ target: invoices.id }).returning(columns));
       if (!row) {
         // A concurrent retry with this id committed first.
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (earlier) return { invoice: earlier, created: false };
         throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this invoice' } });
       }
@@ -281,11 +287,13 @@ export class InvoicesService {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
-  private async replay(tx: Tx, id: string): Promise<Invoice | null> {
-    const [existing] = await tx.select({ ...columns, deletedAt: invoices.deletedAt }).from(invoices).where(eq(invoices.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<Invoice | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: invoices.deletedAt, createHash: invoices.createHash }).from(invoices).where(eq(invoices.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'invoice_deleted', message: 'This invoice was created and has since been deleted' } });
-    const { deletedAt: _deleted, ...row } = existing;
+    if (existing.retainerId) throw idReused(); // made by us each month, never by a create
+    assertSameCreate(existing.createHash, hash);
+    const { deletedAt: _deleted, createHash: _hash, ...row } = existing;
     return toInvoice(row);
   }
 

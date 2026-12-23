@@ -70,8 +70,9 @@ export class ProjectsService {
   async createInTx(tx: Tx, ctx: AuthContext, input: CreateProjectInput, meta: RequestMeta): Promise<{ project: ProjectDetail; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
+    const hash = bodyHash(input);
     if (input.id) {
-      const earlier = await this.replay(tx, id);
+      const earlier = await this.replay(tx, id, hash);
       if (earlier) return { project: earlier, created: false };
     }
     if (input.contactId) {
@@ -79,18 +80,18 @@ export class ProjectsService {
         await lockContact(tx, input.contactId);
       } catch (err) {
         if (input.id && err instanceof BadRequestException) {
-          const earlier = await this.replay(tx, id);
+          const earlier = await this.replay(tx, id, hash);
           if (earlier) return { project: earlier, created: false };
         }
         throw err;
       }
     }
     const [row] = await this.mapErrors(() => tx.insert(projects).values({
-      id, workspaceId: ctx.workspaceId, name: input.name, contactId: input.contactId ?? null, status: input.status ?? 'planning',
+      id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, contactId: input.contactId ?? null, status: input.status ?? 'planning',
       startOn: input.startOn ?? null, dueOn: input.dueOn ?? null, notes: input.notes ?? null,
     }).onConflictDoNothing({ target: projects.id }).returning({ id: projects.id }));
     if (!row) {
-      const earlier = await this.replay(tx, id);
+      const earlier = await this.replay(tx, id, hash);
       if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this project' } });
       return { project: earlier, created: false };
     }
@@ -255,10 +256,11 @@ export class ProjectsService {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
-  private async replay(tx: Tx, id: string): Promise<ProjectDetail | null> {
-    const [existing] = await tx.select({ deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<ProjectDetail | null> {
+    const [existing] = await tx.select({ deletedAt: projects.deletedAt, createHash: projects.createHash }).from(projects).where(eq(projects.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'project_deleted', message: 'This project was created and has since been deleted' } });
+    assertSameCreate(existing.createHash, hash);
     return this.detail(tx, id);
   }
 

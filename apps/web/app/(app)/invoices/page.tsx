@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api } from '@/lib/api';
+import { api, create } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
@@ -217,7 +217,7 @@ function NewInvoice({ id, createId, onCancel, onMadeAfterClose }: {
     const f = new FormData(e.currentTarget);
     void run({ id, title: f.get('title'), contactId: contactId || null }, async (data: CreateInvoiceInput) => {
       createId.sending(id);
-      const made = await api<Invoice>('/v1/invoices', { method: 'POST', body: data });
+      const made = await create<Invoice>('/v1/invoices', data);
       createId.made(id);
       // This id was used by an earlier try whose answer was lost: that draft exists, with its own details.
       if (open.current && (made.title !== data.title || made.contactId !== (data.contactId ?? null))) { setEarlier(made); return; }

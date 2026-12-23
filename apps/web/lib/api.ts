@@ -43,6 +43,16 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   return data as T;
 }
 
+/** Creates a record under the id we made. When an earlier try with other values was saved but its answer was lost, gives that one. */
+export async function create<T>(path: string, body: { id?: string }): Promise<T> {
+  try {
+    return await api<T>(path, { method: 'POST', body });
+  } catch (err) {
+    if (err instanceof ApiFailure && err.code === 'id_reused') return api<T>(`${path}/${body.id}`);
+    throw err;
+  }
+}
+
 /**
  * Follows a live stream until it ends or `signal` stops it, calling onEvent for
  * each event. Read with fetch, as EventSource cannot send our headers.

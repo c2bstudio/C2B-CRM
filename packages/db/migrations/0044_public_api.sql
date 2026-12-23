@@ -78,6 +78,13 @@ alter function revoke_keys_of_leaver() owner to auth_definer;
 revoke all on function revoke_keys_of_leaver() from public;
 create trigger trg_memberships_revoke_keys after delete on memberships for each row execute function revoke_keys_of_leaver();
 
+-- What a create was asked to make, so its id sent again with something else is
+-- refused, as for contacts since 0023. Rows from before have none.
+alter table leads    add column create_hash bytea check (octet_length(create_hash) = 32);
+alter table quotes   add column create_hash bytea check (octet_length(create_hash) = 32);
+alter table projects add column create_hash bytea check (octet_length(create_hash) = 32);
+alter table invoices add column create_hash bytea check (octet_length(create_hash) = 32);
+
 -- Webhooks ----------------------------------------------------------------------
 
 create table webhooks (
@@ -91,7 +98,12 @@ create table webhooks (
   failing_since  timestamptz,
   -- A new secret is a new number; the secret itself is never here.
   secret_version integer not null default 1 check (secret_version >= 1),
+  -- The secrets from this one on sign too until then, so the receiver has time to change over.
+  old_secret_version integer check (old_secret_version >= 1),
+  old_secret_until   timestamptz,
   created_by     uuid,
+  -- The key that set it up, the only one that may change it: it ends with that key, until a person saves it and makes it theirs.
+  api_key_id     uuid,
   create_hash    bytea not null check (octet_length(create_hash) = 32),
   revision       integer not null default 0 check (revision >= 0),
   deleted_at     timestamptz,
@@ -99,12 +111,15 @@ create table webhooks (
   updated_at     timestamptz not null default now(),
   constraint uq_webhooks_ws_id unique (workspace_id, id),
   constraint ck_webhooks_gave_up check (gave_up_at is null or not active),
+  constraint ck_webhooks_old_secret check ((old_secret_version is null) = (old_secret_until is null) and (old_secret_version is null or old_secret_version < secret_version)),
+  constraint fk_webhooks_api_key foreign key (workspace_id, api_key_id) references api_keys (workspace_id, id) on delete set null (api_key_id),
   constraint fk_webhooks_created_by foreign key (workspace_id, created_by)
     references memberships (workspace_id, user_id) on delete set null (created_by)
 );
 create trigger trg_webhooks_updated before update on webhooks for each row execute function set_updated_at();
 create index idx_webhooks_live on webhooks (workspace_id, created_at desc, id desc) where deleted_at is null;
 create index idx_webhooks_created_by on webhooks (workspace_id, created_by) where created_by is not null;
+create index idx_webhooks_api_key on webhooks (workspace_id, api_key_id) where api_key_id is not null;
 
 create table webhook_deliveries (
   id           uuid primary key,
@@ -119,7 +134,13 @@ create table webhook_deliveries (
   next_at      timestamptz not null default now(),
   last_status  integer check (last_status >= 100 and last_status <= 599),
   last_error   text check (char_length(last_error) <= 60),
+  -- Where the last call went: the webhook may have moved since.
+  sent_to      text check (char_length(sent_to) <= 500),
+  -- And the secret that signed it: how it went says nothing about a newer one.
+  secret_version integer check (secret_version >= 1),
   sent_at      timestamptz,
+  -- Set while a call is out, new for every call: only the call that has it may say how it went.
+  claim        uuid,
   created_at   timestamptz not null default now(),
   constraint uq_webhook_deliveries_ws_id unique (workspace_id, id),
   constraint ck_webhook_deliveries_sent check ((status = 'sent') = (sent_at is not null)),
@@ -128,9 +149,10 @@ create table webhook_deliveries (
 create index idx_webhook_deliveries_log on webhook_deliveries (workspace_id, webhook_id, created_at desc, id desc);
 create index idx_webhook_deliveries_due on webhook_deliveries (webhook_id, next_at) where status = 'pending';
 create index idx_webhook_deliveries_old on webhook_deliveries (created_at);
+create index idx_webhook_deliveries_out on webhook_deliveries (webhook_id) where claim is not null;
 
-grant select, insert, update (url, events, active, gave_up_at, failing_since, secret_version, revision, deleted_at, updated_at) on webhooks to app_user;
-grant select, insert, update (status, attempts, next_at, sent_at) on webhook_deliveries to app_user;
+grant select, insert, update (url, events, active, gave_up_at, failing_since, secret_version, old_secret_version, old_secret_until, api_key_id, revision, deleted_at, updated_at) on webhooks to app_user;
+grant select, insert, update (status, attempts, next_at, sent_at, claim) on webhook_deliveries to app_user;
 alter table webhooks enable row level security;
 alter table webhooks force row level security;
 alter table webhook_deliveries enable row level security;
@@ -152,24 +174,74 @@ create policy webhook_deliveries_again on webhook_deliveries for update to app_u
   with check (workspace_id = (select app_workspace_id()));
 
 grant select, update (active, gave_up_at, failing_since, revision) on webhooks to auth_definer;
-grant select, insert, delete, update (status, attempts, next_at, last_status, last_error, sent_at) on webhook_deliveries to auth_definer;
+grant select, insert, delete, update (status, attempts, next_at, last_status, last_error, sent_to, secret_version, sent_at, claim) on webhook_deliveries to auth_definer;
 create policy auth_definer_webhooks_read on webhooks for select to auth_definer using (true);
 create policy auth_definer_webhooks_update on webhooks for update to auth_definer using (true) with check (true);
 create policy auth_definer_webhook_deliveries on webhook_deliveries for all to auth_definer using (true) with check (true);
 
-/** What waits for a webhook that is turned off or removed is not sent later as if it were news. */
+/**
+ * What waits for a webhook that is turned off or removed is not sent later as
+ * if it were news, and what waits for one address never goes to another: who
+ * changes the address may not be allowed to read it. A call that is out right
+ * now may have arrived, so it counts as unknown until it reports. One that was
+ * tried before keeps the reason it failed.
+ */
 create function webhook_stopped() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 begin
-  update webhook_deliveries d set status = 'failed', last_error = 'turned_off'
+  update webhook_deliveries d set status = 'failed',
+      last_error = case when d.claim is not null then 'unknown' when d.last_error is not null then d.last_error when new.active and new.deleted_at is null then 'moved' else 'turned_off' end
     where d.workspace_id = new.workspace_id and d.webhook_id = new.id and d.status = 'pending';
   return null;
 end $$;
 alter function webhook_stopped() owner to auth_definer;
 create trigger trg_webhooks_stopped after update on webhooks for each row
-  when ((old.active and not new.active) or (old.deleted_at is null and new.deleted_at is not null)) execute function webhook_stopped();
+  when ((old.active and not new.active) or (old.deleted_at is null and new.deleted_at is not null) or old.url <> new.url) execute function webhook_stopped();
+
+/**
+ * A key takes along the webhooks it set up when it is revoked, when its person
+ * leaves, and when they may no longer manage webhooks: they would go on sending
+ * what nobody answers for. Several are always locked in the order of their ids.
+ */
+create function webhooks_off_with_key() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  keys uuid[];
+begin
+  if tg_table_name = 'api_keys' then
+    keys := array[new.id];
+  else
+    keys := array(select k.id from api_keys k where k.workspace_id = new.workspace_id and k.created_by = new.user_id);
+  end if;
+  perform 1 from webhooks h where h.workspace_id = new.workspace_id and h.api_key_id = any (keys) order by h.id for update;
+  update webhooks h set active = false, revision = h.revision + 1
+    where h.workspace_id = new.workspace_id and h.api_key_id = any (keys) and h.active and h.deleted_at is null;
+  return null;
+end $$;
+alter function webhooks_off_with_key() owner to auth_definer;
+revoke all on function webhooks_off_with_key() from public;
+create trigger trg_api_keys_webhooks after update of revoked_at on api_keys for each row
+  when (old.revoked_at is null and new.revoked_at is not null) execute function webhooks_off_with_key();
+/** Someone who leaves takes several keys along, and their own webhooks lose their name: all of those rows are locked first, in one order. */
+create function lock_webhooks_of_leaver() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  keys uuid[] := array(select k.id from api_keys k where k.workspace_id = old.workspace_id and k.created_by = old.user_id order by k.id for update);
+begin
+  perform 1 from webhooks h where h.workspace_id = old.workspace_id and (h.created_by = old.user_id or h.api_key_id = any (keys)) order by h.id for update;
+  return old;
+end $$;
+alter function lock_webhooks_of_leaver() owner to auth_definer;
+revoke all on function lock_webhooks_of_leaver() from public;
+create trigger trg_memberships_lock_webhooks before delete on memberships for each row execute function lock_webhooks_of_leaver();
+create trigger trg_memberships_webhooks after update of role on memberships for each row
+  when (old.role in ('owner', 'admin') and new.role not in ('owner', 'admin')) execute function webhooks_off_with_key();
 
 /** Turns a change into one delivery for each webhook that asked for it. */
 create function webhooks_on_change() returns trigger
@@ -214,9 +286,10 @@ begin
       data := jsonb_build_object('id', new.id, 'conversationId', new.conversation_id, 'body', new.body, 'createdAt', new.created_at);
   end case;
   if name is null then return null; end if;
+  -- Held until this is saved: a webhook moved or turned off meanwhile waits, and then finds this one to cancel.
   insert into webhook_deliveries (id, workspace_id, webhook_id, event_id, event, data)
     select gen_random_uuid(), h.workspace_id, h.id, event, name, data from webhooks h
-    where h.workspace_id = new.workspace_id and h.active and h.deleted_at is null and name = any (h.events);
+    where h.workspace_id = new.workspace_id and h.active and h.deleted_at is null and name = any (h.events) order by h.id for share of h;
   return null;
 end $$;
 alter function webhooks_on_change() owner to auth_definer;
@@ -245,7 +318,7 @@ create trigger trg_messages_webhooks after insert on messages for each row when 
  * address does not hold up the others.
  */
 create function webhook_claim(p_limit integer)
-  returns table (id uuid, webhook_id uuid, url text, secret_version integer, event_id uuid, event text, data jsonb, created_at timestamptz, attempt integer)
+  returns table (id uuid, webhook_id uuid, event_id uuid, event text, data jsonb, created_at timestamptz, claim uuid)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -253,18 +326,41 @@ create function webhook_claim(p_limit integer)
 begin
   return query
     with due as (
-      select d.id, h.url, h.secret_version from webhooks h join workspaces w on w.id = h.workspace_id and w.deleted_at is null cross join lateral (
+      select d.id from webhooks h join workspaces w on w.id = h.workspace_id and w.deleted_at is null cross join lateral (
         select x.id, x.next_at from webhook_deliveries x where x.webhook_id = h.id and x.status = 'pending' and x.next_at <= now()
           order by x.next_at limit 5 for update skip locked) d
       where h.active and h.deleted_at is null order by d.next_at limit least(p_limit, 100)
     )
-    update webhook_deliveries d set attempts = d.attempts + 1, next_at = now() + interval '2 minutes'
+    update webhook_deliveries d set attempts = d.attempts + 1, next_at = now() + interval '2 minutes', claim = gen_random_uuid()
       from due where d.id = due.id
-      returning d.id, d.webhook_id, due.url, due.secret_version, d.event_id, d.event, d.data, d.created_at, d.attempts;
+      returning d.id, d.webhook_id, d.event_id, d.event, d.data, d.created_at, d.claim;
+end $$;
+
+/**
+ * Asked right before a call: where it goes and which secret signs it, as they
+ * are now. Nothing when the webhook was stopped or moved since it was taken;
+ * that call was never made, and the log says so. Nothing for a workspace that
+ * was deleted meanwhile either, nor when the hold on it ends before the call
+ * would: until a call is over its claim stands, and who changes the webhook can wait for it.
+ */
+create function webhook_call(p_id uuid, p_claim uuid) returns table (url text, secret_version integer, old_version integer)
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+#variable_conflict use_column
+begin
+  return query update webhook_deliveries d set sent_to = h.url, secret_version = h.secret_version, last_status = null, last_error = null
+      from webhooks h join workspaces w on w.id = h.workspace_id and w.deleted_at is null
+    where h.workspace_id = d.workspace_id and h.id = d.webhook_id and d.id = p_id and d.claim = p_claim and d.status = 'pending' and h.active and h.deleted_at is null and d.next_at > now() + interval '20 seconds'
+    returning h.url, h.secret_version, case when h.old_secret_until > now() then h.old_secret_version end;
+  if not found then
+    update webhook_deliveries d set claim = null, last_error = case when h.active and h.deleted_at is null then 'moved' else 'turned_off' end
+      from webhooks h where d.id = p_id and d.claim = p_claim and d.status = 'failed' and h.workspace_id = d.workspace_id and h.id = d.webhook_id;
+  end if;
 end $$;
 
 /** Notes how a delivery went. Retries go on for a bit over a day; a webhook that only failed for a day is turned off and its person told. */
-create function webhook_finish(p_id uuid, p_attempt integer, p_status integer, p_error text) returns void
+create function webhook_finish(p_id uuid, p_claim uuid, p_status integer, p_error text) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -275,38 +371,74 @@ declare
   ok boolean := p_error is null and p_status between 200 and 299;
   person uuid;
 begin
+  -- About to give up, which makes a task. That holds its person and the workspace's other webhooks, so those locks come
+  -- before this webhook's: removing a member and another call giving up take them in that order too.
+  if not ok and exists (select from webhook_deliveries x join webhooks w on w.id = x.webhook_id where x.id = p_id and w.active and w.failing_since < now() - interval '24 hours') then
+    perform pg_advisory_xact_lock(hashtextextended('webhook_finish:' || x.workspace_id::text, 0)) from webhook_deliveries x where x.id = p_id;
+    for i in 1..2 loop -- looked at again under the lock: the first may have left meanwhile
+      select m.user_id into person from webhook_deliveries x join webhooks w on w.id = x.webhook_id
+        join memberships m on m.workspace_id = w.workspace_id and (m.user_id = w.created_by or m.role = 'owner')
+        where x.id = p_id order by (m.user_id = w.created_by) desc nulls last, m.created_at limit 1;
+      perform member_lock(person);
+    end loop;
+    -- Nobody rather than someone who left while we waited.
+    person := (select m.user_id from webhook_deliveries x join memberships m on m.workspace_id = x.workspace_id where x.id = p_id and m.user_id = person);
+    perform 1 from webhooks w where w.workspace_id = (select x.workspace_id from webhook_deliveries x where x.id = p_id) and w.deleted_at is null order by w.id for update;
+  end if;
   -- The webhook first: turning it off by hand takes its lock before its deliveries'.
   select w.* into h from webhooks w where w.id = (select x.webhook_id from webhook_deliveries x where x.id = p_id) for update;
-  select x.* into d from webhook_deliveries x where x.id = p_id and x.status = 'pending' and x.attempts = p_attempt for update;
-  if not found then return; end if; -- sent again or turned off meanwhile
-  update webhook_deliveries x set last_status = p_status, last_error = case when not ok then left(p_error, 60) end,
+  select x.* into d from webhook_deliveries x where x.id = p_id and x.claim = p_claim for update;
+  if not found then return; end if; -- sent again meanwhile
+  if d.status <> 'pending' then
+    -- Turned off or moved while this call was out: the log tells what came of it, and it says nothing about the webhook as it is now.
+    update webhook_deliveries x set status = case when ok then 'sent' else x.status end, sent_at = case when ok then now() end,
+        last_status = p_status, last_error = case when not ok then left(p_error, 60) end, claim = null
+      where x.id = d.id;
+    return;
+  end if;
+  update webhook_deliveries x set last_status = p_status, last_error = case when not ok then left(p_error, 60) end, claim = null,
       status = case when ok then 'sent' when d.attempts > cardinality(waits) then 'failed' else 'pending' end,
       sent_at = case when ok then now() end,
       next_at = case when ok or d.attempts > cardinality(waits) then x.next_at else now() + waits[d.attempts] end
     where x.id = d.id;
+  if d.secret_version is distinct from h.secret_version then return; end if; -- signed with an older secret
   if ok then
     if h.failing_since is not null then update webhooks w set failing_since = null where w.id = h.id; end if;
   elsif h.failing_since is null then
     update webhooks w set failing_since = now() where w.id = h.id;
   elsif h.active and h.failing_since < now() - interval '24 hours' then
     update webhooks w set active = false, gave_up_at = now(), revision = w.revision + 1 where w.id = h.id;
-    select m.user_id into person from memberships m where m.workspace_id = h.workspace_id and (m.user_id = h.created_by or m.role = 'owner')
-      order by (m.user_id = h.created_by) desc nulls last, m.created_at limit 1;
     insert into tasks (id, workspace_id, title, priority, assignee_id, due_at, create_hash)
       values (gen_random_uuid(), h.workspace_id, left('Webhook turned off after a day of failures: ' || split_part(h.url, '/', 3), 200), 'high', person, now(), sha256(d.id::text::bytea));
   end if;
 end $$;
 
-/** The log goes back 30 days. */
+/**
+ * The calls that are out now, of one webhook or of every one that is off; or which of the given ones still are. It
+ * tells only their one-time numbers, so it also answers someone who has just lost the right to read the log.
+ */
+create function webhook_calls_out(p_webhook uuid, p_claims uuid[]) returns setof uuid
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select d.claim from webhook_deliveries d join webhooks h on h.workspace_id = d.workspace_id and h.id = d.webhook_id
+      where d.workspace_id = app_workspace_id() and d.claim is not null and d.next_at > now()
+        and case when p_claims is not null then d.claim = any (p_claims) when p_webhook is not null then h.id = p_webhook else not h.active end
+  $$;
+
+/** The log goes back 30 days, and one that was sent again stays 30 days from then. */
 create function webhook_sweep() returns integer
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with gone as (delete from webhook_deliveries where created_at < now() - interval '30 days' returning 1) select count(*)::int from gone
+    with gone as (delete from webhook_deliveries where created_at < now() - interval '30 days' and next_at < now() - interval '30 days' returning 1) select count(*)::int from gone
   $$;
 
 alter function webhook_claim(integer) owner to auth_definer;
-alter function webhook_finish(uuid, integer, integer, text) owner to auth_definer;
+alter function webhook_call(uuid, uuid) owner to auth_definer;
+alter function webhook_finish(uuid, uuid, integer, text) owner to auth_definer;
 alter function webhook_sweep() owner to auth_definer;
-revoke all on function webhook_stopped(), webhooks_on_change(), webhook_claim(integer), webhook_finish(uuid, integer, integer, text), webhook_sweep() from public;
-grant execute on function webhook_claim(integer), webhook_finish(uuid, integer, integer, text), webhook_sweep() to job_runner;
+alter function webhook_calls_out(uuid, uuid[]) owner to auth_definer;
+revoke all on function webhook_stopped(), webhooks_on_change(), webhook_claim(integer), webhook_call(uuid, uuid), webhook_finish(uuid, uuid, integer, text), webhook_sweep(), webhook_calls_out(uuid, uuid[]) from public;
+grant execute on function webhook_calls_out(uuid, uuid[]) to app_user;
+grant execute on function webhook_claim(integer), webhook_call(uuid, uuid), webhook_finish(uuid, uuid, integer, text), webhook_sweep() to job_runner;

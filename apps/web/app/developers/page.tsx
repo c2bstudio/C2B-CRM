@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Button } from '@c2b/ui/button';
 import { Badge } from '@c2b/ui/badge';
 import { api, API_URL } from '@/lib/api';
@@ -37,8 +37,11 @@ function fromUs(headers, rawBody, secret) {
   if (Math.abs(Date.now() / 1000 - Number(at)) > 300) return false; // too old
   const key = Buffer.from(secret.replace('whsec_', ''), 'base64');
   const want = Buffer.from('v1,' + createHmac('sha256', key).update(\`\${id}.\${at}.\${rawBody}\`).digest('base64'));
-  const got = Buffer.from(headers['webhook-signature'] ?? '');
-  return got.length === want.length && timingSafeEqual(got, want);
+  // For a day after a new secret there is a signature for each: one that matches is enough.
+  return (headers['webhook-signature'] ?? '').split(' ').some((one) => {
+    const got = Buffer.from(one);
+    return got.length === want.length && timingSafeEqual(got, want);
+  });
 }`;
 const CALL = `curl ${API_URL}/v1/leads \\
   -H "Authorization: Bearer <your key>" \\
@@ -50,9 +53,11 @@ const code = 'overflow-x-auto rounded-lg bg-muted p-3 font-mono text-xs';
 export default function DevelopersPage() {
   const [doc, setDoc] = useState<Doc | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const gen = useRef(0);
   const load = useCallback(() => {
+    const g = ++gen.current;
     setError(null);
-    api<Doc>('/v1/openapi.json').then(setDoc, (err) => setError(errorMessage(err)));
+    api<Doc>('/v1/openapi.json').then((d) => { if (g === gen.current) setDoc(d); }, (err) => { if (g === gen.current) setError(errorMessage(err)); });
   }, []);
   useEffect(load, [load]);
   const groups = new Map<string, { path: string; method: string; op: Operation }[]>();

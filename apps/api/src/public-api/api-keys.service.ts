@@ -1,12 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
-import { and, apiKeys, desc, eq, isNull, memberships, newId, sql, users, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, apiKeys, desc, eq, isNull, memberships, sql, users, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import type { ApiKey, ApiScope, CreateApiKeyInput, IssuedApiKey, Role } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { clientIp } from '../client-ip.js';
 import { assertCan } from '../permissions.js';
+import { idReused } from '../paging.js';
 import { checkBadIntake, limitBadIntake, spendApiCall } from '../auth/rate-limit.js';
 import type { ApiAccess } from './api-scope.js';
 
@@ -47,7 +48,7 @@ export class ApiKeysService {
     }
     if (!access) throw new ForbiddenException({ error: { code: 'not_in_api', message: 'API keys cannot be used here' } });
     if (!key.scopes.includes(access.scope)) throw new ForbiddenException({ error: { code: 'missing_scope', message: `This key needs the scope ${access.scope}` } });
-    return { keyId: key.key_id, auth: { userId: key.user_id, workspaceId: key.workspace_id, role: key.role, sessionId: '', scopes: key.scopes } };
+    return { keyId: key.key_id, auth: { userId: key.user_id, workspaceId: key.workspace_id, role: key.role, sessionId: '', scopes: key.scopes, keyId: key.key_id } };
   }
 
   /** Live keys first, so every key that still works can be revoked from the list. */
@@ -57,16 +58,26 @@ export class ApiKeysService {
       .orderBy(sql`${apiKeys.revokedAt} is not null`, desc(apiKeys.createdAt), desc(apiKeys.id)).limit(MAX_KEYS)).map(toKey));
   }
 
-  /** The secret is in this answer only; the database keeps its hash. */
+  /** The secret is in this answer only; the database keeps its hash. So a retry cannot show it again, and is told the key is there. */
   async issue(ctx: AuthContext, input: CreateApiKeyInput, meta: RequestMeta): Promise<IssuedApiKey> {
     assertCan(ctx.role, 'api.manage');
     const secret = `c2ba_${randomBytes(32).toString('base64url')}`;
-    const id = newId();
+    const { id } = input;
     return this.inTenant(ctx, async (tx) => {
+      // Held until this is saved, so someone being put out does not leave with a key made in the same moment.
+      const [me] = await tx.select({ role: memberships.role }).from(memberships).where(eq(memberships.userId, ctx.userId)).for('share');
+      if (!me) throw new ForbiddenException({ error: { code: 'forbidden', message: 'You are no longer in this workspace' } });
+      assertCan(me.role as Role, 'api.manage');
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('api_keys:' || app_workspace_id()::text, 0))`);
+      const [earlier] = await tx.select({ createdBy: apiKeys.createdBy }).from(apiKeys).where(eq(apiKeys.id, id));
+      if (earlier?.createdBy === ctx.userId) {
+        throw new ConflictException({ error: { code: 'already_made', message: 'An earlier try made this key, but its secret cannot be shown again. Revoke it, then make a new one.' } });
+      }
       const live = await tx.select({ id: apiKeys.id }).from(apiKeys).where(isNull(apiKeys.revokedAt)).limit(MAX_LIVE);
       if (live.length >= MAX_LIVE) throw new ConflictException({ error: { code: 'too_many', message: `A workspace can have ${MAX_LIVE} live API keys. Revoke one first.` } });
-      await tx.insert(apiKeys).values({ id, workspaceId: ctx.workspaceId, name: input.name, prefix: secret.slice(0, 9), keyHash: hashOf(secret), scopes: input.scopes, createdBy: ctx.userId });
+      const made = await tx.insert(apiKeys).values({ id, workspaceId: ctx.workspaceId, name: input.name, prefix: secret.slice(0, 9), keyHash: hashOf(secret), scopes: input.scopes, createdBy: ctx.userId })
+        .onConflictDoNothing({ target: apiKeys.id }).returning({ id: apiKeys.id });
+      if (!made.length) throw idReused();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'api_key.created', meta, { type: 'api_key', id });
       return { key: await this.one(tx, id), secret };
     });

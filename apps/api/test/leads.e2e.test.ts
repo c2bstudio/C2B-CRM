@@ -56,6 +56,8 @@ describe('leads', () => {
     const id = newId();
     expect((await call('POST', '/v1/leads', { id, name: 'Retry' }, owner)).statusCode).toBe(201);
     const again = await call('POST', '/v1/leads', { id, name: 'Retry' }, owner);
+    const other = await call('POST', '/v1/leads', { id, name: 'Other' }, owner);
+    expect([other.statusCode, other.json().error.code]).toEqual([409, 'id_reused']);
     expect([again.statusCode, again.json().id]).toEqual([200, id]);
   });
 

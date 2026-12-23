@@ -10,7 +10,7 @@ import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api } from '@/lib/api';
+import { api, create } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
@@ -254,7 +254,7 @@ function Leads() {
                 const id = adding;
                 const retry = tried.current.has(id);
                 tried.current.add(id);
-                const created = await api<Lead>('/v1/leads', { method: 'POST', body: { ...data, id } });
+                const created = await create<Lead>('/v1/leads', { ...data, id });
                 tried.current.delete(id);
                 const fields = ['name', 'email', 'phone', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
                 if (retry && fields.some((k) => (data[k] ?? (k === 'status' ? 'new' : null)) !== created[k])) setNotice({ id, name: created.name });

@@ -52,14 +52,17 @@ const publicLookup: LookupFunction = (host, options, done) => {
 };
 
 export interface WebhookResult { status: number | null; error: string | null }
-export type WebhookPost = (url: string, headers: Record<string, string>, body: string) => Promise<WebhookResult>;
+/** `until` is when the call must be over, in milliseconds since 1970. */
+export type WebhookPost = (url: string, headers: Record<string, string>, body: string, until?: number) => Promise<WebhookResult>;
 
 /** Posts to a public https address. A redirect is not followed: it could lead anywhere. */
-export const postWebhook: WebhookPost = (url, headers, body) => new Promise((resolve) => {
+export const postWebhook: WebhookPost = (url, headers, body, until = Date.now() + TIMEOUT_MS) => new Promise((resolve) => {
   const fail = (error: string) => resolve({ status: null, error });
   const to = URL.canParse(url) ? new URL(url) : null;
   if (!to || to.protocol !== 'https:' || to.username || to.password || isIP(to.hostname.replace(/^\[|\]$/g, ''))) return fail('blocked');
-  const signal = AbortSignal.timeout(TIMEOUT_MS);
+  const left = until - Date.now();
+  if (left <= 0) return fail('timeout');
+  const signal = AbortSignal.timeout(left);
   const req = request(to, { method: 'POST', headers: { ...headers, 'content-length': Buffer.byteLength(body) }, lookup: publicLookup, agent: false, signal }, (res) => {
     const status = res.statusCode!;
     res.on('error', () => {}).destroy(); // only the status matters
@@ -70,19 +73,26 @@ export const postWebhook: WebhookPost = (url, headers, body) => new Promise((res
   req.end(body);
 });
 
-interface Due { id: string; webhook_id: string; url: string; secret_version: number; event_id: string; event: string; data: object; created_at: string | Date; attempt: number }
+interface Due { id: string; webhook_id: string; event_id: string; event: string; data: object; created_at: string | Date; claim: string }
 
 /** Sends what is due, a batch at a time. Answers how many it tried. */
 export async function sendWebhooks(db: Db, key: Buffer, post: WebhookPost = postWebhook): Promise<number> {
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from webhook_claim(20)`))) as unknown as { rows: Due[] };
   await Promise.all(due.map(async (d) => {
+    // Stopped, moved or given a new secret since it was taken: this call goes by what holds now. The time runs from
+    // before the question, so whoever changes the webhook knows when every call with the old answer is over.
+    const until = Date.now() + TIMEOUT_MS;
+    const { rows: [to] } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from webhook_call(${d.id}::uuid, ${d.claim}::uuid)`))) as unknown as { rows: { url: string; secret_version: number; old_version: number | null }[] };
+    if (!to) return;
     const body = JSON.stringify({ id: d.event_id, type: d.event, createdAt: new Date(d.created_at).toISOString(), data: d.data });
     const seconds = Math.floor(Date.now() / 1000);
-    const result = await post(d.url, {
+    // While a new secret is being put in place, the ones before it sign too.
+    const versions = Array.from({ length: to.secret_version - (to.old_version ?? to.secret_version) + 1 }, (_, i) => to.secret_version - i);
+    const result = await post(to.url, {
       'content-type': 'application/json', 'user-agent': 'C2B-CRM-Webhooks/1', 'webhook-id': d.event_id, 'webhook-timestamp': String(seconds),
-      'webhook-signature': signWebhook(webhookSecret(key, d.webhook_id, d.secret_version), d.event_id, seconds, body),
-    }, body);
-    await asJobRunner(db, (tx) => tx.execute(sql`select webhook_finish(${d.id}::uuid, ${d.attempt}, ${result.status}, ${result.error})`));
+      'webhook-signature': versions.map((v) => signWebhook(webhookSecret(key, d.webhook_id, v), d.event_id, seconds, body)).join(' '),
+    }, body, until);
+    await asJobRunner(db, (tx) => tx.execute(sql`select webhook_finish(${d.id}::uuid, ${d.claim}::uuid, ${result.status}, ${result.error})`));
   }));
   return due.length;
 }

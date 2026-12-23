@@ -3,7 +3,7 @@ import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { apiKeys, contacts, leads, memberships, tasks, webhookDeliveries, webhooks } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { isPublicAddress, postWebhook, sendWebhooks, webhookKey, webhookSecret, type WebhookPost, type WebhookResult } from '../src/webhooks.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
@@ -141,6 +141,142 @@ describe('webhooks', () => {
     await drop(id);
   });
 
+  it('never go to an address changed since, and only the call that is out says how it went', async () => {
+    const id = await hook(['lead.created']);
+    await addLead();
+    await addLead();
+    await pg.query(`update webhook_deliveries set next_at = now() + interval '1 hour' where id = (select id from webhook_deliveries where webhook_id = $1 limit 1)`, [id]);
+    const { got, post } = answer({ status: 200, error: null });
+    const set = (values: Partial<typeof webhooks.$inferInsert>) => as(a, (tx) => tx.update(webhooks).set(values).where(eq(webhooks.id, id)));
+    const states = async () => (await log(id)).map((d) => `${d.status} ${d.lastError}`).sort();
+    // The address changes while one call is out and one waits.
+    await sendWebhooks(db, key, async (...call) => {
+      await set({ url: 'https://new.example.com/x' });
+      expect(await states()).toEqual(['failed moved', 'failed unknown']);
+      return post(...call);
+    });
+    expect(await states()).toEqual(['failed moved', 'sent null']);
+    expect(await sendWebhooks(db, key, post)).toBe(0);
+    expect(got).toHaveLength(1);
+    // Turned off, on and sent again while the first call is still out: its late answer is not taken for the new call's.
+    await pg.query(`delete from webhook_deliveries where webhook_id = $1`, [id]);
+    await addLead();
+    await sendWebhooks(db, key, async () => {
+      await set({ active: false });
+      await set({ active: true });
+      await as(a, (tx) => tx.update(webhookDeliveries).set({ status: 'pending', attempts: 0, nextAt: new Date(0), claim: null }).where(eq(webhookDeliveries.webhookId, id)));
+      await sendWebhooks(db, key, answer({ status: 503, error: 'http' }).post);
+      return { status: 200, error: null };
+    });
+    expect(await log(id)).toMatchObject([{ status: 'pending', attempts: 1, lastStatus: 503 }]);
+    await drop(id);
+  });
+
+  it('that were signed with an older secret say nothing about the new one', async () => {
+    const id = await hook(['lead.created']);
+    const clock = async () => (await as(a, (tx) => tx.select({ at: webhooks.failingSince }).from(webhooks).where(eq(webhooks.id, id))))[0]!.at;
+    for (const [failing, result] of [[null, { status: 500, error: 'http' }], [new Date(), { status: 200, error: null }]] as const) {
+      await addLead();
+      await sendWebhooks(db, key, async () => {
+        await as(a, (tx) => tx.update(webhooks).set({ secretVersion: sql`${webhooks.secretVersion} + 1`, failingSince: failing }).where(eq(webhooks.id, id)));
+        return result;
+      });
+      expect(await clock()).toEqual(failing);
+    }
+    await drop(id);
+  });
+
+  it('are signed with the old secret too while the new one is put in place', async () => {
+    const id = await hook(['lead.created']);
+    const set = (values: Partial<typeof webhooks.$inferInsert>) => as(a, (tx) => tx.update(webhooks).set(values).where(eq(webhooks.id, id)));
+    const signed = async () => {
+      await addLead();
+      const { got, post } = answer({ status: 200, error: null });
+      await sendWebhooks(db, key, post);
+      const { headers: h, body } = got[0]!;
+      const by = (v: number) => `v1,${createHmac('sha256', Buffer.from(webhookSecret(key, id, v).slice(6), 'base64')).update(`${h['webhook-id']}.${h['webhook-timestamp']}.${body}`).digest('base64')}`;
+      return h['webhook-signature']!.split(' ').map((s) => [1, 2, 3].find((v) => by(v) === s));
+    };
+    await set({ secretVersion: 3, oldSecretVersion: 1, oldSecretUntil: new Date(Date.now() + 60_000) });
+    expect(await signed()).toEqual([3, 2, 1]);
+    await set({ oldSecretUntil: new Date(Date.now() - 1000) });
+    expect(await signed()).toEqual([3]);
+    for (const bad of [{ oldSecretVersion: null }, { oldSecretVersion: 3 }, { oldSecretUntil: null }]) await expect(set(bad)).rejects.toThrow();
+    await drop(id);
+  });
+
+  it('end at a set time, however long it took to get going', async () => {
+    expect(await postWebhook('https://hooks.example.com/in', {}, '{}', Date.now() - 1)).toEqual({ status: null, error: 'timeout' });
+    const id = await hook(['lead.created']);
+    await addLead();
+    const before = Date.now();
+    let until = 0;
+    await sendWebhooks(db, key, async (_url, _headers, _body, end) => { until = end!; return { status: 200, error: null }; });
+    expect(until).toBeGreaterThanOrEqual(before + 10_000);
+    expect(until).toBeLessThanOrEqual(Date.now() + 10_000);
+    await drop(id);
+  });
+
+  it('are asked about once more right before a call', async () => {
+    const id = await hook(['lead.created']);
+    const job = async (query: ReturnType<typeof sql>) => ((await asJobRunner(db, (tx) => tx.execute(query))) as unknown as { rows: Record<string, string>[] }).rows;
+    const take = async () => { await addLead(); return (await job(sql`select * from webhook_claim(20)`))[0]!; };
+    const call = (d: Record<string, string>) => job(sql`select * from webhook_call(${d.id}::uuid, ${d.claim}::uuid)`);
+    const set = (values: Partial<typeof webhooks.$inferInsert>) => as(a, (tx) => tx.update(webhooks).set(values).where(eq(webhooks.id, id)));
+    const first = await take();
+    await set({ secretVersion: 2 });
+    expect(await call(first)).toEqual([{ url: 'https://hooks.example.com/in', secret_version: 2, old_version: null }]);
+    // The hold on it must outlast the call.
+    await pg.query(`update webhook_deliveries set next_at = now() + interval '15 seconds' where id = $1`, [first.id]);
+    expect(await call(first)).toEqual([]);
+    await pg.query(`update webhook_deliveries set next_at = now() + interval '2 minutes' where id = $1`, [first.id]);
+    expect(await call({ ...first, claim: newId() })).toEqual([]);
+    await pg.query(`update workspaces set deleted_at = now() where id = $1`, [a.workspaceId]);
+    expect(await call(first)).toEqual([]);
+    await pg.query(`update workspaces set deleted_at = null where id = $1`, [a.workspaceId]);
+    await set({ url: 'https://new.example.com/x' });
+    expect(await call(first)).toEqual([]);
+    const second = await take();
+    await set({ active: false });
+    expect(await call(second)).toEqual([]);
+    expect((await log(id)).map((d) => [d.status, d.lastError, d.claim, d.sentTo])).toEqual([['failed', 'moved', null, 'https://hooks.example.com/in'], ['failed', 'turned_off', null, null]]);
+    await drop(id);
+  });
+
+  it('stay in the log for 30 days, counted again from when one was sent again', async () => {
+    const id = await hook(['lead.created']);
+    for (let i = 0; i < 3; i++) await addLead();
+    const [gone, again, fresh] = await log(id);
+    await pg.query(`update webhook_deliveries set created_at = now() - interval '31 days', next_at = now() - interval '31 days', status = 'failed' where id = $1`, [gone!.id]);
+    await pg.query(`update webhook_deliveries set created_at = now() - interval '31 days', next_at = now() where id = $1`, [again!.id]);
+    await asJobRunner(db, (tx) => tx.execute(sql`select webhook_sweep()`));
+    expect((await log(id)).map((d) => d.id).sort()).toEqual([again!.id, fresh!.id].sort());
+    await drop(id);
+  });
+
+  it('that are out are told to their own workspace only, also to someone who just left', async () => {
+    const id = await hook(['lead.created']);
+    await addLead();
+    const claim = newId();
+    await pg.query(`update webhook_deliveries set claim = $2, next_at = now() + interval '1 minute' where webhook_id = $1`, [id, claim]);
+    const out = (webhook: string | null, claims: string | null, w = a, actorId = newId()) => withTenant(db, { workspaceId: w.workspaceId, actorId }, async (tx) =>
+      ((await tx.execute(sql`select c.claim from webhook_calls_out(${webhook}::uuid, ${claims}::uuid[]) c(claim)`)) as unknown as { rows: { claim: string }[] }).rows.map((r) => r.claim));
+    expect(await out(id, null)).toEqual([claim]);
+    expect(await out(null, `{${claim}}`)).toEqual([claim]);
+    expect([await out(null, null), await out(id, null, b), await out(null, `{${claim}}`, b)]).toEqual([[], [], []]);
+    await drop(id);
+  });
+
+  it('are held while an event for them is being saved, so one moved meanwhile cancels it', async () => {
+    const id = await hook(['lead.created']);
+    const held = await as(a, async (tx) => {
+      await tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name: 'Asha' });
+      return (await tx.execute(sql`select xmax::text <> '0' as held from webhooks where id = ${id}`)) as unknown as { rows: unknown[] };
+    });
+    expect(held.rows).toEqual([{ held: true }]);
+    await drop(id);
+  });
+
   it('are turned off after a day of nothing but failures, with a task for their person', async () => {
     const id = await hook(['lead.created'], a, 'https://gone.example.com/x');
     await addLead();
@@ -153,7 +289,7 @@ describe('webhooks', () => {
     const [now] = await as(a, (tx) => tx.select().from(webhooks).where(eq(webhooks.id, id)));
     expect(now).toMatchObject({ active: false, revision: 1 });
     expect(now!.gaveUpAt).not.toBeNull();
-    expect((await log(id)).map((d) => [d.status, d.lastError])).toEqual([['failed', 'turned_off'], ['failed', 'turned_off']]);
+    expect((await log(id)).map((d) => [d.status, d.lastError])).toEqual([['failed', 'timeout'], ['failed', 'timeout']]);
     expect(await as(a, (tx) => tx.select({ title: tasks.title, who: tasks.assigneeId }).from(tasks))).toEqual([{ title: 'Webhook turned off after a day of failures: gone.example.com', who: a.ownerId }]);
     await addLead(); // nothing is queued for one that is off
     expect(await log(id)).toHaveLength(2);

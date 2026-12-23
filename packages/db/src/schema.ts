@@ -264,7 +264,9 @@ export const leads = pgTable('leads', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  createHash: bytea('create_hash'),
 }, (t) => [
+  check('leads_create_hash_check', sql`octet_length(create_hash) = 32`),
   foreignKey({ name: 'leads_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_leads_owner', columns: [t.workspaceId, t.ownerId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   foreignKey({ name: 'fk_leads_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
@@ -402,7 +404,9 @@ export const quotes = pgTable('quotes', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  createHash: bytea('create_hash'),
 }, (t) => [
+  check('quotes_create_hash_check', sql`octet_length(create_hash) = 32`),
   unique('uq_quotes_ws_number').on(t.workspaceId, t.number),
   unique('uq_quotes_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'quotes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
@@ -441,7 +445,9 @@ export const projects = pgTable('projects', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  createHash: bytea('create_hash'),
 }, (t) => [
+  check('projects_create_hash_check', sql`octet_length(create_hash) = 32`),
   unique('uq_projects_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'projects_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_projects_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
@@ -606,7 +612,9 @@ export const invoices = pgTable('invoices', {
   parties: jsonb('parties'),
   retainerId: uuid('retainer_id'),
   retainerDay: date('retainer_day'),
+  createHash: bytea('create_hash'),
 }, (t) => [
+  check('invoices_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('ck_invoices_retainer', sql`(retainer_id is null) = (retainer_day is null)`),
   foreignKey({ name: 'fk_invoices_retainer', columns: [t.workspaceId, t.retainerId], foreignColumns: [retainers.workspaceId, retainers.id] }).onDelete('restrict'),
   uniqueIndex('uq_invoices_ws_retainer_day').on(t.workspaceId, t.retainerId, t.retainerDay).where(sql`retainer_id is not null`),
@@ -1296,7 +1304,12 @@ export const webhooks = pgTable('webhooks', {
   gaveUpAt: ts('gave_up_at'),
   failingSince: ts('failing_since'),
   secretVersion: integer('secret_version').notNull().default(1),
+  /** The secrets from this one on sign too until then. */
+  oldSecretVersion: integer('old_secret_version'),
+  oldSecretUntil: ts('old_secret_until'),
   createdBy: uuid('created_by'),
+  /** The key it ends with; null once a person saved it. */
+  apiKeyId: uuid('api_key_id'),
   createHash: bytea('create_hash').notNull(),
   revision: integer('revision').notNull().default(0),
   deletedAt: ts('deleted_at'),
@@ -1304,16 +1317,20 @@ export const webhooks = pgTable('webhooks', {
   updatedAt: updated(),
 }, (t) => [
   foreignKey({ name: 'webhooks_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_webhooks_api_key', columns: [t.workspaceId, t.apiKeyId], foreignColumns: [apiKeys.workspaceId, apiKeys.id] }).onDelete('set null'),
   foreignKey({ name: 'fk_webhooks_created_by', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('set null'),
   unique('uq_webhooks_ws_id').on(t.workspaceId, t.id),
   check('webhooks_url_check', sql`url ~ '^https://[^\\s]+$' and char_length(url) <= 500`),
   check('webhooks_events_check', sql`cardinality(events) >= 1 and cardinality(events) <= 40 and array_position(events, null) is null`),
   check('webhooks_secret_version_check', sql`secret_version >= 1`),
+  check('webhooks_old_secret_version_check', sql`old_secret_version >= 1`),
+  check('ck_webhooks_old_secret', sql`(old_secret_version is null) = (old_secret_until is null) and (old_secret_version is null or old_secret_version < secret_version)`),
   check('webhooks_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('webhooks_revision_check', sql`revision >= 0`),
   check('ck_webhooks_gave_up', sql`gave_up_at is null or not active`),
   index('idx_webhooks_live').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_webhooks_created_by').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+  index('idx_webhooks_api_key').on(t.workspaceId, t.apiKeyId).where(sql`api_key_id is not null`),
 ]);
 
 /** One event for one webhook: waiting, sent, or given up on. */
@@ -1329,7 +1346,11 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   nextAt: ts('next_at').notNull().defaultNow(),
   lastStatus: integer('last_status'),
   lastError: text('last_error'),
+  sentTo: text('sent_to'),
+  secretVersion: integer('secret_version'),
   sentAt: ts('sent_at'),
+  /** Set while a call is out, new for every call. */
+  claim: uuid('claim'),
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'webhook_deliveries_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
@@ -1341,10 +1362,13 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   check('webhook_deliveries_attempts_check', sql`attempts >= 0`),
   check('webhook_deliveries_last_status_check', sql`last_status >= 100 and last_status <= 599`),
   check('webhook_deliveries_last_error_check', sql`char_length(last_error) <= 60`),
+  check('webhook_deliveries_sent_to_check', sql`char_length(sent_to) <= 500`),
+  check('webhook_deliveries_secret_version_check', sql`secret_version >= 1`),
   check('ck_webhook_deliveries_sent', sql`(status = 'sent') = (sent_at is not null)`),
   index('idx_webhook_deliveries_log').on(t.workspaceId, t.webhookId, t.createdAt.desc(), t.id.desc()),
   index('idx_webhook_deliveries_due').on(t.webhookId, t.nextAt).where(sql`status = 'pending'`),
   index('idx_webhook_deliveries_old').on(t.createdAt),
+  index('idx_webhook_deliveries_out').on(t.webhookId).where(sql`claim is not null`),
 ]);
 
 export const tables = {

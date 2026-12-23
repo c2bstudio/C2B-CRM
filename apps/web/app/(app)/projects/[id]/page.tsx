@@ -38,6 +38,8 @@ function ProjectView({ id }: { id: string }) {
   const router = useRouter();
   const canWrite = me.role !== 'viewer';
   const [project, setProject] = useState<ProjectDetail | null>(null);
+  /** The project as it was when the client's answers now on the screen were read. */
+  const [shown, setShown] = useState<object>();
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clientName, setClientName] = useState<string | null>(null);
@@ -104,10 +106,13 @@ function ProjectView({ id }: { id: string }) {
       setDeleting(false);
     }
   }
-  /** A delete refused for an answer not seen yet: shows it, and the next press counts as having seen it. */
+  /** A delete refused for an answer not seen yet: once that answer is on the screen, the next press counts as having seen it. */
   async function answered(err: unknown) {
     if (err instanceof ApiFailure && err.code === 'stale') await api<ProjectDetail>(`/v1/projects/${id}`).then((p) => { if (here.current) setProject(p); }, () => {});
   }
+
+  // Any answer to a write may count one more: no delete until the client's answers were read again.
+  const unread = !!project?.answers && shown !== project;
 
   const back = <Link href="/projects" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Projects</Link>;
 
@@ -141,7 +146,7 @@ function ProjectView({ id }: { id: string }) {
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} write={write} />
+        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} unread={unread} write={write} />
 
         <div className="grid content-start gap-6">
           <Details key={version} project={project} canWrite={canWrite} saving={saving || deleting} write={write} onSaved={() => setVersion((n) => n + 1)} />
@@ -152,14 +157,14 @@ function ProjectView({ id }: { id: string }) {
                 <CardDescription>Removes it and its milestones from this workspace.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving || unread}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}
         </div>
       </div>
 
-      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} />
+      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} onShown={setShown} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
     </div>
   );
@@ -215,7 +220,7 @@ function Details({ project, canWrite, saving, write, onSaved }: {
   );
 }
 
-function Milestones({ project, canWrite, saving, write }: { project: ProjectDetail; canWrite: boolean; saving: boolean; write: Write }) {
+function Milestones({ project, canWrite, saving, unread, write }: { project: ProjectDetail; canWrite: boolean; saving: boolean; unread: boolean; write: Write }) {
   const [error, setError] = useState<string | null>(null);
   // The revision is the one the form opened with: a refresh while it is open must not vouch for its older values.
   const [editing, setEditing] = useState<{ id: string; revision: number } | null>(null);
@@ -273,7 +278,7 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                             onClick={() => void act(m.id, 'PATCH', { position: i + 1 })}><ArrowDown /></Button>
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Edit ${m.name}`} disabled={saving}
                             onClick={() => setEditing({ id: m.id, revision: m.revision })}><Pencil /></Button>
-                          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving}
+                          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving || unread}
                             onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(`${m.id}?answers=${project.answers}`, 'DELETE'); }}><Trash2 /></Button>
                         </div>
                       )}

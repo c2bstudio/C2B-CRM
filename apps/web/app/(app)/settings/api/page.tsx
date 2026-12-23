@@ -15,8 +15,8 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { api } from '@/lib/api';
-import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
+import { api, ApiFailure } from '@/lib/api';
+import { errorMessage, useDirtyGuard, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 
@@ -24,6 +24,8 @@ import { uuidv7 } from '@/lib/uuid';
 export default function ApiPage() {
   const { me } = useSession();
   const manage = me.role === 'owner' || me.role === 'admin';
+  /** Goes up when a key is revoked: that turns off the webhooks it set up. */
+  const [revoked, setRevoked] = useState(0);
   return (
     <div key={me.workspace.id} className="grid grid-cols-1 gap-6">
       <header className="flex flex-wrap items-start justify-between gap-3">
@@ -33,7 +35,7 @@ export default function ApiPage() {
         </div>
         <Button asChild variant="outline"><Link href="/developers" target="_blank"><BookOpen /> How to use it</Link></Button>
       </header>
-      {manage ? <><Keys /><Webhooks /></> : <Alert><AlertTitle>Only owners and admins manage these.</AlertTitle></Alert>}
+      {manage ? <><Keys onRevoked={() => setRevoked((n) => n + 1)} /><Webhooks revoked={revoked} /></> : <Alert><AlertTitle>Only owners and admins manage these.</AlertTitle></Alert>}
     </div>
   );
 }
@@ -87,32 +89,42 @@ const NAMES: Record<ApiResource, string> = {
 };
 type Access = '' | 'read' | 'both';
 
-function Keys() {
+function Keys({ onRevoked }: { onRevoked: () => void }) {
   const list = useList<ApiKey>('/v1/api-keys');
   const { error, busy, run } = useSave(createApiKeyInput);
+  const id = useRef(uuidv7());
   const [name, setName] = useState('');
   const [access, setAccess] = useState<Partial<Record<ApiResource, Access>>>({});
   const [issued, setIssued] = useState<IssuedApiKey | null>(null);
   const [revoking, setRevoking] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
+  useUnloadWarning(!!name.trim() || Object.values(access).some(Boolean));
 
   function make(e: FormEvent) {
     e.preventDefault();
+    if (revoking) return;
+    setFailed(null);
     const scopes = API_RESOURCES.flatMap((r): ApiScope[] => (access[r] === 'both' ? [`${r}:read`, `${r}:write`] : access[r] ? [`${r}:read`] : []));
-    void run({ name, scopes }, async (data) => {
-      setIssued(await api<IssuedApiKey>('/v1/api-keys', { method: 'POST', body: data }));
+    void run({ id: id.current, name, scopes }, async (data) => {
+      setIssued(await api<IssuedApiKey>('/v1/api-keys', { method: 'POST', body: data }).catch((err: unknown) => {
+        // The list shows the key an earlier try made; the next press makes another.
+        if (err instanceof ApiFailure && err.code === 'already_made') { id.current = uuidv7(); void list.load(); }
+        throw err;
+      }));
+      id.current = uuidv7();
       setName('');
       setAccess({});
       void list.load();
     });
   }
   async function revoke(k: ApiKey) {
-    if (revoking || !confirm(`Revoke “${k.name}”? Anything still using it stops at once.`)) return;
+    if (revoking || busy || !confirm(`Revoke “${k.name}”? Anything still using it stops at once, and webhooks it set up are turned off.`)) return;
     setRevoking(true);
     setFailed(null);
     try {
       await api(`/v1/api-keys/${k.id}`, { method: 'DELETE' });
       setIssued((now) => (now?.key.id === k.id ? null : now));
+      onRevoked();
       await list.load();
     } catch (err) {
       setFailed(errorMessage(err));
@@ -129,7 +141,7 @@ function Keys() {
       </CardHeader>
       <CardContent className="grid gap-5">
         <form onSubmit={make} noValidate>
-          <fieldset disabled={busy} className="grid min-w-0 gap-4">
+          <fieldset disabled={busy || revoking} className="grid min-w-0 gap-4">
             <Field label="Name" htmlFor="key-name"><Input id="key-name" autoComplete="off" maxLength={60} placeholder="Zapier" value={name} onChange={(e) => setName(e.target.value)} /></Field>
             <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 md:grid-cols-3">
               {API_RESOURCES.map((r) => (
@@ -161,7 +173,7 @@ function Keys() {
                   <p className="text-xs text-muted-foreground"><span className="font-mono">{k.prefix}…</span>{k.actsAs && ` · works as ${k.actsAs}`} · {k.lastUsedAt ? `last used ${new Date(k.lastUsedAt).toLocaleString()}` : 'not used yet'}</p>
                   <p className="text-xs text-muted-foreground">{API_RESOURCES.flatMap((r) => (k.scopes.includes(`${r}:write`) ? [`${NAMES[r]} (${k.scopes.includes(`${r}:read`) ? 'read and change' : 'change'})`] : k.scopes.includes(`${r}:read`) ? [`${NAMES[r]} (read)`] : [])).join(', ')}</p>
                 </div>
-                {!k.revokedAt && <Button variant="ghost" size="sm" disabled={revoking} aria-label={`Revoke ${k.name}`} onClick={() => void revoke(k)}>Revoke</Button>}
+                {!k.revokedAt && <Button variant="ghost" size="sm" disabled={revoking || busy} aria-label={`Revoke ${k.name}`} onClick={() => void revoke(k)}>Revoke</Button>}
               </li>
             ))}
           </ul>
@@ -171,8 +183,10 @@ function Keys() {
   );
 }
 
-function Webhooks() {
+function Webhooks({ revoked }: { revoked: number }) {
   const list = useList<Webhook>('/v1/webhooks');
+  const { load } = list;
+  useEffect(() => { if (revoked) void load(); }, [revoked, load]);
   const [editing, setEditing] = useState<Webhook | 'new' | null>(null);
   const [showing, setShowing] = useState<Webhook | null>(null);
   const [issued, setIssued] = useState<{ url: string; secret: string } | null>(null);
@@ -216,27 +230,43 @@ function Webhooks() {
   );
 }
 
-function WebhookDialog({ webhook, onClose, onDone }: { webhook: Webhook | null; onClose: () => void; onDone: (w?: IssuedWebhook) => void }) {
+function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook | null; onClose: () => void; onDone: (w?: IssuedWebhook) => void }) {
   const guard = useDirtyGuard(onClose);
   const creating = useSave(createWebhookInput);
   const updating = useSave(updateWebhookInput);
   const [id] = useState(uuidv7);
-  const [url, setUrl] = useState(webhook?.url ?? '');
-  const [events, setEvents] = useState<WebhookEvent[]>(webhook?.events ?? []);
-  const [active, setActive] = useState(webhook?.active ?? true);
+  /** What is stored, as last seen: newer than what was opened once a save was refused as stale. */
+  const [webhook, setWebhook] = useState(opened);
+  const [url, setUrl] = useState(opened?.url ?? '');
+  const [events, setEvents] = useState<WebhookEvent[]>(opened?.events ?? []);
+  const [active, setActive] = useState(opened?.active ?? true);
   const [deleting, setDeleting] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const busy = creating.busy || updating.busy || deleting;
 
+  /** Shows what someone else saved in every field not changed here, so the next save keeps both. */
+  async function refresh(): Promise<string> {
+    const now = (await api<Webhook[]>('/v1/webhooks')).find((w) => w.id === webhook!.id);
+    if (!now) return 'Someone deleted this webhook. Close this.';
+    if (url === webhook!.url) setUrl(now.url);
+    if (events.join() === webhook!.events.join()) setEvents(now.events);
+    if (active === webhook!.active) setActive(now.active);
+    setWebhook(now);
+    return 'Someone changed this webhook since you opened it. What you had not changed now shows their version. Look at it, then save again.';
+  }
   const change = (over: { newSecret?: true } = {}) => void updating.run({
     expectedRevision: webhook!.revision, ...(url !== webhook!.url && { url }), ...(events.join() !== webhook!.events.join() && { events }), ...(active !== webhook!.active && { active }), ...over,
   }, async (data) => {
-    const saved = await api<IssuedWebhook>(`/v1/webhooks/${webhook!.id}`, { method: 'PATCH', body: data });
+    const saved = await api<IssuedWebhook>(`/v1/webhooks/${webhook!.id}`, { method: 'PATCH', body: data }).catch(async (err: unknown) => {
+      if (err instanceof ApiFailure && err.code === 'stale') throw new ApiFailure(409, 'stale', await refresh());
+      throw err;
+    });
     guard.clean();
     onDone(saved);
   });
   function submit(e: FormEvent) {
     e.preventDefault();
+    setFailed(null);
     if (webhook) {
       if (url === webhook.url && active === webhook.active && events.join() === webhook.events.join()) return onClose();
       return change();
@@ -248,7 +278,7 @@ function WebhookDialog({ webhook, onClose, onDone }: { webhook: Webhook | null; 
     });
   }
   async function remove() {
-    if (!confirm('Delete this webhook? Calls that are waiting are not sent.')) return;
+    if (!confirm('Delete this webhook? Calls that are waiting are not sent. One that is on its way is finished first, which can take a few seconds.')) return;
     setDeleting(true);
     setFailed(null);
     try {
@@ -274,6 +304,7 @@ function WebhookDialog({ webhook, onClose, onDone }: { webhook: Webhook | null; 
             <Field label="Address" htmlFor="hook-url">
               <Input id="hook-url" type="url" autoComplete="off" maxLength={500} placeholder="https://example.com/hook" value={url} onChange={(e) => { guard.touch(); setUrl(e.target.value); }} />
             </Field>
+            {webhook && url !== webhook.url && <p className="text-sm text-muted-foreground">Calls still waiting for the old address are not sent to the new one. One that is on its way there is finished first, which can take a few seconds. You can send them again from Calls.</p>}
             <fieldset className="grid min-w-0 gap-x-4 gap-y-2 text-sm sm:grid-cols-2">
               <legend className="mb-2 text-sm font-medium">Tell it about</legend>
               {(Object.keys(WEBHOOK_EVENTS) as WebhookEvent[]).map((e) => (
@@ -295,7 +326,7 @@ function WebhookDialog({ webhook, onClose, onDone }: { webhook: Webhook | null; 
             {webhook && (
               <div className="flex flex-wrap gap-1">
                 <Button type="button" variant="ghost" disabled={busy} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => { if (confirm('Make a new signing secret? The old one stops at once, so update your side right after.')) change({ newSecret: true }); }}>New secret</Button>
+                <Button type="button" variant="ghost" disabled={busy} onClick={() => { if (confirm('Make a new signing secret? The old one works for one more day, so put the new one in place on your side before then.')) { setFailed(null); change({ newSecret: true }); } }}>New secret</Button>
               </div>
             )}
             <div className="ml-auto flex gap-2">
@@ -311,9 +342,9 @@ function WebhookDialog({ webhook, onClose, onDone }: { webhook: Webhook | null; 
 
 const WHY: Record<string, string> = {
   timeout: 'No answer within 10 seconds', dns: 'The address does not exist', connection: 'Could not connect', certificate: 'Its certificate is not valid',
-  blocked: 'Not a public address', turned_off: 'Not sent: the webhook was off',
+  blocked: 'Not a public address', turned_off: 'Not sent: the webhook was off', moved: 'Not sent: the address was changed', unknown: 'It was being sent when the webhook changed, so it may have arrived',
 };
-const outcome = (d: WebhookDelivery) => (d.lastError ? (d.lastError === 'http' ? `It answered ${d.lastStatus}` : WHY[d.lastError] ?? 'Failed') : d.status === 'sent' ? `It answered ${d.lastStatus}` : 'Not tried yet');
+const outcome = (d: WebhookDelivery) => (d.lastError ? (d.lastError === 'http' ? `It answered ${d.lastStatus}` : WHY[d.lastError] ?? 'Failed') : d.status === 'sent' ? `It answered ${d.lastStatus}` : d.attempts ? 'No answer yet' : 'Not tried yet');
 
 function Calls({ webhook, onClose }: { webhook: Webhook; onClose: () => void }) {
   const [items, setItems] = useState<WebhookDelivery[] | null>(null);
@@ -375,10 +406,11 @@ function Calls({ webhook, onClose }: { webhook: Webhook; onClose: () => void }) 
                       {d.status === 'sent' ? <Badge variant="success">Sent</Badge> : <Badge variant="outline" className={d.lastError ? 'border-destructive/40 text-destructive' : undefined}>{d.status === 'failed' ? 'Failed' : d.attempts ? 'Trying again' : 'Waiting'}</Badge>}
                     </p>
                     <p className="text-xs text-muted-foreground">{new Date(d.createdAt).toLocaleString()} · {outcome(d)}{d.nextAt && d.lastError && ` · next try ${new Date(d.nextAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`}</p>
+                    {d.sentTo && d.sentTo !== webhook.url && <p className="text-xs break-all text-muted-foreground">Went to {d.sentTo}</p>}
                   </div>
                   {d.status !== 'pending' && webhook.active && (
                     <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void act(d.id, async () => {
-                      const now = await api<WebhookDelivery>(`${path}/${d.id}/again`, { method: 'POST' });
+                      const now = await api<WebhookDelivery>(`${path}/${d.id}/again`, { method: 'POST', body: { expectedRevision: webhook.revision } });
                       setItems((had) => had?.map((x) => (x.id === now.id ? now : x)) ?? null);
                     })}>{busy === d.id ? 'Sending…' : 'Send again'}</Button>
                   )}

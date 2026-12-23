@@ -95,21 +95,22 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
 const SAID = { accepted: 'accepted', declined: 'declined', approved: 'approved', changes: 'asked for changes to' } as const;
 
 /** What the client said in the portal; nothing at all until they say something. Asked again whenever `about` changes: an edit makes an answer one about an earlier version. */
-export function ClientAnswers({ kind, id, about }: { kind: 'projects' | 'quotes'; id: string; about?: object }) {
+export function ClientAnswers({ kind, id, about, onShown }: { kind: 'projects' | 'quotes'; id: string; about?: object; onShown?: (about: object | undefined) => void }) {
   const [items, setItems] = useState<ClientAnswer[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState<object | undefined>(about);
+  const [tries, setTries] = useState(0);
   useEffect(() => {
     let live = true;
-    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) { setItems(a); setChecked(about); setError(null); } }, (err) => { if (live) setError(errorMessage(err)); });
+    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) { setItems(a); setChecked(about); setError(null); onShown?.(about); } }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [kind, id, about]);
+  }, [kind, id, about, onShown, tries]);
   if (!items.length && !error) return null;
   return (
     <Card>
       <CardHeader><CardTitle className="text-base">Client answers</CardTitle></CardHeader>
       <CardContent>
-        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : (
+        {error ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTries((n) => n + 1)}>Try again</Button></div> : (
           <ul className="grid gap-3 text-sm">
             {items.map((a) => (
               <li key={a.id} className="min-w-0 break-words">

@@ -8,7 +8,7 @@ import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { SheetSyncService } from '../sheet-sync/sheet-sync.service.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember } from '../paging.js';
+import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Lead not found' } });
 const alreadyConverted = () => new ConflictException({ error: { code: 'lead_converted', message: 'This lead is converted; its status no longer changes' } });
@@ -86,9 +86,10 @@ export class LeadsService {
   async create(ctx: AuthContext, input: CreateLeadInput, meta: RequestMeta): Promise<{ lead: Lead; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
+    const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
       if (input.id) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (earlier) return { lead: earlier, created: false };
       }
       if (input.ownerId) {
@@ -96,7 +97,7 @@ export class LeadsService {
           await lockOwner(tx, input.ownerId);
         } catch (err) {
           if (input.id && err instanceof BadRequestException) {
-            const earlier = await this.replay(tx, id);
+            const earlier = await this.replay(tx, id, hash);
             if (earlier) return { lead: earlier, created: false };
           }
           throw err;
@@ -104,12 +105,12 @@ export class LeadsService {
       }
       const custom = customOnCreate(await checkCustom(tx, 'lead', input.custom));
       const [row] = await this.mapErrors(() => tx.insert(leads).values({
-        id, workspaceId: ctx.workspaceId, name: input.name, status: input.status ?? 'new', custom,
+        id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, status: input.status ?? 'new', custom,
         email: input.email ?? null, phone: input.phone ?? null, companyName: input.companyName ?? null,
         source: input.source ?? null, notes: input.notes ?? null, score: input.score ?? null, ownerId: input.ownerId ?? null,
       }).onConflictDoNothing({ target: leads.id }).returning(columns));
       if (!row) {
-        const earlier = await this.replay(tx, id);
+        const earlier = await this.replay(tx, id, hash);
         if (!earlier) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this lead' } });
         return { lead: earlier, created: false };
       }
@@ -271,11 +272,12 @@ export class LeadsService {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
-  private async replay(tx: Tx, id: string): Promise<Lead | null> {
-    const [existing] = await tx.select({ ...columns, deletedAt: leads.deletedAt }).from(leads).where(eq(leads.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<Lead | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: leads.deletedAt, createHash: leads.createHash }).from(leads).where(eq(leads.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'lead_deleted', message: 'This lead was created and has since been deleted' } });
-    const { deletedAt: _deleted, ...row } = existing;
+    assertSameCreate(existing.createHash, hash);
+    const { deletedAt: _deleted, createHash: _hash, ...row } = existing;
     return toLead(row);
   }
 

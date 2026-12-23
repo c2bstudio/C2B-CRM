@@ -1864,6 +1864,7 @@ export type ApiScope = `${ApiResource}:${'read' | 'write'}`;
 export const API_SCOPES = API_RESOURCES.flatMap((r) => [`${r}:read`, `${r}:write`]) as ApiScope[];
 
 export const createApiKeyInput = z.strictObject({
+  id: v7Id,
   name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Zapier'), z.maxLength(60, 'Keep it under 60 characters')),
   scopes: z.array(z.enum(API_SCOPES as [ApiScope, ...ApiScope[]])).check(
     z.minLength(1, 'Pick at least one thing the key may do'), z.maxLength(API_SCOPES.length), z.refine((v) => new Set(v).size === v.length, 'Pick each once')),
@@ -1917,7 +1918,7 @@ export const updateWebhookInput = z.strictObject({
   url: z.optional(webhookUrl),
   events: z.optional(webhookEvents),
   active: z.optional(z.boolean()),
-  /** Makes a new signing secret; the old one stops at once. */
+  /** Makes a new signing secret; the old one signs too for one more day. */
   newSecret: z.optional(z.literal(true)),
 }).check(z.refine((v) => Object.keys(v).length > 1, 'Nothing to change'));
 export type UpdateWebhookInput = z.infer<typeof updateWebhookInput>;
@@ -1929,6 +1930,9 @@ export interface Webhook {
 }
 /** `secret` is there when the webhook is made or gets a new one, and not again. */
 export type IssuedWebhook = Webhook & { secret?: string };
+/** The webhook as the person saw it: a call is not sent again to an address they were not shown. */
+export const sendAgainInput = z.strictObject({ expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type SendAgainInput = z.infer<typeof sendAgainInput>;
 export const listDeliveriesQuery = z.strictObject({
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
@@ -1939,6 +1943,8 @@ export interface WebhookDelivery {
   lastStatus: number | null;
   /** http, timeout, dns, connection, certificate, blocked or turned_off. */
   lastError: string | null;
+  /** Where the last call went; null before the first. */
+  sentTo: string | null;
   data: Record<string, unknown>;
   /** When it is tried next; null when it is not waiting. */
   nextAt: string | null; sentAt: string | null; createdAt: string;

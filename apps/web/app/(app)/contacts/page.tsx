@@ -10,7 +10,7 @@ import { Card } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api, ApiFailure } from '@/lib/api';
+import { api, create } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
@@ -271,11 +271,7 @@ function Contacts() {
                 const id = adding;
                 const retry = tried.current.has(id);
                 tried.current.add(id);
-                const created = await api<Contact>('/v1/contacts', { method: 'POST', body: { ...data, id } }).catch((err: unknown) => {
-                  // The first try was saved with other values: show what was saved, as for any edited retry.
-                  if (err instanceof ApiFailure && err.code === 'id_reused') return api<Contact>(`/v1/contacts/${id}`);
-                  throw err;
-                });
+                const created = await create<Contact>('/v1/contacts', { ...data, id });
                 tried.current.delete(id);
                 const fields = ['name', 'email', 'phone', 'companyId', 'ownerId', 'source'] as const;
                 if (retry && (fields.some((k) => (data[k] ?? null) !== created[k]))) setNotice({ id, name: created.name });

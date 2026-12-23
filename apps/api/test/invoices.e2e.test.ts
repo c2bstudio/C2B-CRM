@@ -74,6 +74,8 @@ describe('drafts', () => {
     const again = await call('POST', '/v1/invoices', { id, title: 'Retry' }, owner);
     expect(again.statusCode).toBe(200);
     expect(again.json().id).toBe(id);
+    const other = await call('POST', '/v1/invoices', { id, title: 'Other' }, owner);
+    expect([other.statusCode, other.json().error.code]).toEqual([409, 'id_reused']);
     expect((await call('DELETE', `/v1/invoices/${id}`, undefined, owner)).statusCode).toBe(204);
     expect((await call('DELETE', `/v1/invoices/${id}`, undefined, owner)).statusCode).toBe(204);
     expect((await call('POST', '/v1/invoices', { id, title: 'Retry' }, owner)).statusCode).toBe(410);
@@ -195,7 +197,8 @@ describe('from a proposal', () => {
     expect(made.json()).toMatchObject({
       title: 'Brand refresh', contactId: contact, quoteId: quote.id, dueOn: '2027-03-01', totalPaise: quote.totalPaise, items: quote.items,
     });
-    expect((await call('POST', '/v1/invoices', { id, quoteId: quote.id }, member)).statusCode).toBe(200);
+    // Sent again with the version that is on the screen by now, it is still the same invoice.
+    expect((await call('POST', '/v1/invoices', { id, quoteId: quote.id, quoteRevision: revision + 1, dueOn: '2027-03-01' }, member)).statusCode).toBe(200);
 
     const twice = await call('POST', '/v1/invoices', { quoteId: quote.id }, owner);
     expect(twice.statusCode).toBe(409);
