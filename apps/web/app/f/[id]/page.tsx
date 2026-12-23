@@ -64,7 +64,7 @@ function VisitorForm({ id }: { id: string }) {
     const data = new FormData(e.currentTarget);
     const homepage = String(data.get('homepage') ?? '');
     const values = Object.fromEntries(form.fields.map((f) => [f.target, String(data.get(f.target) ?? '')]).filter(([, v]) => v));
-    const answers = JSON.stringify(values);
+    const answers = JSON.stringify(Object.entries(values).sort()); // the order of the questions does not matter
     if (sending.current?.answers !== answers) sending.current = { id: uuidv7(), answers };
     try {
       const receipt = await api<FormReceipt>(`/v1/public-forms/${form.id}/submissions`, {

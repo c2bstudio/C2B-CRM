@@ -15,8 +15,9 @@ const notFound = () => new NotFoundException({ error: { code: 'not_found', messa
 const linkNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Link not found' } });
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was turned off. Ask the sender for a new one.' } });
 
-type Stored = Omit<PrintDocument, 'number'> & { fy: number | null; seq: number | null };
-const toDocument = ({ fy, seq, ...d }: Stored): PrintDocument => ({
+/** `assumed`: issued before invoices kept their parties, so these are the client's details as of the upgrade. */
+type Stored = Omit<PrintDocument, 'number'> & { fy: number | null; seq: number | null; assumed?: boolean };
+const toDocument = ({ fy, seq, assumed: _, ...d }: Stored): PrintDocument => ({
   ...d,
   number: seq === null ? null : d.kind === 'quote' ? `P-${String(seq).padStart(4, '0')}` : invoiceNumber(fy!, seq),
 });
@@ -51,7 +52,7 @@ export class DocumentsService {
     });
   }
 
-  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
+  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
@@ -67,6 +68,10 @@ export class DocumentsService {
       if (quote?.old) {
         throw new ConflictException({ error: { code: 'send_again', message: 'This proposal was sent before links could be made, so it does not say who it was for then. Move it back to draft, check the client, and mark it as sent again.' } });
       }
+      if (doc.assumed && !checked) {
+        const buyer = doc.buyer ? `“${doc.buyer.name}”${doc.buyer.gstin ? `, GSTIN ${doc.buyer.gstin}` : ''}` : 'nobody';
+        throw new ConflictException({ error: { code: 'check_buyer', message: `This invoice was issued before invoices kept their client's details, so it shows them as they were recorded later. It names ${buyer} as the buyer. Is that who it was issued to?` } });
+      }
       // One at a time per document, so the cap holds.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('document_links:' || ${id}, 0))`);
       const open = await tx.select({ id: documentLinks.id }).from(documentLinks).where(and(eq(column(kind), id), live)).limit(MAX_LINKS);
@@ -75,7 +80,7 @@ export class DocumentsService {
         id: newId(), workspaceId: ctx.workspaceId, ...(kind === 'invoice' ? { invoiceId: id } : { quoteId: id }),
         tokenHash: hashOf(token), createdBy: ctx.userId, expiresAt: sql`now() + make_interval(days => ${days})`,
       }).returning(linkColumns);
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days, ...(doc.assumed && { checked: true }) } });
       // In the fragment, which browsers never send to a server or put in a referrer.
       return { link: toLink(made!), url: `${this.config.WEB_ORIGIN}/share#${token}` };
     });

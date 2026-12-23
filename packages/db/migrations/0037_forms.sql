@@ -100,6 +100,18 @@ create function form_create_lead(
   end
   $$;
 
+/** Whether this send already became a lead, so a try again after a lost answer is not turned away because the questions changed. */
+create function form_sent(p_form uuid, p_ref uuid) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from forms f join leads l on l.workspace_id = f.workspace_id and l.form_id = f.id and l.form_ref = p_ref
+      where f.id = p_form and f.archived_at is null)
+  $$;
+
+alter function form_sent(uuid, uuid) owner to auth_definer;
+revoke all on function form_sent(uuid, uuid) from public;
+grant execute on function form_sent(uuid, uuid) to app_user;
 alter function public_form(uuid) owner to auth_definer;
 revoke all on function public_form(uuid) from public;
 grant execute on function public_form(uuid) to app_user;

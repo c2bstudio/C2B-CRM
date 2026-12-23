@@ -154,7 +154,11 @@ export class FormsService {
     const form = await this.stored(id);
     const fields = asked(form);
     const startedAt = this.startedAt(`${id.toLowerCase()}.${version(fields)}`, input.started);
-    if (startedAt === null) throw new BadRequestException({ error: { code: 'form_stale', message: 'This form changed since you opened it. Check your answers, then send it again.' } });
+    if (startedAt === null) {
+      const [had] = await withoutTenant(this.db, async (tx) => rows<{ sent: boolean }>(await tx.execute(sql`select form_sent(${id}::uuid, ${input.id}::uuid) as sent`)));
+      if (had?.sent) return { thankYou: form.thankYou, redirectUrl: form.redirectUrl };
+      throw new BadRequestException({ error: { code: 'form_stale', message: 'This form changed since you opened it. Check your answers, then send it again.' } });
+    }
     const receipt: FormReceipt = { thankYou: form.thankYou, redirectUrl: form.redirectUrl };
     // The bot hears that it worked, so it does not try another way.
     if (input.homepage) return receipt;

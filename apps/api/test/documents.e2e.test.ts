@@ -141,6 +141,21 @@ describe('printed documents', () => {
     expect((await share((await to('sent')).json().sentAt)).statusCode).toBe(201);
   });
 
+  it('asks who the buyer was before sharing an invoice from before invoices kept it', async () => {
+    const id = await issued();
+    await pg.query('alter table invoices disable trigger user');
+    await pg.query(`update invoices set parties = parties || '{"assumed": true}' where id = $1`, [id]);
+    await pg.query('alter table invoices enable trigger user');
+    const share = (over = {}) => call('POST', `/v1/invoices/${id}/links`, { days: 7, ...over }, owner);
+    for (const over of [{}, { checked: false }]) {
+      const res = await share(over);
+      expect([res.statusCode, res.json().error]).toEqual([409, { code: 'check_buyer', message: expect.stringContaining('“Acme”, GSTIN 29ABCDE1234F1Z5') }]);
+    }
+    const made = await share({ checked: true });
+    expect(made.statusCode).toBe(201);
+    expect((await open(made.json().url)).json()).not.toHaveProperty('assumed');
+  });
+
   it('keeps at most 20 live links to a document', async () => {
     const id = await issued();
     for (let i = 0; i < 20; i++) expect((await call('POST', `/v1/invoices/${id}/links`, { days: 7 }, owner)).statusCode).toBe(201);

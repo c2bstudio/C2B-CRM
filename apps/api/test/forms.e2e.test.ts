@@ -123,11 +123,16 @@ describe('sending a form', () => {
     const { started } = await open(form.id).finally(() => clock.mockRestore());
     const edit = async (body: object) => expect((await call('PATCH', `/v1/forms/${form.id}`, { expectedRevision: (await call('GET', `/v1/forms/${form.id}`, undefined, owner)).json().revision, ...body }, owner)).statusCode).toBe(200);
     const values = { name: 'Dropped Answer', email: 'd@b.test', message: 'Call me', 'custom:agree': 'true' };
-    const sent = () => call('POST', `/v1/public-forms/${form.id}/submissions`, { id: newId(), started, values });
+    const sent = (id = newId(), over = {}) => call('POST', `/v1/public-forms/${form.id}/submissions`, { id, started, values: { ...values, ...over } });
+    const first = newId();
+    expect((await sent(first, { name: 'Lost Reply' })).statusCode).toBe(200);
     await edit({ fields: ALL.filter((f) => f.target !== 'message') });
     const late = await sent();
     expect([late.statusCode, late.json().error.code]).toEqual([400, 'form_stale']);
     expect(await leadsNamed('Dropped Answer')).toEqual([]);
+    // Its answer got lost, and the form changed before the next try.
+    expect((await sent(first, { name: 'Lost Reply' })).statusCode).toBe(200);
+    expect(await leadsNamed('Lost Reply')).toHaveLength(1);
     // Another thank-you text is no reason to ask again.
     await edit({ fields: ALL, thankYou: 'Cheers' });
     expect((await sent()).statusCode).toBe(200);

@@ -67,13 +67,14 @@ alter table invoices
 alter table quotes add column parties jsonb;
 
 -- What was issued before this keeps the details as they stand now. Nothing else about it changes.
+-- `assumed` says so: the client may have changed since, so someone checks the buyer before it is shared.
 -- An owner who is not a superuser is held to row security too, and would see no rows: lifted until this migration ends.
 alter table workspaces no force row level security;
 alter table contacts no force row level security;
 alter table companies no force row level security;
 alter table invoices no force row level security;
 alter table invoices disable trigger user;
-update invoices i set parties = document_parties(i.workspace_id, i.contact_id, null) || jsonb_build_object('date', (i.issued_at at time zone w.timezone)::date)
+update invoices i set parties = document_parties(i.workspace_id, i.contact_id, null) || jsonb_build_object('date', (i.issued_at at time zone w.timezone)::date, 'assumed', true)
   from workspaces w where w.id = i.workspace_id and i.status <> 'draft';
 alter table invoices enable trigger user;
 alter table workspaces force row level security;

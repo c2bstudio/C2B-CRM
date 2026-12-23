@@ -8,7 +8,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
-import { api } from '@/lib/api';
+import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 
 /** Prints an invoice or proposal, and makes the links a client opens. */
@@ -28,6 +28,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     sending.current++;
     setLinks(null);
     setMade(null); // back in draft, its links ended
+    setError(null);
     if (draft) return;
     let live = true;
     api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); });
@@ -42,7 +43,12 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   }
   const share = () => act(async () => {
     const now = sending.current;
-    const next = await api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }) } });
+    const make = (checked?: true) => api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }), checked } });
+    const next = await make().catch((err: unknown) => {
+      if (!(err instanceof ApiFailure && err.code === 'check_buyer')) throw err;
+      return confirm(err.message) ? make(true) : null;
+    });
+    if (!next) return;
     if (now !== sending.current) return; // that link ended when the proposal was opened again
     setMade(next);
     setCopied(false);

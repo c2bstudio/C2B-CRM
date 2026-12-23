@@ -1292,6 +1292,8 @@ export const createDocumentLinkInput = z.strictObject({
   days: z.number().check(z.int(), z.minimum(1), z.maximum(365)),
   /** For a proposal: its `sentAt` as the person sees it, so a link never opens one sent since to someone else. */
   sentAt: z.optional(z.iso.datetime()),
+  /** The person has checked the buyer, on an invoice from before invoices kept who they were for. */
+  checked: z.optional(z.boolean()),
 });
 export type CreateDocumentLinkInput = z.infer<typeof createDocumentLinkInput>;
 export interface DocumentLink { id: string; createdAt: string; expiresAt: string }
