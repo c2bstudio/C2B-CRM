@@ -7,7 +7,7 @@ import type { Conversation, ConversationStatus, Lead, Member, Message, MessagePa
 import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
-import { api, ApiFailure } from '@/lib/api';
+import { api, ApiFailure, create } from '@/lib/api';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
@@ -130,9 +130,9 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     setBusy(true);
     setError(null);
     try {
-      setLead(await api<Lead>('/v1/leads', { method: 'POST', body: {
+      setLead(await create<Lead>('/v1/leads', {
         id: conversation.id, name: nameOf(conversation), source: 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
-      } }));
+      }));
     } catch (err) {
       setError({ text: errorMessage(err) });
     } finally {

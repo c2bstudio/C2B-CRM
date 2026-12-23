@@ -35,7 +35,7 @@ begin
       jsonb_build_object('workflow', jsonb_build_object('id', w.id, 'name', w.name), 'step', p_step, 'record', p_record)
     from workflow_runs r join workflows w on w.workspace_id = r.workspace_id and w.id = r.workflow_id
     join webhooks h on h.workspace_id = r.workspace_id and h.active and h.deleted_at is null and 'workflow.step' = any (h.events)
-    where r.id = p_run and r.status = 'waiting';
+    where r.id = p_run and r.status = 'waiting' order by h.id for share of h;
   get diagnostics told = row_count;
   return told;
 end $$;
