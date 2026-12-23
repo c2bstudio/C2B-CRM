@@ -30,6 +30,14 @@ const RULES = {
   'deals.write': ['owner', 'admin', 'member'],
   'tasks.read': ['owner', 'admin', 'member', 'viewer'],
   'tasks.write': ['owner', 'admin', 'member'],
+  // Migration 0039 enforces the same in row-level security.
+  'retainers.read': ['owner', 'admin', 'member', 'viewer'],
+  'retainers.write': ['owner', 'admin', 'member'],
+  // Migration 0040 enforces the same in row-level security.
+  'workflows.read': ['owner', 'admin', 'member', 'viewer'],
+  'workflows.manage': ['owner', 'admin'],
+  'expenses.read': ['owner', 'admin', 'member', 'viewer'],
+  'expenses.write': ['owner', 'admin', 'member'],
   'pipelines.manage': ['owner', 'admin'],
 } as const satisfies Record<string, readonly Role[]>;
 

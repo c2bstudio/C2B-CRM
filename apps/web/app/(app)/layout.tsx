@@ -5,7 +5,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps } from 'lucide-react';
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Workflow
+} from 'lucide-react';
 import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -50,11 +51,11 @@ const SECTIONS: NavSection[] = [
     items: [
       { href: '/invoices', label: 'Invoices', icon: Receipt, ready: true },
       { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
-      { href: '/expenses', label: 'Expenses', icon: Receipt, ready: false },
-      { href: '/retainers', label: 'Retainers', icon: Repeat, ready: false },
+      { href: '/expenses', label: 'Expenses', icon: Wallet, ready: true },
+      { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
     ],
   },
-  { items: [{ href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
+  { items: [{ href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
   {
     label: 'Settings',
     items: [

@@ -851,6 +851,7 @@ export const listInvoicesQuery = z.object({
   status: z.optional(invoiceStatus),
   contactId: z.optional(z.uuid({ error: 'Invalid contact' })),
   projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+  retainerId: z.optional(z.uuid({ error: 'Invalid retainer' })),
 });
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>;
 
@@ -859,6 +860,8 @@ export interface Invoice {
   /** INV/26-27/0001 once issued; null while a draft. */
   number: string | null;
   title: string; contactId: string | null; quoteId: string | null; projectId: string | null;
+  /** The retainer that made it. */
+  retainerId: string | null;
   status: InvoiceStatus; currency: string;
   items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
   notes: string | null; dueOn: string | null; placeOfSupply: string | null;
@@ -1400,3 +1403,282 @@ export interface Reports {
   /** Unpaid invoices today, by days past due. */
   receivables: { currency: string; invoices: number; notDuePaise: number; days30Paise: number; days60Paise: number; days90Paise: number; olderPaise: number; totalPaise: number }[];
 }
+
+// Retainers ---------------------------------------------------------------------
+const place = invoiceFields.placeOfSupply;
+const retainerFields = {
+  title: z.string().check(z.trim(), z.minLength(1, 'Give the retainer a title'), z.maxLength(200, 'Keep the title under 200 characters')),
+  contactId: z.uuid({ version: 'v7', error: 'Pick the client' }),
+  items: itemList.check(z.minLength(1, 'Add at least one item')),
+  /** 1 bills every month, 3 every quarter. */
+  everyMonths: z.union([z.literal(1), z.literal(3)], { error: 'Pick monthly or quarterly' }),
+  /** The day the next invoice is made; the ones after it are counted from here. */
+  nextOn: isoDate,
+  dueDays: z.number({ error: 'Enter the days to pay' }).check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(365, 'Use at most 365 days')),
+  /** Issue each invoice when it is made, instead of leaving a draft to check. */
+  autoIssue: z.boolean(),
+};
+const retainerOptions = {
+  projectId: optionalRef,
+  placeOfSupply: place,
+  notes: invoiceFields.notes,
+  /** No invoice is made after this day. */
+  endsOn: nullable(isoDate),
+};
+export const createRetainerInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried create returns the same retainer. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  ...retainerFields, ...retainerOptions,
+  currency: z._default(currency, 'INR'),
+  dueDays: z._default(retainerFields.dueDays, 15),
+  autoIssue: z._default(retainerFields.autoIssue, false),
+}).check(z.refine((v) => !v.endsOn || v.endsOn >= v.nextOn, { message: 'The last day must not be before the next invoice', path: ['endsOn'] }));
+export type CreateRetainerInput = z.infer<typeof createRetainerInput>;
+
+const expectedRevision = z.number().check(z.int(), z.minimum(0));
+/** Applies only to the version the user saw: the retainer may have billed since. */
+export const updateRetainerInput = z.extend(z.partial(z.strictObject({ ...retainerFields, ...retainerOptions, currency, paused: z.boolean() })), { expectedRevision });
+export type UpdateRetainerInput = z.infer<typeof updateRetainerInput>;
+/** Moves past the next invoice without making it. */
+export const skipRetainerInput = z.strictObject({ expectedRevision });
+export type SkipRetainerInput = z.infer<typeof skipRetainerInput>;
+
+const pageQuery = {
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+};
+export const listRetainersQuery = z.strictObject(pageQuery);
+export type ListRetainersQuery = z.infer<typeof listRetainersQuery>;
+export interface Retainer {
+  id: string; title: string; contactId: string; contactName: string; projectId: string | null;
+  currency: string; items: InvoiceItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
+  placeOfSupply: string | null; notes: string | null;
+  everyMonths: 1 | 3; nextOn: string; endsOn: string | null; dueDays: number; autoIssue: boolean;
+  /** Ended: its next day would be after endsOn. */
+  status: 'active' | 'paused' | 'ended';
+  /** The last try to make its invoice failed; it is tried again within the hour. */
+  failing: boolean;
+  createdAt: string; revision: number;
+}
+export interface RetainerPage { items: Retainer[]; nextCursor: string | null }
+
+// Expenses ----------------------------------------------------------------------
+export const EXPENSE_CATEGORIES = ['software', 'advertising', 'contractors', 'salaries', 'travel', 'rent', 'equipment', 'fees', 'taxes', 'other'] as const;
+export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
+const expenseCategory = z.enum(EXPENSE_CATEGORIES, { error: 'Pick a category' });
+const paise = z.number({ error: 'Enter an amount like 1499.50' }).check(z.int('Enter an amount like 1499.50'), z.minimum(0, 'Enter an amount like 1499.50'), z.maximum(100_000_000_000, 'That amount is too large'));
+const expenseFields = {
+  spentOn: isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000')),
+  category: expenseCategory,
+  description: z.string().check(z.trim(), z.minLength(1, 'Say what it was for'), z.maxLength(200, 'Keep it under 200 characters')),
+  /** What was paid, GST included. */
+  amountPaise: paise.check(z.minimum(1, 'Enter an amount like 1499.50')),
+};
+const expenseOptions = {
+  vendor: nullable(z.string().check(z.trim(), z.maxLength(200, 'Keep it under 200 characters'))),
+  projectId: optionalRef,
+  notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
+};
+export const createExpenseInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  ...expenseFields, ...expenseOptions,
+  currency: z._default(currency, 'INR'),
+  /** The input GST within the amount. */
+  gstPaise: z._default(paise, 0),
+}).check(z.refine((v) => v.gstPaise <= v.amountPaise, { message: 'GST cannot be more than the amount paid', path: ['gstPaise'] }));
+export type CreateExpenseInput = z.infer<typeof createExpenseInput>;
+export const updateExpenseInput = z.extend(z.partial(z.strictObject({ ...expenseFields, ...expenseOptions, currency, gstPaise: paise })), { expectedRevision });
+export type UpdateExpenseInput = z.infer<typeof updateExpenseInput>;
+export const listExpensesQuery = z.strictObject({
+  ...pageQuery,
+  from: z.optional(isoDate), to: z.optional(isoDate),
+  category: z.optional(expenseCategory),
+  projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+});
+export type ListExpensesQuery = z.infer<typeof listExpensesQuery>;
+export interface Expense {
+  id: string; spentOn: string; category: ExpenseCategory; description: string; vendor: string | null; currency: string;
+  amountPaise: number; gstPaise: number; projectId: string | null; projectName: string | null; notes: string | null; revision: number;
+}
+/** Totals cover everything that matches, not only this page; null on later pages. */
+export interface ExpensePage { items: Expense[]; nextCursor: string | null; totals: { currency: string; expenses: number; amountPaise: number; gstPaise: number }[] | null }
+
+// Workflows ---------------------------------------------------------------------
+/** What starts a workflow, and the kind of record it is then about. */
+export const WORKFLOW_TRIGGERS = {
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
+} as const;
+export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
+export type WorkflowSubject = (typeof WORKFLOW_TRIGGERS)[WorkflowTriggerKind];
+/** What a condition may look at. Numbers compare with more and less. */
+export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'number'>> = {
+  lead: { status: 'text', source: 'text', score: 'number', email: 'text', phone: 'text' },
+  contact: { source: 'text', email: 'text', phone: 'text' },
+  deal: { status: 'text', value: 'number' },
+  quote: { status: 'text', total: 'number' },
+  project: { status: 'text' },
+  invoice: { status: 'text', total: 'number' },
+};
+/** The actions each kind of record can have done to it. Waits and conditions work for all. */
+export const WORKFLOW_ACTIONS = {
+  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner'],
+  contact: ['create_task', 'add_tag', 'assign_owner'],
+  deal: ['create_task', 'assign_owner'],
+  quote: ['create_task'],
+  project: ['create_task'],
+  invoice: ['create_task'],
+} as const satisfies Record<WorkflowSubject, readonly string[]>;
+export const MAX_WORKFLOW_STEPS = 30;
+
+const stepId = z.string().check(z.regex(/^[A-Za-z0-9_-]{1,40}$/, 'Invalid step'));
+const simpleSteps = [
+  z.strictObject({ id: stepId, kind: z.literal('wait'), minutes: z.number({ error: 'Enter how long to wait' }).check(z.int('Use whole numbers for the wait'), z.minimum(1, 'Wait at least a minute'), z.maximum(525_600, 'Wait at most a year')) }),
+  z.strictObject({ id: stepId, kind: z.literal('wait_until'), on: isoDate }),
+  z.strictObject({
+    id: stepId, kind: z.literal('create_task'),
+    title: z.string().check(z.trim(), z.minLength(1, 'Give the task a title'), z.maxLength(200, 'Keep the title under 200 characters')),
+    dueInDays: z.nullable(z.number({ error: 'Enter the days until it is due' }).check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(365, 'Use at most 365 days'))),
+    priority: z.enum(['low', 'normal', 'high']), assign: z.enum(['owner', 'nobody']),
+  }),
+  z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
+  z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+] as const;
+type SimpleStep = z.infer<(typeof simpleSteps)[number]>;
+interface Condition<T> { id: string; kind: 'if'; field: string; op: WorkflowOp; value: string; then: T[]; else: T[] }
+export const WORKFLOW_OPS = ['is', 'is_not', 'more', 'less', 'set', 'not_set'] as const;
+export type WorkflowOp = (typeof WORKFLOW_OPS)[number];
+const condition = <T extends z.ZodMiniType>(step: T) => z.strictObject({
+  id: stepId, kind: z.literal('if'), field: z.string().check(z.maxLength(40)), op: z.enum(WORKFLOW_OPS), value: z.string().check(z.maxLength(200)),
+  then: z.array(step).check(z.maxLength(MAX_WORKFLOW_STEPS)), else: z.array(step).check(z.maxLength(MAX_WORKFLOW_STEPS)),
+});
+// Conditions go two deep. Spelled out instead of recursive, so no input can nest without end.
+const innerStep = z.discriminatedUnion('kind', [...simpleSteps, condition(z.discriminatedUnion('kind', [...simpleSteps]))]);
+const workflowStep = z.discriminatedUnion('kind', [...simpleSteps, condition(innerStep)]);
+export type WorkflowStepInput = SimpleStep | Condition<SimpleStep | Condition<SimpleStep>>;
+
+/** Every step, those inside conditions too, in the order they are read. */
+export const allWorkflowSteps = (steps: readonly WorkflowStepInput[]): WorkflowStepInput[] =>
+  steps.flatMap((s) => (s.kind === 'if' ? [s, ...allWorkflowSteps(s.then), ...allWorkflowSteps(s.else)] : [s]));
+
+const workflowTrigger = z.strictObject({
+  kind: z.enum(Object.keys(WORKFLOW_TRIGGERS) as [WorkflowTriggerKind, ...WorkflowTriggerKind[]]),
+  /** Only this status, tag, stage or form; any when null. */
+  match: z.nullable(z.string().check(z.minLength(1), z.maxLength(100))),
+});
+export type WorkflowTrigger = z.infer<typeof workflowTrigger>;
+
+/** The first thing wrong with how trigger and steps go together, or null. */
+export function workflowProblem(trigger: WorkflowTrigger, steps: readonly WorkflowStepInput[]): string | null {
+  const subject = WORKFLOW_TRIGGERS[trigger.kind];
+  const all = allWorkflowSteps(steps);
+  if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
+  if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
+  if (trigger.match !== null) {
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'deal_stage'];
+    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
+  }
+  for (const s of all) {
+    if (s.kind === 'wait' || s.kind === 'wait_until') continue;
+    if (s.kind !== 'if') {
+      if (!(WORKFLOW_ACTIONS[subject] as readonly string[]).includes(s.kind)) return 'One of the actions does not fit what starts this workflow';
+      continue;
+    }
+    const type = Object.hasOwn(WORKFLOW_FIELDS[subject], s.field) ? WORKFLOW_FIELDS[subject][s.field] : null;
+    if (!type) return 'A condition looks at something this record does not have';
+    const compares = s.op === 'more' || s.op === 'less';
+    if (compares && type !== 'number') return 'Only numbers can be more or less';
+    if (s.op !== 'set' && s.op !== 'not_set' && !s.value.trim()) return 'Say what the condition compares with';
+    if (type === 'number' && s.op !== 'set' && s.op !== 'not_set' && !/^\d{1,12}(\.\d{1,2})?$/.test(s.value.trim())) return 'Compare with a number';
+  }
+  return null;
+}
+
+const workflowFields = {
+  name: z.string().check(z.trim(), z.minLength(1, 'Give the workflow a name'), z.maxLength(100, 'Keep the name under 100 characters')),
+  trigger: workflowTrigger,
+  steps: z.array(workflowStep).check(z.maxLength(MAX_WORKFLOW_STEPS, `Use at most ${MAX_WORKFLOW_STEPS} steps`)),
+};
+const fits = z.superRefine((v: { trigger: WorkflowTrigger; steps: WorkflowStepInput[] }, ctx) => {
+  const problem = workflowProblem(v.trigger, v.steps);
+  if (problem) ctx.addIssue({ code: 'custom', message: problem, path: ['steps'], input: v.steps });
+});
+export const createWorkflowInput = z.strictObject({
+  /** Made by the client (UUIDv7) so a retried create returns the same workflow. */
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }), ...workflowFields,
+}).check(fits);
+export type CreateWorkflowInput = z.infer<typeof createWorkflowInput>;
+/** Saves the whole draft; runs and the published version stay as they are. */
+export const updateWorkflowInput = z.strictObject({ ...workflowFields, expectedRevision }).check(fits);
+export type UpdateWorkflowInput = z.infer<typeof updateWorkflowInput>;
+/** Publishing puts the draft as it was seen live; turning off keeps it. */
+export const workflowStateInput = z.strictObject({ live: z.boolean(), expectedRevision });
+export type WorkflowStateInput = z.infer<typeof workflowStateInput>;
+export const testWorkflowInput = z.strictObject({ recordId: z.uuid({ error: 'Pick a record' }) });
+export type TestWorkflowInput = z.infer<typeof testWorkflowInput>;
+export const listWorkflowsQuery = z.strictObject(pageQuery);
+export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuery>;
+
+export interface WorkflowTemplate {
+  key: string; name: string; about: string;
+  /** What must be connected first; such a template cannot be used yet. */
+  needs?: string;
+  trigger: WorkflowTrigger; steps: WorkflowStepInput[];
+}
+const taskStep = (id: string, title: string, dueInDays: number, priority: 'normal' | 'high' = 'normal', assign: 'owner' | 'nobody' = 'nobody'): SimpleStep =>
+  ({ id, kind: 'create_task', title, dueInDays, priority, assign });
+const waitDays = (id: string, days: number): SimpleStep => ({ id, kind: 'wait', minutes: days * 1440 });
+/** Ready-made drafts for the gallery. */
+export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
+  {
+    key: 'speed-to-lead', name: 'Call new leads fast', about: 'A task to call each new lead today, and another if nobody has by the next day.',
+    trigger: { kind: 'lead_created', match: null },
+    steps: [taskStep('call', 'Call {name}', 0, 'high', 'owner'), waitDays('wait', 1),
+      { id: 'check', kind: 'if', field: 'status', op: 'is', value: 'new', then: [taskStep('again', '{name} is still waiting for a call', 0, 'high', 'owner')], else: [] }],
+  },
+  {
+    key: 'proposal-follow-up', name: 'Follow up on proposals', about: 'Three days after a proposal is sent, and again a week later, a task to follow up while there is no answer.',
+    trigger: { kind: 'quote_sent', match: null },
+    steps: [waitDays('wait', 3), {
+      id: 'check', kind: 'if', field: 'status', op: 'is', value: 'sent', else: [],
+      then: [taskStep('first', 'Follow up on the proposal {name}', 0), waitDays('wait2', 7),
+        { id: 'check2', kind: 'if', field: 'status', op: 'is', value: 'sent', then: [taskStep('last', 'Last follow-up on the proposal {name}', 0, 'high')], else: [] }],
+    }],
+  },
+  {
+    key: 'invoice-overdue', name: 'Chase overdue invoices', about: 'The day after an invoice was due, a task to remind the client, and another a week later if it is still unpaid.',
+    trigger: { kind: 'invoice_overdue', match: null },
+    steps: [taskStep('remind', 'Remind the client about the invoice {name}', 0), waitDays('wait', 7),
+      { id: 'check', kind: 'if', field: 'status', op: 'is', value: 'sent', then: [taskStep('call', 'Call about the unpaid invoice {name}', 0, 'high')], else: [] }],
+  },
+  {
+    key: 'won-kickoff', name: 'Start the project after a win', about: 'When a deal is won, tasks to set up the project, send the first invoice and hold the kickoff call.',
+    trigger: { kind: 'deal_won', match: null },
+    steps: [taskStep('setup', 'Set up the project for {name}', 1, 'high', 'owner'), taskStep('invoice', 'Send the first invoice for {name}', 2, 'normal', 'owner'), taskStep('kickoff', 'Hold the kickoff call for {name}', 5, 'normal', 'owner')],
+  },
+  {
+    key: 'review-request', name: 'Ask for a review', about: 'Three days after a project is done, a task to ask the client for a review.',
+    trigger: { kind: 'project_done', match: null }, steps: [waitDays('wait', 3), taskStep('ask', 'Ask the client of {name} for a review', 1)],
+  },
+  { key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+];
+
+export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
+export interface Workflow {
+  id: string; name: string; trigger: WorkflowTrigger; steps: WorkflowStepInput[];
+  live: boolean;
+  /** The draft differs from what is live. */
+  unpublished: boolean;
+  waiting: number; failed: number; createdAt: string; revision: number;
+}
+export interface WorkflowPage { items: Workflow[]; nextCursor: string | null }
+export interface WorkflowRun {
+  id: string; version: number; subjectType: WorkflowSubject; subjectId: string; subjectName: string | null;
+  status: WorkflowRunStatus; dueAt: string; error: string | null; createdAt: string; finishedAt: string | null;
+}
+export interface WorkflowRunPage { items: WorkflowRun[]; nextCursor: string | null }
+export interface WorkflowRunStep { n: number; stepId: string; kind: string; outcome: 'done' | 'failed'; detail: string | null; at: string }
+export interface WorkflowTest { recordName: string; steps: { stepId: string; kind: string; detail: string }[] }

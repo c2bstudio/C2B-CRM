@@ -15,7 +15,7 @@ const quoteNotFound = () => new BadRequestException({ error: { code: 'quote_not_
 
 const columns = {
   id: invoices.id, fy: invoices.fy, seq: invoices.seq, title: invoices.title, contactId: invoices.contactId,
-  quoteId: invoices.quoteId, projectId: invoices.projectId, status: invoices.status, currency: invoices.currency,
+  quoteId: invoices.quoteId, projectId: invoices.projectId, retainerId: invoices.retainerId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
   notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
   createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
@@ -62,6 +62,7 @@ export class InvoicesService {
     if (query.status) where.push(eq(invoices.status, query.status));
     if (query.contactId) where.push(eq(invoices.contactId, query.contactId));
     if (query.projectId) where.push(eq(invoices.projectId, query.projectId));
+    if (query.retainerId) where.push(eq(invoices.retainerId, query.retainerId));
     if (query.q) {
       const match: SQL[] = [ilike(invoices.title, `%${likeLiteral(query.q)}%`)];
       const n = NUMBER_SEARCH.exec(query.q.trim());
