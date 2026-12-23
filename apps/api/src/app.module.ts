@@ -88,6 +88,8 @@ import { AgencyController } from './agency/agency.controller.js';
 import { AgencyService } from './agency/agency.service.js';
 import { RebillingController } from './agency/rebilling.controller.js';
 import { RebillingService } from './agency/rebilling.service.js';
+import { PartnerController, PartnersController } from './partners/partners.controller.js';
+import { PartnersService } from './partners/partners.service.js';
 import { SupportController } from './support/support.controller.js';
 import { SupportService } from './support/support.service.js';
 import { PushController } from './push/push.controller.js';
@@ -108,7 +110,7 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [DiscoveryModule],
-      controllers: [HealthController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, WhatsappController, WhatsappWebhookController, SmsController, SmsWebhookController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, KeyController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, RebillingController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, CampaignsController, AiController, BrandController, HostsController, LandingController, PublicLandingController],
+      controllers: [HealthController, PartnerController, PartnersController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, WhatsappController, WhatsappWebhookController, SmsController, SmsWebhookController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, KeyController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, RebillingController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, CampaignsController, AiController, BrandController, HostsController, LandingController, PublicLandingController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
@@ -136,7 +138,7 @@ export class AppModule {
         ProjectsService,
         ProfileService,
         BusinessService,
-        ApiKeysService, WebhooksService, OpenApiService, PushService, SupportService, AgencyService, RebillingService, BookingsService, GoogleService, SegmentsService, LandingService,
+        PartnersService, ApiKeysService, WebhooksService, OpenApiService, PushService, SupportService, AgencyService, RebillingService, BookingsService, GoogleService, SegmentsService, LandingService,
         SessionGuard,
       ],
     };

@@ -7,6 +7,7 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Partner programme', 'Recommend the CRM with your own link, earn a share of what each account pays and take the partner course.'],
       ['Zapier and n8n', 'Start automations when something happens here, and add leads, contacts, deals and tasks from other apps.'],
       ['Client billing for agencies', 'Charge clients for their workspace and its usage with your markup, and see your margin on each.'],
       ['Your own brand and domain', 'Agencies show their own name, logo, colour and address to clients. Every paid plan can use its own domain for landing pages.'],

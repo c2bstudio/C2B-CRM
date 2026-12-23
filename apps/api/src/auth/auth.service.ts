@@ -85,6 +85,7 @@ export class AuthService {
           id: workspaceId, agencyId, name: input.workspaceName, slug: slugify(input.workspaceName, workspaceId),
         });
         await tx.insert(memberships).values({ id: newId(), workspaceId, userId, role: 'owner' });
+        if (input.ref) await tx.execute(sql`select partner_came_by(${input.ref})`);
         await this.audit(tx, workspaceId, userId, 'auth.sign_up', meta);
         // The trial starts once the address is confirmed; without email, or a page for its link, there is nothing to confirm it with.
         if (confirms) await this.queueVerification(tx);

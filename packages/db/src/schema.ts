@@ -2192,6 +2192,99 @@ export const creditLedger = pgTable('credit_ledger', {
   check('ck_credit_ledger_way', sql`(reason = any (array['top_up', 'returned'])) = (delta_paise > 0)`),
 ]);
 
+/** Agencies that bring us customers, and what they earn (migration 0066). Written by functions only. */
+export const partnerTiers = pgTable('partner_tiers', {
+  key: text('key', { enum: ['registered', 'silver', 'gold'] }).primaryKey(),
+  position: integer('position').notNull(),
+  minAccounts: integer('min_accounts').notNull(),
+  rateBp: integer('rate_bp').notNull(),
+}, (t) => [
+  unique('partner_tiers_position_key').on(t.position),
+  unique('partner_tiers_min_accounts_key').on(t.minAccounts),
+  check('partner_tiers_key_check', sql`key = any (array['registered', 'silver', 'gold'])`),
+  check('partner_tiers_min_accounts_check', sql`min_accounts >= 0`),
+  check('partner_tiers_rate_bp_check', sql`rate_bp > 0 and rate_bp <= 5000`),
+]);
+
+export const partners = pgTable('partners', {
+  agencyId: uuid('agency_id').primaryKey(),
+  code: text('code').notNull(),
+  certifiedName: text('certified_name'),
+  certifiedAt: ts('certified_at'),
+  stoppedAt: ts('stopped_at'),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'partners_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'partners_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  unique('partners_code_key').on(t.code),
+  check('partners_code_check', sql`code ~ '^[a-z0-9]{8}$'`),
+  check('partners_certified_name_check', sql`certified_name = btrim(certified_name) and certified_name <> '' and char_length(certified_name) <= 120`),
+  check('ck_partners_certified', sql`(certified_name is null) = (certified_at is null)`),
+]);
+
+export const partnerReferrals = pgTable('partner_referrals', {
+  agencyId: uuid('agency_id').primaryKey(),
+  partnerId: uuid('partner_id').notNull(),
+  source: text('source', { enum: ['link', 'manual'] }).notNull(),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'partner_referrals_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'partner_referrals_partner_id_fkey', columns: [t.partnerId], foreignColumns: [partners.agencyId] }).onDelete('restrict'),
+  foreignKey({ name: 'partner_referrals_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  index('idx_partner_referrals_partner').on(t.partnerId, t.createdAt.desc(), t.agencyId),
+  check('partner_referrals_source_check', sql`source = any (array['link', 'manual'])`),
+  check('ck_partner_referrals_other', sql`agency_id <> partner_id`),
+  check('ck_partner_referrals_by', sql`(source = 'manual') = (created_by is not null)`),
+]);
+
+export const partnerPayouts = pgTable('partner_payouts', {
+  id: uuid('id').primaryKey(),
+  partnerId: uuid('partner_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  reference: text('reference').notNull(),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'partner_payouts_partner_id_fkey', columns: [t.partnerId], foreignColumns: [partners.agencyId] }).onDelete('restrict'),
+  foreignKey({ name: 'partner_payouts_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  unique('uq_partner_payouts_partner_id').on(t.partnerId, t.id),
+  index('idx_partner_payouts_partner').on(t.partnerId, t.createdAt.desc(), t.id.desc()),
+  index('idx_partner_payouts_created').on(t.createdAt.desc(), t.id.desc()),
+  check('partner_payouts_amount_paise_check', sql`amount_paise > 0`),
+  check('partner_payouts_reference_check', sql`reference = btrim(reference) and reference <> '' and char_length(reference) <= 100`),
+]);
+
+export const partnerEntries = pgTable('partner_entries', {
+  id: uuid('id').primaryKey(),
+  partnerId: uuid('partner_id').notNull(),
+  agencyId: uuid('agency_id').notNull(),
+  chargeId: uuid('charge_id').notNull(),
+  kind: text('kind', { enum: ['commission', 'reversal'] }).notNull(),
+  basePaise: bigint('base_paise', { mode: 'number' }).notNull(),
+  rateBp: integer('rate_bp').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  payableAt: ts('payable_at').notNull(),
+  payoutId: uuid('payout_id'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'partner_entries_partner_id_fkey', columns: [t.partnerId], foreignColumns: [partners.agencyId] }).onDelete('restrict'),
+  foreignKey({ name: 'partner_entries_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'partner_entries_charge_id_fkey', columns: [t.chargeId], foreignColumns: [billingCharges.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_partner_entries_payout', columns: [t.partnerId, t.payoutId], foreignColumns: [partnerPayouts.partnerId, partnerPayouts.id] }).onDelete('restrict'),
+  uniqueIndex('uq_partner_entries_commission').on(t.chargeId).where(sql`kind = 'commission'`),
+  index('idx_partner_entries_charge').on(t.chargeId),
+  index('idx_partner_entries_partner').on(t.partnerId, t.createdAt.desc(), t.id.desc()),
+  index('idx_partner_entries_agency').on(t.agencyId),
+  index('idx_partner_entries_due').on(t.partnerId, t.payableAt).where(sql`payout_id is null`),
+  check('partner_entries_kind_check', sql`kind = any (array['commission', 'reversal'])`),
+  check('partner_entries_base_paise_check', sql`base_paise > 0`),
+  check('partner_entries_rate_bp_check', sql`rate_bp > 0 and rate_bp <= 5000`),
+  check('ck_partner_entries_way', sql`case kind when 'commission' then amount_paise > 0 else amount_paise < 0 end`),
+]);
+
 export const rebillings = pgTable('rebillings', {
   workspaceId: uuid('workspace_id').notNull(),
   retainerId: uuid('retainer_id').notNull(),
@@ -2918,5 +3011,6 @@ export const tables = {
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges, rebillings, rebillCharges,
+  partnerTiers, partners, partnerReferrals, partnerPayouts, partnerEntries,
   googleAccounts, calendarBusy, calendarEvents, calendarLeftovers, accountCalls,
 };

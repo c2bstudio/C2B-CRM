@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
-  Download, Webhook, Gauge, LifeBuoy, Network, Megaphone
+  Download, Webhook, Gauge, Handshake, LifeBuoy, Network, Megaphone
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -402,6 +402,7 @@ function UserMenu() {
         <DropdownMenuItem asChild><Link href="/settings/security"><ShieldCheck /> Security</Link></DropdownMenuItem>
         <DropdownMenuItem asChild><Link href="/help"><LifeBuoy /> Help and feedback</Link></DropdownMenuItem>
         {me.agency && <DropdownMenuItem asChild><Link href="/agency"><Network /> Client workspaces</Link></DropdownMenuItem>}
+        {me.agency && me.role === 'owner' && <DropdownMenuItem asChild><Link href="/partner"><Handshake /> Partner programme</Link></DropdownMenuItem>}
         {me.operator && (me.role === 'owner' || me.role === 'admin') && <DropdownMenuItem asChild><Link href="/product"><Gauge /> Product metrics</Link></DropdownMenuItem>}
         <DropdownMenuSeparator />
         {install && <DropdownMenuItem onSelect={install}><Download /> Install the app</DropdownMenuItem>}

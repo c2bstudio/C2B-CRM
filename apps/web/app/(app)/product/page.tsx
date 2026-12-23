@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProductMetrics, WaitingSmsSender } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -31,7 +32,8 @@ export default function ProductPage() {
     <div className="grid grid-cols-1 gap-6">
       <header>
         <h1 className="text-2xl font-semibold">Product metrics</h1>
-        <p className="text-sm text-muted-foreground">Every workspace except yours, from what people did in the app. No client records are read. Money metrics come with billing.</p>
+        <p className="text-sm text-muted-foreground">Every workspace except yours, from what people did in the app. No client records are read.</p>
+        <Button asChild variant="outline" size="sm" className="mt-3"><Link href="/product/partners">Partners and payouts</Link></Button>
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={load}>Try again</Button></div>}
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}

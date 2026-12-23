@@ -13,12 +13,16 @@ export const password = z.string().check(z.minLength(10, 'Use at least 10 charac
 /** What Cloudflare Turnstile gave the browser, where it is set up. */
 const turnstile = z.optional(z.string().check(z.maxLength(2048)));
 
+/** A partner's code, from their link. */
+export const PARTNER_CODE = /^[a-z0-9]{8}$/;
 export const signUpInput = z.object({
   name: z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120)),
   email,
   password,
   workspaceName: z.string().check(z.trim(), z.minLength(1, 'Enter your business or agency name'), z.maxLength(120)),
   turnstile,
+  /** The partner whose link brought them. A broken one never stops a sign-up. */
+  ref: z.catch(z.optional(z.string().check(z.regex(PARTNER_CODE))), undefined),
 });
 export const verifyEmailInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type VerifyEmailInput = z.infer<typeof verifyEmailInput>;
@@ -2800,6 +2804,53 @@ export type SaveWalletLimitsInput = z.infer<typeof saveWalletLimitsInput>;
 export type WalletLimitsInput = z.infer<typeof walletLimitsInput>;
 export const billingListQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))) });
 export type BillingListQuery = z.infer<typeof billingListQuery>;
+
+// Partner programme -----------------------------------------------------------
+
+export const PARTNER_TIER_KEYS = ['registered', 'silver', 'gold'] as const;
+export type PartnerTierKey = (typeof PARTNER_TIER_KEYS)[number];
+export interface PartnerTier { key: PartnerTierKey; minAccounts: number; rateBp: number }
+export interface PartnerHome {
+  tiers: PartnerTier[];
+  /** Null until they join. */
+  me: null | {
+    code: string; tier: PartnerTierKey; rateBp: number;
+    /** Accounts they brought that pay now. */
+    paying: number;
+    certifiedName: string | null; certifiedAt: string | null; stoppedAt: string | null;
+    /** In its thirty days; can be paid out; paid out. A refund after a payout makes `due` go below zero. */
+    waitingPaise: number; duePaise: number; paidPaise: number;
+  };
+}
+export interface PartnerAccount { id: string; name: string; source: 'link' | 'manual'; since: string; plan: PlanKey; paying: boolean; earnedPaise: number }
+export interface PartnerEntry { id: string; account: string | null; kind: 'commission' | 'reversal'; basePaise: number; rateBp: number; amountPaise: number; payableAt: string; paid: boolean; createdAt: string }
+export interface PartnerEntryPage { items: PartnerEntry[]; nextCursor: string | null }
+export interface PartnerPayout { id: string; amountPaise: number; reference: string; createdAt: string }
+export interface PartnerCourse { lessons: { title: string; text: string[] }[]; questions: { text: string; choices: string[] }[]; pass: number }
+export const partnerCourseInput = z.strictObject({ answers: z.array(z.number().check(z.int(), z.minimum(0), z.maximum(9))).check(z.minLength(1), z.maxLength(50)) });
+export type PartnerCourseInput = z.infer<typeof partnerCourseInput>;
+/** `wrong`: places of the questions to look at again. */
+export interface PartnerCourseResult { passed: boolean; wrong: number[] }
+
+/** What we, who run the product, see and do. */
+export interface PartnerRow {
+  id: string; name: string; code: string; email: string; gstin: string | null; tier: PartnerTierKey; rateBp: number; accounts: number; paying: number;
+  certifiedAt: string | null; stoppedAt: string | null; earnedPaise: number; duePaise: number; paidPaise: number; joinedAt: string;
+}
+export const partnerReferralInput = z.strictObject({ email, code: z.string().check(z.trim(), z.toLowerCase(), z.regex(PARTNER_CODE, 'A partner code has 8 letters and digits')) });
+export type PartnerReferralInput = z.infer<typeof partnerReferralInput>;
+export const removePartnerReferralInput = z.strictObject({ email });
+export type RemovePartnerReferralInput = z.infer<typeof removePartnerReferralInput>;
+export const partnerPayoutInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  /** What the screen showed; refused when it is another amount by now. */
+  amountPaise: z.number().check(z.int(), z.minimum(1)),
+  reference: z.string().check(z.trim(), z.minLength(1, 'Enter the bank’s reference for the transfer'), z.maxLength(100), z.refine(noNullChar, 'Remove the null character')),
+});
+export type PartnerPayoutInput = z.infer<typeof partnerPayoutInput>;
+export const updatePartnerInput = z.strictObject({ stopped: z.boolean() });
+export type UpdatePartnerInput = z.infer<typeof updatePartnerInput>;
+export interface PartnerPayoutRow { id: string; partner: string; gstin: string | null; amountPaise: number; entries: number; reference: string; paidAt: string }
 
 // White-label and custom domains ----------------------------------------------
 
