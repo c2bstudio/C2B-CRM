@@ -13,7 +13,7 @@ import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 /** Sends an approved WhatsApp template. `askConsent`: nothing says yet that this person wants messages. */
-export function TemplateDialog({ to, name, askConsent, onClose, onSent }: { to: SendWhatsappInput['to']; name: string; askConsent: boolean; onClose: () => void; onSent: (c: Conversation) => void }) {
+export function TemplateDialog({ to, name, phone, askConsent, onClose, onSent }: { to: SendWhatsappInput['to']; name: string; phone?: string; askConsent: boolean; onClose: () => void; onSent: (c: Conversation) => void }) {
   const guard = useDirtyGuard(onClose);
   const { error, busy, run } = useSave(sendWhatsappInput);
   const [ids] = useState(() => ({ id: uuidv7(), messageId: uuidv7() })); // the same on every try, so it is sent once
@@ -30,7 +30,7 @@ export function TemplateDialog({ to, name, askConsent, onClose, onSent }: { to: 
   const t = templates?.find((x) => x.id === picked);
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run({ ...ids, to, templateId: picked, params: t?.params.map((_, i) => values[i] ?? '') ?? [], agreed }, async (data: SendWhatsappInput) => {
+    void run({ ...ids, to, templateId: picked, params: t?.params.map((_, i) => values[i] ?? '') ?? [], agreed, phone }, async (data: SendWhatsappInput) => {
       const c = await api<Conversation>('/v1/whatsapp/messages', { method: 'POST', body: data });
       guard.clean();
       onSent(c);
@@ -40,7 +40,7 @@ export function TemplateDialog({ to, name, askConsent, onClose, onSent }: { to: 
     <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>WhatsApp to {name}</DialogTitle>
+          <DialogTitle>WhatsApp to {name}{phone && `, ${phone}`}</DialogTitle>
           <DialogDescription>A template Meta approved. Once they answer, you can write freely for 24 hours.</DialogDescription>
         </DialogHeader>
         {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}

@@ -42,10 +42,10 @@ const go = async (input: string | URL, init: RequestInit = {}) => {
   };
   return new Response(JSON.stringify(answer[path] ?? { success: true }));
 };
-const code = { code: 'c', wabaId: '2000001', numberId: '1000001' };
+const code = { replaces: null, code: 'c', wabaId: '2000001', numberId: '1000001' };
 const template = { name: 'order_ready', language: 'en', category: 'utility', body: 'Hello {{1}}, your order is ready.', footer: 'Host Studio', examples: ['Asha'] };
 let templateId = '';
-const send = (over: object = {}) => ({ id: newId(), messageId: newId(), to: { contactId: contact }, templateId, params: ['Asha'], ...over });
+const send = (over: object = {}) => ({ id: newId(), messageId: newId(), to: { contactId: contact }, templateId, params: ['Asha'], phone: PHONE, ...over });
 
 beforeAll(async () => {
   for (const [k, v] of Object.entries({ META_APP_ID: '1', META_APP_SECRET: 'app-secret', WHATSAPP_CONFIG_ID: '9', WHATSAPP_VERIFY_TOKEN: 'verify-me' })) vi.stubEnv(k, v);
@@ -79,6 +79,8 @@ it('connects a number: owners and admins only, one workspace each', async () => 
   const made = await call('POST', '/v1/whatsapp', code);
   expect(made.json() as WhatsappSettings).toMatchObject({ account: { phone: '+919876543210', name: 'Host Studio', broken: false, syncedAt: null } });
   expect(made.body).not.toContain('tok"');
+  // Opened before that one was connected, or with one that is gone by now.
+  for (const replaces of [null, '1000008']) expect((await call('POST', '/v1/whatsapp', { ...code, numberId: '1000009', replaces })).json().error.code).toBe('stale');
   expect((await call('POST', '/v1/whatsapp', code, other)).json().error.code).toBe('number_taken');
   expect((await call('GET', '/v1/whatsapp', undefined, other)).json().account).toBeNull();
 });
@@ -100,6 +102,14 @@ it('sends a template to Meta to be approved, and deletes it there', async () => 
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`, undefined, member)).statusCode).toBe(403);
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`)).statusCode).toBe(204);
   expect(asked.at(-1)).toBe('DELETE 2000001/message_templates');
+  // Another account is connected while Meta makes one: it is not put under that.
+  vi.stubGlobal('fetch', async (input: string | URL, init?: RequestInit) => {
+    if (String(input).endsWith('/message_templates')) await pg.query("update whatsapp_accounts set waba_id = '2000009'");
+    return go(input, init);
+  });
+  expect((await make({ name: 'too_late' })).json().error.code).toBe('stale');
+  vi.stubGlobal('fetch', go);
+  await pg.query("update whatsapp_accounts set waba_id = '2000001'");
   expect((await call('GET', '/v1/whatsapp/templates?again=true', undefined, viewer)).json()).toHaveLength(1);
   expect((await call('GET', '/v1/whatsapp/templates', undefined, other)).json()).toEqual([]);
 });
@@ -119,6 +129,13 @@ it('sends a template only with consent, and once', async () => {
   const c = x.json() as Conversation;
   expect(c).toMatchObject({ id: first.id, channel: 'whatsapp', phone: PHONE, reply: 'late', status: 'pending', contact: { id: contact }, preview: 'Hello Asha, your order is ready. Host Studio' });
   expect((await post({ ...first, params: ['Else'] }, member)).json().error.code).toBe('id_taken');
+  // Asked again after its template went away: still the one that was made.
+  await pg.query("update whatsapp_templates set status = 'paused'");
+  const again = await post(first, member);
+  expect([again.statusCode, again.json().id]).toEqual([200, c.id]);
+  expect((await post(first)).json().error.code).toBe('id_taken');
+  await pg.query("update whatsapp_templates set status = 'approved'");
+  expect((await pg.query("select 1 from audit_logs where action = 'consent.given' and entity_id = $1", [contact])).rows).toHaveLength(1);
   // The second one goes into the same conversation.
   expect((await post(send())).json().id).toBe(c.id);
   expect(((await call('GET', `/v1/inbox/${c.id}/messages`)).json() as MessagePage).items).toHaveLength(2);
@@ -155,27 +172,43 @@ it('takes what Meta tells, with its signature only, and lets the team answer', a
   // A lead made from it is linked at once.
   expect((await call('POST', '/v1/leads', { id: stranger.id, name: 'Asha R', phone: stranger.phone })).statusCode).toBe(201);
   expect((await call('GET', `/v1/inbox/${stranger.id}`)).json().lead).toEqual({ id: stranger.id, name: 'Asha R' });
-  expect(((await call('GET', '/v1/notifications')).json() as NotificationList).items.some((n) => n.kind === 'message_new')).toBe(true);
+  expect(((await call('GET', '/v1/notifications?all=1')).json() as NotificationList).items.some((n) => n.kind === 'message_new')).toBe(true);
 });
 
 it('keeps to what people said about messages', async () => {
   const url = `/v1/consents/contact/${contact}`;
-  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out' }, viewer)).statusCode).toBe(403);
-  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out' }, other)).statusCode).toBe(404);
-  expect((await call('PUT', url, { channel: 'fax', state: 'out' })).statusCode).toBe(400);
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out', phone: PHONE }, viewer)).statusCode).toBe(403);
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out', phone: PHONE }, other)).statusCode).toBe(404);
+  // Said about another number than the one there now, or about none.
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: '+919800000099' })).json().error.code).toBe('stale');
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in' })).statusCode).toBe(400);
+  for (const phone of ['+919800000099', undefined]) expect((await call('POST', '/v1/whatsapp/messages', send({ agreed: true, phone }))).json().error.code).toBe('stale');
+  expect((await call('PUT', url, { channel: 'fax', state: 'out', phone: PHONE })).statusCode).toBe(400);
   expect((await call('GET', `/v1/consents/company/${contact}`)).statusCode).toBe(400);
-  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out' }, member)).json()).toMatchObject({ whatsapp: { state: 'out', source: 'team' } });
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'out', phone: PHONE }, member)).json()).toMatchObject({ whatsapp: { state: 'out', source: 'team' } });
   expect((await call('POST', '/v1/whatsapp/messages', send({ agreed: true }))).json().error.code).toBe('opted_out');
-  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in' })).json()).toMatchObject({ whatsapp: { state: 'in' } });
+  // Whoever had not seen the no does not undo it.
+  for (const seen of [undefined, null, 'in']) expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen })).json().error.code).toBe('stale');
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen: 'out' })).json()).toMatchObject({ whatsapp: { state: 'in' } });
   const bare = (await call('POST', '/v1/contacts', { name: 'No phone' })).json().id;
   expect((await call('GET', `/v1/consents/contact/${bare}`)).json()).toEqual({ phone: null, whatsapp: null, sms: null });
-  expect((await call('PUT', `/v1/consents/contact/${bare}`, { channel: 'sms', state: 'in' })).json().error.code).toBe('no_phone');
-  expect((await call('POST', '/v1/whatsapp/messages', send({ to: { leadId: lead }, agreed: true }))).statusCode).toBe(201);
+  expect((await call('PUT', `/v1/consents/contact/${bare}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('no_phone');
+  expect((await call('POST', '/v1/whatsapp/messages', send({ to: { leadId: lead }, agreed: true, phone: '+14155550100' }))).statusCode).toBe(201);
 });
 
 it('disconnects', async () => {
-  expect((await call('DELETE', '/v1/whatsapp', undefined, member)).statusCode).toBe(403);
-  expect((await call('DELETE', '/v1/whatsapp')).statusCode).toBe(204);
+  const { numberId } = ((await call('GET', '/v1/whatsapp')).json() as WhatsappSettings).account!;
+  expect((await call('DELETE', `/v1/whatsapp?numberId=${numberId}`, undefined, member)).statusCode).toBe(403);
+  expect((await call('DELETE', '/v1/whatsapp')).statusCode).toBe(400);
+  expect((await call('DELETE', '/v1/whatsapp?numberId=1')).json().error.code).toBe('stale'); // the one on the screen was replaced
+  // A message that is out through it at that moment is waited for.
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
+  let answered = false;
+  const gone = call('DELETE', `/v1/whatsapp?numberId=${numberId}`).then((r) => { answered = true; return r.statusCode; });
+  await new Promise((done) => setTimeout(done, 1200));
+  expect(answered).toBe(false);
+  await pg.query('delete from account_calls');
+  expect(await gone).toBe(204);
   expect(asked.at(-1)).toBe('DELETE 2000001/subscribed_apps');
   expect((await call('GET', '/v1/whatsapp')).json().account).toBeNull();
   const { items } = (await call('GET', '/v1/inbox?status=all')).json() as ConversationPage;

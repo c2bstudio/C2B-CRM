@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards, type RawBodyRequest } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  connectWhatsappInput, consentEntity, createWhatsappTemplateInput, sendWhatsappInput, setConsentInput, whatsappTemplatesQuery,
-  type ConnectWhatsappInput, type ConsentEntity, type Consents, type Conversation, type CreateWhatsappTemplateInput, type SendWhatsappInput, type SetConsentInput, type WhatsappSettings, type WhatsappTemplate, type WhatsappTemplatesQuery,
+  connectWhatsappInput, consentEntity, createWhatsappTemplateInput, removeWhatsappQuery, sendWhatsappInput, setConsentInput, whatsappTemplatesQuery,
+  type ConnectWhatsappInput, type ConsentEntity, type Consents, type Conversation, type CreateWhatsappTemplateInput, type RemoveWhatsappQuery, type SendWhatsappInput, type SetConsentInput, type WhatsappSettings, type WhatsappTemplate, type WhatsappTemplatesQuery,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -32,8 +32,8 @@ export class WhatsappController {
 
   @Delete('whatsapp')
   @HttpCode(204)
-  disconnect(@Auth() auth: AuthContext, @Req() req: FastifyRequest): Promise<void> {
-    return this.whatsapp.disconnect(auth, requestMeta(req));
+  disconnect(@Auth() auth: AuthContext, @Query(new ZodPipe(removeWhatsappQuery)) query: RemoveWhatsappQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.whatsapp.disconnect(auth, query.numberId, requestMeta(req));
   }
 
   @Get('whatsapp/templates')

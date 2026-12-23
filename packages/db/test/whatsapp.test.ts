@@ -1,3 +1,5 @@
+import { Disconnected } from '../src/connected.js';
+import { keepFiles } from '../src/mail.js';
 import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
@@ -79,9 +81,9 @@ const answer = async (body: string, over: { files?: string[]; template?: object 
 const send = async () => { await pg.query("update messages set next_at = now() - interval '1 second' where delivery = 'queued'"); return sendWhatsapp(db, setup); };
 const message = async (id: string) => (await all<{ delivery: string; error: string | null; external_id: string | null }>('select delivery, error, external_id from messages where id = $1', [id]))[0]!;
 const account = newId();
-const connect = (w = a, over: { id?: string; number?: string; actor?: string } = {}) => as(w, async (tx) => {
+const connect = (w = a, over: { id?: string; number?: string; actor?: string; was?: string | null } = {}) => as(w, async (tx) => {
   const id = over.id ?? account;
-  const { rows } = (await tx.execute(sql`select whatsapp_connect(${id}::uuid, ${WABA}, ${over.number ?? NUMBER}, '+919876543210', 'Alpha Studio', ${sealCredential(KEY, whatsappOwner(id), JSON.stringify({ token: 'tok', pin: '123456' }))}) as ok`)) as unknown as { rows: { ok: boolean }[] };
+  const { rows } = (await tx.execute(sql`select whatsapp_connect(${id}::uuid, ${WABA}, ${over.number ?? NUMBER}, '+919876543210', 'Alpha Studio', ${sealCredential(KEY, whatsappOwner(id), JSON.stringify({ token: 'tok', pin: '123456' }))}, ${over.was !== undefined ? over.was : sql`(select number_id from whatsapp_accounts)`}) as ok`)) as unknown as { rows: { ok: boolean }[] };
   return rows[0]!.ok;
 }, over.actor ?? w.ownerId);
 const viewer = newId();
@@ -120,6 +122,8 @@ it('connects a number only with a code and ids that belong together', async () =
   expect(await connect(a, { actor: viewer })).toBe(false);
   expect(await connect()).toBe(true);
   expect(await connect(a, { id: newId() })).toBe(false); // one a workspace
+  expect(await connect(a, { number: '1000002', was: null })).toBe(false); // someone connected one meanwhile
+  expect(await connect(a, { was: null })).toBe(true); // the same one again: the answer was lost
   await expect(connect(b, { id: newId() })).rejects.toThrow(); // and one workspace a number
   expect(await as(b, (tx) => tx.select({ id: whatsappAccounts.id }).from(whatsappAccounts))).toEqual([]);
   await expect(as(a, (tx) => tx.execute(sql`select secret from whatsapp_accounts`))).rejects.toThrow();
@@ -133,7 +137,9 @@ it('keeps the templates as Meta has them, and warns when one is turned down or t
   expect(templateParams('{{who}} {{what}}')).toEqual(['who', 'what']);
   expect(fillTemplate('Hi {{1}}, {{2}}', [{ name: '1', text: '{{2}}' }, { name: '2', text: 'x' }])).toBe('Hi {{2}}, x');
   const sync = async () => { await pg.query("update whatsapp_accounts set sync_next_at = now() - interval '1 second'"); return syncWhatsapp(db, setup); };
+  const asked = calls.length;
   expect(await sync()).toBe(1);
+  expect(calls.slice(asked).map((c) => c.path)).toContain(`${WABA}/subscribed_apps`);
   expect(await all('select name, status, usable, params, footer from whatsapp_templates order by name')).toEqual([
     { name: 'order_ready', status: 'approved', usable: true, params: ['1', '2'], footer: 'Alpha' }, { name: 'with_picture', status: 'approved', usable: false, params: [], footer: null },
   ]);
@@ -219,6 +225,11 @@ it('answers in order, and follows how far each got', async () => {
   trouble = null;
   await status('late1', 'delivered', { biz_opaque_callback_data: lost });
   expect(await message(lost)).toMatchObject({ delivery: 'delivered', error: null, external_id: 'wa:late1' });
+  // Nor when the worker itself was lost on the way.
+  const cut = await answer('Cut off');
+  await pg.query('update messages set sending = true where id = $1', [cut]);
+  expect(await send()).toBe(0);
+  expect(await message(cut)).toMatchObject({ delivery: 'failed', error: expect.stringContaining('do not know') });
   // Too much at once is tried again.
   trouble = 130429;
   const busy = await answer('Busy');
@@ -237,11 +248,86 @@ it('answers in order, and follows how far each got', async () => {
 it('sends a file with its words', async () => {
   const file = newId();
   await pg.query("insert into files (id, workspace_id, conversation_id, name, content_type, size_bytes, status) values ($1, $2, $3, 'a.pdf', 'application/pdf', 4, 'ready')", [file, a.workspaceId, (await conv()).id]);
-  bucket.set(`files/${a.workspaceId}/${file}`, Buffer.from('%PDF'));
+  bucket.set(`files/${a.workspaceId}/${file}-0`, Buffer.from('%PDF'));
   await answer('The plan', { files: [file] });
   await send();
   expect(calls.at(-1)!.body).toMatchObject({ type: 'document', document: { id: '555', caption: 'The plan', filename: 'a.pdf' } });
   expect((calls.at(-2)!.body as FormData).get('type')).toBe('application/pdf');
+});
+
+it('looks once more right before sending, as loading a file takes a while', async () => {
+  const file = newId();
+  await pg.query("insert into files (id, workspace_id, conversation_id, name, content_type, size_bytes, status) values ($1, $2, $3, 'b.pdf', 'application/pdf', 4, 'ready')", [file, a.workspaceId, (await conv()).id]);
+  bucket.set(`files/${a.workspaceId}/${file}-0`, Buffer.from('%PDF'));
+  const id = await answer('On its way', { files: [file] });
+  const own = setup.go!;
+  const texts = () => calls.filter((c) => (c.body as { to?: string } | undefined)?.to).length;
+  const before = texts();
+  const during = async (change: string) => {
+    setup.go = (async (input: string | URL, init?: RequestInit) => { if (String(input).startsWith('https://s3.test')) await pg.query(change); return own(input, init); }) as typeof fetch;
+    try { await send(); } finally { setup.go = own; }
+  };
+  await during('update whatsapp_accounts set broken = true');
+  expect([texts(), await message(id)]).toEqual([before, expect.objectContaining({ delivery: 'queued' })]);
+  await pg.query('update whatsapp_accounts set broken = false');
+  // Their day to be answered ends meanwhile: the next look says so.
+  const { id: chat } = await conv();
+  const { rows: [had] } = await pg.query<{ u: string }>('select answer_until::text as u from conversations where id = $1', [chat]);
+  await during("update conversations set answer_until = now() - interval '1 second' where channel = 'whatsapp'");
+  await send();
+  expect([texts(), await message(id)]).toEqual([before, expect.objectContaining({ delivery: 'failed', error: expect.stringMatching(/24 hours/) })]);
+  await pg.query('update conversations set answer_until = $2 where id = $1', [chat, had!.u]);
+  // Another number meanwhile: it was not written to go from that one.
+  const moved = await answer('From the old number', { files: [file] });
+  await during("update whatsapp_accounts set number_id = '7777777'");
+  await pg.query('update whatsapp_accounts set number_id = $1', [NUMBER]);
+  await send();
+  expect([texts(), await message(moved)]).toEqual([before, expect.objectContaining({ delivery: 'failed', error: 'Another number was connected before this was sent.' })]);
+  // While Meta has it, disconnecting can see that.
+  const seen: number[] = [];
+  const out = async () => (await pg.query('select 1 from account_calls')).rows.length;
+  setup.go = (async (input: string | URL, init?: RequestInit) => { if (String(input).endsWith('/messages')) seen.push(await out()); return own(input, init); }) as typeof fetch;
+  await answer('Out right now');
+  try { await send(); } finally { setup.go = own; }
+  expect([seen, await out()]).toEqual([[1], 0]);
+});
+
+it('stops reading with a number that was disconnected or connected again', async () => {
+  const { rows: [had] } = await pg.query<{ id: string; workspace_id: string; secret: Uint8Array }>('select id, workspace_id, secret from whatsapp_accounts');
+  const [one, two] = [newId(), newId()];
+  const asking = async (claim: string, secret = had!.secret) => (await pg.query<{ ok: boolean }>('select whatsapp_asking($1, $2, $3) as ok', [had!.id, secret, claim])).rows[0]!.ok;
+  const out = async () => (await pg.query<{ claim: string }>('select claim from account_calls order by created_at')).rows.map((r) => r.claim);
+  expect([await asking(one), await asking(one), await asking(two), await out()]).toEqual([true, true, true, [one, two]]);
+  await pg.query('select whatsapp_asked($1, $2)', [had!.id, one]);
+  expect(await out()).toEqual([two]);
+  await pg.query('select whatsapp_asked($1, $2)', [had!.id, two]);
+  expect(await asking(one, new Uint8Array(40))).toBe(false);
+  // Gone between two of its requests: no other is made, and that is no fault to report.
+  const asked: string[] = [];
+  const own = setup.go!;
+  setup.go = (async (input: string | URL, init?: RequestInit) => {
+    asked.push(String(input));
+    await pg.query('update whatsapp_accounts set broken = true');
+    return own(input, init);
+  }) as typeof fetch;
+  await pg.query('update whatsapp_accounts set sync_next_at = now()');
+  try { await syncWhatsapp(db, setup); } finally { setup.go = own; }
+  await pg.query('update whatsapp_accounts set broken = false');
+  expect([asked.length, await out()]).toEqual([1, []]);
+});
+
+it('stops storing a file once its account is gone', async () => {
+  let put = 0;
+  const storing = { storage: setup.storage, go: ((_: URL, init: RequestInit) => new Promise((_done, stop) => { put++; init.signal!.addEventListener('abort', () => stop(new Error('cut off'))); })) as unknown as typeof fetch };
+  const file = [{ name: 'a.pdf', size: 3, read: async () => Buffer.from('abc') }];
+  await expect(keepFiles(storing, a.workspaceId, 'gone', file, async () => false)).rejects.toThrow(Disconnected);
+  expect(put).toBe(0);
+  let asked = 0;
+  await expect(keepFiles(storing, a.workspaceId, 'going', file, async () => ++asked < 2)).rejects.toThrow('cut off');
+  expect([put, asked]).toEqual([1, 2]);
+  // Asking never waits long for a lock, or the request would hang on it.
+  const { rows } = await pg.query<{ proname: string }>("select proname from pg_proc where proname ~ '^(calendar(_due)?|mail_(read|out)|whatsapp_out)_still$|^whatsapp_asking$' and not 'lock_timeout=5s' = any (proconfig)");
+  expect(rows).toEqual([]);
 });
 
 it('sends only templates after 24 hours, and nothing after STOP', async () => {
@@ -258,6 +344,14 @@ it('sends only templates after 24 hours, and nothing after STOP', async () => {
   await wrote({ text: { body: ' Stop. ' } });
   expect((await conv()).answer_until).toBeNull();
   expect(await all('select phone, state, source from channel_consents')).toEqual([{ phone: `+${ASHA}`, state: 'out', source: 'person' }]);
+  // Written before the STOP and read after it: the answer window stays shut, and an old START is no consent.
+  const before = String(Math.floor(Date.now() / 1000) - 600);
+  for (const [i, body] of ['Before that', 'START'].entries()) {
+    await told(hook({ messages: [{ id: `old${i}`, from: ASHA, timestamp: before, type: 'text', text: { body } }] }));
+    await read();
+  }
+  expect((await conv()).answer_until).toBeNull();
+  expect(await all('select state from channel_consents')).toEqual([{ state: 'out' }]);
   const stopped = await answer('Again', { template });
   await send();
   expect(await message(stopped)).toMatchObject({ delivery: 'failed', error: expect.stringContaining('asked not to') });
@@ -281,6 +375,15 @@ it('lets the team note consent, within its own workspace', async () => {
   await expect(pg.query("insert into conversations (id, workspace_id, channel) values ($1, $2, 'whatsapp')", [newId(), a.workspaceId])).rejects.toThrow('ck_conversations_whatsapp');
 });
 
+it('stops when the token was sealed with a server key we no longer have', async () => {
+  await pg.query("update whatsapp_accounts set broken = false, sync_next_at = now() - interval '1 second'");
+  const before = await all('select secret from whatsapp_accounts');
+  await syncWhatsapp(db, { ...setup, key: Buffer.alloc(32, 9) });
+  expect(await all('select broken from whatsapp_accounts')).toEqual([{ broken: true }]);
+  expect(await all('select secret from whatsapp_accounts')).toEqual(before);
+  await pg.query('update whatsapp_accounts set broken = false');
+});
+
 it('stops when Meta no longer lets us in, and starts over with another number', async () => {
   await wrote({ text: { body: 'Hi' } });
   await pg.query('update notifications set read_at = now()');
@@ -298,6 +401,12 @@ it('stops when Meta no longer lets us in, and starts over with another number', 
   expect(await all('select broken, number_id from whatsapp_accounts')).toEqual([{ broken: false, number_id: NUMBER }]);
   await send();
   expect((await message(waiting)).delivery).toBe('sent');
+  // Nothing more goes out for a workspace that was deleted.
+  const closed = await answer('Too late');
+  await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
+  await send();
+  await pg.query('update workspaces set deleted_at = null where id = $1', [a.workspaceId]);
+  expect((await message(closed)).delivery).toBe('failed');
   await connect(a, { number: '1000009' });
   expect((await conv()).answer_until).toBeNull();
   expect(await as(a, (tx) => tx.delete(whatsappAccounts).returning({ id: whatsappAccounts.id }), viewer)).toEqual([]);
@@ -315,4 +424,26 @@ it('keeps the words of a picture that came while no number could be used, and do
   await pg.query('update whatsapp_accounts set broken = true');
   await wrote({ type: 'image', text: undefined, image: { id: '777', mime_type: 'image/jpeg', caption: 'Our shop' } });
   expect((await conv()).preview).toBe('Our shop [Not kept: Photo]');
+});
+
+it('sends nothing that waited for more than a day, or was written for the number before', async () => {
+  await connect();
+  await wrote({ text: { body: 'Still there?' } });
+  const template = { name: 'hello', language: 'en', params: [] };
+  const [old, recent] = [await answer('Sale ends today', { template }), await answer('See you', { template })];
+  await pg.query('update whatsapp_accounts set broken = true');
+  await pg.query("update messages set next_at = now() - interval '25 hours' where id = $1", [old]);
+  await pg.query("update messages set next_at = now() - interval '23 hours' where id = $1", [recent]);
+  await sendWhatsapp(db, setup);
+  expect(await message(old)).toMatchObject({ delivery: 'failed', error: 'It waited for more than a day, so it was not sent.' });
+  expect((await message(recent)).delivery).toBe('queued');
+  const before = calls.length;
+  await connect(a, { number: '1000010' });
+  expect(await message(recent)).toMatchObject({ delivery: 'failed', error: 'Another number was connected before this was sent.' });
+  await send();
+  expect(calls.length).toBe(before);
+  // The same number connected again keeps what waits.
+  const kept = await answer('Hello', { template });
+  await connect(a, { number: '1000010' });
+  expect((await message(kept)).delivery).toBe('queued');
 });

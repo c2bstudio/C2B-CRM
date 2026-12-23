@@ -2019,13 +2019,17 @@ export const MAX_SAVED_REPLIES = 200;
 // WhatsApp ----------------------------------------------------------------------------
 const metaId = z.string().check(z.regex(/^\d{5,30}$/, 'Invalid id'));
 /** What Meta's sign-up window gives back. */
-export const connectWhatsappInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), wabaId: metaId, numberId: metaId });
+/** `replaces`: the number that was on the screen, null for none. Another one may be connected by now. */
+export const connectWhatsappInput = z.strictObject({ replaces: z.nullable(metaId), code: z.string().check(z.minLength(1), z.maxLength(2000)), wabaId: metaId, numberId: metaId });
 export type ConnectWhatsappInput = z.infer<typeof connectWhatsappInput>;
 export interface WhatsappSettings {
   /** What the sign-up window needs; null while this server has no app at Meta. */
   signUp: { appId: string; configId: string } | null;
-  account: { phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
+  account: { numberId: string; phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
 }
+/** Names the number that was on the screen: another one may be connected by now. */
+export const removeWhatsappQuery = z.strictObject({ numberId: z.string().check(z.regex(/^\d{1,30}$/)) });
+export type RemoveWhatsappQuery = z.infer<typeof removeWhatsappQuery>;
 export const WHATSAPP_LANGUAGES: Readonly<Record<string, string>> = {
   en: 'English', en_US: 'English (US)', en_GB: 'English (UK)', hi: 'Hindi', bn: 'Bengali', gu: 'Gujarati', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', ur: 'Urdu',
 };
@@ -2055,6 +2059,8 @@ export interface WhatsappTemplate {
 }
 export const whatsappTemplatesQuery = z.strictObject({ again: z.optional(z.enum(['true', 'false'])) });
 export type WhatsappTemplatesQuery = z.infer<typeof whatsappTemplatesQuery>;
+/** The number that was on the screen. Without it nobody can say that they agreed: it may be another one by now. */
+const seenPhone = z.optional(phone);
 export const sendWhatsappInput = z.strictObject({
   /** For a new conversation; one there already with this person is used instead. */
   id: v7Id,
@@ -2064,11 +2070,13 @@ export const sendWhatsappInput = z.strictObject({
   params: z._default(z.array(blankText).check(z.maxLength(20)), []),
   /** The sender says that this person agreed to get messages. Needed the first time. */
   agreed: z._default(z.boolean(), false),
+  phone: seenPhone,
 });
 export type SendWhatsappInput = z.infer<typeof sendWhatsappInput>;
 export const consentEntity = z.enum(['contact', 'lead']);
 export type ConsentEntity = z.infer<typeof consentEntity>;
-export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']) });
+/** seen: what the screen said they want. A STOP that came since is not undone by "they agreed". */
+export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']), seen: nullable(z.enum(['in', 'out'])), phone });
 export type SetConsentInput = z.infer<typeof setConsentInput>;
 export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string }
 /** What someone said about messages to their phone; null: they never said. */

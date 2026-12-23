@@ -1480,7 +1480,9 @@ export const messages = pgTable('messages', {
   askedAt: ts('asked_at').notNull().defaultNow(),
   asked: integer('asked').notNull().default(1),
   template: jsonb('template').$type<{ name: string; language: string; params: { name: string; text: string }[] }>(),
+  createHash: bytea('create_hash'),
 }, (t) => [
+  check('messages_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('messages_template_check', sql`jsonb_typeof(template) = 'object' and char_length(template::text) <= 20000`),
   check('ck_messages_template', sql`template is null or direction = 'out'`),
   index('idx_messages_queued_in').on(t.workspaceId, t.conversationId, t.createdAt, t.id).where(sql`delivery = 'queued'`),
@@ -2352,7 +2354,7 @@ export const accountCalls = pgTable('account_calls', {
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'account_calls_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
-  check('account_calls_kind_check', sql`kind = any (array['calendar', 'busy', 'mail', 'read'])`),
+  check('account_calls_kind_check', sql`kind = any (array['calendar', 'busy', 'mail', 'read', 'whatsapp'])`),
   unique('uq_account_calls_ws_id').on(t.workspaceId, t.id),
   check('account_calls_claim_check', sql`char_length(claim) >= 1 and char_length(claim) <= 60`),
   unique('uq_account_calls_try').on(t.accountId, t.itemId, t.kind, t.claim),

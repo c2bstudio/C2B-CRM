@@ -28,6 +28,8 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
   const [settings, setSettings] = useState<WhatsappSettings | null>(null);
   const [templates, setTemplates] = useState<WhatsappTemplate[]>([]);
   const [error, setError] = useState<string | null>(null);
+  /** Of a change; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [adding, setAdding] = useState(false);
   const [asked, setAsked] = useState(false);
@@ -59,8 +61,8 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
   async function act(ask: string, work: () => Promise<unknown>) {
     if (!confirm(ask)) return;
     setBusy(true);
-    setError(null);
-    try { await work(); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    setFailed(null);
+    try { await work(); await load(); } catch (err) { setFailed(errorMessage(err)); } finally { setBusy(false); }
   }
   const account = settings?.account;
   return (
@@ -69,7 +71,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
         <h1 className="text-2xl font-semibold">WhatsApp</h1>
         <p className="text-sm text-muted-foreground">Messages to your business number come into the inbox, and your team answers from there.</p>
       </header>
-      {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{!settings && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
+      {(failed ?? error) && <div role="alert" className="grid gap-2 text-sm text-destructive">{failed ?? error}{!settings && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
       {!settings && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {settings && !settings.signUp && <Alert><AlertTitle>WhatsApp is not set up on this server yet.</AlertTitle></Alert>}
       {account?.broken && <Alert variant="destructive"><AlertTitle>Meta no longer lets us in, so no messages go out. Connect the number again.</AlertTitle></Alert>}
@@ -85,7 +87,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
               <div className="flex flex-wrap gap-2">
                 {/* A full page load on purpose: that page has its own content policy. */}
                 {settings.signUp && <Button asChild variant={account && !account.broken ? 'outline' : 'default'}><a href="/settings/whatsapp/connect">{!account ? 'Connect a number' : account.broken ? 'Connect again' : 'Use another number'}</a></Button>}
-                {account && <Button variant="outline" disabled={busy} onClick={() => void act('Disconnect WhatsApp? New messages stop coming in, and nobody can answer. What is in the inbox stays.', () => api('/v1/whatsapp', { method: 'DELETE' }))}>Disconnect</Button>}
+                {account && <Button variant="outline" disabled={busy} onClick={() => void act(`Disconnect ${account.phone} from WhatsApp here? New messages stop coming in, and nobody can answer. What is in the inbox stays.`, () => api(`/v1/whatsapp?numberId=${account.numberId}`, { method: 'DELETE' }))}>Disconnect</Button>}
               </div>
             ) : <p className="text-sm text-muted-foreground">Only owners and admins can change this.</p>}
           </CardContent>

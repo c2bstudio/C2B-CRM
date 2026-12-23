@@ -48,7 +48,11 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
   async function note(state: 'in' | 'out') {
     setBusy(true);
     setNoteError(null);
-    try { setConsents(await api<Consents>(`/v1/consents/${entity}/${recordId}`, { method: 'PUT', body: { channel: 'whatsapp', state } })); } catch (err) { setNoteError(errorMessage(err)); } finally { setBusy(false); }
+    const url = `/v1/consents/${entity}/${recordId}`;
+    try { setConsents(await api<Consents>(url, { method: 'PUT', body: { channel: 'whatsapp', state, seen: consents?.whatsapp?.state, phone: consents?.phone } })); } catch (err) {
+      setNoteError(errorMessage(err));
+      await api<Consents>(url).then(setConsents, () => {}); // they may have said something since
+    } finally { setBusy(false); }
   }
   const canSend = canWrite && email !== null && Boolean(settings?.from.mine || settings?.from.team);
   const unknown = canWrite && email !== null && !settings ? noSettings : null; // whether they can write is not known
@@ -88,7 +92,7 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
         )}
         {page?.nextCursor && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load(page.nextCursor!)}>Show more</Button>}
       </CardContent>
-      {writing === 'whatsapp' && <TemplateDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} askConsent={!consents?.whatsapp} onClose={() => setWriting(null)} onSent={(c) => router.push(`/inbox?c=${c.id}`)} />}
+      {writing === 'whatsapp' && <TemplateDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} phone={consents?.phone ?? undefined} askConsent={!consents?.whatsapp} onClose={() => setWriting(null)} onSent={(c) => router.push(`/inbox?c=${c.id}`)} />}
       {writing === 'email' && <ComposeDialog start={{ to: email ?? '', about: entity === 'contact' ? { contactId: recordId } : { leadId: recordId } }} onClose={() => setWriting(null)} onSent={(c) => router.push(`/inbox?c=${c.id}`)} />}
     </Card>
   );

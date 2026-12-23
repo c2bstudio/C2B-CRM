@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { readText } from './answer.js';
+import { Disconnected, whileConnected, type Still } from './connected.js';
 import { openCredential } from './razorpay.js';
 import { plainName } from './email.js';
 import { asJobRunner, type Db } from './tenant.js';
@@ -70,34 +71,8 @@ export async function googleExchange(setup: GoogleSetup, code: string, verifier:
   return { email: said.email, refreshToken: body.refresh_token, accessToken: body.access_token, allowed: (['calendar', 'mail'] as const).filter((u) => SCOPES[u].every((s) => scopes.has(s))) };
 }
 
-/** Our side ended this while it was in hand. */
-export class GoogleStopped extends GoogleTrouble {}
 /** `still` is asked right before every request, reads and new tokens too: disconnecting may have come in between. */
-export interface GoogleAccount { id: string; refresh_token: Uint8Array; still: () => Promise<boolean> }
-/** How often a request that goes on is asked about again. The note that it is out (account_call) lasts fifteen seconds. */
-const LOOK_EVERY = 2_000;
-export const stillConnected = async (account: GoogleAccount): Promise<void> => {
-  if (!(await account.still())) throw new GoogleStopped('No longer connected');
-};
-/** One request, cut off soon after the account is gone, or once nobody can say whether it is. */
-async function whileConnected<T>(account: GoogleAccount, work: (gone: AbortSignal) => Promise<T>): Promise<T> {
-  await stillConnected(account);
-  const gone = new AbortController();
-  let seen = Date.now();
-  let look: Promise<void> | null = null;
-  const timer = setInterval(() => {
-    if (Date.now() - seen > 4 * LOOK_EVERY) gone.abort();
-    if (look || gone.signal.aborted) return;
-    const at = Date.now();
-    look = account.still().then((ok) => { if (ok) seen = at; else gone.abort(); }, () => {}).finally(() => { look = null; });
-  }, LOOK_EVERY);
-  try {
-    return await work(gone.signal);
-  } finally {
-    clearInterval(timer);
-    await look; // or it would note the call as out after it ended
-  }
-}
+export interface GoogleAccount { id: string; refresh_token: Uint8Array; still: Still }
 /** Access tokens last an hour; each is used for up to 50 minutes by this process. */
 const tokens = new Map<string, { of: string; token: string; until: number }>();
 async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccount, go: typeof fetch): Promise<string> {
@@ -107,7 +82,7 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
   let refresh: string;
   // Sealed with a server key we no longer have: trying again never helps, connecting again does.
   try { refresh = openCredential(key, googleOwner(account.id), account.refresh_token); } catch { throw new GoogleRefused('This token cannot be read any more'); }
-  const { status, body } = await whileConnected(account, (gone) => tokenCall(setup, { grant_type: 'refresh_token', refresh_token: refresh }, go, gone));
+  const { status, body } = await whileConnected(account.still, (gone) => tokenCall(setup, { grant_type: 'refresh_token', refresh_token: refresh }, go, gone));
   if (body.error === 'invalid_grant') throw new GoogleRefused('Google no longer takes this token');
   if (status !== 200 || typeof body.access_token !== 'string') throw new GoogleTrouble(`Google answered ${status}`);
   if (tokens.size > 5000) tokens.clear();
@@ -128,14 +103,14 @@ export async function googleCall(setup: GoogleSetup, key: Buffer, account: Googl
     let res: Response;
     let text: string;
     try {
-      [res, text] = await whileConnected(account, async (gone) => {
+      [res, text] = await whileConnected(account.still, async (gone) => {
         const res = await go(url, {
           method, redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(ms), gone]), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': raw?.type ?? 'application/json' }) }, ...(body && { body: raw ? new Uint8Array(raw.bytes) : JSON.stringify(body) }),
         });
         return [res, await readText(res, 60_000_000)] as const; // a mail with its files
       });
     } catch (err) {
-      if (err instanceof GoogleStopped) throw err;
+      if (err instanceof Disconnected) throw err;
       throw new GoogleTrouble('Google could not be reached', true);
     }
     if (res.status === 401) {

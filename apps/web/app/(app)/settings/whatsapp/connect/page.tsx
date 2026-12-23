@@ -21,6 +21,7 @@ declare global { interface Window { FB?: FacebookSdk } }
 export default function ConnectWhatsappPage() {
   const { me } = useSession();
   const [signUp, setSignUp] = useState<WhatsappSettings['signUp']>();
+  const [had, setHad] = useState<WhatsappSettings['account']>(null);
   const [ready, setReady] = useState(false);
   const [busy, setBusy] = useState<'window' | 'saving' | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +46,7 @@ export default function ConnectWhatsappPage() {
         const s = await api<WhatsappSettings>('/v1/whatsapp');
         if (!live) return;
         setSignUp(s.signUp);
+        setHad(s.account);
         if (!s.signUp) return;
         const script = document.createElement('script');
         script.src = 'https://connect.facebook.net/en_US/sdk.js';
@@ -68,7 +70,7 @@ export default function ConnectWhatsappPage() {
     }
     setBusy('saving');
     try {
-      await api<WhatsappSettings>('/v1/whatsapp', { method: 'POST', body: { code, ...chosen.current } });
+      await api<WhatsappSettings>('/v1/whatsapp', { method: 'POST', body: { code, ...chosen.current, replaces: had?.numberId ?? null } });
       window.location.replace('/settings/whatsapp');
     } catch (err) {
       setError(errorMessage(err));
@@ -89,6 +91,7 @@ export default function ConnectWhatsappPage() {
       <p className="text-sm text-muted-foreground">Meta opens a window. Sign in with the Facebook account of your business, pick or make a WhatsApp business account, and confirm your number with the code Meta sends.</p>
       <ul className="grid list-disc gap-1 pl-5 text-sm">
         <li>A number that is in use in the WhatsApp app must be removed there first.</li>
+        {had && <li>If you pick another number, it takes the place of {had.phone} here.</li>}
         <li>Meta charges you for messages directly, so add a payment method at Meta.</li>
       </ul>
       {signUp === null && <p className="text-sm">WhatsApp is not set up on this server yet.</p>}

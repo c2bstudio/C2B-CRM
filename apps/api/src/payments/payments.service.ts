@@ -371,7 +371,9 @@ export class PaymentsService {
   private async ask(accountId: string, path: string): Promise<Record<string, unknown> | null> {
     const { rows: [a] } = (await withoutTenant(this.db, (tx) => tx.execute(sql`select * from payment_account_keys(${accountId}::uuid)`))) as unknown as { rows: { workspace_id: string; key_id: string; key_secret: Uint8Array }[] };
     if (!a || !this.key) return null;
-    const said = await razorpayCall(a.key_id, openCredential(this.key, a.workspace_id, a.key_secret), 'GET', path, undefined, this.fetcher).catch(() => null);
+    let secret: string | null = null;
+    try { secret = openCredential(this.key, a.workspace_id, a.key_secret); } catch { /* sealed with a server key we no longer have: as good as refused */ }
+    const said = secret === null ? { status: 401, body: {} } : await razorpayCall(a.key_id, secret, 'GET', path, undefined, this.fetcher).catch(() => null);
     if (said?.status === 200) return said.body;
     if (said && [400, 404].includes(said.status)) return null;
     if (said?.status === 401) throw refuse('keys_refused', 'Razorpay refuses the keys saved here. Save working ones in Settings first.');
