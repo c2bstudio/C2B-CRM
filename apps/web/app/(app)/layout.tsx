@@ -16,7 +16,7 @@ import {
 } from '@c2b/ui/dropdown-menu';
 import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
-import { turnOffPush } from '@/lib/push';
+import { renewPush, turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
@@ -100,6 +100,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const bell = useNotifications(me.workspace.id);
+  useEffect(() => { void renewPush(me.user.id).catch(() => {}); }, [me.user.id]); // the profile page tells when this goes wrong
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for

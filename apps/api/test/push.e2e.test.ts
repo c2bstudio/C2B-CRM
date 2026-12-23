@@ -30,7 +30,8 @@ describe('push', () => {
     for (const token of [owner, viewer]) for (let i = 0; i < 2; i++) expect((await call('POST', '/v1/push/subscriptions', at('a'), token)).statusCode).toBe(204);
     expect(await count()).toBe(2);
     expect((await call('POST', '/v1/push/subscriptions/remove', at('a'), viewer)).statusCode).toBe(204);
-    expect(await count()).toBe(1);
+    expect((await pg.query('select u.email from push_subscriptions s join users u on u.id = s.user_id')).rows).toEqual([{ email: 'ravi@push.test' }]);
+    await Promise.all([20, 21, 22].map((i) => call('POST', '/v1/push/subscriptions', at(i), owner)));
     for (let i = 0; i < 11; i++) await call('POST', '/v1/push/subscriptions', at(i), owner);
     expect(await count()).toBe(10);
     expect((await pg.query(`select 1 from push_subscriptions where endpoint = $1`, [at(10).endpoint])).rows).toHaveLength(1);
@@ -40,11 +41,13 @@ describe('push', () => {
     for (const endpoint of ['https://example.com/x', 'http://fcm.googleapis.com/x', 'https://fcm.googleapis.com.evil.com/x', 'https://fcm.googleapis.com:8080/x', 'https://u@fcm.googleapis.com/x', 'https://evilpush.apple.com/x', 'x']) {
       expect((await call('POST', '/v1/push/subscriptions', { endpoint }, owner)).statusCode, endpoint).toBe(400);
     }
-    for (const endpoint of ['https://web.push.apple.com/x', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://wns2-pn1p.notify.windows.com/w/?token=x']) {
+    for (const endpoint of ['https://web.push.apple.com/x', 'https://jmt17.google.com/fcm/send/x', 'https://updates.push.services.mozilla.com/wpush/v2/x', 'https://wns2-pn1p.notify.windows.com/w/?token=x']) {
       expect((await call('POST', '/v1/push/subscriptions', { endpoint }, owner)).statusCode, endpoint).toBe(204);
     }
     expect((await call('POST', '/v1/push/subscriptions', at('x'))).statusCode).toBe(401);
     expect((await call('GET', '/v1/push')).statusCode).toBe(401);
+    expect((await call('POST', '/v1/push/subscriptions/remove', at('x'))).statusCode).toBe(401);
+    expect((await call('POST', '/v1/push/subscriptions/remove', {}, owner)).statusCode).toBe(400);
   });
 });
 

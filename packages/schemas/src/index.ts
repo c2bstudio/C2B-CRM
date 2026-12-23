@@ -1255,7 +1255,7 @@ export const readNotificationsInput = z.strictObject({
 export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;
 
 /** The companies that carry pushes for Chrome, Edge, Firefox and Safari; nothing else is ever called. */
-const PUSH_HOSTS = /^(fcm\.googleapis\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)$/;
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|jmt17\.google\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)$/;
 export const pushSubscriptionInput = z.strictObject({
   endpoint: z.string().check(z.maxLength(1000), z.regex(/^https:\/\/[^\s]+$/, 'Not a push address'), z.refine((v) => {
     if (!URL.canParse(v)) return false;

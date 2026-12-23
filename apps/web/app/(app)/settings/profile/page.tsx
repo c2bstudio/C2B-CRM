@@ -67,8 +67,8 @@ export default function ProfilePage() {
 
       <DetailsCard profile={profile} onSaved={saved} />
       <PreferencesCard profile={profile} onSaved={saved} />
-      <PushCard />
-<PasswordCard />
+      <PushCard userId={profile.id} />
+      <PasswordCard />
     </div>
   );
 }
@@ -164,8 +164,8 @@ const PUSH_TEXT: Record<PushState, string> = {
   on: 'On for this device.',
 };
 
-function PushCard() {
-  const { state, busy, error, turn } = usePush();
+function PushCard({ userId }: { userId: string }) {
+  const { state, busy, error, turn } = usePush(userId);
   return (
     <Card>
       <CardHeader>
