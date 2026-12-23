@@ -103,6 +103,29 @@ describe('the team', () => {
   });
 });
 
+it('does not send the email about a contract that was taken back, deleted or answered, or whose login ended', async () => {
+  await pg.query('update users set email_verified_at = now() where id = $1', [a.ownerId]);
+  const mailed = async (contact = mine) => {
+    const id = await draft(contact);
+    await send(id);
+    const mail = newId();
+    await as(a.ownerId, (tx) => tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, created_by)
+      values (${mail}, ${a.workspaceId}, 'document', 'asha@x.test', 'Contract', '{}'::jsonb, ${id}, ${a.ownerId})`));
+    return { id, state: async () => (await pg.query<{ status: string }>('select status from emails where id = $1', [mail])).rows[0]!.status };
+  };
+  const contact = newId();
+  await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Ravi', $3)`, [contact, a.workspaceId, `${contact}@x.test`]);
+  await join(contact, a.workspaceId);
+  const [back, gone, signed, waits] = [await mailed(), await mailed(), await mailed(contact), await mailed()];
+  await as(a.ownerId, (tx) => tx.update(contracts).set({ status: 'draft' }).where(eq(contracts.id, back.id)));
+  await as(a.ownerId, (tx) => tx.update(contracts).set({ deletedAt: new Date() }).where(eq(contracts.id, gone.id)));
+  await sign(signed.id, await version(signed.id, contact), contact);
+  expect([await back.state(), await gone.state(), await signed.state(), await waits.state()]).toEqual(['cancelled', 'cancelled', 'cancelled', 'pending']);
+  const ended = await mailed(contact);
+  await pg.query('update portal_users set disabled_at = now() where contact_id = $1', [contact]);
+  expect([await ended.state(), await waits.state()]).toEqual(['cancelled', 'pending']);
+});
+
 describe('the client', () => {
   it('sees only what was sent to them, without the team\'s record of a signature', async () => {
     const id = await draft();

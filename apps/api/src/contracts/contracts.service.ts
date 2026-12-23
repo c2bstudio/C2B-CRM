@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, contracts, desc, documentSettings, eq, ilike, isNull, or, portalUsers, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
-  CONTRACT_STARTER, fillContract, MAX_CONTRACT, type Contract, type ContractPage, type CreateContractInput, type ListContractsQuery, type QuoteItem, type SendContractInput, type SentContract, type SharedContract, type UpdateContractInput,
+  CONTRACT_STARTER, fillContract, MAX_CONTRACT, type Contract, type ContractPage, type CreateContractInput, type ListContractsQuery, type QuoteItem, type RemoveContractQuery, type SendContractInput, type SentContract, type SharedContract, type UpdateContractInput,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -93,6 +93,7 @@ export class ContractsService {
       }
       const [quote] = input.quoteId ? await tx.select().from(quotes).where(and(eq(quotes.id, input.quoteId), isNull(quotes.deletedAt))) : [];
       if (input.quoteId && !quote) throw notFound('Proposal');
+      if (quote && input.quoteRevision !== undefined && input.quoteRevision !== quote.revision) throw fail('stale', 'This proposal changed since you opened it. Look at the latest first.');
       const title = input.title ?? quote!.title;
       const contactId = input.contactId ?? quote?.contactId ?? null;
       if (contactId) await lockContact(tx, contactId);
@@ -105,7 +106,9 @@ export class ContractsService {
         work: items.length ? items.map((i) => `- ${i.description}${i.qty === 1 ? '' : ` (${i.qty})`}`).join('\n') : '- [what you will deliver]',
         total: quote ? `${money(quote.totalPaise, quote.currency)}${quote.taxPaise ? ', taxes included' : ''}` : '[price]',
         date: new Intl.DateTimeFormat('en-IN', { dateStyle: 'long', timeZone: ws!.timezone }).format(new Date()),
-      }).slice(0, MAX_CONTRACT);
+      });
+      // Never cut: what is missing from a contract would not be noticed.
+      if (body.length > MAX_CONTRACT) throw new BadRequestException({ error: { code: 'text_too_long', message: 'With this proposal filled in, your contract text is too long. Shorten it in Settings, Documents, or make the contract without the proposal.' } });
       const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${contracts.number}), 0) + 1` }).from(contracts) as [{ next: number }];
       // Named columns only: the role may not write the rest, not even as defaults.
       const made = await tx.execute(sql`insert into contracts (id, workspace_id, number, title, contact_id, quote_id, body, create_hash)
@@ -138,8 +141,12 @@ export class ContractsService {
   async send(ctx: AuthContext, id: string, { expectedRevision, senderName }: SendContractInput, meta: RequestMeta): Promise<SentContract> {
     assertCan(ctx.role, 'contacts.write');
     return this.inTenant(ctx, async (tx) => {
+      // The client before the contract, in the order signing takes them. A change of address ends the login, so it stays the right one too.
+      const [seen] = await tx.select({ contactId: contracts.contactId }).from(contracts).where(eq(contracts.id, id));
+      if (seen?.contactId) await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, seen.contactId)).for('share');
       const had = await this.lock(tx, id);
       if (had.status === 'signed') throw signed();
+      if (had.contactId !== seen?.contactId) throw stale();
       const [login] = had.contactId ? await tx.select({ email: portalUsers.email, passwordSetAt: portalUsers.passwordSetAt, disabledAt: portalUsers.disabledAt })
         .from(portalUsers).where(eq(portalUsers.contactId, had.contactId)) : [];
       const portal = !!login?.passwordSetAt && !login.disabledAt;
@@ -180,13 +187,14 @@ export class ContractsService {
   }
 
   /** Soft delete; again is not an error. Signed ones stay. */
-  async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, id: string, { expectedRevision }: RemoveContractQuery, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
-      const [had] = await tx.select({ status: contracts.status, deletedAt: contracts.deletedAt }).from(contracts).where(eq(contracts.id, id)).for('update');
+      const [had] = await tx.select({ status: contracts.status, revision: contracts.revision, deletedAt: contracts.deletedAt }).from(contracts).where(eq(contracts.id, id)).for('update');
       if (!had) throw notFound();
       if (had.status === 'signed') throw signed();
       if (had.deletedAt) return;
+      if (expectedRevision === undefined ? had.status !== 'draft' : expectedRevision !== had.revision) throw stale();
       await tx.update(contracts).set({ deletedAt: sql`now()` }).where(eq(contracts.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contract.deleted', meta, { type: 'contract', id });
     });

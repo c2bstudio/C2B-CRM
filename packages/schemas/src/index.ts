@@ -792,12 +792,17 @@ export const createContractInput = z.strictObject({
   title: z.optional(contractTitle), contactId: optionalRef,
   /** The quote whose client, items and total fill the starting text. */
   quoteId: optionalRef,
+  /** The quote's `revision` the page showed; refused as stale when it changed since. */
+  quoteRevision: z.optional(z.int().check(z.minimum(1))),
 }).check(z.refine((c) => !!c.title || !!c.quoteId, { message: 'Give the contract a title', path: ['title'] }));
 export type CreateContractInput = z.infer<typeof createContractInput>;
 export const updateContractInput = z.strictObject({
   expectedRevision: z.int().check(z.minimum(0)), title: z.optional(contractTitle), contactId: optionalRef, body: z.optional(contractBody),
 });
 export type UpdateContractInput = z.infer<typeof updateContractInput>;
+/** The `revision` the page showed. Needed to delete a contract that was sent: the client may have declined it since. */
+export const removeContractQuery = z.strictObject({ expectedRevision: z.optional(z.coerce.number().check(z.int(), z.minimum(0))) });
+export type RemoveContractQuery = z.infer<typeof removeContractQuery>;
 /** Sending fixes the text; the name is whoever signs for the business. */
 export const sendContractInput = z.strictObject({ expectedRevision: z.int().check(z.minimum(0)), senderName: signature });
 export type SendContractInput = z.infer<typeof sendContractInput>;

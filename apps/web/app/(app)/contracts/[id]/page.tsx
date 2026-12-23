@@ -77,7 +77,7 @@ function ContractDetail({ id }: { id: string }) {
   async function remove() {
     if (!contract || !confirm(`Delete ${contract.number}? You can't undo this from here.`)) return;
     try {
-      await act(() => api(`/v1/contracts/${id}`, { method: 'DELETE' }));
+      await act(() => api(`/v1/contracts/${id}?expectedRevision=${contract.revision}`, { method: 'DELETE' }));
       if (here.current) router.push('/contracts');
     } catch (err) { if (here.current) setError(errorMessage(err)); }
   }

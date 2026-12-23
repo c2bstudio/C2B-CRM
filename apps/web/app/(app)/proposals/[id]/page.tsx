@@ -150,9 +150,10 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      const made = await api<Contract>('/v1/contracts', { method: 'POST', body: { id: contractId.current, quoteId: quote.id } });
+      const made = await api<Contract>('/v1/contracts', { method: 'POST', body: { id: contractId.current, quoteId: quote.id, quoteRevision: quote.revision } });
       if (here.current) router.push(`/contracts/${made.id}`);
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (!here.current) return;
       setError(errorMessage(err));
       setMoving(false);

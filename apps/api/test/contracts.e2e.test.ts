@@ -53,14 +53,19 @@ describe('writing one', () => {
     expect(k.body).toContain('₹41,300.00, taxes included');
     expect(contractGaps(k.body)).toContain('[city]');
 
-    const again = { id: newId(), quoteId: q.id };
+    const { revision } = (await call('GET', `/v1/quotes/${q.id}`)).json() as { revision: number };
+    const again = { id: newId(), quoteId: q.id, quoteRevision: revision };
+    expect(code(await call('POST', '/v1/contracts', { ...again, quoteRevision: revision + 1 }))).toBe('stale');
     await made('/v1/contracts', again);
     await call('DELETE', `/v1/quotes/${q.id}`);
     expect((await call('POST', '/v1/contracts', again)).statusCode).toBe(200); // a retry after the proposal is gone
     const look = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null };
     expect((await call('PUT', '/v1/document-settings', { ...look, expectedRevision: 0, contractText: 'Ours: {{client}}, {{title}}.' })).statusCode).toBe(200);
     expect((await start(c.id)).body).toBe('Ours: Lotus Dental, Website.');
-    expect((await call('PUT', '/v1/document-settings', { ...look, expectedRevision: 1, contractText: '' })).json().contractText).toBeNull();
+    // Too long once filled in: refused, never cut short.
+    expect((await call('PUT', '/v1/document-settings', { ...look, expectedRevision: 1, contractText: `${'x'.repeat(29_970)} {{title}}{{title}}{{title}}` })).statusCode).toBe(200);
+    expect(code(await call('POST', '/v1/contracts', { id: newId(), title: 'Website for the clinic' }))).toBe('text_too_long');
+    expect((await call('PUT', '/v1/document-settings', { ...look, expectedRevision: 2, contractText: '' })).json().contractText).toBeNull();
     expect(CONTRACT_STARTER.length).toBeLessThan(30_000);
   });
 
@@ -193,6 +198,9 @@ describe('signing one', () => {
     for (let i = 0; i < 2; i++) expect((await client('POST', `/contracts/${k.id}/sign`, cookie, { version, sign: false, reason: 'Too soon' })).statusCode).toBe(204);
     const no = (await call('GET', `/v1/contracts/${k.id}`)).json() as Contract;
     expect(no).toMatchObject({ status: 'declined', declineReason: 'Too soon', signed: null });
+    // A page from before the answer does not delete it.
+    for (const query of ['', `?expectedRevision=${no.revision - 1}`]) expect(code(await call('DELETE', `/v1/contracts/${k.id}${query}`))).toBe('stale');
+    expect((await call('DELETE', `/v1/contracts/${k.id}?expectedRevision=x`)).statusCode).toBe(400);
     expect((await call('POST', `/v1/contracts/${k.id}/reopen`, { expectedRevision: no.revision })).json()).toMatchObject({ status: 'draft', declineReason: null, declinedAt: null });
     // Access taken away: nothing can be signed.
     await call('DELETE', `/v1/contacts/${c.id}/portal`);

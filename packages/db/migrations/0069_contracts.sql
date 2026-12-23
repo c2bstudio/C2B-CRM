@@ -166,15 +166,32 @@ begin
   return 'ok';
 end $$;
 
+/** An email about a contract that no longer waits for the client, or that they can no longer open, does not go out. */
+create function contract_emails_follow() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update emails e set status = 'cancelled', content = null
+    where e.workspace_id = new.workspace_id and e.kind = 'document' and e.status = 'pending'
+      and e.about_id in (select k.id from contracts k where k.workspace_id = new.workspace_id and case tg_table_name when 'contracts' then k.id = new.id else k.contact_id = (to_jsonb(new) ->> 'contact_id')::uuid end);
+  return null;
+end $$;
+create trigger trg_contracts_emails after update on contracts for each row
+  when ((old.status = 'sent' and new.status <> 'sent') or (old.deleted_at is null and new.deleted_at is not null)) execute function contract_emails_follow();
+create trigger trg_portal_users_emails after update of disabled_at on portal_users for each row
+  when (old.disabled_at is null and new.disabled_at is not null) execute function contract_emails_follow();
+
 -- The IP address and browser are for the team's record, not for the page.
 grant select (id, workspace_id, contact_id, number, title, body, status, parties, sender_name, sent_at, signed_at, signed_name, signed_email, signed_digest, declined_at, deleted_at) on contracts to portal_user;
 create policy contracts_portal on contracts for select to portal_user
   using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and portal_addressed(parties) and deleted_at is null);
 
-revoke all on function contracts_keep(), contract_digest(integer, text, text, jsonb, text, timestamptz), contract_version(text, text), portal_sign(uuid, text, boolean, text, text, inet, text) from public;
+revoke all on function contracts_keep(), contract_emails_follow(), contract_digest(integer, text, text, jsonb, text, timestamptz), contract_version(text, text), portal_sign(uuid, text, boolean, text, text, inet, text) from public;
 grant execute on function contract_digest(integer, text, text, jsonb, text, timestamptz), contract_version(text, text) to portal_user, auth_definer;
 grant execute on function portal_sign(uuid, text, boolean, text, text, inet, text) to portal_user;
 alter function portal_sign(uuid, text, boolean, text, text, inet, text) owner to auth_definer;
+alter function contract_emails_follow() owner to auth_definer;
 
 -- A contact's timeline shows its contracts too; the rest is as in 0032.
 create or replace function activity_from_audit(a audit_logs) returns activities

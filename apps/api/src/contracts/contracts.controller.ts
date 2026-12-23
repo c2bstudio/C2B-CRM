@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  createContractInput, listContractsQuery, reopenContractInput, sendContractInput, updateContractInput,
-  type Contract, type ContractPage, type CreateContractInput, type ListContractsQuery, type ReopenContractInput, type SendContractInput, type SentContract, type UpdateContractInput,
+  createContractInput, listContractsQuery, removeContractQuery, reopenContractInput, sendContractInput, updateContractInput,
+  type Contract, type ContractPage, type CreateContractInput, type ListContractsQuery, type RemoveContractQuery, type ReopenContractInput, type SendContractInput, type SentContract, type UpdateContractInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -54,7 +54,7 @@ export class ContractsController {
 
   @Delete(':id')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.contracts.remove(auth, id, requestMeta(req));
+  remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Query(new ZodPipe(removeContractQuery)) query: RemoveContractQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.contracts.remove(auth, id, query, requestMeta(req));
   }
 }
