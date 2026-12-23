@@ -112,7 +112,7 @@ function Keys() {
     setFailed(null);
     try {
       await api(`/v1/api-keys/${k.id}`, { method: 'DELETE' });
-      if (issued?.key.id === k.id) setIssued(null);
+      setIssued((now) => (now?.key.id === k.id ? null : now));
       await list.load();
     } catch (err) {
       setFailed(errorMessage(err));
@@ -207,7 +207,7 @@ function Webhooks() {
           </ul>
         )}
         {editing && (
-          <WebhookDialog webhook={editing === 'new' ? null : editing} onClose={() => setEditing(null)}
+          <WebhookDialog webhook={editing === 'new' ? null : editing} onClose={() => { setEditing(null); void list.load(); }}
             onDone={(w) => { setEditing(null); if (w?.secret) setIssued({ url: w.url, secret: w.secret }); void list.load(); }} />
         )}
         {showing && <Calls webhook={showing} onClose={() => { setShowing(null); void list.load(); }} />}

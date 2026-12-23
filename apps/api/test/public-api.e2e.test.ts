@@ -83,8 +83,7 @@ describe('API keys', () => {
     // Made less than an admin, its key does less too; gone, it does nothing.
     const webhooksKey = (await makeKey(['webhooks:read'], admin)).secret;
     expect((await call('GET', '/v1/webhooks', undefined, webhooksKey)).statusCode).toBe(200);
-    await call('PATCH', `/v1/members/${adminId}`, { role: 'viewer' }, owner);
-    await pg.query(`update memberships set role = 'viewer' where user_id = $1`, [adminId]);
+    expect((await call('PATCH', `/v1/members/${adminId}`, { role: 'viewer' }, owner)).statusCode).toBeLessThan(300);
     expect((await call('GET', '/v1/webhooks', undefined, webhooksKey)).statusCode).toBe(403);
     expect((await call('POST', '/v1/contacts', { name: 'No' }, secret)).statusCode).toBe(403);
     expect((await call('GET', '/v1/contacts', undefined, secret)).statusCode).toBe(200);
@@ -186,6 +185,12 @@ describe('webhooks', () => {
     for (const url of ['http://example.com', 'https://localhost', 'https://127.0.0.1/x', 'https://2130706433/', 'https://[::1]/', 'https://u:p@example.com', 'ftp://example.com', 'nonsense']) expect((await put({ url })).statusCode, url).toBe(400);
     for (const bad of [{ events: [] }, { events: ['nope'] }, { active: false }]) expect((await put(bad)).statusCode).toBe(400);
     const key = (await makeKey(['webhooks:write', 'leads:read'])).secret;
+    const first = { id: newId(), events: ['lead.created'] };
+    expect((await put(first, key)).statusCode).toBe(201);
+    expect((await put(first, key)).statusCode).toBe(200);
+    // It hears of deals by now, so a replay with this key must not hand out its secret.
+    expect((await call('PATCH', `/v1/webhooks/${first.id}`, { expectedRevision: 0, events: ['deal.lost'] }, owner)).statusCode).toBe(200);
+    expect((await put(first, key)).statusCode).toBe(403);
     expect((await put({}, key)).statusCode).toBe(201);
     for (const event of ['invoice.paid', 'message.received']) expect((await put({ events: [event] }, key)).json().error.code).toBe('missing_scope');
     const theirs = await makeHook({ events: ['invoice.paid'] });

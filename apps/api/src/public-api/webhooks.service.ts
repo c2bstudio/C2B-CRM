@@ -55,6 +55,8 @@ export class WebhooksService {
       if (made) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'webhook.created', meta, { type: 'webhook', id: input.id });
       const [row] = await tx.select({ ...columns, hash: webhooks.createHash, version: webhooks.secretVersion }).from(webhooks).where(and(eq(webhooks.id, input.id), isNull(webhooks.deletedAt)));
       if (!row || !hash.equals(row.hash)) throw idTaken();
+      // It may hear more by now than when it was made.
+      this.mayHear(ctx, row.events as WebhookEvent[]);
       const { hash: _, version, ...webhook } = row;
       return { webhook: { ...toWebhook(webhook), secret: webhookSecret(this.key, row.id, version) }, created: Boolean(made) };
     });

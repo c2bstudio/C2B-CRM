@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { and, apiKeys, desc, eq, isNull, memberships, newId, sql, users, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import type { ApiKey, ApiScope, CreateApiKeyInput, IssuedApiKey, Role } from '@c2b/schemas';
@@ -12,8 +12,9 @@ import type { ApiAccess } from './api-scope.js';
 
 /** c2ba_ then 43 base64url characters (32 random bytes). */
 const SECRET = /^c2ba_[A-Za-z0-9_-]{43}$/;
-/** Keys a workspace lists at once; far more than anyone keeps live. */
+/** Keys the list shows, live ones first. */
 const MAX_KEYS = 100;
+const MAX_LIVE = 50;
 
 export const isApiKey = (token: string): boolean => token.startsWith('c2ba_');
 const hashOf = (secret: string) => createHash('sha256').update(secret).digest('hex');
@@ -62,6 +63,9 @@ export class ApiKeysService {
     const secret = `c2ba_${randomBytes(32).toString('base64url')}`;
     const id = newId();
     return this.inTenant(ctx, async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('api_keys:' || app_workspace_id()::text, 0))`);
+      const live = await tx.select({ id: apiKeys.id }).from(apiKeys).where(isNull(apiKeys.revokedAt)).limit(MAX_LIVE);
+      if (live.length >= MAX_LIVE) throw new ConflictException({ error: { code: 'too_many', message: `A workspace can have ${MAX_LIVE} live API keys. Revoke one first.` } });
       await tx.insert(apiKeys).values({ id, workspaceId: ctx.workspaceId, name: input.name, prefix: secret.slice(0, 9), keyHash: hashOf(secret), scopes: input.scopes, createdBy: ctx.userId });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'api_key.created', meta, { type: 'api_key', id });
       return { key: await this.one(tx, id), secret };
