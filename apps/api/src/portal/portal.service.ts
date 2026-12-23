@@ -161,10 +161,10 @@ export class PortalService {
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update'); // held, so a link used just now counts
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
-      // A login that ended, or none so far with work already there: whoever has this address now may be someone else.
-      const unsure = had ? moved || !!had.disabledAt : await this.hasWork(tx, contactId);
+      // A login that ended, a password to replace, or no login so far with work already there: whoever has this address now may be someone else.
+      const unsure = had ? moved || !!had.disabledAt || !!had.passwordSetAt : await this.hasWork(tx, contactId);
       if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
-        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and every proposal and invoice already sent, and can answer the open ones. Is it the same client?` } });
+        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and the proposals and invoices sent to that address, and can answer the open ones. What was sent to another address stays hidden. Is it the same client?` } });
       }
       const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
       let row;

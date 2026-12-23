@@ -108,11 +108,12 @@ describe('client sign-in', () => {
     expect((await call('DELETE', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(204);
     expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().error.code).toBe('check_person');
     await invite(c.id);
-    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(200); // a live login needs no asking
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).statusCode).toBe(200); // nobody has used it yet, so nothing to ask
     // The address went back to the stored one after another was confirmed: that is not the one confirmed.
     expect((await call('POST', `/v1/contacts/${c.id}/portal`, { checkedEmail: 'confirmed@client.test' }, owner)).json().error).toMatchObject({ code: 'check_person', email: c.email });
     expect((await signIn(c.email, 'first password 1')).statusCode).toBe(401);
     const cookie = await join(c.id, 'second password 2');
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().error.code).toBe('check_person'); // a reset asks too: the mailbox may have changed hands
     const email = `${newId()}@client.test`;
     expect((await call('PATCH', `/v1/contacts/${c.id}`, { email }, owner)).statusCode).toBe(200);
     expect((await client('GET', '', cookie)).statusCode).toBe(401); // at once, before anyone makes a link
@@ -134,6 +135,26 @@ describe('client sign-in', () => {
     expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().error.code).toBe('check_person');
     const fresh = await contact('Fresh');
     expect((await call('POST', `/v1/contacts/${fresh.id}/portal`, undefined, owner)).statusCode).toBe(200);
+  });
+
+  it('shows papers only at the address they were sent to', async () => {
+    const c = await contact('Handed over');
+    const old = await sentQuote(c.id);
+    const first = await join(c.id);
+    expect((await home(first)).quotes).toHaveLength(1);
+    const { version } = (await home(first)).quotes[0]!;
+    await call('PATCH', `/v1/contacts/${c.id}`, { email: `${newId()}@client.test` }, owner);
+    const next = await join(c.id);
+    expect((await home(next)).quotes).toEqual([]);
+    expect((await client('GET', `/quotes/${old.id}`, next)).statusCode).toBe(404);
+    expect((await answer(next, { kind: 'quote', recordId: old.id, version, answer: 'accepted' })).statusCode).toBe(404);
+    for (const status of ['draft', 'sent']) expect((await call('PATCH', `/v1/quotes/${old.id}`, { status }, owner)).statusCode).toBe(200);
+    expect((await home(next)).quotes.map((x) => x.id)).toEqual([old.id]); // sent again, to them
+    // One sent before the contact had an address says nothing about it, and the team has checked who they are.
+    const bare = (await made('/v1/contacts', { name: 'No address yet' })) as { id: string };
+    await sentQuote(bare.id);
+    await call('PATCH', `/v1/contacts/${bare.id}`, { email: `${newId()}@client.test` }, owner);
+    expect((await home(await join(bare.id))).quotes).toHaveLength(1);
   });
 
   it('slows guessing', async () => {
@@ -236,6 +257,12 @@ describe('answers', () => {
     const todo = ((await call('GET', '/v1/tasks', undefined, owner)).json() as TaskPage).items;
     expect(todo.filter((t) => t.title.startsWith('Buyer accepted')).map((t) => t.title)).toEqual(['Buyer accepted: Website and shop']);
     expect((await call('GET', `/v1/quotes/${q.id}/answers`, undefined, other)).statusCode).toBe(404);
+
+    // Nor is it deleted by a page from before the answer.
+    const latest = (await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().revision;
+    for (const query of ['', `?expectedRevision=${seen.revision}`]) expect((await call('DELETE', `/v1/quotes/${q.id}${query}`, undefined, owner)).json().error.code).toBe('stale');
+    expect((await call('DELETE', `/v1/quotes/${q.id}?expectedRevision=x`, undefined, owner)).statusCode).toBe(400);
+    for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/quotes/${q.id}?expectedRevision=${latest}`, undefined, owner)).statusCode).toBe(204);
 
     const late = await sentQuote(mine.id, { validUntil: '2020-01-01' });
     const lateVersion = (await home(a)).quotes.find((x) => x.id === late.id)!.version;

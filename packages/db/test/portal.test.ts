@@ -92,6 +92,23 @@ describe('the portal role', () => {
     expect((await pg.query('select revision from quotes where id = $1', [id])).rows).toEqual([{ revision: 2 }]);
   });
 
+  it('keeps what a client decided from a writer that does not know of it, such as an older version of the app', async () => {
+    const id = newId();
+    const app = (q: string) => withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)));
+    await pg.query(`insert into quotes (id, workspace_id, number, title, status, sent_at) values ($1, $2, 901, 'Q', 'sent', now())`, [id, a.workspaceId]);
+    await app(`update quotes set status = 'accepted', accepted_at = now() where id = '${id}'`); // nobody answered yet
+    await pg.query(`insert into client_answers (id, workspace_id, portal_user_id, holder, signed_as, quote_id, subject, version, answer)
+      select $1, workspace_id, id, holder, 'Mine', $2, 'Q', 'v', 'accepted' from portal_users where id = $3`, [newId(), id, made.mine!.user]);
+    const refused = (q: string) => app(q).then(() => null, (e: { cause?: { code?: string }; code?: string }) => e.cause?.code ?? e.code);
+    expect(await refused(`update quotes set status = 'declined', accepted_at = null, declined_at = now() where id = '${id}'`)).toBe('C2B06');
+    expect(await refused(`update quotes set deleted_at = now() where id = '${id}'`)).toBe('C2B06');
+    await app(`update quotes set notes = 'still fine' where id = '${id}'`);
+    await withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, async (tx) => {
+      await tx.execute(sql`select set_config('app.seen_quote', ${id}, true)`);
+      await tx.execute(sql`update quotes set deleted_at = now() where id = ${id}`);
+    });
+  });
+
   it('keeps password and link hashes, and sessions, from the app', async () => {
     const app = (q: string) => withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)));
     for (const q of ['select password_hash from portal_users', 'select link_hash from portal_users', 'select * from portal_sessions', `update portal_users set password_hash = 'x'`, 'delete from client_answers']) {

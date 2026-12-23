@@ -677,6 +677,9 @@ export const updateQuoteInput = z.object({
   ...quoteFields,
 });
 export type UpdateQuoteInput = z.infer<typeof updateQuoteInput>;
+/** The `revision` the page showed. Needed to delete a proposal that a client has answered. */
+export const removeQuoteQuery = z.strictObject({ expectedRevision: z.optional(z.coerce.number().check(z.int(), z.minimum(1))) });
+export type RemoveQuoteQuery = z.infer<typeof removeQuoteQuery>;
 
 export const listQuotesQuery = z.object({
   ...listContactsQuery.shape,

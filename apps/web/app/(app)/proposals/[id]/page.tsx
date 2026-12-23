@@ -144,9 +144,11 @@ function ProposalView({ id }: { id: string }) {
     if (!quote || !confirm(`Delete ${proposalNumber(quote.number)}? You can't undo this from here.`)) return;
     setDeleting(true);
     try {
-      await api(`/v1/quotes/${quote.id}`, { method: 'DELETE' });
+      await api(`/v1/quotes/${quote.id}?expectedRevision=${quote.revision}`, { method: 'DELETE' });
       if (here.current) router.push('/proposals');
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
+      if (!here.current) return;
       setError(errorMessage(err));
       setDeleting(false);
     }

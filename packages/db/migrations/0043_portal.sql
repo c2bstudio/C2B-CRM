@@ -103,6 +103,24 @@ create function bump_quote_revision() returns trigger
   as $$ begin new.revision := old.revision + 1; return new; end $$;
 create trigger trg_quotes_revision before update on quotes for each row execute function bump_quote_revision();
 
+/**
+ * A client's decision is only replaced or deleted by a request that names the proposal as seen (app.seen_quote), which the
+ * app does after comparing revisions. Kept here so that an app version from before this, which knows nothing of answers, is refused.
+ */
+create function keep_client_decision() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$
+begin
+  if current_setting('app.seen_quote', true) is distinct from old.id::text
+    and exists (select from client_answers a where a.workspace_id = old.workspace_id and a.quote_id = old.id) then
+    raise exception 'a client answered this proposal' using errcode = 'C2B06';
+  end if;
+  return new;
+end $$;
+create trigger trg_quotes_decision before update on quotes for each row
+  when (new.status is distinct from old.status or new.deleted_at is distinct from old.deleted_at) execute function keep_client_decision();
+
 grant select, update on portal_users to auth_definer;
 grant select, insert, update, delete on portal_sessions to auth_definer;
 grant select, insert on client_answers to auth_definer;
@@ -275,6 +293,18 @@ create function app_portal_holder() returns integer
   set search_path = public, pg_temp
   as $$ select u.holder from portal_users u where u.id = app_actor_id() and u.workspace_id = app_workspace_id() $$;
 
+/**
+ * Whether a paper was made out to the address this login is for. Another address may be another person's, so theirs stay
+ * hidden: the team shares those by link, or sends the proposal again. One without an address counts, as the team has checked who the client is.
+ */
+create function portal_addressed(p_parties jsonb) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select p_parties #>> '{buyer,email}' is null or exists (select from portal_users u
+      where u.id = app_actor_id() and u.workspace_id = app_workspace_id() and u.email = (p_parties #>> '{buyer,email}')::citext)
+  $$;
+
 /** Names the person a version is shown to. */
 create function portal_who(p_contact uuid, p_holder integer) returns text
   language sql immutable
@@ -305,7 +335,7 @@ create function portal_document(p_invoice uuid, p_quote uuid) returns jsonb
   set search_path = public, pg_temp
   as $$
     select d.doc from (select document_json(app_workspace_id(), p_invoice, p_quote) as doc) d
-      where d.doc ->> 'status' <> 'draft' and d.doc -> 'assumed' is distinct from 'true' and num_nonnulls(p_invoice, p_quote) = 1
+      where d.doc ->> 'status' <> 'draft' and d.doc -> 'assumed' is distinct from 'true' and num_nonnulls(p_invoice, p_quote) = 1 and portal_addressed(d.doc)
         and app_portal_contact() = coalesce(
           (select i.contact_id from invoices i where i.workspace_id = app_workspace_id() and i.id = p_invoice),
           (select q.contact_id from quotes q where q.workspace_id = app_workspace_id() and q.id = p_quote and q.parties is not null))
@@ -362,11 +392,12 @@ begin
   end if;
 
   if p_quote is not null then
-    select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.parties is not null and t.deleted_at is null for update;
+    select t.* into q from quotes t where t.workspace_id = ws and t.id = p_quote and t.contact_id = client.id and t.status <> 'draft' and t.parties is not null and portal_addressed(t.parties) and t.deleted_at is null for update;
     if not found then return 'not_found'; end if;
     if quote_version(q.title, q.currency, q.items, q.valid_until, app_portal_who(), q.sent_at) <> p_version then return 'stale'; end if;
     if q.status <> 'sent' then return 'answered'; end if;
     if p_answer = 'accepted' and q.valid_until < (select (now() at time zone known_time_zone(w.timezone))::date from workspaces w where w.id = ws) then return 'expired'; end if;
+    perform set_config('app.seen_quote', q.id::text, true);
     update quotes t set status = p_answer, accepted_at = case when p_answer = 'accepted' then now() end, declined_at = case when p_answer = 'declined' then now() end
       where t.id = q.id;
     about := q.title;
@@ -386,9 +417,10 @@ begin
     values (gen_random_uuid(), ws, 'portal_user', me, case when q.id is not null then 'quote.' || p_answer else 'project.client_' || p_answer end,
       case when q.id is not null then 'quote' else 'project' end, coalesce(q.id, m.project_id), p_ip);
 
-  -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the answer.
+  -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the answer;
+  -- one already on the way out is passed over, as waiting for them while they wait for the contact would end in a deadlock.
   select s.user_id into assignee from memberships s where s.workspace_id = ws and (s.role = 'owner' or (s.user_id = client.owner_id and s.role <> 'viewer'))
-    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for no key update;
+    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for share skip locked;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, quote_id, project_id, create_hash)
     values (gen_random_uuid(), ws, btrim(left(format(case p_answer when 'changes' then '%s asked for changes: %s' else '%s ' || p_answer || ': %s' end, left(client.name, 80), about), 200)),
       assignee, now(), q.id, m.project_id, sha256(p_id::text::bytea));
@@ -407,20 +439,20 @@ create policy milestones_portal on milestones for select to portal_user
   using (workspace_id = (select app_workspace_id()) and client_visible
     and exists (select from projects p where p.workspace_id = milestones.workspace_id and p.id = milestones.project_id));
 create policy invoices_portal on invoices for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties -> 'assumed' is distinct from 'true' and deleted_at is null);
+  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties -> 'assumed' is distinct from 'true' and portal_addressed(parties) and deleted_at is null);
 create policy quotes_portal on quotes for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties is not null and deleted_at is null);
+  using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties is not null and portal_addressed(parties) and deleted_at is null);
 create policy client_answers_portal on client_answers for select to portal_user
   using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null and holder = (select app_portal_holder()));
 
 grant execute on function known_time_zone(text) to auth_definer;
 revoke all on function forget_portal_password(), end_portal_of_old_address(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_session(), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_who(uuid, integer), app_portal_who(),
+  portal_session(bytea), portal_end_session(bytea), app_portal_session(), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_addressed(jsonb), portal_who(uuid, integer), app_portal_who(),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
-grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_who(uuid, integer), app_portal_who() to portal_user, auth_definer;
+grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_addressed(jsonb), portal_who(uuid, integer), app_portal_who() to portal_user, auth_definer;
 -- The team sees whether an answer is about the work as it is now.
 grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), portal_who(uuid, integer) to app_user;
 grant execute on function app_portal_session() to auth_definer;
@@ -433,6 +465,7 @@ alter function portal_session(bytea) owner to auth_definer;
 alter function portal_end_session(bytea) owner to auth_definer;
 alter function app_portal_contact() owner to auth_definer;
 alter function app_portal_holder() owner to auth_definer;
+alter function portal_addressed(jsonb) owner to auth_definer;
 alter function end_portal_of_old_address() owner to auth_definer;
 alter function portal_me() owner to auth_definer;
 alter function portal_document(uuid, uuid) owner to auth_definer;

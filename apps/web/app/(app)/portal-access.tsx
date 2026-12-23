@@ -21,11 +21,13 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const field = useRef<HTMLInputElement>(null);
+  /** Goes up with each change made here: read again, and an answer from before it is dropped. */
+  const [round, setRound] = useState(0);
   useEffect(() => {
     let live = true;
     api<{ access: PortalAccess | null }>(path).then((r) => { if (live) setAccess(r.access); }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [path, email]); // another address ends the access
+  }, [path, email, round]); // another address ends the access
 
   async function act(work: () => Promise<void>) {
     setBusy(true);
@@ -41,6 +43,7 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
       if (!(err instanceof ApiFailure && err.code === 'check_person') || !confirm(`${err.message}\n\nIf not, make a new contact for them instead.`)) throw err;
       made = await ask(String(err.details.email));
     }
+    setRound((n) => n + 1);
     setAccess(made.access);
     setUrl(made.url);
     setCopied(false);
@@ -48,6 +51,7 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
   const revoke = () => act(async () => {
     if (!confirm('End this client’s portal access? They are signed out at once.')) return;
     await api(path, { method: 'DELETE' });
+    setRound((n) => n + 1);
     setUrl(null);
     setAccess((a) => a && { ...a, active: false, linkExpiresAt: null });
   });
@@ -94,9 +98,10 @@ const SAID = { accepted: 'accepted', declined: 'declined', approved: 'approved',
 export function ClientAnswers({ kind, id, about }: { kind: 'projects' | 'quotes'; id: string; about?: object }) {
   const [items, setItems] = useState<ClientAnswer[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [checked, setChecked] = useState<object | undefined>(about);
   useEffect(() => {
     let live = true;
-    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) { setItems(a); setError(null); } }, (err) => { if (live) setError(errorMessage(err)); });
+    api<ClientAnswer[]>(`/v1/${kind}/${id}/answers`).then((a) => { if (live) { setItems(a); setChecked(about); setError(null); } }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
   }, [kind, id, about]);
   if (!items.length && !error) return null;
@@ -108,7 +113,7 @@ export function ClientAnswers({ kind, id, about }: { kind: 'projects' | 'quotes'
           <ul className="grid gap-3 text-sm">
             {items.map((a) => (
               <li key={a.id} className="min-w-0 break-words">
-                <p><span className="font-medium">{a.signedAs}</span> {SAID[a.answer]} {a.subject} <span className="text-muted-foreground">on {when(a.createdAt)}{!a.current && ', about an earlier version'}</span></p>
+                <p><span className="font-medium">{a.signedAs}</span> {SAID[a.answer]} {a.subject} <span className="text-muted-foreground">on {when(a.createdAt)}{checked !== about ? ', checking which version…' : !a.current && ', about an earlier version'}</span></p>
                 {a.comment && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{a.comment}</p>}
               </li>
             ))}
