@@ -2222,6 +2222,7 @@ export const partners = pgTable('partners', {
   check('partners_code_check', sql`code ~ '^[a-z0-9]{8}$'`),
   check('partners_certified_name_check', sql`certified_name = btrim(certified_name) and certified_name <> '' and char_length(certified_name) <= 120`),
   check('ck_partners_certified', sql`(certified_name is null) = (certified_at is null)`),
+  index('idx_partners_creator').on(t.createdBy),
 ]);
 
 export const partnerReferrals = pgTable('partner_referrals', {
@@ -2234,6 +2235,7 @@ export const partnerReferrals = pgTable('partner_referrals', {
   foreignKey({ name: 'partner_referrals_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
   foreignKey({ name: 'partner_referrals_partner_id_fkey', columns: [t.partnerId], foreignColumns: [partners.agencyId] }).onDelete('restrict'),
   foreignKey({ name: 'partner_referrals_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  index('idx_partner_referrals_creator').on(t.createdBy).where(sql`created_by is not null`),
   index('idx_partner_referrals_partner').on(t.partnerId, t.createdAt.desc(), t.agencyId),
   check('partner_referrals_source_check', sql`source = any (array['link', 'manual'])`),
   check('ck_partner_referrals_other', sql`agency_id <> partner_id`),
@@ -2252,6 +2254,7 @@ export const partnerPayouts = pgTable('partner_payouts', {
   foreignKey({ name: 'partner_payouts_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
   unique('uq_partner_payouts_partner_id').on(t.partnerId, t.id),
   index('idx_partner_payouts_partner').on(t.partnerId, t.createdAt.desc(), t.id.desc()),
+  index('idx_partner_payouts_creator').on(t.createdBy),
   index('idx_partner_payouts_created').on(t.createdAt.desc(), t.id.desc()),
   check('partner_payouts_amount_paise_check', sql`amount_paise > 0`),
   check('partner_payouts_reference_check', sql`reference = btrim(reference) and reference <> '' and char_length(reference) <= 100`),

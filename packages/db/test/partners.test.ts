@@ -29,7 +29,7 @@ const subscribe = async (w: W) => {
   return id;
 };
 const pay = (sub: string, payment: string, paise = 124_900, days = 0) =>
-  job(sql`select billing_paid(${newId()}::uuid, ${sub}::uuid, ${payment}, 'INR', ${paise}, now() - ${`${days} days`}::interval)`);
+  job(sql`select billing_paid(${newId()}::uuid, 'plan', ${sub}::uuid, ${payment}, 'INR', ${paise}, now() - ${`${days} days`}::interval)`);
 const refund = (payment: string, paise: number) => job(sql`select billing_refunded('razorpay', ${payment}, ${paise})`);
 const entries = async (w: W) => (await all<{ n: number }>('select amount_paise::int as n from partner_entries where agency_id = $1 order by created_at, amount_paise desc', [w.agency])).map((e) => e.n);
 const refused = (work: Promise<unknown>, pattern: RegExp) => expect(work.then(() => '', (e: Error & { cause?: Error }) => `${e.message} ${e.cause?.message}`)).resolves.toMatch(pattern);
@@ -120,6 +120,15 @@ it('a lost link is put right by hand, with the payments so far, for twelve month
   expect(await entries(cafe)).toEqual([10_585, 10_585]);
   await said(shop, sql`partner_join('shopcode')`);
   expect(await add(us, cafe.email, 'shopcode')).toBe('taken');
+
+  // An owner of two accounts: which one is meant is not guessed.
+  const second = await seed('Second');
+  await all("insert into agency_members (id, agency_id, user_id, role) values ($1, $2, $3, 'owner')", [newId(), second.agency, cafe.ownerId]);
+  expect(await add(us, cafe.email)).toBe('several');
+  expect(await add(us, second.email)).toBe('done');
+  expect(await said(us, sql`partner_detach(${cafe.email})`)).toBe('several');
+  expect(await said(us, sql`partner_detach(${second.email})`)).toBe('done');
+  await all('delete from agency_members where agency_id = $1 and user_id = $2', [second.agency, cafe.ownerId]);
 });
 
 it('one GSTIN is one business', async () => {
@@ -163,12 +172,16 @@ it('pays out what is thirty days old, once, and takes a late refund off the next
 
 it('moves up a tier with accounts that pay, and stops when we say so', async () => {
   const mine = [];
-  for (let i = 0; i < 4; i++) {
+  for (let i = 0; i < 6; i++) {
     const w = await seed(`T${i}`);
     mine.push({ w, sub: await subscribe(w) });
     expect(await said(us, sql`partner_attribute(${CODE}, ${w.email})`)).toBe('done');
   }
-  expect(await as(partner, sql`select key, rate_bp, paying from partner_tier_mine()`)).toEqual([{ key: 'silver', rate_bp: 1500, paying: 6 }]);
+  const tier = () => as(partner, sql`select key, rate_bp, paying from partner_tier_mine()`);
+  // On a plan, but nothing paid yet; the shop got all its money back.
+  expect(await tier()).toEqual([{ key: 'registered', rate_bp: 1000, paying: 1 }]);
+  for (const i of [2, 3, 4, 5]) await pay(mine[i]!.sub, `early_${i}`);
+  expect(await tier()).toEqual([{ key: 'silver', rate_bp: 1500, paying: 5 }]);
   await pay(mine[0]!.sub, 't_1', 118_000);
   expect(await entries(mine[0]!.w)).toEqual([15_000]);
   expect((await as<{ ok: boolean }>(partner, sql`select partner_stop(${partner.agency}::uuid, true) as ok`))[0]!.ok).toBe(false);
@@ -178,6 +191,10 @@ it('moves up a tier with accounts that pay, and stops when we say so', async () 
   // Money given back still comes off.
   await refund('t_1', 118_000);
   expect(await entries(mine[0]!.w)).toEqual([15_000, -15_000]);
+  // Back in the programme, but not for what was paid while stopped: a refund of a part makes no commission for the rest.
+  await said(us, sql`partner_stop(${partner.agency}::uuid, false)`);
+  await refund('t_2', 1_000);
+  expect(await entries(mine[1]!.w)).toEqual([]);
 });
 
 it('nobody writes past the functions, and others see nothing', async () => {

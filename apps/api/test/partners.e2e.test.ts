@@ -42,6 +42,7 @@ it('an owner joins once and gets a code', async () => {
 });
 
 it('the course certifies whoever passes, and keeps the answers to itself', async () => {
+  expect(await code(call('GET', '/v1/partner/course', undefined, member))).toBe('403 forbidden');
   const res = await call('GET', '/v1/partner/course');
   const course = res.json() as PartnerCourse;
   expect(res.body).not.toContain('answer"');
@@ -64,9 +65,9 @@ it('a sign-up by the link earns once it pays, and a refund takes it back', async
   await signUp('stray', 'zzzzzzzz');
   expect((await call('GET', '/v1/partner/accounts')).json()).toMatchObject([{ name: 'shop Studio', source: 'link', paying: false, earnedPaise: 0 }]);
   const sub = newId();
-  await pg.query(`insert into subscriptions (id, agency_id, plan, period, gateway, gateway_id, status, created_by) select $1, $2, 'growth', 'monthly', 'razorpay', 'sub_1', 'active', id from users where email = 'shop@partners.test'`, [sub, await agencyOf(shop)]);
-  await pg.query(`select billing_paid($1, $2, 'pay_1', 'INR', 124900, now() - interval '31 days')`, [newId(), sub]);
-  await pg.query(`select billing_paid($1, $2, 'pay_2', 'INR', 124900, now())`, [newId(), sub]);
+  await pg.query(`insert into subscriptions (id, agency_id, plan, period, gateway, gateway_id, status, started_at, created_by) select $1, $2, 'growth', 'monthly', 'razorpay', 'sub_1', 'active', now(), id from users where email = 'shop@partners.test'`, [sub, await agencyOf(shop)]);
+  await pg.query(`select billing_paid($1, 'plan', $2, 'pay_1', 'INR', 124900, now() - interval '31 days')`, [newId(), sub]);
+  await pg.query(`select billing_paid($1, 'plan', $2, 'pay_2', 'INR', 124900, now())`, [newId(), sub]);
   expect((await home()).me).toMatchObject({ paying: 1, waitingPaise: 10585, duePaise: 10585, paidPaise: 0 });
   await pg.query(`select billing_refunded('razorpay', 'pay_2', 124900)`);
   expect((await home()).me).toMatchObject({ waitingPaise: 0, duePaise: 10585 });

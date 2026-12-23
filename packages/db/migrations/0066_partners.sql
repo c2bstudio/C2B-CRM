@@ -39,6 +39,8 @@ create table partner_referrals (
   constraint ck_partner_referrals_other check (agency_id <> partner_id),
   constraint ck_partner_referrals_by check ((source = 'manual') = (created_by is not null))
 );
+create index idx_partners_creator on partners (created_by);
+create index idx_partner_referrals_creator on partner_referrals (created_by) where created_by is not null;
 create index idx_partner_referrals_partner on partner_referrals (partner_id, created_at desc, agency_id);
 
 create table partner_payouts (
@@ -52,6 +54,7 @@ create table partner_payouts (
   constraint uq_partner_payouts_partner_id unique (partner_id, id)
 );
 create index idx_partner_payouts_partner on partner_payouts (partner_id, created_at desc, id desc);
+create index idx_partner_payouts_creator on partner_payouts (created_by);
 create index idx_partner_payouts_created on partner_payouts (created_at desc, id desc);
 
 create table partner_entries (
@@ -124,15 +127,22 @@ create function partner_is_self(p_partner uuid, p_agency uuid) returns boolean
     )
   $$;
 
+/** Pays for a plan now: a plan whose first payment failed, or whose money all went back, was never paid for. */
+create function partner_account_pays(p_agency uuid) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from subscriptions s where s.agency_id = p_agency and s.status = any (array['active', 'past_due']))
+      and exists (select from billing_charges c where c.agency_id = p_agency and c.kind = 'plan' and c.refunded_paise < c.amount_paise)
+  $$;
+
 /** The tier a partner is in, by referred accounts that pay now. */
 create function partner_tier(p_partner uuid) returns table (key text, rate_bp integer, paying integer)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     with n as (
-      select count(distinct r.agency_id)::int as paying from partner_referrals r
-        join subscriptions s on s.agency_id = r.agency_id and s.status = any (array['active', 'past_due'])
-      where r.partner_id = p_partner
+      select count(*)::int as paying from partner_referrals r where r.partner_id = p_partner and partner_account_pays(r.agency_id)
     )
     select t.key, t.rate_bp, n.paying from n, partner_tiers t where t.min_accounts <= n.paying order by t.min_accounts desc limit 1
   $$;
@@ -187,7 +197,12 @@ end $$;
 create function partner_on_charge() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
-  as $$ begin perform partner_settle(new.id); return null; end $$;
+  as $$
+begin
+  -- A refund only takes back: what earned nothing when it was paid does not earn now, whatever changed since.
+  if tg_op = 'INSERT' or exists (select from partner_entries e where e.charge_id = new.id) then perform partner_settle(new.id); end if;
+  return null;
+end $$;
 create trigger trg_billing_charges_partner_paid after insert on billing_charges for each row execute function partner_on_charge();
 create trigger trg_billing_charges_partner_refund after update of refunded_paise on billing_charges for each row
   when (new.refunded_paise is distinct from old.refunded_paise) execute function partner_on_charge();
@@ -212,7 +227,7 @@ create function partner_certify() returns boolean
   as $$
 begin
   if pays_for(my_agency()) is not true then return false; end if;
-  update partners p set certified_at = now(), certified_name = left(btrim(u.name), 120)
+  update partners p set certified_at = now(), certified_name = btrim(left(btrim(u.name), 120))
     from users u where u.id = app_actor_id() and p.agency_id = my_agency() and p.certified_at is null;
   return true;
 end $$;
@@ -229,7 +244,7 @@ create function partner_accounts() returns table (id uuid, name text, source tex
   set search_path = public, pg_temp
   as $$
     select r.agency_id, a.name, r.source, r.created_at, a.plan,
-      exists (select from subscriptions s where s.agency_id = r.agency_id and s.status = any (array['active', 'past_due'])),
+      partner_account_pays(r.agency_id),
       (select coalesce(sum(e.amount_paise), 0)::bigint from partner_entries e where e.agency_id = r.agency_id and e.partner_id = r.partner_id)
     from partner_referrals r join agencies a on a.id = r.agency_id
     where r.partner_id = my_agency() and pays_for(r.partner_id)
@@ -283,7 +298,7 @@ create function partner_payout_report(p_from timestamptz, p_to timestamptz) retu
     order by o.created_at desc, o.id desc limit 1000
   $$;
 
-/** Credits an account to a partner by hand, for a link that was lost, with the payments it has made: done, no_partner, no_account, taken or self. */
+/** Credits an account to a partner by hand, for a link that was lost, with the payments it has made: done, no_partner, no_account, several (the person owns more than one), taken or self. */
 create function partner_attribute(p_code text, p_email text) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -297,9 +312,10 @@ begin
   if not runs_the_product() then return 'refused'; end if;
   select p.agency_id into partner from partners p where p.code = lower(p_code) and p.stopped_at is null;
   if partner is null then return 'no_partner'; end if;
-  select m.agency_id into account from agency_members m join users u on u.id = m.user_id
-    where u.email = p_email::citext and u.deleted_at is null and m.role = 'owner' order by m.created_at, m.agency_id limit 1;
-  if account is null then return 'no_account'; end if;
+  begin
+    select m.agency_id into strict account from agency_members m join users u on u.id = m.user_id where u.email = p_email::citext and u.deleted_at is null and m.role = 'owner';
+  exception when no_data_found then return 'no_account'; when too_many_rows then return 'several';
+  end;
   -- As billing_paid() locks, so a payment made meanwhile is not missed.
   perform pg_advisory_xact_lock(hashtextextended('billing:' || account::text, 0));
   select r.partner_id into held from partner_referrals r where r.agency_id = account;
@@ -313,7 +329,7 @@ begin
   return 'done';
 end $$;
 
-/** Takes a referral back, with what it earned, unless some of that was paid out: done, none or paid. */
+/** Takes a referral back, with what it earned, unless some of that was paid out: done, none, several or paid. */
 create function partner_detach(p_email text) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -322,9 +338,11 @@ declare
   r partner_referrals;
 begin
   if not runs_the_product() then return 'refused'; end if;
-  select x.* into r from partner_referrals x join agency_members m on m.agency_id = x.agency_id and m.role = 'owner' join users u on u.id = m.user_id
-    where u.email = p_email::citext and u.deleted_at is null order by x.created_at, x.agency_id limit 1;
-  if not found then return 'none'; end if;
+  begin
+    select x.* into strict r from partner_referrals x join agency_members m on m.agency_id = x.agency_id and m.role = 'owner' join users u on u.id = m.user_id
+      where u.email = p_email::citext and u.deleted_at is null;
+  exception when no_data_found then return 'none'; when too_many_rows then return 'several';
+  end;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || r.agency_id::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('partner:' || r.partner_id::text, 0));
   -- Someone may have moved it to another partner meanwhile.
@@ -373,7 +391,7 @@ do $$
 declare
   f regprocedure;
   app text[] := array['partner_join', 'partner_certify', 'partner_accounts', 'partner_tier_mine', 'partner_came_by', 'runs_the_product', 'partner_list', 'partner_payout_report', 'partner_attribute', 'partner_detach', 'partner_pay', 'partner_stop'];
-  own text[] := array['partner_mailbox', 'partner_is_self', 'partner_tier', 'partner_settle', 'partner_on_charge'];
+  own text[] := array['partner_mailbox', 'partner_is_self', 'partner_account_pays', 'partner_tier', 'partner_settle', 'partner_on_charge'];
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || own) loop
     execute format('revoke all on function %s from public', f);

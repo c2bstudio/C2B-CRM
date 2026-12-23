@@ -47,8 +47,8 @@ export class PartnerController {
   }
 
   @Get('course')
-  course(): PartnerCourse {
-    return this.partners.course();
+  course(@Auth() auth: AuthContext): PartnerCourse {
+    return this.partners.course(auth);
   }
 
   @Post('course')

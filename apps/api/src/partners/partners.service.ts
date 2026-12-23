@@ -88,7 +88,8 @@ export class PartnersService {
       .from(partnerPayouts).where(eq(partnerPayouts.partnerId, agencyId)).orderBy(desc(partnerPayouts.createdAt), desc(partnerPayouts.id)).limit(100)).map((p) => ({ ...p, createdAt: iso(p.createdAt) })));
   }
 
-  course(): PartnerCourse {
+  course(ctx: AuthContext): PartnerCourse {
+    assertCan(ctx.role, 'partner.use');
     return { lessons: LESSONS, questions: QUESTIONS.map(({ text, choices }) => ({ text, choices })), pass: PASS };
   }
 
@@ -171,7 +172,9 @@ export class PartnersService {
   }
 
   private async said(tx: Tx, q: ReturnType<typeof sql>): Promise<string> {
-    return rows<{ said: string }>(await tx.execute(q))[0]!.said;
+    const { said } = rows<{ said: string }>(await tx.execute(q))[0]!;
+    if (said === 'several') throw refused('several_accounts', 'This person owns more than one account. Use the email of another owner of the one you mean.');
+    return said;
   }
 
   /** The people an agency's money belongs to. */
