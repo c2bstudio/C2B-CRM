@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto';
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { apiKeys, contacts, leads, tasks, webhookDeliveries, webhooks } from '../src/schema.js';
+import { apiKeys, contacts, leads, memberships, tasks, webhookDeliveries, webhooks } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { isPublicAddress, postWebhook, sendWebhooks, webhookKey, webhookSecret, type WebhookPost, type WebhookResult } from '../src/webhooks.js';
@@ -68,6 +68,19 @@ describe('API keys', () => {
     expect(await as(a, (tx) => tx.select().from(apiKeys).where(eq(apiKeys.keyHash, gone)))).toEqual([]);
     await pg.query(`update api_keys set created_by = $1 where key_hash = $2`, [a.ownerId, gone]); // nobody of that workspace
     expect(await open(gone)).toEqual([]);
+  });
+
+  it('end when their person leaves, and stay ended when they come back', async () => {
+    const who = newId();
+    const hash = 'ef'.repeat(32);
+    await pg.query(`insert into users (id, email, name) values ($1, 'leaver@alpha.test', 'Leaver')`, [who]);
+    const join = () => pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'admin')`, [newId(), a.workspaceId, who]);
+    await join();
+    await withTenant(db, { workspaceId: a.workspaceId, actorId: who }, (tx) => tx.insert(apiKeys).values({ id: newId(), workspaceId: a.workspaceId, name: 'Mine', prefix: 'c2ba_abcd', keyHash: hash, scopes: ['leads:read'], createdBy: who }));
+    expect(await open(hash)).toHaveLength(1);
+    await as(a, (tx) => tx.delete(memberships).where(eq(memberships.userId, who)));
+    await join();
+    expect(await open(hash)).toEqual([]);
   });
 
   it('refuse bad values and a key made in someone else’s name or workspace', async () => {
@@ -144,6 +157,19 @@ describe('webhooks', () => {
     expect(await as(a, (tx) => tx.select({ title: tasks.title, who: tasks.assigneeId }).from(tasks))).toEqual([{ title: 'Webhook turned off after a day of failures: gone.example.com', who: a.ownerId }]);
     await addLead(); // nothing is queued for one that is off
     expect(await log(id)).toHaveLength(2);
+  });
+
+  it('are not sent for a workspace that was deleted meanwhile', async () => {
+    const id = await hook(['lead.created'], b);
+    await addLead(b);
+    const { got, post } = answer({ status: 200, error: null });
+    await pg.query(`update workspaces set deleted_at = now() where id = $1`, [b.workspaceId]);
+    await sendWebhooks(db, key, post);
+    expect(got).toEqual([]);
+    await pg.query(`update workspaces set deleted_at = null where id = $1`, [b.workspaceId]);
+    await sendWebhooks(db, key, post);
+    expect(got).toHaveLength(1);
+    await drop(id, b);
   });
 
   it('take no real event made by hand, and refuse bad values', async () => {

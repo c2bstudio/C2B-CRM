@@ -64,6 +64,20 @@ alter function api_key_open(text) owner to auth_definer;
 revoke all on function api_key_open(text) from public;
 grant execute on function api_key_open(text) to app_user;
 
+/** A person who leaves takes their keys with them: coming back later does not bring the keys back. */
+create function revoke_keys_of_leaver() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update api_keys k set revoked_at = now() where k.workspace_id = old.workspace_id and k.created_by = old.user_id and k.revoked_at is null;
+  return null;
+end $$;
+grant update (revoked_at) on api_keys to auth_definer;
+alter function revoke_keys_of_leaver() owner to auth_definer;
+revoke all on function revoke_keys_of_leaver() from public;
+create trigger trg_memberships_revoke_keys after delete on memberships for each row execute function revoke_keys_of_leaver();
+
 -- Webhooks ----------------------------------------------------------------------
 
 create table webhooks (
@@ -239,7 +253,7 @@ create function webhook_claim(p_limit integer)
 begin
   return query
     with due as (
-      select d.id, h.url, h.secret_version from webhooks h cross join lateral (
+      select d.id, h.url, h.secret_version from webhooks h join workspaces w on w.id = h.workspace_id and w.deleted_at is null cross join lateral (
         select x.id, x.next_at from webhook_deliveries x where x.webhook_id = h.id and x.status = 'pending' and x.next_at <= now()
           order by x.next_at limit 5 for update skip locked) d
       where h.active and h.deleted_at is null order by d.next_at limit least(p_limit, 100)

@@ -75,6 +75,8 @@ export class WebhooksService {
       const version = now.version + (input.newSecret ? 1 : 0);
       const [row] = await tx.update(webhooks).set({
         ...(input.url !== undefined && { url: input.url }),
+        // The old address's failures do not count against a new one.
+        ...(input.url !== undefined && input.url !== now.url && { failingSince: null }),
         ...(input.events && { events: input.events }),
         // Turned on again it starts with a clean slate, and a day to prove itself.
         ...(input.active !== undefined && { active: input.active, gaveUpAt: null, failingSince: null }),

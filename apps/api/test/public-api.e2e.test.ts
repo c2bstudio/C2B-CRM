@@ -172,6 +172,12 @@ describe('webhooks', () => {
     expect(renewed.secret).toMatch(/^whsec_/);
     expect(renewed.secret).not.toBe(both[0]!.json().secret);
     expect((await call('POST', `/v1/webhooks/${body.id}/test`, undefined, owner)).json().error.code).toBe('webhook_off');
+    // The clock of failures runs per address.
+    const failing = () => pg.query(`update webhooks set failing_since = now() - interval '23 hours' where id = $1`, [body.id]);
+    await failing();
+    const same = (await edit({ expectedRevision: revision + 1, url: 'https://hooks.example.com/a' })).json() as Webhook;
+    expect(same.failingSince).not.toBeNull();
+    expect((await edit({ expectedRevision: revision + 2, url: 'https://hooks.example.com/b' })).json()).toMatchObject({ failingSince: null });
     for (const [token, status] of [[member, 403], [other, 404]] as const) {
       expect((await edit({ expectedRevision: 2, active: true }, token)).statusCode).toBe(status);
       expect((await call('DELETE', `/v1/webhooks/${body.id}`, undefined, token)).statusCode).toBe(status);
