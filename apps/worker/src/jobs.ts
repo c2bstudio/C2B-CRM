@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, sendSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -159,6 +159,14 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = credentialsKey();
       return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
+    },
+  },
+  {
+    name: 'sms.send',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = smsSetup();
+      return setup ? `tried ${await forMostOfAMinute(() => sendSms(db, setup))} SMS` : 'SMS is not set up';
     },
   },
   {

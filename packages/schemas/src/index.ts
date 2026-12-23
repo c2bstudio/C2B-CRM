@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -2081,6 +2081,64 @@ export type SetConsentInput = z.infer<typeof setConsentInput>;
 export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string }
 /** What someone said about messages to their phone; null: they never said. */
 export interface Consents { phone: string | null; whatsapp: Consent | null; sms: Consent | null }
+
+// SMS ---------------------------------------------------------------------------------
+/** The kinds of blank a DLT register knows. `packages/db/src/sms.ts` fills the same ones. */
+export const SMS_BLANK = /\{#(?:var|numeric|alphanumeric|url|urlott|cbn|email)#\}/g;
+export const smsBlankCount = (body: string): number => body.match(SMS_BLANK)?.length ?? 0;
+const dltNumber = (what: string) => z.string().check(z.trim(), z.regex(/^\d{10,25}$/, `Copy the ${what} from your DLT account: numbers only`));
+export const saveSmsSenderInput = z.strictObject({
+  header: z.string().check(z.trim(), z.toUpperCase(), z.regex(/^([A-Z]{6}|\d{6})$/, 'A sender id has 6 letters, like CODBLD, or 6 numbers for advertising')),
+  entityId: dltNumber('entity id'),
+});
+export type SaveSmsSenderInput = z.infer<typeof saveSmsSenderInput>;
+export interface SmsSettings {
+  /** False while this server has no account to send with. */
+  on: boolean;
+  /** What one part of an SMS takes from the wallet. */
+  pricePaise: number;
+  /** `ready`: it is added at the provider, so texts can be added and sent. */
+  sender: { header: string; entityId: string; ready: boolean } | null;
+}
+export const createSmsTemplateInput = z.strictObject({
+  id: v7Id,
+  name: z.string().check(z.trim(), z.minLength(1, 'Give it a name'), z.maxLength(100)),
+  kind: z.enum(['service', 'promotional']),
+  dltId: dltNumber('template id'),
+  /** Word for word as registered. */
+  body: z.string().check(z.trim(), z.minLength(1, 'Paste the text as it was approved'), z.maxLength(1000)),
+}).check(
+  z.refine((v) => smsBlankCount(v.body) <= 20, 'At most 20 blanks'),
+  z.refine((v) => !/\{#|#\}/.test(v.body.replace(SMS_BLANK, '')), 'Write each blank as {#var#}'),
+);
+export type CreateSmsTemplateInput = z.infer<typeof createSmsTemplateInput>;
+export interface SmsTemplate { id: string; name: string; kind: 'service' | 'promotional'; dltId: string; body: string; blanks: number }
+export const sendSmsInput = z.strictObject({
+  id: v7Id,
+  to: z.union([z.strictObject({ contactId: anyUuidParam }), z.strictObject({ leadId: anyUuidParam })]),
+  templateId: anyUuidParam,
+  params: z._default(z.array(z.string().check(z.overwrite((v) => v.replace(/\s+/g, ' ')), z.trim(), z.minLength(1, 'Fill in every blank'), z.maxLength(40, 'A blank takes at most 40 characters'))).check(z.maxLength(20)), []),
+  /** The sender says that this person agreed to advertising by SMS. Needed the first time. */
+  agreed: z._default(z.boolean(), false),
+});
+export type SendSmsInput = z.infer<typeof sendSmsInput>;
+export interface SmsMessage {
+  id: string; phone: string; body: string; parts: number; costPaise: number; status: 'queued' | 'sent' | 'delivered' | 'failed'; error: string | null;
+  /** When it goes out, while it waits. */
+  sendsAt: string | null;
+  author: string | null; createdAt: string;
+}
+export const listSmsQuery = z.strictObject({
+  contactId: z.optional(anyUuidParam), leadId: z.optional(anyUuidParam),
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+}).check(z.refine((v) => !(v.contactId && v.leadId), 'Pick a contact or a lead, not both'));
+export type ListSmsQuery = z.infer<typeof listSmsQuery>;
+export interface SmsPage { items: SmsMessage[]; nextCursor: string | null }
+/** A sender id that whoever runs the server still has to add at the provider. */
+export interface WaitingSmsSender { workspaceId: string; workspace: string; header: string; entityId: string; since: string }
+export const smsSenderReadyInput = z.strictObject({ header: z.string().check(z.maxLength(6)) });
+export type SmsSenderReadyInput = z.infer<typeof smsSenderReadyInput>;
 
 /** What a visitor sends. The first message starts the conversation. */
 export const visitorMessageInput = z.strictObject({

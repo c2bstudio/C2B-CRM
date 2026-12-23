@@ -97,6 +97,22 @@ Each workspace connects its own WhatsApp number through Meta's Cloud API, and pa
 
 Someone who writes STOP gets nothing more until they write START, or your team notes that they agreed again.
 
+### SMS
+
+SMS go to Indian mobile numbers through one MSG91 account that all workspaces share. Each one is paid from the wallet of the workspace's agency (`SMS_PRICE_PAISE` for each part), so billing must be set up too. Off until `MSG91_AUTH_KEY` and `MSG91_WEBHOOK_KEY` are set (API and worker).
+
+Indian rules (TRAI) want every business registered with a telecom operator's DLT portal, with its sender id and each text approved there. So a workspace first names its sender id and entity id in Settings, SMS. It then shows under Product metrics for whoever runs the server: add it at MSG91, then press "It is added". After that the workspace adds its approved texts, and only those can be sent.
+
+1. At MSG91, make an auth key for `MSG91_AUTH_KEY`, and make up a random text of at least 24 characters for `MSG91_WEBHOOK_KEY`. If you limit the key to IP addresses, add the server's.
+2. Under SMS, Webhook (New), make one webhook for each of the events "On Report Received", "Failed", "Delivered" and "Rejected", to `https://<api>/v1/webhooks/msg91`, as JSON, with this body (your own key in the first line):
+
+   ```json
+   { "key": "<MSG91_WEBHOOK_KEY>", "CRQID": "{{CRQID}}", "telNum": "{{telNum}}", "status": "{{status}}", "failureReason": "{{failureReason}}" }
+   ```
+3. To let people answer STOP, rent a number that receives SMS and have it post `{ "key": "<MSG91_WEBHOOK_KEY>", "telNum": "<their number>", "text": "<what they wrote>" }` to the same address. STOP counts for every workspace that sent them an SMS in the last 90 days, START takes it back. Without that number, your team notes it on the contact.
+
+Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
+
 ### Files
 
 Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.

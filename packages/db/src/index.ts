@@ -11,6 +11,7 @@ export {
 } from './webhooks.js';
 export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
 export { inboundSetup, proveInbound, readInbound, readMailboxes, sendAnswers, type InboundSetup, type MailSetup } from './mail.js';
+export { readSmsReport, sendSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
 export { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {

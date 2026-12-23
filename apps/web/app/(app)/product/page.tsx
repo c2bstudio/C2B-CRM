@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import type { ProductMetrics } from '@c2b/schemas';
+import type { ProductMetrics, WaitingSmsSender } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
@@ -35,6 +35,7 @@ export default function ProductPage() {
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={load}>Try again</Button></div>}
       {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      <SmsSenders />
       {data && week && recent && (
         <>
           <dl className="grid gap-4 sm:grid-cols-3">
@@ -53,6 +54,42 @@ export default function ProductPage() {
         </>
       )}
     </div>
+  );
+}
+
+/** Sender ids to add at the SMS provider by hand. Shows nothing while none wait. */
+function SmsSenders() {
+  const [waiting, setWaiting] = useState<WaitingSmsSender[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(() => api<WaitingSmsSender[]>('/v1/sms/senders').then(setWaiting, (err) => setError(errorMessage(err))), []);
+  useEffect(() => { void load(); }, [load]);
+  async function ready(w: WaitingSmsSender) {
+    if (!confirm(`Is ${w.header} added at the SMS provider, with entity id ${w.entityId}? ${w.workspace} can send from it at once.`)) return;
+    setBusy(true);
+    setError(null);
+    try { await api(`/v1/sms/senders/${w.workspaceId}/ready`, { method: 'POST', body: { header: w.header } }); } catch (err) { setError(errorMessage(err)); }
+    await load();
+    setBusy(false);
+  }
+  if (!waiting.length && !error) return null;
+  return (
+    <Card>
+      <CardHeader><CardTitle>SMS sender ids to add</CardTitle><CardDescription>Add each one at the SMS provider first, then say so here.</CardDescription></CardHeader>
+      <CardContent className="grid gap-3">
+        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {waiting.length > 0 && (
+          <ul className="divide-y rounded-lg border">
+            {waiting.map((w) => (
+              <li key={w.workspaceId} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm">
+                <span className="grid min-w-0"><span className="font-medium break-words">{w.header} · {w.workspace}</span><span className="text-muted-foreground">Entity id {w.entityId}, since {day(w.since)}</span></span>
+                <Button size="sm" variant="outline" disabled={busy} onClick={() => void ready(w)}>It is added</Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </CardContent>
+    </Card>
   );
 }
 

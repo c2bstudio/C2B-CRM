@@ -32,6 +32,8 @@ function when(iso: string): string {
 /** "edited this contact: email, phone", "added a quote". */
 function describe(item: TimelineItem, entity: CustomEntity, recordId: string): string {
   const [thing, verb = ''] = (item.action ?? '').split('.');
+  if (thing === 'sms') return 'sent an SMS';
+  if (thing === 'consent') return `noted that they ${verb === 'given' ? 'agreed to' : 'do not want'} ${item.fields?.[0] === 'sms' ? 'SMS' : 'WhatsApp messages'}`;
   if (thing === 'meeting') return verb === 'missed' ? 'marked a meeting as missed' : `${verb} a meeting`;
   const type = item.subject?.type ?? entity;
   const self = type === entity && item.subject?.id === recordId;

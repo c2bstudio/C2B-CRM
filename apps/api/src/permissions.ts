@@ -54,6 +54,8 @@ const RULES = {
   'product.metrics': ['owner', 'admin'],
   'mail_address.create': ['owner', 'admin'],
   'whatsapp.manage': ['owner', 'admin'],
+  // Migration 0061 enforces the same in row-level security.
+  'sms.manage': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.
   'payments.read': ['owner', 'admin', 'member', 'viewer'],
   'payments.write': ['owner', 'admin', 'member'],
