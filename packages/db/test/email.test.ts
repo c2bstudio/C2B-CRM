@@ -272,8 +272,11 @@ it('stops everything after a bounce, and only optional email after an unsubscrib
   // Their own way back into their account does not hang on what this workspace's mail met.
   const reset = newId();
   await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'password_reset', 'no@client.test', 'Reset', '{"heading":"Reset","lines":[]}')`, [reset, a.workspaceId]);
-  expect(await send()).toHaveLength(1);
-  expect((await state(reset)).status).toBe('sent');
+  // So do the link that confirms an address and word about their plan.
+  const ours = [newId(), newId()];
+  for (const [i, kind] of ['verify_email', 'billing'].entries()) await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, $3, 'no@client.test', 'Yours', '{"heading":"Yours","lines":[]}')`, [ours[i], a.workspaceId, kind]);
+  expect(await send()).toHaveLength(3);
+  for (const id of [reset, ...ours]) expect((await state(id)).status).toBe('sent');
   // One workspace's list is not another's.
   expect(rows(await as(b.ownerId, (tx) => tx.execute(sql`select id from email_suppressions`), b))).toEqual([]);
   const other = newId();
@@ -342,6 +345,7 @@ it('is a step of a workflow, to the lead or the contact behind a record', async 
 
 it('stops at ten a day to one address, and at a number a day for the workspace, by hand and by workflow apart', async () => {
   const c = await seedWorkspaceWithOwner(db, 'Gamma');
+  await pg.query('update users set email_verified_at = now()');
   const limit = (kind: 'workflow' | 'hand', to: string, w = c) => as(w.ownerId, (tx) => emailLimit(tx, kind, to), w);
   const fill = (kind: string, n: number, to: string, age = '1 hour') => pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by, created_at)
     select gen_random_uuid(), $1, $2, replace($3, '#', n::text), 'x', '{}', $4, now() - $5::interval from generate_series(1, $6::int) n`, [c.workspaceId, kind, to, c.ownerId, age, n]);
@@ -369,6 +373,7 @@ it('stops at ten a day to one address, and at a number a day for the workspace, 
   // Many workspaces and people together: thirty.
   for (let i = 0; i < 3; i++) {
     const w = await seedWorkspaceWithOwner(db, `Many ${i}`);
+    await pg.query('update users set email_verified_at = now() where id = $1', [w.ownerId]);
     expect(await limit('hand', 'all@client.test', w)).toBeNull();
     await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) select gen_random_uuid(), $1, 'document', 'all@client.test', 'x', '{}', $2 from generate_series(1, 10)`, [w.workspaceId, w.ownerId]);
   }

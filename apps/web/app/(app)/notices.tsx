@@ -61,7 +61,7 @@ export function PlanNotice({ path }: { path: string }) {
   if (!plan?.enforced || path === '/settings/billing') return null;
   const full = (['contacts', 'people', 'workflows', 'clientLogins'] as (keyof PlanLimits)[]).filter((k) => { const max = plan.limits[k]; return max !== null && max > 1 && plan.used[k] >= max; });
   const days = plan.trialEndsAt ? Math.ceil((new Date(plan.trialEndsAt).getTime() - Date.now()) / DAY) : null;
-  if (!full.length && (days === null || days > 5)) return null;
+  if (!full.length && (days === null || days > 5 || days < 1)) return null;
   return (
     <Alert variant="brand" className="mb-6">
       <Gauge />

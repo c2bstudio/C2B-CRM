@@ -2,7 +2,7 @@ import { sql } from 'drizzle-orm';
 import { beforeAll, expect, it } from 'vitest';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
-import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+import { ownedDb, seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0057: a confirmed address, and one trial.
 
@@ -62,4 +62,15 @@ it('ends a trial once, when plans are enforced', async () => {
   expect((await pg.query("select subject from emails where kind = 'billing'")).rows).toEqual([{ subject: 'Your trial has ended' }]);
   await as((tx) => tx.execute(sql`select trial_begin()`));
   expect(await agency()).toMatchObject({ trial_done: true, days: 0 });
+});
+
+it('counts the address of everyone from before as confirmed', async () => {
+  const { pg: old, up } = await ownedDb('0057_');
+  try {
+    await old.query(`insert into users (id, email, name) values ($1, 'before@old.test', 'P')`, [newId()]);
+    await up();
+    expect((await old.query('select email_verified_at = created_at as ok from users')).rows).toEqual([{ ok: true }]);
+  } finally {
+    await old.close();
+  }
 });

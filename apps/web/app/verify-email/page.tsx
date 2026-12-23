@@ -10,7 +10,7 @@ export default function VerifyEmailPage() {
   const [token, setToken] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   useEffect(() => {
-    const load = () => setToken(window.location.hash.slice(1));
+    const load = () => { setToken(window.location.hash.slice(1)); setDone(false); };
     load();
     window.addEventListener('hashchange', load);
     return () => window.removeEventListener('hashchange', load);
@@ -33,7 +33,8 @@ export default function VerifyEmailPage() {
         fields={[{ name: 'token', label: 'Link', type: 'hidden', defaultValue: token }]}
         submit={async (body) => {
           await api('/v1/auth/verify-email', { method: 'POST', body });
-          setDone(true);
+          // Another link may have been opened meanwhile: that one is not used yet.
+          if (window.location.hash.slice(1) === token) setDone(true);
         }}
         footer={{ text: 'Link too old?', href: '/', link: 'Open the app for a new one' }}
       />

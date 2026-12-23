@@ -1,9 +1,11 @@
-import { BadRequestException, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { readText } from '@c2b/db';
 import type { Config } from './config.js';
 
 /**
  * Asks Cloudflare Turnstile whether a person passed its check; nothing to ask
- * while no key is set. When Cloudflare does not answer, `ifDown` decides: a
+ * while no key is set. When Cloudflare does not answer, or does not know our
+ * key (our fault, not the visitor's), `ifDown` decides: a
  * client's enquiry is let through (its other guards remain), a new account is not.
  */
 export async function botCheck(config: Config, token: string | undefined, ip: string | undefined, ifDown: 'allow' | 'refuse'): Promise<void> {
@@ -16,8 +18,11 @@ export async function botCheck(config: Config, token: string | undefined, ip: st
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' },
       body: JSON.stringify({ secret: config.TURNSTILE_SECRET_KEY, response: token, ...(ip && { remoteip: ip }) }),
     });
-    const said = (await res.json()) as { success?: unknown; 'error-codes'?: unknown };
-    if (typeof said.success !== 'boolean' || res.status >= 500 || (Array.isArray(said['error-codes']) && said['error-codes'].includes('internal-error'))) throw new Error('no answer');
+    const said = JSON.parse(await readText(res, 100_000)) as { success?: unknown; 'error-codes'?: unknown };
+    const codes: unknown[] = Array.isArray(said['error-codes']) ? said['error-codes'] : [];
+    const badKey = codes.includes('invalid-input-secret') || codes.includes('missing-input-secret');
+    if (badKey) new Logger('BotCheck').error('Cloudflare does not accept TURNSTILE_SECRET_KEY, so visitors are not checked');
+    if (typeof said.success !== 'boolean' || res.status >= 500 || badKey || codes.includes('internal-error')) throw new Error('no answer');
     ok = said.success;
   } catch {
     if (ifDown === 'allow') return;

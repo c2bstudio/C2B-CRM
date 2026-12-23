@@ -66,6 +66,9 @@ it('checks visitors of a form, but keeps the enquiry when the check is down', as
   const send = (turnstile?: string) => call('POST', `/v1/public-forms/${form.id}/submissions`, { id: newId(), started: open.started, values: { name: 'Visitor', email: 'v@site.test' }, ...(turnstile && { turnstile }) });
   expect((await send()).json().error.code).toBe('bot_check');
   expect((await send('token')).statusCode).toBe(200);
-  answer = () => new Response('oops', { status: 502 });
-  expect((await send('token')).statusCode).toBe(200);
+  // Nor is it lost when the key on our side is wrong.
+  for (const down of [() => new Response('oops', { status: 502 }), () => new Response(JSON.stringify({ success: false, 'error-codes': ['invalid-input-secret'] }))]) {
+    answer = down;
+    expect((await send('token')).statusCode).toBe(200);
+  }
 });
