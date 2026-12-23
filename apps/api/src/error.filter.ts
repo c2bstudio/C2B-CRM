@@ -29,6 +29,13 @@ export class SafeErrorFilter implements ExceptionFilter {
       return;
     }
 
+    // Text Postgres cannot hold (a null character, half an emoji): the sender's to correct, whichever field it came in.
+    const pg = (err as { cause?: { code?: string; message?: string } }).cause;
+    if (pg?.code === '22021' || pg?.code === '22P05' || (pg?.code === '22P02' && /for type json/.test(pg.message ?? ''))) {
+      reply.status(400).send({ error: { code: 'invalid_input', message: 'The text has a character that cannot be stored. Remove it and try again.' } });
+      return;
+    }
+
     const ref = req.id;
     // No-op unless Sentry is configured. The event is scrubbed in instrument.ts.
     Sentry.captureException(err, { tags: { requestId: ref, route: req.routeOptions?.url ?? 'unmatched' } });

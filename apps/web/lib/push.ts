@@ -11,19 +11,21 @@ export const WORKER = `/sw.js?api=${encodeURIComponent(API_URL)}`;
 export type PushState = 'loading' | 'unsupported' | 'unavailable' | 'blocked' | 'off' | 'on';
 
 const supported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
-/** Only real builds have the worker, and `ready` would wait for one for ever. */
-const registration = async () => (await navigator.serviceWorker.getRegistration()) ?? null;
+/** What a promise gives, or null when it takes longer than this. */
+const within = <T,>(ms: number, p: Promise<T>) => Promise.race([p, new Promise<null>((done) => { setTimeout(() => done(null), ms); })]);
+/** Only real builds have the worker. On a first visit it is still starting, and if it cannot, `ready` waits for ever. */
+const registration = async () => (process.env.NODE_ENV === 'production' ? within(5000, navigator.serviceWorker.ready) : null);
 
 /** Who turned them on here: a browser keeps its subscription whoever signs in next. */
 const OWNER = 'push-owner';
 const isMine = (userId: string) => { try { return localStorage.getItem(OWNER) === userId; } catch { return false; } };
 const setOwner = (userId: string | null) => { try { if (userId) localStorage.setItem(OWNER, userId); else localStorage.removeItem(OWNER); } catch { /* storage is blocked: it counts as nobody's */ } };
 
-const subscription = async () => (supported() ? (await (await registration())?.pushManager.getSubscription()) ?? null : null);
+const subscription = async () => (supported() ? (await (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription()) ?? null : null);
 const keyOf = (sub: PushSubscription) => btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey ?? new ArrayBuffer(0)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 async function check(userId: string): Promise<PushState> {
-  if (!supported() || !(await registration())) return 'unsupported';
+  if (!supported() || process.env.NODE_ENV !== 'production') return 'unsupported';
   const { publicKey } = await api<PushSetup>('/v1/push');
   if (!publicKey) return 'unavailable';
   if (Notification.permission === 'denied') return 'blocked';
@@ -44,7 +46,8 @@ export async function turnOffPush(): Promise<void> {
   const sub = await subscription();
   setOwner(null);
   if (!sub) return;
-  await api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}); // the push service tells the server later
+  // Signing out waits for this, so not for long; if it fails, the push service tells the server later.
+  await within(3000, api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}));
   await sub.unsubscribe();
 }
 
@@ -61,6 +64,14 @@ export function usePush(userId: string) {
     return () => { live = false; };
   }, [userId]);
 
+  // Allowed in the browser's settings meanwhile: seen when they come back.
+  useEffect(() => {
+    if (state !== 'blocked') return;
+    const again = () => { if (Notification.permission !== 'denied') setState('off'); };
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
+  }, [state]);
+
   const turn = useCallback(async (on: boolean) => {
     setBusy(true);
     setError(null);
@@ -73,7 +84,12 @@ export function usePush(userId: string) {
       if ((await Notification.requestPermission()) !== 'granted') return setState(Notification.permission === 'denied' ? 'blocked' : 'off');
       const { publicKey } = await api<PushSetup>('/v1/push');
       if (!publicKey) return setState('unavailable');
-      const manager = (await registration())!.pushManager;
+      const manager = (await registration())?.pushManager;
+      if (!manager) {
+        setError('This browser is still getting ready. Try again in a moment.');
+        return;
+      }
+      setOwner(userId); // first, or a check already under way takes the new one for somebody else's
       await (await manager.getSubscription())?.unsubscribe(); // may be from an older key
       const sub = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: publicKey });
       try {
@@ -82,9 +98,9 @@ export function usePush(userId: string) {
         await sub.unsubscribe();
         throw err;
       }
-      setOwner(userId);
       setState('on');
     } catch (err) {
+      if (on) setOwner(null);
       setError(err instanceof DOMException ? 'This browser could not turn them on. Try again later.' : errorMessage(err));
     } finally {
       setBusy(false);

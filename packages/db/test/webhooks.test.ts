@@ -318,6 +318,32 @@ describe('webhooks', () => {
     await Promise.all([drop(id), drop(elsewhere, b)]);
   });
 
+  it('keep their rules in the database, and out of a viewer’s hands', async () => {
+    const id = await hook(['lead.created']);
+    await addLead();
+    const refused = (query: string, values: unknown[], code: string) => expect(pg.query(query, values), query).rejects.toMatchObject({ code });
+    for (const bad of ['attempts = -1', 'last_status = 99', 'last_status = 600', "last_error = repeat('x', 61)", 'secret_version = 0', "status = 'sent'", "data = '[]'"]) {
+      await refused(`update webhook_deliveries set ${bad} where webhook_id = $1`, [id], '23514');
+    }
+    for (const bad of ['secret_version = 0', 'revision = -1', 'old_secret_version = 1', 'gave_up_at = now()', "events = '{}'", "url = 'http://example.com'"]) {
+      await refused(`update webhooks set ${bad} where id = $1`, [id], '23514');
+    }
+    const theirs = newId();
+    await as(b, (tx) => tx.insert(apiKeys).values({ id: theirs, workspaceId: b.workspaceId, name: 'Theirs', prefix: 'c2ba_abcd', keyHash: newId().replaceAll('-', '').repeat(2), scopes: ['webhooks:write'], createdBy: b.ownerId }));
+    await refused('update webhooks set api_key_id = $2 where id = $1', [id, theirs], '23503');
+    await refused('update webhooks set created_by = $2 where id = $1', [id, b.ownerId], '23503');
+    await refused(`insert into webhook_deliveries (id, workspace_id, webhook_id, event_id, event, data) values ($1, $2, $3, $1, 'ping', '{}')`, [newId(), b.workspaceId, id], '23503');
+
+    await role('viewer');
+    await expect(hook(['lead.created'])).rejects.toThrow();
+    await as(a, (tx) => tx.update(webhooks).set({ active: false }).where(eq(webhooks.id, id)));
+    await as(a, (tx) => tx.update(webhookDeliveries).set({ attempts: 9 }).where(eq(webhookDeliveries.webhookId, id)));
+    await role('owner');
+    expect(await as(a, (tx) => tx.select({ active: webhooks.active }).from(webhooks).where(eq(webhooks.id, id)))).toEqual([{ active: true }]);
+    expect((await log(id)).map((d) => d.attempts)).toEqual([0]);
+    await drop(id);
+  });
+
   it('never call an address inside a network', async () => {
     for (const ip of ['127.0.0.1', '10.1.2.3', '172.20.0.1', '192.168.1.1', '169.254.169.254', '100.64.0.1', '0.0.0.0', '224.0.0.1', '255.255.255.255', '::1', '::', 'fe80::1', 'fc00::1', '::ffff:10.0.0.1', '64:ff9b::a00:1', '2002:a00:1::', '2001:db8::1', 'nonsense']) expect(isPublicAddress(ip), ip).toBe(false);
     for (const ip of ['8.8.8.8', '172.32.0.1', '2606:4700:4700::1111', '2404:6800:4007::200e']) expect(isPublicAddress(ip), ip).toBe(true);
