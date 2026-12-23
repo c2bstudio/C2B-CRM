@@ -68,6 +68,30 @@ describe('the portal role', () => {
     expect(await portal('select name from projects', made.theirs!.user)).toEqual([]);
   });
 
+  it('hides what the last person said, even an answer timed after their access ended', async () => {
+    const { user } = made.mine!;
+    const [project] = (await pg.query<{ id: string }>(`select id from projects where name = 'mine'`)).rows;
+    const say = (at: string) => pg.query(`insert into client_answers (id, workspace_id, portal_user_id, holder, signed_as, project_id, subject, version, answer, created_at)
+      select $1, workspace_id, id, holder, 'Mine', $2, 'Design', 'v', 'approved', now() + $3::interval from portal_users where id = $4`, [newId(), project!.id, at, user]);
+    await say('1 minute');
+    expect(await portal('select answer from client_answers')).toHaveLength(1);
+    await pg.query(`update portal_users set disabled_at = now() where id = $1`, [user]);
+    await pg.query(`update portal_users set disabled_at = null where id = $1`, [user]);
+    await pg.query(`insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (decode($1, 'hex'), $2, $3, now() + interval '1 day')`, [session(user), a.workspaceId, user]);
+    expect(await portal('select answer from client_answers')).toEqual([]);
+    await say('0');
+    expect(await portal('select answer from client_answers')).toHaveLength(1);
+    await expect(pg.query('update portal_users set holder = 0 where id = $1', [user])).rejects.toThrow(/portal_users_holder_check/);
+    await expect(pg.query('update client_answers set holder = 0')).rejects.toThrow(/client_answers_holder_check/);
+  });
+
+  it('counts every change of a proposal, whatever the writer says', async () => {
+    const id = newId();
+    await pg.query(`insert into quotes (id, workspace_id, number, title) values ($1, $2, 900, 'Q')`, [id, a.workspaceId]);
+    await pg.query(`update quotes set notes = 'x', revision = 1 where id = $1`, [id]);
+    expect((await pg.query('select revision from quotes where id = $1', [id])).rows).toEqual([{ revision: 2 }]);
+  });
+
   it('keeps password and link hashes, and sessions, from the app', async () => {
     const app = (q: string) => withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)));
     for (const q of ['select password_hash from portal_users', 'select link_hash from portal_users', 'select * from portal_sessions', `update portal_users set password_hash = 'x'`, 'delete from client_answers']) {

@@ -670,8 +670,8 @@ export type CreateQuoteInput = z.infer<typeof createQuoteInput>;
 
 /** Content (title, contact, currency, items, valid until) changes only in draft; status and notes any time. */
 export const updateQuoteInput = z.object({
-  /** The `updatedAt` the page showed; refused as stale when the proposal changed since, such as by the client's answer. */
-  expectedUpdatedAt: z.optional(z.iso.datetime()),
+  /** The `revision` the page showed; refused as stale when the proposal changed since, such as by the client's answer. */
+  expectedRevision: z.optional(z.number().check(z.int(), z.minimum(1))),
   title: z.optional(quoteTitle),
   status: z.optional(quoteStatus),
   ...quoteFields,
@@ -692,7 +692,7 @@ export interface Quote {
   items: QuoteItem[]; subtotalPaise: number; taxPaise: number; totalPaise: number;
   notes: string | null; validUntil: string | null;
   sentAt: string | null; acceptedAt: string | null; declinedAt: string | null;
-  createdAt: string; updatedAt: string;
+  revision: number; createdAt: string; updatedAt: string;
 }
 export interface QuotePage { items: Quote[]; nextCursor: string | null }
 
@@ -1843,4 +1843,4 @@ export interface PortalHome { workspaceId: string; name: string; email: string; 
 /** Seen by the team: a contact's portal access, or null when never invited. */
 export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
 export interface IssuedPortalLink { access: PortalAccess; url: string }
-export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; createdAt: string }
+export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; /** About the work as it is now, not an earlier version. */ current: boolean; createdAt: string }

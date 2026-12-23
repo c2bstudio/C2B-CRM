@@ -161,10 +161,10 @@ export class PortalService {
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update'); // held, so a link used just now counts
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
-      // A login that ended, or none so far with papers already sent: whoever has this address now may be someone else.
-      const unsure = had ? moved || !!had.disabledAt : await this.hasPapers(tx, contactId);
+      // A login that ended, or none so far with work already there: whoever has this address now may be someone else.
+      const unsure = had ? moved || !!had.disabledAt : await this.hasWork(tx, contactId);
       if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
-        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every proposal and invoice already sent to this contact, and can answer the open ones. Is it the same client?` } });
+        throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and every proposal and invoice already sent, and can answer the open ones. Is it the same client?` } });
       }
       const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
       let row;
@@ -186,11 +186,14 @@ export class PortalService {
     });
   }
 
-  private async hasPapers(tx: Tx, contactId: string): Promise<boolean> {
+  /** Anything a first login would show: whoever has this address now may not be who it was made for. */
+  private async hasWork(tx: Tx, contactId: string): Promise<boolean> {
     const [quote] = await tx.select({ id: quotes.id }).from(quotes).where(and(eq(quotes.contactId, contactId), ne(quotes.status, 'draft'), isNull(quotes.deletedAt))).limit(1);
     if (quote) return true;
     const [invoice] = await tx.select({ id: invoices.id }).from(invoices).where(and(eq(invoices.contactId, contactId), ne(invoices.status, 'draft'), isNull(invoices.deletedAt))).limit(1);
-    return !!invoice;
+    if (invoice) return true;
+    const [project] = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.contactId, contactId), isNull(projects.deletedAt))).limit(1);
+    return !!project;
   }
 
   /** Ends access and every session at once. Repeating it changes nothing. */
@@ -212,7 +215,12 @@ export class PortalService {
       if (!(await tx.select({ id: table.id }).from(table).where(and(eq(table.id, id), isNull(table.deletedAt)))).length) throw notFound(kind === 'projects' ? 'Project' : 'Proposal');
       const list = await tx.select({
         id: clientAnswers.id, signedAs: clientAnswers.signedAs, subject: clientAnswers.subject, answer: clientAnswers.answer, comment: clientAnswers.comment, createdAt: clientAnswers.createdAt,
-      }).from(clientAnswers).where(eq(kind === 'projects' ? clientAnswers.projectId : clientAnswers.quoteId, id)).orderBy(desc(clientAnswers.createdAt)).limit(LIST);
+        current: kind === 'projects'
+          ? sql<boolean>`exists (select from milestones m where m.workspace_id = client_answers.workspace_id and m.id = client_answers.milestone_id
+              and client_answers.version = milestone_version(m.revision, portal_who(portal_users.contact_id, portal_users.holder), m.created_at))`
+          : sql<boolean>`exists (select from quotes q where q.workspace_id = client_answers.workspace_id and q.id = client_answers.quote_id and q.status <> 'draft'
+              and client_answers.version = quote_version(q.title, q.currency, q.items, q.valid_until, portal_who(portal_users.contact_id, portal_users.holder), q.sent_at))`,
+      }).from(clientAnswers).innerJoin(portalUsers, eq(portalUsers.id, clientAnswers.portalUserId)).where(eq(kind === 'projects' ? clientAnswers.projectId : clientAnswers.quoteId, id)).orderBy(desc(clientAnswers.createdAt)).limit(LIST);
       return list.map((a) => ({ ...a, createdAt: a.createdAt.toISOString() }));
     });
   }

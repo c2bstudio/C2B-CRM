@@ -108,7 +108,7 @@ export function ClientAnswers({ kind, id }: { kind: 'projects' | 'quotes'; id: s
           <ul className="grid gap-3 text-sm">
             {items.map((a) => (
               <li key={a.id} className="min-w-0 break-words">
-                <p><span className="font-medium">{a.signedAs}</span> {SAID[a.answer]} {a.subject} <span className="text-muted-foreground">on {when(a.createdAt)}</span></p>
+                <p><span className="font-medium">{a.signedAs}</span> {SAID[a.answer]} {a.subject} <span className="text-muted-foreground">on {when(a.createdAt)}{!a.current && ', about an earlier version'}</span></p>
                 {a.comment && <p className="mt-1 whitespace-pre-wrap text-muted-foreground">{a.comment}</p>}
               </li>
             ))}

@@ -16,8 +16,8 @@ create table portal_users (
   link_hash       bytea constraint uq_portal_users_link unique check (octet_length(link_hash) = 32),
   link_expires_at timestamptz,
   disabled_at     timestamptz,
-  -- Since when the login is this person's. What was said before then may be someone else's.
-  known_since     timestamptz not null default now(),
+  -- Goes up each time the login may have passed to someone else. What was said under another number is not theirs.
+  holder          integer not null default 1 check (holder >= 1),
   last_sign_in_at timestamptz,
   created_at      timestamptz not null default now(),
   updated_at      timestamptz not null default now(),
@@ -32,7 +32,7 @@ create unique index uq_portal_users_email on portal_users (workspace_id, email) 
 create trigger trg_portal_users_updated before update on portal_users for each row execute function set_updated_at();
 
 -- The hashes are written but never read back by the app.
-grant select (id, workspace_id, contact_id, email, password_set_at, link_expires_at, disabled_at, last_sign_in_at, created_at, updated_at),
+grant select (id, workspace_id, contact_id, email, holder, password_set_at, link_expires_at, disabled_at, last_sign_in_at, created_at, updated_at),
   insert (id, workspace_id, contact_id, email, link_hash, link_expires_at),
   update (email, link_hash, link_expires_at, disabled_at, updated_at) on portal_users to app_user;
 alter table portal_users enable row level security;
@@ -64,6 +64,7 @@ create table client_answers (
   id             uuid primary key,
   workspace_id   uuid not null references workspaces (id) on delete restrict,
   portal_user_id uuid not null,
+  holder         integer not null check (holder >= 1),
   signed_as      text not null check (char_length(signed_as) between 1 and 500),
   quote_id       uuid,
   milestone_id   uuid,
@@ -94,6 +95,14 @@ alter table client_answers force row level security;
 create policy client_answers_read on client_answers for select to app_user
   using (workspace_id = (select app_workspace_id()) and (select app_role()) is not null);
 
+-- Counts every change of a proposal, so a page that shows an older one cannot replace what the client just decided.
+alter table quotes add column revision integer not null default 1 check (revision >= 1);
+create function bump_quote_revision() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$ begin new.revision := old.revision + 1; return new; end $$;
+create trigger trg_quotes_revision before update on quotes for each row execute function bump_quote_revision();
+
 grant select, update on portal_users to auth_definer;
 grant select, insert, update, delete on portal_sessions to auth_definer;
 grant select, insert on client_answers to auth_definer;
@@ -122,7 +131,7 @@ create function forget_portal_password() returns trigger
 begin
   new.password_hash := null;
   new.password_set_at := null;
-  new.known_since := now();
+  new.holder := old.holder + 1;
   return new;
 end $$;
 create trigger trg_portal_users_forget before update on portal_users for each row
@@ -258,17 +267,21 @@ create function app_portal_contact() returns uuid
       where u.id = app_actor_id() and u.workspace_id = app_workspace_id() and u.disabled_at is null
   $$;
 
-/** Since when this login has been the same person's. */
-create function app_portal_since() returns timestamptz
+/** Which person of this login is here now. */
+create function app_portal_holder() returns integer
   language sql stable security definer
   set search_path = public, pg_temp
-  as $$ select u.known_since from portal_users u where u.id = app_actor_id() and u.workspace_id = app_workspace_id() $$;
+  as $$ select u.holder from portal_users u where u.id = app_actor_id() and u.workspace_id = app_workspace_id() $$;
 
 /** Names the person a version is shown to. */
+create function portal_who(p_contact uuid, p_holder integer) returns text
+  language sql immutable
+  set search_path = public, pg_temp
+  as $$ select p_contact || '/' || p_holder $$;
 create function app_portal_who() returns text
   language sql stable
   set search_path = public, pg_temp
-  as $$ select app_portal_contact() || '/' || extract(epoch from app_portal_since()) $$;
+  as $$ select portal_who(app_portal_contact(), app_portal_holder()) $$;
 
 /** The names at the top of the portal. */
 create function portal_me() returns table (name text, email text, business text)
@@ -320,6 +333,7 @@ create function portal_answer(p_id uuid, p_quote uuid, p_milestone uuid, p_versi
 declare
   ws uuid := app_workspace_id();
   me uuid := app_actor_id();
+  held integer;
   client contacts;
   had client_answers;
   q quotes;
@@ -329,7 +343,9 @@ declare
 begin
   if num_nonnulls(p_quote, p_milestone) <> 1 then return 'not_found'; end if;
   -- Held to the end: once the team is told that access has ended, no answer can still come in.
-  perform from portal_users u where u.workspace_id = ws and u.id = me and u.disabled_at is null for share;
+  select u.holder into held from portal_users u where u.workspace_id = ws and u.id = me and u.disabled_at is null for share;
+  if not found then return 'not_found'; end if;
+  perform from portal_sessions s where s.workspace_id = ws and s.portal_user_id = me and s.token_hash = app_portal_session() for share; -- the same for signing out
   if not found then return 'not_found'; end if;
   select c.* into client from contacts c where c.workspace_id = ws and c.id = app_portal_contact();
   if not found then return 'not_found'; end if;
@@ -359,15 +375,15 @@ begin
     about := m.name;
   end if;
 
-  insert into client_answers (id, workspace_id, portal_user_id, signed_as, quote_id, milestone_id, project_id, subject, version, answer, comment, ip)
-    values (p_id, ws, me, client.name, q.id, m.id, m.project_id, about, p_version, p_answer, p_comment, p_ip);
+  insert into client_answers (id, workspace_id, portal_user_id, holder, signed_as, quote_id, milestone_id, project_id, subject, version, answer, comment, ip)
+    values (p_id, ws, me, held, client.name, q.id, m.id, m.project_id, about, p_version, p_answer, p_comment, p_ip);
   insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, ip)
     values (gen_random_uuid(), ws, 'portal_user', me, case when q.id is not null then 'quote.' || p_answer else 'project.client_' || p_answer end,
       case when q.id is not null then 'quote' else 'project' end, coalesce(q.id, m.project_id), p_ip);
 
   -- The client's owner if still here, else the longest-standing owner of the workspace. Held, so someone leaving now cannot undo the answer.
   select s.user_id into assignee from memberships s where s.workspace_id = ws and (s.role = 'owner' or (s.user_id = client.owner_id and s.role <> 'viewer'))
-    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for key share;
+    order by (s.user_id = client.owner_id) desc nulls last, s.created_at limit 1 for no key update;
   insert into tasks (id, workspace_id, title, assignee_id, due_at, quote_id, project_id, create_hash)
     values (gen_random_uuid(), ws, btrim(left(format(case p_answer when 'changes' then '%s asked for changes: %s' else '%s ' || p_answer || ': %s' end, left(client.name, 80), about), 200)),
       assignee, now(), q.id, m.project_id, sha256(p_id::text::bytea));
@@ -379,7 +395,7 @@ grant select (id, workspace_id, name, contact_id, status, progress, start_on, du
 grant select (id, workspace_id, project_id, name, position, due_on, done_at, client_visible, revision, created_at) on milestones to portal_user;
 grant select (id, workspace_id, contact_id, title, status, currency, total_paise, fy, seq, due_on, issued_at, created_at, deleted_at) on invoices to portal_user;
 grant select (id, workspace_id, contact_id, number, title, status, currency, items, total_paise, valid_until, sent_at, deleted_at) on quotes to portal_user;
-grant select (workspace_id, portal_user_id, quote_id, milestone_id, project_id, version, answer, comment, created_at) on client_answers to portal_user;
+grant select (workspace_id, portal_user_id, holder, quote_id, milestone_id, project_id, version, answer, comment, created_at) on client_answers to portal_user;
 create policy projects_portal on projects for select to portal_user
   using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and deleted_at is null);
 create policy milestones_portal on milestones for select to portal_user
@@ -390,16 +406,18 @@ create policy invoices_portal on invoices for select to portal_user
 create policy quotes_portal on quotes for select to portal_user
   using (workspace_id = (select app_workspace_id()) and contact_id = (select app_portal_contact()) and status <> 'draft' and parties is not null and deleted_at is null);
 create policy client_answers_portal on client_answers for select to portal_user
-  using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null and created_at >= (select app_portal_since()));
+  using (workspace_id = (select app_workspace_id()) and portal_user_id = (select app_actor_id()) and (select app_portal_contact()) is not null and holder = (select app_portal_holder()));
 
 grant execute on function known_time_zone(text) to auth_definer;
 revoke all on function forget_portal_password(), end_portal_of_old_address(), end_portal_sessions(), portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
-  portal_session(bytea), portal_end_session(bytea), app_portal_session(), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who(),
+  portal_session(bytea), portal_end_session(bytea), app_portal_session(), app_portal_contact(), portal_me(), portal_document(uuid, uuid), quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_who(uuid, integer), app_portal_who(),
   portal_answer(uuid, uuid, uuid, text, text, text, inet) from public;
 grant execute on function portal_find_user(uuid, citext), portal_start_session(uuid, text, bytea), portal_open_link(bytea), portal_use_link(bytea, text, bytea),
   portal_session(bytea), portal_end_session(bytea) to app_user;
 grant execute on function app_portal_contact(), portal_me(), portal_document(uuid, uuid), portal_answer(uuid, uuid, uuid, text, text, text, inet) to portal_user;
-grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_since(), app_portal_who() to portal_user, auth_definer;
+grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), app_portal_holder(), portal_who(uuid, integer), app_portal_who() to portal_user, auth_definer;
+-- The team sees whether an answer is about the work as it is now.
+grant execute on function quote_version(text, text, jsonb, date, text, timestamptz), milestone_version(integer, text, timestamptz), portal_who(uuid, integer) to app_user;
 grant execute on function app_portal_session() to auth_definer;
 alter function end_portal_sessions() owner to auth_definer;
 alter function portal_find_user(uuid, citext) owner to auth_definer;
@@ -409,7 +427,7 @@ alter function portal_use_link(bytea, text, bytea) owner to auth_definer;
 alter function portal_session(bytea) owner to auth_definer;
 alter function portal_end_session(bytea) owner to auth_definer;
 alter function app_portal_contact() owner to auth_definer;
-alter function app_portal_since() owner to auth_definer;
+alter function app_portal_holder() owner to auth_definer;
 alter function end_portal_of_old_address() owner to auth_definer;
 alter function portal_me() owner to auth_definer;
 alter function portal_document(uuid, uuid) owner to auth_definer;

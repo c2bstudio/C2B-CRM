@@ -128,6 +128,14 @@ describe('client sign-in', () => {
     expect((await signIn(email, 'second password 2')).statusCode).toBe(401);
   });
 
+  it('asks about the person first when a contact without a login already has a project', async () => {
+    const c = await contact('Reused');
+    await made('/v1/projects', { name: 'Theirs', contactId: c.id });
+    expect((await call('POST', `/v1/contacts/${c.id}/portal`, undefined, owner)).json().error.code).toBe('check_person');
+    const fresh = await contact('Fresh');
+    expect((await call('POST', `/v1/contacts/${fresh.id}/portal`, undefined, owner)).statusCode).toBe(200);
+  });
+
   it('slows guessing', async () => {
     const codes = [];
     for (let n = 0; n < 11; n++) codes.push((await client('POST', '/sign-in', '', { workspaceId: ws, email: 'guess@portal.test', password: 'x' }, '10.99.0.1')).statusCode);
@@ -217,13 +225,13 @@ describe('answers', () => {
     expect((await answer(a, { ...say, version, answer: 'declined' })).json().error.code).toBe('answered');
     expect((await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json().status).toBe('accepted');
     // The team's page from before the answer does not replace it; a fresh one may.
-    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined', expectedUpdatedAt: seen.updatedAt }, owner)).json().error.code).toBe('stale');
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined', expectedRevision: seen.revision }, owner)).json().error.code).toBe('stale');
     expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'declined' }, owner)).json().error.code).toBe('stale');
-    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'accepted', expectedUpdatedAt: seen.updatedAt }, owner)).statusCode).toBe(200);
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { status: 'accepted', expectedRevision: seen.revision }, owner)).statusCode).toBe(200);
     const now = (await call('GET', `/v1/quotes/${q.id}`, undefined, owner)).json();
-    expect((await call('PATCH', `/v1/quotes/${q.id}`, { notes: 'Called', expectedUpdatedAt: now.updatedAt }, owner)).statusCode).toBe(200);
+    expect((await call('PATCH', `/v1/quotes/${q.id}`, { notes: 'Called', expectedRevision: now.revision }, owner)).statusCode).toBe(200);
     const said = (await call('GET', `/v1/quotes/${q.id}/answers`, undefined, viewer)).json() as ClientAnswer[];
-    expect(said).toMatchObject([{ signedAs: 'Buyer', subject: 'Website and shop', answer: 'accepted' }]);
+    expect(said).toMatchObject([{ signedAs: 'Buyer', subject: 'Website and shop', answer: 'accepted', current: true }]);
     const todo = ((await call('GET', '/v1/tasks', undefined, owner)).json() as TaskPage).items;
     expect(todo.filter((t) => t.title.startsWith('Buyer accepted')).map((t) => t.title)).toEqual(['Buyer accepted: Website and shop']);
     expect((await call('GET', `/v1/quotes/${q.id}/answers`, undefined, other)).statusCode).toBe(404);
@@ -268,10 +276,11 @@ describe('answers', () => {
     await call('PATCH', `/v1/projects/${p.id}/milestones/${step}`, { name: 'Design v2' }, owner);
     expect((await now())!.answer).toMatchObject({ current: false });
     expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
-    expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment])).toEqual([['approved', null], ['changes', 'Bigger logo']]);
+    expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => [x.answer, x.comment, x.current])).toEqual([['approved', null, false], ['changes', 'Bigger logo', false]]);
     // Another person behind the same contact starts afresh, also from a page the first one left open.
     const approved = (await now())!.version;
     expect((await answer(a, { ...say, version: approved, answer: 'approved' })).statusCode).toBe(204);
+    expect(((await call('GET', `/v1/projects/${p.id}/answers`, undefined, owner)).json() as ClientAnswer[]).map((x) => x.current)).toEqual([true, false, false]);
     await call('PATCH', `/v1/contacts/${c.id}`, { email: 'successor@client.test' }, owner);
     const { url } = (await made(`/v1/contacts/${c.id}/portal`, { checkedEmail: 'successor@client.test' })) as IssuedPortalLink;
     a = cookieOf(await client('POST', '/link/use', '', { token: url.split('#')[1], password: PASSWORD }));

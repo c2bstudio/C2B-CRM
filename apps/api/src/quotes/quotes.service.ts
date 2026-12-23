@@ -14,7 +14,7 @@ const columns = {
   currency: quotes.currency, items: quotes.items, subtotalPaise: quotes.subtotalPaise, taxPaise: quotes.taxPaise,
   totalPaise: quotes.totalPaise, notes: quotes.notes, validUntil: quotes.validUntil,
   sentAt: quotes.sentAt, acceptedAt: quotes.acceptedAt, declinedAt: quotes.declinedAt,
-  createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
+  revision: quotes.revision, createdAt: quotes.createdAt, updatedAt: quotes.updatedAt,
 };
 type Row = Pick<typeof quotes.$inferSelect, keyof typeof columns>;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
@@ -138,7 +138,7 @@ export class QuotesService {
    */
   async update(ctx: AuthContext, id: string, input: UpdateQuoteInput, meta: RequestMeta): Promise<Quote> {
     assertCan(ctx.role, 'contacts.write');
-    const { expectedUpdatedAt, ...asked } = input;
+    const { expectedRevision, ...asked } = input;
     const changes = Object.fromEntries(Object.entries(asked).filter(([, v]) => v !== undefined)) as UpdateQuoteInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
     return this.inTenant(ctx, async (tx) => {
@@ -151,7 +151,7 @@ export class QuotesService {
 
       // A status it already has is a retry, not a stale page.
       const moves = changes.status !== undefined && changes.status !== current.status;
-      const unseen = expectedUpdatedAt ? expectedUpdatedAt !== current.updatedAt.toISOString() && (moves || changes.status === undefined || Object.keys(changes).length > 1)
+      const unseen = expectedRevision !== undefined ? expectedRevision !== current.revision && (moves || changes.status === undefined || Object.keys(changes).length > 1)
         // What a client decided is only replaced by someone who shows they saw it.
         : moves && (await tx.select({ id: clientAnswers.id }).from(clientAnswers).where(eq(clientAnswers.quoteId, id)).limit(1)).length > 0;
       if (unseen) {

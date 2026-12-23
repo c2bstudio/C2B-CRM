@@ -113,7 +113,7 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to, expectedUpdatedAt: quote.updatedAt } }));
+      stored(await api<Quote>(`/v1/quotes/${quote.id}`, { method: 'PATCH', body: { status: to, expectedRevision: quote.revision } }));
     } catch (err) {
       if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (here.current) setError(errorMessage(err));
@@ -242,7 +242,7 @@ function ProposalView({ id }: { id: string }) {
         </div>
       </div>
 
-      <ClientAnswers key={`answers/${quote.id}`} kind="quotes" id={quote.id} />
+      <ClientAnswers key={`answers/${quote.id}/${quote.status}`} kind="quotes" id={quote.id} />
       <TaskPanel key={quote.id} entity="quote" recordId={quote.id} canWrite={canWrite} />
     </div>
   );
