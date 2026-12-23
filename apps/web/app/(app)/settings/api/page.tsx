@@ -82,6 +82,8 @@ const NAMES: Record<ApiResource, string> = {
 };
 type Access = '' | 'read' | 'both';
 const FOR_CONNECTORS: Partial<Record<ApiResource, Access>> = Object.fromEntries(API_RESOURCES.map((r) => [r, CONNECTOR_SCOPES.includes(`${r}:write`) ? 'both' : 'read']));
+/** Webhooks decide where data is sent, so an assistant that reads other people's words gets no say in them. */
+const FOR_CLAUDE = { ...FOR_CONNECTORS, webhooks: '' as const };
 
 function Keys({ onRevoked }: { onRevoked: () => void }) {
   const list = useList<ApiKey>('/v1/api-keys');
@@ -150,7 +152,8 @@ function Keys({ onRevoked }: { onRevoked: () => void }) {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="submit"><Plus /> {busy ? 'Making…' : 'Make key'}</Button>
-              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CONNECTORS)}>Set the usual access for Claude, Zapier or n8n</Button>
+              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CLAUDE)}>Set the usual access for Claude</Button>
+              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CONNECTORS)}>Set the usual access for Zapier or n8n</Button>
             </div>
             <p className="text-xs text-muted-foreground">API address: <code className="font-mono break-all select-all">{API_URL}</code></p>
           </fieldset>

@@ -70,6 +70,12 @@ describe('an assistant (Model Context Protocol)', () => {
     expect((await names(['leads:read'])).map((t) => t.name)).toEqual(['list_leads', 'get_lead']);
     const all = await names(API_SCOPES);
     expect(new Set(all.map((t) => t.name)).size).toBe(all.length);
+    // Every route is there under a name of its own, and none takes an id both in its address and its body, where one would hide the other.
+    const { paths } = (await call('GET', '/v1/openapi.json')).json() as { paths: Record<string, Record<string, { requestBody?: { content: Record<string, { schema: { properties?: object } }> } }>> };
+    const routes = Object.entries(paths).flatMap(([path, methods]) => Object.entries(methods).map(([method, op]) => ({ path, method, op })));
+    expect(all).toHaveLength(routes.filter((r) => r.method !== 'delete' && !/webhooks|\/v1\/key$/.test(r.path)).length);
+    expect(routes.filter((r) => r.path.includes('{id}') && 'id' in (r.op.requestBody?.content['application/json']?.schema.properties ?? {})).map((r) => r.path)).toEqual([]);
+    expect(paths['/v1/mcp']).toBeUndefined();
     expect(all.filter((t) => /delete|webhook/.test(t.name))).toEqual([]);
     for (const t of all) expect(Object.keys(t.inputSchema.properties).length, t.name).toBeGreaterThan(0);
     expect(all.find((t) => t.name === 'add_lead')!.inputSchema.required).toEqual(['name']);
@@ -88,6 +94,7 @@ describe('an assistant (Model Context Protocol)', () => {
     expect(JSON.parse((await use(key, 'list_leads', { q: 'Once' })).text).items).toHaveLength(1);
     expect(await use(key, 'add_lead', { name: '' })).toMatchObject({ isError: true, text: expect.stringContaining('invalid_input') });
     expect(await use(key, 'add_lead', { name: 'A', role: 'admin' })).toMatchObject({ isError: true, text: expect.stringContaining('Unknown fields: role') });
+    expect(await use(key, 'get_lead', { id: '..' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
     expect(await use(key, 'get_lead', { id: '../contacts' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
     expect(await use((await makeKey(['leads:read'], other)).secret, 'get_lead', { id })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
     expect((await rpc(key, 'tools/call', { name: 'list_invoices', arguments: {} })).json().error.code).toBe(-32602);
@@ -105,6 +112,7 @@ describe('an assistant (Model Context Protocol)', () => {
     expect(await wrong(rpc(key, 'tools/list', {}, { 'mcp-method': 'ping' }))).toEqual([400, -32020]);
     const bare = { _meta: { 'io.modelcontextprotocol/protocolVersion': V } };
     expect(await wrong(app.inject({ method: 'POST', url: '/v1/mcp', headers: { authorization: `Bearer ${key}`, 'mcp-protocol-version': V, 'mcp-method': 'tools/list' }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: bare } }))).toEqual([400, -32602]);
+    for (const payload of [[], { id: 1, method: 'tools/list' }]) expect(await wrong(app.inject({ method: 'POST', url: '/v1/mcp', headers: { authorization: `Bearer ${key}` }, payload }))).toEqual([400, -32600]);
     expect(await wrong(rpc(key, 'resources/list'))).toEqual([404, -32601]);
     expect(await wrong(rpc(key, 'tools/list', {}, { origin: 'https://evil.test' }))).toEqual([403, 'bad_origin']);
     expect(await wrong(rpc(owner, 'tools/list'))).toEqual([403, 'not_a_key']); // a person's own session is not for this
@@ -122,7 +130,7 @@ describe('API keys', () => {
     const seen = new Set<string>();
     for (const [path, methods] of Object.entries(doc.paths)) {
       for (const [method, op] of Object.entries(methods)) {
-        if (path === '/v1/key' || path === '/v1/mcp') continue;
+        if (path === '/v1/key') continue;
         const scope = /scope (\S+)\.$/.exec(op.description)![1] as ApiScope;
         seen.add(scope);
         const url = path.replace(/\{\w+\}/g, newId());

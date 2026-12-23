@@ -91,6 +91,8 @@ export class McpService {
   private async run({ route, fields }: Entry, args: Record<string, unknown>, req: FastifyRequest): Promise<{ ok: boolean; text: string }> {
     const unknown = Object.keys(args).filter((k) => !fields.has(k));
     if (unknown.length) return { ok: false, text: `Unknown fields: ${unknown.join(', ').slice(0, 200)}. Use: ${[...fields].join(', ')}` };
+    // Checked before it goes into an address: ".." would lead to another route.
+    if ([...route.path.matchAll(/\{(\w+)\}/g)].some(([, name]) => !UUID.test(String(args[name!])))) return { ok: false, text: 'Not found (not_found)' };
     const rest = { ...args };
     const url = route.path.replace(/\{(\w+)\}/g, (_, name: string) => { const v = rest[name]; delete rest[name]; return encodeURIComponent(String(v)); });
     const reads = route.method === 'get';
@@ -103,6 +105,8 @@ export class McpService {
     return { ok: false, text: `${error?.message ?? 'That did not work'} (${error?.code ?? res.statusCode})` };
   }
 }
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 /** Reading, adding and changing. Deleting, and where webhooks send data, stay with people. */
 function toEntry(route: ApiRoute): Entry | null {

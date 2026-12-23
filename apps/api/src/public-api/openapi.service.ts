@@ -36,7 +36,8 @@ export class OpenApiService implements OnApplicationBootstrap {
         const args = (Reflect.getMetadata(ROUTE_ARGS_METADATA, metatype, name) ?? {}) as Record<string, { pipes: unknown[] }>;
         const [body, query] = [schemaOf(args, BODY), schemaOf(args, QUERY)];
         this.routes.push({ ...access, method, path, body, query });
-        (paths[path] ??= {})[method] = this.operation(access, method, path, body, query);
+        if (path !== '/v1/mcp') (paths[path] ??= {})[method] // speaks its own protocol, not this one
+          = this.operation(access, method, path, body, query);
       }
     }
     this.document = {
