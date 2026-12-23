@@ -40,7 +40,10 @@ export class DocumentsService {
 
   async get(ctx: AuthContext, kind: DocumentKind, id: string): Promise<PrintDocument> {
     assertCan(ctx.role, 'contacts.read');
-    return this.inTenant(ctx, async (tx) => toDocument(await this.read(tx, ctx, kind, id)));
+    return this.inTenant(ctx, async (tx) => {
+      const doc = await this.read(tx, ctx, kind, id);
+      return { ...toDocument(doc), ...(doc.assumed && { buyerAssumed: true as const }) };
+    });
   }
 
   /** The links that still open, newest first. */

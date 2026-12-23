@@ -153,7 +153,10 @@ describe('printed documents', () => {
     }
     const made = await share({ checked: true });
     expect(made.statusCode).toBe(201);
-    expect((await open(made.json().url)).json()).not.toHaveProperty('assumed');
+    // The team is told before it prints, the client is not.
+    expect((await call('GET', `/v1/invoices/${id}/document`, undefined, owner)).json()).toMatchObject({ buyerAssumed: true });
+    const seen = (await open(made.json().url)).json();
+    for (const key of ['assumed', 'buyerAssumed']) expect(seen).not.toHaveProperty(key);
   });
 
   it('keeps at most 20 live links to a document', async () => {

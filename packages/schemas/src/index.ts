@@ -1248,6 +1248,8 @@ export interface PrintDocument {
   /** Issued or sent on, and due by or valid until, as the workspace's calendar has them. */
   date: string | null; until: string | null;
   seller: DocumentParty; buyer: DocumentParty | null; placeOfSupply: string | null;
+  /** For the team only: issued before invoices kept their buyer, so these are the client's details from later. */
+  buyerAssumed?: true;
 }
 
 /** CGST and SGST inside one state, IGST across; none for a seller without a GSTIN or a state on either side. */

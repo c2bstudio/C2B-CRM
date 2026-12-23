@@ -15,6 +15,8 @@ import { errorMessage } from '@/lib/save';
 export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'invoices' | 'proposals'; id: string; /** Of a proposal: the sending on screen. */ sentAt?: string | null; draft: boolean; canWrite: boolean }) {
   const base = `/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${id}/links`;
   const [links, setLinks] = useState<DocumentLink[] | null>(null);
+  /** The list was asked for and answered, even if with an error. */
+  const [settled, setSettled] = useState(false);
   const [days, setDays] = useState('30');
   const [made, setMade] = useState<IssuedDocumentLink | null>(null);
   const [copied, setCopied] = useState(false);
@@ -27,11 +29,12 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   useEffect(() => {
     sending.current++;
     setLinks(null);
+    setSettled(false);
     setMade(null); // back in draft, its links ended
     setError(null);
     if (draft) return;
     let live = true;
-    api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); });
+    api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); }).finally(() => { if (live) setSettled(true); });
     return () => { live = false; };
   }, [base, draft, sentAt]);
 
@@ -79,7 +82,7 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
             <NativeSelect aria-label="Link works for" value={days} disabled={busy} onChange={(e) => setDays(e.target.value)}>
               <option value="7">7 days</option><option value="30">30 days</option><option value="90">90 days</option>
             </NativeSelect>
-            <Button variant="outline" disabled={busy || (!links && !error)} onClick={() => void share()}><Link2 /> Make link</Button>
+            <Button variant="outline" disabled={busy || !settled} onClick={() => void share()}><Link2 /> Make link</Button>
           </div>
         )}
         {made && (
