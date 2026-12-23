@@ -9,7 +9,7 @@ import { OpenApiService, type ApiRoute } from './openapi.service.js';
 
 /** Versions that say who they are on every request, and those that shake hands first. Newest first. */
 const MODERN = ['2026-07-28'];
-const LEGACY = ['2025-11-25', '2025-06-18', '2025-03-26'];
+const LEGACY = ['2025-11-25', '2025-06-18'];
 const META = 'io.modelcontextprotocol/';
 const SERVER = { name: 'c2b-crm', title: 'C2B CRM', version: '1' };
 const INSTRUCTIONS = 'The CRM of an agency: leads, contacts, companies, deals, tasks, projects, proposals and invoices. '
@@ -58,6 +58,8 @@ export class McpService {
     if (modern && (sent !== named || header('mcp-method') !== method || (method === 'tools/call' && header('mcp-name') !== params.name))) {
       return fail(400, -32020, 'The request headers do not match the body');
     }
+    const capabilities = (params._meta as Record<string, unknown> | undefined)?.[`${META}clientCapabilities`];
+    if (modern && (typeof capabilities !== 'object' || capabilities === null || Array.isArray(capabilities))) return fail(400, -32602, `_meta needs ${META}clientCapabilities`);
     const answer = (result: object, cache = false): McpReply => ({ status: 200, body: { jsonrpc: '2.0', id, result: {
       ...(modern && { resultType: 'complete', _meta: { [`${META}serverInfo`]: SERVER }, ...(cache && { ttlMs: 300_000, cacheScope: 'private' }) }), ...result,
     } } });
@@ -107,9 +109,13 @@ function toEntry(route: ApiRoute): Entry | null {
   const { scope, summary, method, path, body, query } = route;
   if (!scope || scope.startsWith('webhooks:') || method === 'delete') return null;
   const ids = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => name!);
-  // The server makes the id of a new record.
-  const { id: _made, ...own } = body?.properties ?? {};
-  const properties = { ...query?.properties, ...(method === 'post' ? own : body?.properties), ...Object.fromEntries(ids.map((name) => [name, { type: 'string', format: 'uuid' }])) };
+  const made = method === 'post' && body?.properties?.id;
+  const properties = {
+    ...query?.properties, ...body?.properties,
+    // Left out, the server makes one; sent, a repeated call finds the record of the first.
+    ...(made && { id: { ...made, description: 'Optional. A UUID version 7 of your own for the new record. Send the same one again when you repeat a call that got no answer, so nothing is added twice.' } }),
+    ...Object.fromEntries(ids.map((name) => [name, { type: 'string', format: 'uuid' }])),
+  };
   return {
     route, fields: new Set(Object.keys(properties)),
     tool: {

@@ -193,12 +193,12 @@ function Assistant() {
       <CardContent className="grid gap-4 text-sm">
         <ol className="grid list-decimal gap-2 pl-5">
           <li>Make a key above, named Claude. Choose Read for everything it should only look at.</li>
-          <li>In Claude, add a custom connector with the address below. Under Request headers, add <code className="font-mono">authorization</code> with the value <code className="font-mono">Bearer</code>, a space and your key.</li>
+          <li>In Claude, add a custom connector with the address below. For the sign-in method choose API key, paste your key and send it as <code className="font-mono">Authorization: Bearer</code>. If the form has Request headers instead, add <code className="font-mono">authorization</code> with the value <code className="font-mono">Bearer</code>, a space and your key.</li>
           <li>Ask it something, like “Which leads has nobody followed up this week?”</li>
         </ol>
         <Copyable label="Address for the connector" value={url} />
-        <Copyable label="Or, in Claude Code, run this with your key in place of YOUR_KEY" value={`claude mcp add --transport http crm ${url} --header "Authorization: Bearer YOUR_KEY"`} />
-        <p className="text-xs text-muted-foreground">Claude does not offer Request headers to every account yet. If you do not see them, use Claude Code. What Claude reads here is sent to its maker, Anthropic, so give it only what it needs. Other assistants that speak the Model Context Protocol connect the same way.</p>
+        <Copyable label="Or, for Claude Code, put your key in the environment variable CRM_KEY and run this as it is" value={`claude mcp add --transport http crm ${url} --header 'Authorization: Bearer \${CRM_KEY}'`} />
+        <p className="text-xs text-muted-foreground">In a team, only its owners can add a connector, and everyone who uses it works with this one key. What Claude reads here is sent to its maker, Anthropic, so give it only what it needs. Other assistants that speak the Model Context Protocol connect the same way.</p>
       </CardContent>
     </Card>
   );

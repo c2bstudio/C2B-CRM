@@ -86,7 +86,7 @@ export const TOPICS: Topic[] = [
     id: 'claude', group: 'Automate', title: 'Connect Claude', intro: 'Ask about your work in plain words, or have records added and changed.',
     steps: [
       'Settings, API and webhooks: make a key named Claude and choose what it may read and change.',
-      'Under Connect Claude, copy the address into a custom connector in Claude, or run the command shown in Claude Code.',
+      'Under Connect Claude, copy the address into a custom connector in Claude and give it the key, or run the command shown in Claude Code.',
       'Ask something, such as which invoices are late. Claude shows you each step before it changes a record, unless you told it not to ask.',
     ],
     questions: [

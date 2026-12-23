@@ -82,6 +82,10 @@ describe('an assistant (Model Context Protocol)', () => {
     const { id } = JSON.parse(added.text) as { id: string };
     expect(JSON.parse((await use(key, 'change_lead', { id, name: 'Meera K' })).text)).toMatchObject({ id, name: 'Meera K' });
     expect(JSON.parse((await use(key, 'list_leads', { q: 'Meera', limit: 5 })).text).items).toMatchObject([{ id }]);
+    const again = { id: newId(), name: 'Once' };
+    const twice = await Promise.all([1, 2].map(() => use(key, 'add_lead', again)));
+    for (const r of [...twice, await use(key, 'add_lead', again)]) expect(JSON.parse(r.text), r.text).toMatchObject({ id: again.id });
+    expect(JSON.parse((await use(key, 'list_leads', { q: 'Once' })).text).items).toHaveLength(1);
     expect(await use(key, 'add_lead', { name: '' })).toMatchObject({ isError: true, text: expect.stringContaining('invalid_input') });
     expect(await use(key, 'add_lead', { name: 'A', role: 'admin' })).toMatchObject({ isError: true, text: expect.stringContaining('Unknown fields: role') });
     expect(await use(key, 'get_lead', { id: '../contacts' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
@@ -99,6 +103,8 @@ describe('an assistant (Model Context Protocol)', () => {
     const wrong = async (res: ReturnType<typeof rpc>) => { const r = await res; return [r.statusCode, r.json().error.code]; };
     expect(await wrong(rpc(key, 'tools/list', {}, {}, '1900-01-01'))).toEqual([400, -32022]);
     expect(await wrong(rpc(key, 'tools/list', {}, { 'mcp-method': 'ping' }))).toEqual([400, -32020]);
+    const bare = { _meta: { 'io.modelcontextprotocol/protocolVersion': V } };
+    expect(await wrong(app.inject({ method: 'POST', url: '/v1/mcp', headers: { authorization: `Bearer ${key}`, 'mcp-protocol-version': V, 'mcp-method': 'tools/list' }, payload: { jsonrpc: '2.0', id: 1, method: 'tools/list', params: bare } }))).toEqual([400, -32602]);
     expect(await wrong(rpc(key, 'resources/list'))).toEqual([404, -32601]);
     expect(await wrong(rpc(key, 'tools/list', {}, { origin: 'https://evil.test' }))).toEqual([403, 'bad_origin']);
     expect(await wrong(rpc(owner, 'tools/list'))).toEqual([403, 'not_a_key']); // a person's own session is not for this
