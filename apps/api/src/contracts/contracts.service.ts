@@ -124,11 +124,11 @@ export class ContractsService {
       const had = await this.lock(tx, id);
       if (had.status === 'signed') throw signed();
       if (had.status !== 'draft') throw locked();
-      const same = (Object.keys(changes) as (keyof typeof input)[]).every((k) => had[k] === changes[k]);
-      if (same) return toContract(had); // also a retry of a save whose answer was lost
+      const fields = (Object.keys(changes) as (keyof typeof input)[]).filter((k) => had[k] !== changes[k]);
+      if (!fields.length) return toContract(had); // also a retry of a save whose answer was lost
       if (had.revision !== expectedRevision) throw stale();
       await tx.update(contracts).set({ ...changes, revision: had.revision + 1 }).where(eq(contracts.id, id));
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contract.updated', meta, { type: 'contract', id, diff: { fields: Object.keys(changes) } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contract.updated', meta, { type: 'contract', id, diff: { fields } });
       return this.read(tx, id);
     });
   }
