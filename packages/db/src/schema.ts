@@ -387,6 +387,8 @@ export const quotes = pgTable('quotes', {
   sentAt: ts('sent_at'),
   acceptedAt: ts('accepted_at'),
   declinedAt: ts('declined_at'),
+  /** Who a sent proposal is from and to; set by the database. */
+  parties: jsonb('parties'),
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
@@ -405,6 +407,7 @@ export const quotes = pgTable('quotes', {
   check('quotes_notes_check', sql`char_length(notes) <= 5000`),
   check('ck_quotes_accepted', sql`(status = 'accepted') = (accepted_at is not null)`),
   check('ck_quotes_declined', sql`(status = 'declined') = (declined_at is not null)`),
+  check('ck_quotes_parties', sql`(status = 'draft') = (parties is null)`),
   check('ck_quotes_sent', sql`status = 'draft' or sent_at is not null`),
   index('idx_quotes_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_quotes_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),

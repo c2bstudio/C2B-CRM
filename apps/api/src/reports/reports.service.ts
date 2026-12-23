@@ -33,12 +33,12 @@ export class ReportsService {
             (l.intake_key_id is not null or l.form_id is not null or l.sheet_ref is not null) as sent_in
           from leads l where l.workspace_id = app_workspace_id() and l.deleted_at is null and l.created_at >= now() - interval '60 days'
         ), answered as (
-          -- The first thing anyone on the team did with a lead that came in by itself: a call when it was made, not when it was written down.
+          -- The first thing anyone on the team did with a lead that came in by itself: a call when it was made, not when it was written down. One noted for later counts from the note.
           select extract(epoch from a.at - r.created_at) / 60 as minutes
           from recent r cross join lateral (
             select least(
               (select min(x.occurred_at) from activities x where x.workspace_id = r.workspace_id and x.lead_id = r.id and x.actor_type = 'user'),
-              (select min(greatest(n.occurred_at, r.created_at)) from notes n where n.workspace_id = r.workspace_id and n.lead_id = r.id)) as at
+              (select min(greatest(least(n.occurred_at, n.created_at), r.created_at)) from notes n where n.workspace_id = r.workspace_id and n.lead_id = r.id)) as at
             offset 0   -- looked up once per lead, not once per use
           ) a where r.current and r.sent_in and a.at is not null
         )

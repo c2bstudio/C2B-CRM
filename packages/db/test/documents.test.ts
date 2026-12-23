@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contacts, documentLinks, invoices, quotes } from '../src/schema.js';
+import { companies, contacts, documentLinks, invoices, quotes } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
@@ -83,6 +83,26 @@ describe('document links', () => {
     await as(a, (tx) => tx.update(quotes).set({ status: 'draft', sentAt: null }).where(eq(quotes.id, quoteId)));
     await as(a, (tx) => tx.update(quotes).set({ status: 'sent', sentAt: new Date() }).where(eq(quotes.id, quoteId)));
     expect(await open()).toBeNull();
+  });
+
+  it('keep showing who a sent proposal was for', async () => {
+    const [quoteId, contactId, first, second] = [newId(), newId(), newId(), newId()];
+    await as(a, async (tx) => {
+      await tx.insert(companies).values([{ id: first, workspaceId: a.workspaceId, name: 'First Co' }, { id: second, workspaceId: a.workspaceId, name: 'Second Co' }]);
+      await tx.insert(contacts).values({ id: contactId, workspaceId: a.workspaceId, name: 'Ravi', companyId: first });
+      await tx.insert(quotes).values({ id: quoteId, workspaceId: a.workspaceId, number: 2, title: 'Offer', contactId });
+      await tx.update(quotes).set({ status: 'sent', sentAt: new Date() }).where(eq(quotes.id, quoteId));
+    });
+    const l = link({ invoiceId: null, quoteId });
+    await as(a, (tx) => tx.insert(documentLinks).values(l));
+    const buyer = async () => (await pg.query<{ b: string }>(`select shared_document($1) #>> '{buyer,name}' as b`, [l.tokenHash])).rows[0]!.b;
+    await as(a, (tx) => tx.update(contacts).set({ companyId: second }).where(eq(contacts.id, contactId)));
+    await as(a, (tx) => tx.update(quotes).set({ notes: 'x', parties: { buyer: { name: 'Forged' } } }).where(eq(quotes.id, quoteId)));
+    expect(await buyer()).toBe('First Co');
+    // Sent again after a change, it is for whoever the contact works for now.
+    await as(a, (tx) => tx.update(quotes).set({ status: 'draft', sentAt: null }).where(eq(quotes.id, quoteId)));
+    await as(a, (tx) => tx.update(quotes).set({ status: 'sent', sentAt: new Date() }).where(eq(quotes.id, quoteId)));
+    expect((await pg.query<{ b: string }>(`select parties #>> '{buyer,name}' as b from quotes where id = $1`, [quoteId])).rows[0]!.b).toBe('Second Co');
   });
 
   it('are for members to see, and for no viewer to make or end', async () => {
