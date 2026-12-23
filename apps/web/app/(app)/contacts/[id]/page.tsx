@@ -144,7 +144,7 @@ function ContactView({ id }: { id: string }) {
               key={saved}
               contact={contact}
               members={members}
-              disabled={!canWrite}
+              disabled={!canWrite || deleting}
               submitLabel="Save changes"
               onSubmit={async (data) => {
                 setContact(await api<Contact>(`/v1/contacts/${contact.id}`, { method: 'PATCH', body: data }));
@@ -160,7 +160,7 @@ function ContactView({ id }: { id: string }) {
           <Card>
             <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
             <CardContent>
-              <TagPicker entity="contact" recordId={contact.id} value={tags?.id === contact.id ? tags.ids : contact.tags} disabled={!canWrite}
+              <TagPicker entity="contact" recordId={contact.id} value={tags?.id === contact.id ? tags.ids : contact.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
             </CardContent>
           </Card>
