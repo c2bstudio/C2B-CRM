@@ -50,16 +50,18 @@ function Existing({ id, canWrite }: { id: string; canWrite: boolean }) {
   const [busy, setBusy] = useState(false);
   const live = useRef(true);
 
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     try {
       const latest = await api<Retainer>(`/v1/retainers/${id}`);
-      if (!live.current) return;
+      if (!live.current || g !== gen.current) return;
       setRetainer(latest);
       setVersion((v) => v + 1);
       setDirty(false);
       setError(null);
     } catch (err) {
-      if (live.current) setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
+      if (live.current && g === gen.current) setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
     }
   }, [id]);
   useEffect(() => {

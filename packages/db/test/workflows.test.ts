@@ -110,6 +110,7 @@ describe('a run', () => {
     const after = step({ kind: 'if', field: 'status', op: 'is', value: 'contacted', then: [task('Next')], else: [] });
     expect(previewWorkflow([step({ kind: 'set_status', status: 'contacted' }), after], record!).map((p) => p.detail)).toEqual(['Would set the status to contacted', 'Yes', 'Would add the task “Next”']);
     expect(previewWorkflow([after], record!).map((p) => p.detail)).toEqual(['No']);
+    expect(previewWorkflow([step({ kind: 'set_status', status: 'contacted' }), after], { ...record!, fields: { ...record!.fields, status: 'converted' } }).map((p) => p.detail)).toEqual(['Would leave it as it is: the lead is converted', 'No']);
     expect(await tasksFor(high)).toHaveLength(before);
   });
 
@@ -132,6 +133,12 @@ describe('a run', () => {
     await runWorkflows(db);
     expect((await runsOf(id)).map((r) => r.status)).toEqual(expect.arrayContaining(['done', 'done', 'stopped']));
     expect(await runsOf(id)).toHaveLength(3);
+    // As if one had been saved just after the delete looked: it never acts.
+    await pg.query(`update workflow_runs set status = 'waiting', finished_at = null, due_at = now(), lease = 7 where workflow_id = $1 and status = 'stopped'`, [id]);
+    const [late] = (await runsOf(id)).filter((r) => r.status === 'waiting');
+    expect((await pg.query('select * from hold_workflow_run($1, 7)', [late!.id])).rows).toEqual([]);
+    await runWorkflows(db);
+    expect((await runsOf(id)).filter((r) => r.status === 'stopped')).toHaveLength(1);
     expect(await tasksFor(third)).toEqual([]);
   });
 

@@ -53,12 +53,14 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
   const live = useRef(true);
 
   const show = useCallback((w: Workflow) => { setWorkflow(w); setVersion((v) => v + 1); setDirty(false); setError(null); }, []);
+  const gen = useRef(0);
   const load = useCallback(async () => {
+    const g = ++gen.current;
     try {
       const latest = await api<Workflow>(`/v1/workflows/${id}`);
-      if (live.current) show(latest);
+      if (live.current && g === gen.current) show(latest);
     } catch (err) {
-      if (live.current) setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
+      if (live.current && g === gen.current) setError({ text: errorMessage(err), gone: err instanceof ApiFailure && err.status === 404 });
     }
   }, [id, show]);
   useEffect(() => {

@@ -28,7 +28,7 @@ const columns = {
   id: workflows.id, name: workflows.name, trigger: workflows.trigger, steps: workflows.steps, liveVersion: workflows.liveVersion,
   createdAt: workflows.createdAt, revision: workflows.revision, at: at(sql`workflows.created_at`),
   waiting: count('waiting'), failed: count('failed'),
-  same: sql<boolean | null>`(select v.steps = workflows.steps and v.trigger_kind = workflows.trigger ->> 'kind' and v.trigger_match is not distinct from workflows.trigger ->> 'match'
+  same: sql<boolean | null>`(select v.steps = workflows.steps and v.trigger_kind = workflows.trigger ->> 'kind' and v.trigger_match is not distinct from lower(workflows.trigger ->> 'match')
     from workflow_versions v where v.workspace_id = workflows.workspace_id and v.workflow_id = workflows.id and v.version = workflows.live_version)`,
 };
 

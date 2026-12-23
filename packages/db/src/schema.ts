@@ -1065,6 +1065,7 @@ export const workflowRuns = pgTable('workflow_runs', {
   check('workflow_runs_error_check', sql`char_length(error) <= 300`),
   check('ck_workflow_runs_finished', sql`(status = 'waiting') = (finished_at is null)`),
   index('idx_workflow_runs_due').on(t.dueAt).where(sql`status = 'waiting'`),
+  index('idx_workflow_runs_open').on(t.workspaceId, t.workflowId, t.status).where(sql`status in ('waiting', 'failed')`),
   index('idx_workflow_runs_ws_workflow').on(t.workspaceId, t.workflowId, t.createdAt.desc(), t.id.desc()),
 ]);
 

@@ -68,6 +68,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
     if (!next) return;
     const g = gen.current;
     setMore(true);
+    setError(null);
     try {
       const page = await api<ExpensePage>(`/v1/expenses?${query}&cursor=${encodeURIComponent(next)}`);
       if (g === gen.current) { setItems((had) => [...(had ?? []), ...page.items]); setNext(page.nextCursor); }

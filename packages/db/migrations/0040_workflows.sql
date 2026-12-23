@@ -81,6 +81,7 @@ create table workflow_runs (
   constraint fk_workflow_runs_version foreign key (workspace_id, workflow_id, version) references workflow_versions (workspace_id, workflow_id, version) on delete cascade
 );
 create index idx_workflow_runs_due on workflow_runs (due_at) where status = 'waiting';
+create index idx_workflow_runs_open on workflow_runs (workspace_id, workflow_id, status) where status in ('waiting', 'failed');
 create index idx_workflow_runs_ws_workflow on workflow_runs (workspace_id, workflow_id, created_at desc, id desc);
 
 create table workflow_run_steps (
@@ -231,9 +232,14 @@ create function claim_workflow_runs(p_limit integer)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with due as (
+    -- A run that began while its workflow was being deleted was not there yet for the delete to stop.
+    with orphans as (
+      update workflow_runs r set status = 'stopped', finished_at = now(), locked_until = null
+      from workflows w
+      where w.workspace_id = r.workspace_id and w.id = r.workflow_id and w.deleted_at is not null and r.status = 'waiting' and r.due_at <= now()
+    ), due as (
       select r.id, row_number() over (partition by r.workspace_id order by r.due_at, r.id) as nth, r.due_at
-      from workflow_runs r
+      from workflow_runs r join workflows w on w.workspace_id = r.workspace_id and w.id = r.workflow_id and w.deleted_at is null
       where r.status = 'waiting' and r.due_at <= now() and (r.locked_until is null or r.locked_until < now())
     ), taken as (
       select r.id from workflow_runs r
@@ -248,14 +254,16 @@ create function claim_workflow_runs(p_limit integer)
     returning r.id, r.workspace_id, r.workflow_id, v.published_by, r.lease
   $$;
 
-/** The run a worker holds, locked until its step is written; nothing once it is stopped or another worker has it. */
+/** The run a worker holds, locked until its step is written; nothing once it is stopped, its workflow is deleted or another worker has it. */
 create function hold_workflow_run(p_run uuid, p_lease integer)
   returns table (todo jsonb, subject_type text, subject_id uuid, attempts integer, chain uuid[])
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     select r.todo, r.subject_type, r.subject_id, r.attempts, r.chain from workflow_runs r
-    where r.id = p_run and r.lease = p_lease and r.status = 'waiting' for update
+    where r.id = p_run and r.lease = p_lease and r.status = 'waiting'
+      and exists (select from workflows w where w.workspace_id = r.workspace_id and w.id = r.workflow_id and w.deleted_at is null)
+    for update
   $$;
 
 /** Writes what a step did and what is left. The step's own change is in the same transaction. */

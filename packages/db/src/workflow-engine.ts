@@ -95,6 +95,7 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview
       }
       case 'create_task': return [line(`Would add the task “${taskTitle(s.title, record)}”`)];
       case 'set_status':
+        if (record.fields.status === 'converted') return [line('Would leave it as it is: the lead is converted')];
         record.fields.status = s.status;
         return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
