@@ -116,6 +116,23 @@ describe('sending a form', () => {
     expect((await call('GET', `/v1/forms/${form.id}`, undefined, owner)).json()).toMatchObject({ submissions: 1, lastSubmissionAt: expect.any(String) });
   });
 
+  it('asks again when the questions changed since the visitor opened it', async () => {
+    const form = await make({ fields: ALL });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now - 10_000);
+    const { started } = await open(form.id).finally(() => clock.mockRestore());
+    const edit = async (body: object) => expect((await call('PATCH', `/v1/forms/${form.id}`, { expectedRevision: (await call('GET', `/v1/forms/${form.id}`, undefined, owner)).json().revision, ...body }, owner)).statusCode).toBe(200);
+    const values = { name: 'Dropped Answer', email: 'd@b.test', message: 'Call me', 'custom:agree': 'true' };
+    const sent = () => call('POST', `/v1/public-forms/${form.id}/submissions`, { id: newId(), started, values });
+    await edit({ fields: ALL.filter((f) => f.target !== 'message') });
+    const late = await sent();
+    expect([late.statusCode, late.json().error.code]).toEqual([400, 'form_stale']);
+    expect(await leadsNamed('Dropped Answer')).toEqual([]);
+    // Another thank-you text is no reason to ask again.
+    await edit({ fields: ALL, thankYou: 'Cheers' });
+    expect((await sent()).statusCode).toBe(200);
+  });
+
   it('names the answer that is wrong', async () => {
     const form = await make({ fields: ALL });
     const good = { name: 'Bad Answers', email: 'a@b.test', 'custom:agree': 'true' };

@@ -21,15 +21,18 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const url = useRef<HTMLInputElement>(null);
+  /** Goes up with each sending, so an answer about an earlier one is not shown as this one's. */
+  const sending = useRef(0);
 
   useEffect(() => {
+    sending.current++;
     setLinks(null);
     setMade(null); // back in draft, its links ended
     if (draft) return;
     let live = true;
     api<DocumentLink[]>(base).then((l) => { if (live) setLinks(l); }, (err) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [base, draft]);
+  }, [base, draft, sentAt]);
 
   async function act(work: () => Promise<void>) {
     if (busy) return;
@@ -38,7 +41,9 @@ export function DocumentCard({ kind, id, sentAt, draft, canWrite }: { kind: 'inv
     try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const share = () => act(async () => {
+    const now = sending.current;
     const next = await api<IssuedDocumentLink>(base, { method: 'POST', body: { days: Number(days), ...(sentAt && { sentAt }) } });
+    if (now !== sending.current) return; // that link ended when the proposal was opened again
     setMade(next);
     setCopied(false);
     setLinks((had) => [next.link, ...(had ?? [])]);

@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, customFields, desc, eq, forms, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import {
@@ -57,6 +57,9 @@ function asked(form: Stored): PublicFormField[] {
     return c ? [{ target, label, required, max: 1000, type: c.type as PublicFormField['type'], options: c.options }] : [];
   });
 }
+
+/** Stands for the questions as shown, so a send after they changed is noticed. */
+const version = (fields: PublicFormField[]): string => createHash('sha256').update(JSON.stringify(fields)).digest('base64url');
 
 /** Text without control characters, which Postgres or a screen could choke on. */
 const clean = (v: string) => v.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '').replace(/\p{Cs}/gu, '').trim();
@@ -141,15 +144,17 @@ export class FormsService {
   async open(id: string, ip: string): Promise<PublicForm> {
     await limitFormRead(ip);
     const form = await this.stored(id);
-    return { id: form.id, name: form.name, businessName: form.businessName, buttonLabel: form.buttonLabel, fields: asked(form), started: this.sign(id, Date.now()) };
+    const fields = asked(form);
+    return { id: form.id, name: form.name, businessName: form.businessName, buttonLabel: form.buttonLabel, fields, started: this.sign(`${id.toLowerCase()}.${version(fields)}`, Date.now()) };
   }
 
   /** Makes a lead from the answers, as website intake does. */
   async submit(id: string, input: SubmitFormInput, meta: RequestMeta): Promise<FormReceipt> {
     await limitFormSend(meta.ip ?? 'unknown');
-    const startedAt = this.startedAt(id, input.started);
-    if (startedAt === null) throw new BadRequestException({ error: { code: 'form_stale', message: 'Reload the page and send it again.' } });
     const form = await this.stored(id);
+    const fields = asked(form);
+    const startedAt = this.startedAt(`${id.toLowerCase()}.${version(fields)}`, input.started);
+    if (startedAt === null) throw new BadRequestException({ error: { code: 'form_stale', message: 'This form changed since you opened it. Check your answers, then send it again.' } });
     const receipt: FormReceipt = { thankYou: form.thankYou, redirectUrl: form.redirectUrl };
     // The bot hears that it worked, so it does not try another way.
     if (input.homepage) return receipt;
@@ -157,7 +162,7 @@ export class FormsService {
 
     const lead: Record<string, unknown> = { source: form.name, attribution: input.attribution };
     const custom: Record<string, CustomValue> = {};
-    for (const f of asked(form)) {
+    for (const f of fields) {
       const v = clean((Object.hasOwn(input.values, f.target) && input.values[f.target]) || '');
       if (!v || (f.type === 'checkbox' && v !== 'true')) {
         if (f.required) throw badAnswer(f.target, f.type === 'checkbox' ? `Tick “${f.label}” to continue` : `Fill in “${f.label}”`);
@@ -188,18 +193,18 @@ export class FormsService {
     return found.form;
   }
 
-  private mac(id: string, at: string): Buffer {
-    return createHmac('sha256', this.config.SESSION_SECRET).update(`form.${id.toLowerCase()}.${at}`).digest();
+  private mac(what: string, at: string): Buffer {
+    return createHmac('sha256', this.config.SESSION_SECRET).update(`form.${what}.${at}`).digest();
   }
-  private sign(id: string, at: number): string {
-    return `${at}.${this.mac(id, String(at)).toString('base64url')}`;
+  private sign(what: string, at: number): string {
+    return `${at}.${this.mac(what, String(at)).toString('base64url')}`;
   }
-  /** When the visitor opened this form, or null when the API did not sign it. */
-  private startedAt(id: string, token: string): number | null {
+  /** When the visitor opened this form, or null when the API did not sign it for these questions. */
+  private startedAt(what: string, token: string): number | null {
     const [at, mac] = token.split('.');
     if (!at || !mac || !/^\d{13}$/.test(at)) return null;
     const given = Buffer.from(mac, 'base64url');
-    const expected = this.mac(id, at);
+    const expected = this.mac(what, at);
     return given.length === expected.length && timingSafeEqual(given, expected) ? Number(at) : null;
   }
 

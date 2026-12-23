@@ -62,33 +62,29 @@ alter table invoices
   -- A state's GST code, 96 for outside India; null lets the client's address decide.
   add column place_of_supply text,
   add column parties jsonb;
--- Who a sent proposal is from and to, as on the day it was sent.
+-- Who a sent proposal is from and to, as on the day it was sent. Null on one sent before this: who
+-- it was for then is not known, so it takes no link until it is sent again.
 alter table quotes add column parties jsonb;
 
--- What was issued or sent before this keeps the details as they stand now. Nothing else about it changes.
+-- What was issued before this keeps the details as they stand now. Nothing else about it changes.
 -- An owner who is not a superuser is held to row security too, and would see no rows: lifted until this migration ends.
 alter table workspaces no force row level security;
 alter table contacts no force row level security;
 alter table companies no force row level security;
 alter table invoices no force row level security;
-alter table quotes no force row level security;
 alter table invoices disable trigger user;
-alter table quotes disable trigger user;
 update invoices i set parties = document_parties(i.workspace_id, i.contact_id, null) || jsonb_build_object('date', (i.issued_at at time zone w.timezone)::date)
   from workspaces w where w.id = i.workspace_id and i.status <> 'draft';
-update quotes q set parties = document_parties(q.workspace_id, q.contact_id, null) where q.status <> 'draft';
 alter table invoices enable trigger user;
-alter table quotes enable trigger user;
 alter table workspaces force row level security;
 alter table contacts force row level security;
 alter table companies force row level security;
 alter table invoices force row level security;
-alter table quotes force row level security;
 
 alter table invoices
   add constraint ck_invoices_place check (place_of_supply is null or place_of_supply ~ '^(0[1-9]|[12][0-9]|3[0-8]|96|97)$'),
   add constraint ck_invoices_parties check ((status = 'draft') = (parties is null));
-alter table quotes add constraint ck_quotes_parties check ((status = 'draft') = (parties is null));
+alter table quotes add constraint ck_quotes_parties check (status <> 'draft' or parties is null);
 
 /** Sending a proposal keeps who it is from and to: a link shows that, whatever becomes of the contact. In draft it follows the records again. */
 create function quotes_keep_parties() returns trigger

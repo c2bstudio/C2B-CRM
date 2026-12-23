@@ -1,3 +1,4 @@
+import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
@@ -5,6 +6,7 @@ import { gstKind, gstSummary, rupeesInWords, type IssuedDocumentLink, type Print
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
+let pg: PGlite;
 let ip = 0;
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
   app.inject({
@@ -20,7 +22,7 @@ let contactId = '';
 let companyId = '';
 
 beforeAll(async () => {
-  ({ app } = await testApp());
+  ({ app, pg } = await testApp());
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@docs.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
   owner = await signUp('ravi');
   other = await signUp('other');
@@ -129,6 +131,14 @@ describe('printed documents', () => {
     for (const old of [sentAt, undefined]) expect((await share(old)).json().error.code).toBe('stale');
     expect((await call('GET', `/v1/quotes/${quote.id}/links`, undefined, owner)).json()).toEqual([]);
     expect((await share(again.json().sentAt)).statusCode).toBe(201);
+
+    // Sent before proposals kept who they were for: not shared on a guess.
+    await pg.query('alter table quotes disable trigger user');
+    await pg.query('update quotes set parties = null where id = $1', [quote.id]);
+    await pg.query('alter table quotes enable trigger user');
+    expect((await share(again.json().sentAt)).json().error.code).toBe('send_again');
+    await to('draft');
+    expect((await share((await to('sent')).json().sentAt)).statusCode).toBe(201);
   });
 
   it('keeps at most 20 live links to a document', async () => {

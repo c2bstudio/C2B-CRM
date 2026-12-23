@@ -45,8 +45,8 @@ function VisitorForm({ id }: { id: string }) {
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [thanks, setThanks] = useState<string | null>(null);
-  /** One id for this enquiry, kept across tries, so a lost answer never makes a second lead. */
-  const sendId = useRef<string>(undefined);
+  /** One id for the same answers across tries, so a lost reply never makes a second lead; corrected answers are a new send. */
+  const sending = useRef<{ id: string; answers: string }>(undefined);
   const done = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -64,16 +64,21 @@ function VisitorForm({ id }: { id: string }) {
     const data = new FormData(e.currentTarget);
     const homepage = String(data.get('homepage') ?? '');
     const values = Object.fromEntries(form.fields.map((f) => [f.target, String(data.get(f.target) ?? '')]).filter(([, v]) => v));
-    sendId.current ??= uuidv7();
+    const answers = JSON.stringify(values);
+    if (sending.current?.answers !== answers) sending.current = { id: uuidv7(), answers };
     try {
       const receipt = await api<FormReceipt>(`/v1/public-forms/${form.id}/submissions`, {
-        method: 'POST', body: { id: sendId.current, started: form.started, values, attribution: attribution(), ...(homepage && { homepage }) },
+        method: 'POST', body: { id: sending.current.id, started: form.started, values, attribution: attribution(), ...(homepage && { homepage }) },
       });
       // The whole page moves on, not just the frame.
       if (receipt.redirectUrl) window.open(receipt.redirectUrl, '_top');
       setThanks(receipt.thankYou);
     } catch (err) {
       const field = err instanceof ApiFailure && typeof err.details.field === 'string' ? err.details.field : null;
+      if (err instanceof ApiFailure && err.code === 'form_stale') {
+        // The questions as they are now; answers to the ones that stayed are kept.
+        await api<PublicForm>(`/v1/public-forms/${encodeURIComponent(id)}`).then(setForm, () => {});
+      }
       setError({ field, text: errorMessage(err) });
       if (field) document.getElementById(`f-${field}`)?.focus();
     } finally {

@@ -56,13 +56,16 @@ export class DocumentsService {
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
       // Held, so it cannot go back to draft between this look and the new link.
-      const [quote] = kind === 'quote' ? await tx.select({ sentAt: quotes.sentAt }).from(quotes).where(eq(quotes.id, id)).for('update') : [];
+      const [quote] = kind === 'quote' ? await tx.select({ sentAt: quotes.sentAt, old: sql<boolean>`${quotes.parties} is null` }).from(quotes).where(eq(quotes.id, id)).for('update') : [];
       const doc = await this.read(tx, ctx, kind, id);
       if (doc.status === 'draft') {
         throw new ConflictException({ error: { code: 'still_draft', message: kind === 'invoice' ? 'Issue the invoice before sharing it' : 'Mark the proposal as sent before sharing it' } });
       }
       if (kind === 'quote' && quote?.sentAt?.toISOString() !== sentAt) {
         throw new ConflictException({ error: { code: 'stale', message: 'This proposal was sent again since you opened it. Reload to see it before sharing.' } });
+      }
+      if (quote?.old) {
+        throw new ConflictException({ error: { code: 'send_again', message: 'This proposal was sent before links could be made, so it does not say who it was for then. Move it back to draft, check the client, and mark it as sent again.' } });
       }
       // One at a time per document, so the cap holds.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('document_links:' || ${id}, 0))`);
