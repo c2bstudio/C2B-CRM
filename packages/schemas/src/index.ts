@@ -7,6 +7,9 @@
  */
 import * as z from 'zod/mini';
 
+/** An id, in small letters as the database writes it: the same one in capitals would look like another. */
+const uuid = (as?: Parameters<typeof z.uuid>[0]) => z.uuid(as).check(z.toLowerCase());
+
 export const email = z.string().check(z.trim(), z.toLowerCase(), z.email('Enter a valid email address'), z.maxLength(254));
 export const password = z.string().check(z.minLength(10, 'Use at least 10 characters'), z.maxLength(200));
 
@@ -58,8 +61,8 @@ export type Role = z.infer<typeof role>;
 export const inviteRole = z.enum(['admin', 'member', 'viewer']);
 
 export const me = z.object({
-  user: z.object({ id: z.uuid(), email: z.string(), name: z.string() }),
-  workspace: z.object({ id: z.uuid(), name: z.string(), slug: z.string() }),
+  user: z.object({ id: uuid(), email: z.string(), name: z.string() }),
+  workspace: z.object({ id: uuid(), name: z.string(), slug: z.string() }),
   role,
   mfaEnabled: z.boolean(),
   /** The last four digits of the number their codes go to on WhatsApp; null with an authenticator app. */
@@ -74,11 +77,11 @@ export const me = z.object({
   operator: z.boolean(),
   /** One of the people of the agency this workspace belongs to. */
   agency: z.boolean(),
-  workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role })),
+  workspaces: z.array(z.object({ id: uuid(), name: z.string(), role })),
 });
 export type Me = z.infer<typeof me>;
 
-export const switchWorkspaceInput = z.object({ workspaceId: z.uuid('Pick a workspace') });
+export const switchWorkspaceInput = z.object({ workspaceId: uuid('Pick a workspace') });
 export type SwitchWorkspaceInput = z.infer<typeof switchWorkspaceInput>;
 
 // Members and invitations -----------------------------------------------------
@@ -98,7 +101,7 @@ export interface CreatedInvitation { invitation: Invitation; inviteUrl: string; 
 
 export const updateMemberInput = z.object({ role });
 /** Ids in URL paths. UUIDv7, like every id this app creates. */
-export const idParam = z.uuid({ version: 'v7', error: 'Not found' });
+export const idParam = uuid({ version: 'v7', error: 'Not found' });
 export type UpdateMemberInput = z.infer<typeof updateMemberInput>;
 
 export const invitationTokenInput = z.object({ token: inviteToken });
@@ -146,7 +149,7 @@ const contactName = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z
 const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
 const optionalEmail = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(email))));
 const optionalPhone = z.optional(z.nullable(z.pipe(z.transform(blankToNull), z.nullable(phone))));
-const optionalRef = z.optional(z.nullable(z.uuid({ version: 'v7', error: 'Pick from the list' })));
+const optionalRef = z.optional(z.nullable(uuid({ version: 'v7', error: 'Pick from the list' })));
 
 /** Takes "@name" or a profile's address and keeps the user name. */
 const instagramName = z.optional(z.nullable(z.pipe(z.transform((v) => (typeof v !== 'string' ? v : blankToNull(
@@ -178,7 +181,7 @@ export const customValues = z.optional(z.record(customKey, z.union([
   .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 
 export const createCustomFieldInput = z.strictObject({
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   entity: z.enum(CUSTOM_ENTITIES),
   key: customKey,
   label: z.string().check(z.trim(), z.minLength(1, 'Enter a label'), z.maxLength(80)),
@@ -203,7 +206,7 @@ export interface CustomField {
 
 export const createContactInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same contact instead of a second one. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: contactName,
   email: optionalEmail,
   phone: optionalPhone,
@@ -238,7 +241,7 @@ export const listContactsQuery = z.object({
   field: z.optional(customKey),
   value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
   /** A saved segment: only the contacts in it now. */
-  segment: z.optional(z.uuid({ error: 'Invalid segment' })),
+  segment: z.optional(uuid({ error: 'Invalid segment' })),
   /** Comma-separated tag ids (at most 20): records with any of them. */
   tags: z.optional(z.pipe(
     z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){0,19}$/i, 'Up to 20 tag ids, separated by commas')),
@@ -405,7 +408,7 @@ const nullable = <T extends z.ZodMiniType>(t: T) => z.optional(z.nullable(z.pipe
 
 export const createCompanyInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same company. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: companyName,
   domain: nullable(domain),
   phone: nullable(phone),
@@ -469,7 +472,7 @@ const leadFields = {
 
 export const createLeadInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same lead. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: contactName,
   status: z.optional(workingLeadStatus),
   ...leadFields,
@@ -554,7 +557,7 @@ const formText = (max: number) => z.optional(z.pipe(
  */
 export const intakeLeadInput = z.object({
   /** The sender's own UUID for this enquiry, so a retried send returns the first lead. Not the lead's id. */
-  id: z.optional(z.uuid({ error: 'Send a UUID, or no id' })),
+  id: z.optional(uuid({ error: 'Send a UUID, or no id' })),
   name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200)),
   email: optionalEmail,
   phone: formText(40),
@@ -589,7 +592,7 @@ export const IMPORT_BATCH = 200;
 const importCustomCells = z.optional(z.record(customKey, z.string().check(z.maxLength(4000)))
   .check(z.refine((v) => Object.keys(v).length <= 60, 'Too many custom values')));
 export const importLeadRow = z.object({
-  ref: z.uuid({ error: 'Invalid row reference' }),
+  ref: uuid({ error: 'Invalid row reference' }),
   name: formText(200),
   email: formText(254),
   phone: formText(40),
@@ -619,7 +622,7 @@ export interface ImportResult { created: number; skipped: number; failed: { inde
 export const IMPORT_MATCH = ['skip', 'fill'] as const;
 /** A contact sheet row; an existing contact with the same email or phone is a match. */
 export const importContactRow = z.object({
-  ref: z.uuid({ error: 'Invalid row reference' }),
+  ref: uuid({ error: 'Invalid row reference' }),
   name: formText(200), email: formText(254), phone: formText(40),
   /** A company's name: linked to the company with that name, made if there is none. */
   company: formText(200),
@@ -634,7 +637,7 @@ export const importContactsInput = z.strictObject({
 export type ImportContactsInput = z.infer<typeof importContactsInput>;
 /** A company sheet row; an existing company with the same name (any case) or domain is a match. */
 export const importCompanyRow = z.object({
-  ref: z.uuid({ error: 'Invalid row reference' }),
+  ref: uuid({ error: 'Invalid row reference' }),
   name: formText(200), domain: formText(253), phone: formText(40), gstin: formText(20),
   custom: importCustomCells,
 });
@@ -746,7 +749,7 @@ const quoteFields = {
 
 export const createQuoteInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same quote. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   title: quoteTitle,
   ...quoteFields,
 });
@@ -795,7 +798,7 @@ const signature = z.string().check(z.trim(), z.minLength(1, 'Type your full name
 
 export const createContractInput = z.strictObject({
   /** Made by the client, so a retried create returns the same contract. */
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   /** Left out, it is the quote's title. */
   title: z.optional(contractTitle), contactId: optionalRef,
   /** The quote whose client, items and total fill the starting text. */
@@ -910,7 +913,7 @@ const datesInOrder = (v: { startOn?: string | null; dueOn?: string | null }) => 
 
 export const createProjectInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same project. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: projectName,
   ...projectFields,
 }).check(z.refine(datesInOrder, { message: 'The due date comes before the start', path: ['dueOn'] }));
@@ -931,7 +934,7 @@ export type ListProjectsQuery = z.infer<typeof listProjectsQuery>;
 const milestoneName = z.string().check(z.trim(), z.minLength(1, 'Name the milestone'), z.maxLength(200, 'Keep the name under 200 characters'));
 const milestoneWeight = z.number().check(z.int(), z.minimum(1, 'Weight is 1 to 100'), z.maximum(100, 'Weight is 1 to 100'));
 export const createMilestoneInput = z.object({
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: milestoneName,
   weight: z.optional(milestoneWeight),
   dueOn: nullable(isoDate),
@@ -1026,8 +1029,8 @@ const invoiceFields = {
  */
 export const createInvoiceInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same invoice. */
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
-  quoteId: z.optional(z.uuid({ error: 'Invalid proposal' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
+  quoteId: z.optional(uuid({ error: 'Invalid proposal' })),
   /** The proposal's `revision` the page showed; refused as stale when it changed since. */
   quoteRevision: z.optional(z.number().check(z.int(), z.minimum(1))),
   title: z.optional(invoiceTitle),
@@ -1058,9 +1061,9 @@ export type UpdateInvoiceInput = z.infer<typeof updateInvoiceInput>;
 export const listInvoicesQuery = z.object({
   ...listContactsQuery.shape,
   status: z.optional(invoiceStatus),
-  contactId: z.optional(z.uuid({ error: 'Invalid contact' })),
-  projectId: z.optional(z.uuid({ error: 'Invalid project' })),
-  retainerId: z.optional(z.uuid({ error: 'Invalid retainer' })),
+  contactId: z.optional(uuid({ error: 'Invalid contact' })),
+  projectId: z.optional(uuid({ error: 'Invalid project' })),
+  retainerId: z.optional(uuid({ error: 'Invalid retainer' })),
 });
 export type ListInvoicesQuery = z.infer<typeof listInvoicesQuery>;
 
@@ -1108,13 +1111,13 @@ export const updateTagInput = z.strictObject({
   colour: z.optional(z.enum(TAG_COLOURS)),
 });
 export type UpdateTagInput = z.infer<typeof updateTagInput>;
-export const mergeTagInput = z.strictObject({ into: z.uuid({ error: 'Invalid tag id' }) });
+export const mergeTagInput = z.strictObject({ into: uuid({ error: 'Invalid tag id' }) });
 export type MergeTagInput = z.infer<typeof mergeTagInput>;
-const tagIds = z.array(z.uuid({ error: 'Invalid tag id' })).check(z.maxLength(20, 'At most 20 tags at a time'));
+const tagIds = z.array(uuid({ error: 'Invalid tag id' })).check(z.maxLength(20, 'At most 20 tags at a time'));
 /** Adds and removes tags on up to 100 records of one type: a form's save or a list's bulk action. */
 export const applyTagsInput = z.strictObject({
   entity: z.enum(CUSTOM_ENTITIES),
-  ids: z.array(z.uuid({ error: 'Invalid record id' })).check(z.minLength(1, 'Pick a record'), z.maxLength(100, 'At most 100 records at a time')),
+  ids: z.array(uuid({ error: 'Invalid record id' })).check(z.minLength(1, 'Pick a record'), z.maxLength(100, 'At most 100 records at a time')),
   add: z._default(tagIds, []),
   remove: z._default(tagIds, []),
 }).check(z.refine((v) => v.add.length + v.remove.length > 0, 'Add or remove a tag'));
@@ -1139,9 +1142,9 @@ const notTooFuture = (v: string) => Date.parse(v) <= Date.now() + 86_400_000;
 const occurredAt = z.iso.datetime({ offset: true, error: 'Pick a date and time' }).check(z.refine(notTooFuture, 'That time is in the future'));
 export const createNoteInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried add returns the same note instead of a second one. */
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   entity: z.enum(CUSTOM_ENTITIES),
-  recordId: z.uuid({ error: 'Invalid record' }),
+  recordId: uuid({ error: 'Invalid record' }),
   kind: z.enum(NOTE_KINDS),
   body: noteBody,
   /** When a call happened, if not now. */
@@ -1156,7 +1159,7 @@ export const updateNoteInput = z.strictObject({
 export type UpdateNoteInput = z.infer<typeof updateNoteInput>;
 export const timelineQuery = z.object({
   entity: z.enum(CUSTOM_ENTITIES),
-  id: z.uuid({ error: 'Invalid record' }),
+  id: uuid({ error: 'Invalid record' }),
   /** Comma-separated; all kinds when left out. */
   kinds: z.optional(z.pipe(z.string().check(z.maxLength(40)), z.transform((v) => [...new Set(v.split(',').map((k) => k.trim()).filter(Boolean))]))
     .check(z.refine((v) => v.every((k) => (TIMELINE_KINDS as readonly string[]).includes(k)), 'Unknown kind'))),
@@ -1222,10 +1225,10 @@ const lostReasonText = z.string().check(
   z.trim(), z.maxLength(500, 'Keep the reason under 500 characters'),
   z.refine(noNullChar, 'Remove the null character'),
 );
-const pipelineRef = z.uuid({ error: 'Pick a pipeline' });
-const stageRef = z.uuid({ error: 'Pick a stage' });
+const pipelineRef = uuid({ error: 'Pick a pipeline' });
+const stageRef = uuid({ error: 'Pick a stage' });
 /** Any UUID version: backfilled pipeline and stage ids use v4, app-created ids use v7. */
-export const anyUuidParam = z.uuid({ error: 'Invalid id' });
+export const anyUuidParam = uuid({ error: 'Invalid id' });
 
 export const listPipelinesQuery = z.strictObject({
   archived: z._default(z.pipe(z.enum(['true', 'false']), z.transform((v) => v === 'true')), false),
@@ -1233,7 +1236,7 @@ export const listPipelinesQuery = z.strictObject({
 export type ListPipelinesQuery = z.infer<typeof listPipelinesQuery>;
 
 export const createPipelineInput = z.strictObject({
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: pipelineName,
 });
 export type CreatePipelineInput = z.infer<typeof createPipelineInput>;
@@ -1245,7 +1248,7 @@ export const updatePipelineInput = z.strictObject({
 export type UpdatePipelineInput = z.infer<typeof updatePipelineInput>;
 
 export const createStageInput = z.strictObject({
-  id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
+  id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })),
   name: stageName,
   probability: stageProbability,
 });
@@ -1260,7 +1263,7 @@ export const updateStageInput = z.strictObject({
 export type UpdateStageInput = z.infer<typeof updateStageInput>;
 
 export const createDealInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   pipelineId: pipelineRef,
   stageId: z.optional(stageRef),
   title: dealTitle,
@@ -1289,8 +1292,8 @@ export const listDealsQuery = z.strictObject({
   pipelineId: z.optional(pipelineRef),
   stageId: z.optional(stageRef),
   status: z.optional(z.enum(DEAL_STATUSES)),
-  ownerId: z.optional(z.uuid({ version: 'v7', error: 'Invalid owner' })),
-  contactId: z.optional(z.uuid({ version: 'v7', error: 'Invalid contact' })),
+  ownerId: z.optional(uuid({ version: 'v7', error: 'Invalid owner' })),
+  contactId: z.optional(uuid({ version: 'v7', error: 'Invalid contact' })),
   q: z.optional(z.string().check(z.trim(), z.maxLength(100), z.refine(noNullChar, 'Remove the null character'))),
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
@@ -1386,13 +1389,13 @@ const TIME_NEEDS_DAY = { message: 'Pick a day for that time', path: ['dueOn'] };
 
 export const createTaskInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried create returns the same task. */
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   title: taskTitle,
   priority: z._default(z.enum(TASK_PRIORITIES), 'normal'),
   assigneeId: optionalRef,
   ...taskDue,
   entity: z.optional(z.enum(TASK_ENTITIES)),
-  recordId: z.optional(z.uuid({ version: 'v7', error: 'Invalid record' })),
+  recordId: z.optional(uuid({ version: 'v7', error: 'Invalid record' })),
 }).check(
   z.refine(timeNeedsDay, TIME_NEEDS_DAY),
   z.refine((v) => (v.entity === undefined) === (v.recordId === undefined), { message: 'Give both the record and its type', path: ['recordId'] }),
@@ -1420,7 +1423,7 @@ export const listTasksQuery = z.strictObject({
   due: z.optional(z.enum(['now'])),
   assignee: z._default(z.enum(['me', 'anyone']), 'anyone'),
   entity: z.optional(z.enum(TASK_ENTITIES)),
-  recordId: z.optional(z.uuid({ version: 'v7', error: 'Invalid record' })),
+  recordId: z.optional(uuid({ version: 'v7', error: 'Invalid record' })),
   cursor: z.optional(z.string().check(z.maxLength(200))),
   limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
 }).check(z.refine((v) => (v.entity === undefined) === (v.recordId === undefined), { message: 'Give both the record and its type', path: ['recordId'] }));
@@ -1460,7 +1463,7 @@ export interface NotificationList {
 export const listNotificationsQuery = z.strictObject({ all: z.optional(z.literal('1')) });
 export type ListNotificationsQuery = z.infer<typeof listNotificationsQuery>;
 export const readNotificationsInput = z.strictObject({
-  ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
+  ids: z.array(uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
   /** The list's `asOf`: a chat with a message since then stays new. */
   asOf: z.optional(z.iso.datetime()),
 });
@@ -1477,7 +1480,7 @@ export const pushSubscriptionInput = z.strictObject({
 });
 export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>;
 /** userId: whose it was when this was asked. Someone else may have signed in on the same browser since; theirs stays. */
-export const removePushInput = z.strictObject({ endpoint: pushSubscriptionInput.shape.endpoint, userId: z.optional(z.uuid({ error: 'Invalid id' })) });
+export const removePushInput = z.strictObject({ endpoint: pushSubscriptionInput.shape.endpoint, userId: z.optional(uuid({ error: 'Invalid id' })) });
 export type RemovePushInput = z.infer<typeof removePushInput>;
 /** The key a browser subscribes with; null when push is not set up on this server. */
 export interface PushSetup { publicKey: string | null }
@@ -1644,7 +1647,7 @@ const formShape = {
   /** Where a visitor goes after sending, instead of the message. */
   redirectUrl: nullable(webAddress),
 };
-export const createFormInput = z.strictObject({ id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })), name: formShape.name });
+export const createFormInput = z.strictObject({ id: z.optional(uuid({ version: 'v7', error: 'Invalid id' })), name: formShape.name });
 export type CreateFormInput = z.infer<typeof createFormInput>;
 export const updateFormInput = z.strictObject({
   expectedRevision: z.number().check(z.int(), z.minimum(0)),
@@ -1670,7 +1673,7 @@ export interface PublicForm {
 }
 export const submitFormInput = z.strictObject({
   /** Made by the page for this enquiry, so sending twice makes one lead. */
-  id: z.uuid({ error: 'Invalid id' }),
+  id: uuid({ error: 'Invalid id' }),
   started: z.string().check(z.maxLength(100)),
   /** A box people never see. Whatever fills it in is a bot. */
   homepage: z.optional(z.string().check(z.maxLength(500))),
@@ -1714,7 +1717,7 @@ export interface Reports {
 const place = invoiceFields.placeOfSupply;
 const retainerFields = {
   title: z.string().check(z.trim(), z.minLength(1, 'Give the retainer a title'), z.maxLength(200, 'Keep the title under 200 characters')),
-  contactId: z.uuid({ version: 'v7', error: 'Pick the client' }),
+  contactId: uuid({ version: 'v7', error: 'Pick the client' }),
   items: itemList.check(z.minLength(1, 'Add at least one item')),
   /** 1 bills every month, 3 every quarter. */
   everyMonths: z.union([z.literal(1), z.literal(3)], { error: 'Pick monthly or quarterly' }),
@@ -1733,7 +1736,7 @@ const retainerOptions = {
 };
 export const createRetainerInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried create returns the same retainer. */
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   ...retainerFields, ...retainerOptions,
   currency: z._default(currency, 'INR'),
   dueDays: z._default(retainerFields.dueDays, 15),
@@ -1780,8 +1783,8 @@ export type PaymentMethod = (typeof PAYMENT_METHODS)[number] | 'razorpay';
 const pastDay = isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000'));
 const someMoney = paise.check(z.minimum(1, 'Enter an amount like 1499.50'));
 export const addPaymentInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
-  invoiceId: z.uuid({ error: 'Pick an invoice' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
+  invoiceId: uuid({ error: 'Pick an invoice' }),
   amountPaise: someMoney,
   method: z.enum(PAYMENT_METHODS, { error: 'Pick how it was paid' }),
   paidOn: pastDay,
@@ -1789,7 +1792,7 @@ export const addPaymentInput = z.strictObject({
 });
 export type AddPaymentInput = z.infer<typeof addPaymentInput>;
 export const addRefundInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay,
+  id: uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay,
   /** Razorpay's id of the refund, for a payment made there. */
   providerId: z.optional(z.string().check(z.trim(), z.regex(/^rfnd_[A-Za-z0-9]{6,40}$/, 'A refund id looks like rfnd_ and then letters and digits'))),
 });
@@ -1797,7 +1800,7 @@ export type AddRefundInput = z.infer<typeof addRefundInput>;
 /** `refundedPaise` is what the screen showed as given back: a refund added since must be seen first. */
 export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });
 export type RemovePaymentQuery = z.infer<typeof removePaymentQuery>;
-export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
+export const createPaymentLinkInput = z.strictObject({ id: uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
 export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
 export const savePaymentAccountInput = z.strictObject({
   keyId: z.string().check(z.trim(), z.regex(/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, 'A key id looks like rzp_live_ and then letters and digits')),
@@ -1838,7 +1841,7 @@ const expenseOptions = {
   notes: nullable(z.string().check(z.trim(), z.maxLength(5000, 'Keep notes under 5000 characters'))),
 };
 export const createExpenseInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   ...expenseFields, ...expenseOptions,
   currency: z._default(currency, 'INR'),
   /** The input GST within the amount. */
@@ -1851,7 +1854,7 @@ export const listExpensesQuery = z.strictObject({
   ...pageQuery,
   from: z.optional(isoDate), to: z.optional(isoDate),
   category: z.optional(expenseCategory),
-  projectId: z.optional(z.uuid({ error: 'Invalid project' })),
+  projectId: z.optional(uuid({ error: 'Invalid project' })),
 });
 export type ListExpensesQuery = z.infer<typeof listExpensesQuery>;
 export interface Expense {
@@ -1901,15 +1904,15 @@ const simpleSteps = [
     priority: z.enum(['low', 'normal', 'high']), assign: z.enum(['owner', 'nobody']),
   }),
   z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
-  z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
-  z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: uuid({ version: 'v7', error: 'Pick a tag' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: uuid({ version: 'v7', error: 'Pick a person' }) }),
   z.strictObject({
     id: stepId, kind: z.literal('send_email'),
     subject: z.string().check(z.trim(), z.minLength(1, 'Write a subject'), z.maxLength(150, 'Keep the subject under 150 characters'), z.regex(/^[^\r\n]*$/, 'Keep the subject on one line')),
     body: z.string().check(z.trim(), z.minLength(1, 'Write the email'), z.maxLength(5000, 'Keep the email under 5000 characters')),
   }),
   z.strictObject({
-    id: stepId, kind: z.literal('send_whatsapp'), templateId: z.uuid({ version: 'v7', error: 'Pick a WhatsApp template' }),
+    id: stepId, kind: z.literal('send_whatsapp'), templateId: uuid({ version: 'v7', error: 'Pick a WhatsApp template' }),
     params: z.array(z.string().check(z.trim(), z.minLength(1, 'Fill in every blank of the template'), z.maxLength(500))).check(z.maxLength(20)),
   }),
   z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
@@ -1946,7 +1949,7 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
     const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'lead_missed', 'contact_missed', 'deal_stage'];
-    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
+    if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {
     if (s.kind === 'wait' || s.kind === 'wait_until') continue;
@@ -1975,7 +1978,7 @@ const fits = z.superRefine((v: { trigger: WorkflowTrigger; steps: WorkflowStepIn
 });
 export const createWorkflowInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried create returns the same workflow. */
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }), ...workflowFields,
+  id: uuid({ version: 'v7', error: 'Invalid id' }), ...workflowFields,
 }).check(fits);
 export type CreateWorkflowInput = z.infer<typeof createWorkflowInput>;
 /** Saves the whole draft; runs and the published version stay as they are. */
@@ -1984,7 +1987,7 @@ export type UpdateWorkflowInput = z.infer<typeof updateWorkflowInput>;
 /** Publishing puts the draft as it was seen live; turning off keeps it. */
 export const workflowStateInput = z.strictObject({ live: z.boolean(), expectedRevision });
 export type WorkflowStateInput = z.infer<typeof workflowStateInput>;
-export const testWorkflowInput = z.strictObject({ recordId: z.uuid({ error: 'Pick a record' }) });
+export const testWorkflowInput = z.strictObject({ recordId: uuid({ error: 'Pick a record' }) });
 export type TestWorkflowInput = z.infer<typeof testWorkflowInput>;
 export const listWorkflowsQuery = z.strictObject(pageQuery);
 export type ListWorkflowsQuery = z.infer<typeof listWorkflowsQuery>;
@@ -2070,7 +2073,7 @@ export interface WorkflowTest { recordName: string; steps: { stepId: string; kin
 export const CONVERSATION_STATUSES = ['open', 'pending', 'snoozed', 'closed'] as const;
 export type ConversationStatus = (typeof CONVERSATION_STATUSES)[number];
 const messageBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(5000, 'Keep the message under 5000 characters'));
-const v7Id = z.uuid({ version: 'v7', error: 'Invalid id' });
+const v7Id = uuid({ version: 'v7', error: 'Invalid id' });
 
 export const saveChatWidgetInput = z.strictObject({
   enabled: z.boolean(),
@@ -2100,7 +2103,7 @@ export const updateConversationInput = z.strictObject({
   z.refine((v) => v.status !== undefined || v.assigneeId !== undefined, 'Nothing to change'));
 export type UpdateConversationInput = z.infer<typeof updateConversationInput>;
 const mailBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(20_000, 'Keep a message under 20,000 characters'));
-const mailFiles = z.array(z.uuid({ error: 'Invalid file' })).check(z.maxLength(10, 'Add at most 10 files'), z.refine((v) => new Set(v.map((id) => id.toLowerCase())).size === v.length, 'A file is in it twice'));
+const mailFiles = z.array(uuid({ error: 'Invalid file' })).check(z.maxLength(10, 'Add at most 10 files'), z.refine((v) => new Set(v.map((id) => id.toLowerCase())).size === v.length, 'A file is in it twice'));
 export const sendMessageInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried send is saved once. */
   id: v7Id,
@@ -2406,8 +2409,8 @@ export interface SetupState { business: boolean; leads: boolean; workflow: boole
 // Segments -------------------------------------------------------------------------------
 const days = z.number({ error: 'Enter a number of days' }).check(z.int(), z.minimum(1, 'At least 1 day'), z.maximum(3650, 'At most 3650 days'));
 const segmentCondition = z.discriminatedUnion('kind', [
-  z.strictObject({ kind: z.literal('tag'), op: z.enum(['is', 'is_not']), tagId: z.uuid({ error: 'Pick a tag' }) }),
-  z.strictObject({ kind: z.literal('owner'), op: z.enum(['is', 'is_not']), ownerId: z.nullable(z.uuid({ error: 'Pick a person' })) }),
+  z.strictObject({ kind: z.literal('tag'), op: z.enum(['is', 'is_not']), tagId: uuid({ error: 'Pick a tag' }) }),
+  z.strictObject({ kind: z.literal('owner'), op: z.enum(['is', 'is_not']), ownerId: z.nullable(uuid({ error: 'Pick a person' })) }),
   z.strictObject({ kind: z.literal('filled'), op: z.enum(['is', 'is_not']), field: z.enum(['email', 'phone', 'company', 'source']) }),
   z.strictObject({ kind: z.literal('source'), op: z.enum(['is', 'is_not']), value: z.string().check(z.trim(), z.minLength(1, 'Enter a source'), z.maxLength(100)) }),
   z.strictObject({ kind: z.literal('custom'), op: z.enum(['is', 'is_not']), field: customKey, value: z.string().check(z.trim(), z.minLength(1, 'Enter a value'), z.maxLength(200)) }),
@@ -2475,12 +2478,12 @@ const campaignFillText = (what: string, max: number) => z.string().check(z.trim(
 const campaignParams = z.array(blankText).check(z.maxLength(20));
 export const campaignStep = z.discriminatedUnion('channel', [
   z.strictObject({ channel: z.literal('email'), waitDays: campaignWait, subject: campaignFillText('subject', 200).check(z.refine((v) => !/[\r\n]/.test(v), 'Keep the subject on one line')), body: campaignFillText('message', 5000) }),
-  z.strictObject({ channel: z.literal('whatsapp'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a template' }), params: campaignParams }),
-  z.strictObject({ channel: z.literal('sms'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a text' }), params: campaignParams }),
+  z.strictObject({ channel: z.literal('whatsapp'), waitDays: campaignWait, templateId: uuid({ error: 'Pick a template' }), params: campaignParams }),
+  z.strictObject({ channel: z.literal('sms'), waitDays: campaignWait, templateId: uuid({ error: 'Pick a text' }), params: campaignParams }),
 ]);
 export type CampaignStep = z.infer<typeof campaignStep>;
 const campaignSteps = z.array(campaignStep).check(z.minLength(1, 'Add a message'), z.maxLength(10, 'At most 10 messages'), z.refine((s) => !s[0] || s[0].waitDays === 0, 'The first message goes out when the campaign starts'));
-const campaignContent = { name: z.string().check(z.trim(), z.minLength(1, 'Name the campaign'), z.maxLength(100)), segmentId: z.uuid({ error: 'Pick a segment' }), steps: campaignSteps };
+const campaignContent = { name: z.string().check(z.trim(), z.minLength(1, 'Name the campaign'), z.maxLength(100)), segmentId: uuid({ error: 'Pick a segment' }), steps: campaignSteps };
 const campaignRevision = z.number().check(z.int(), z.minimum(0));
 export const createCampaignInput = z.strictObject({ id: v7Id, ...campaignContent });
 export type CreateCampaignInput = z.infer<typeof createCampaignInput>;
@@ -2526,12 +2529,12 @@ const landingBlock = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('quote'), text: blockText(600, 'A quote is empty'), by: z.string().check(z.trim(), z.maxLength(100)) }),
   /** Goes to another landing page when `pageId` is set, else to `url`. */
   z.strictObject({
-    kind: z.literal('button'), label: blockText(40, 'A button needs a label'), pageId: z.nullable(z.uuid({ error: 'Pick a page' })),
+    kind: z.literal('button'), label: blockText(40, 'A button needs a label'), pageId: z.nullable(uuid({ error: 'Pick a page' })),
     url: z.nullable(webAddress),
   }).check(z.refine((b) => (b.pageId === null) !== (b.url === null), 'Say where the button goes')),
   /** After sending, the visitor goes to `nextPageId`, or sees the form's own thank-you. */
-  z.strictObject({ kind: z.literal('form'), formId: z.uuid({ error: 'Pick a form' }), nextPageId: z.nullable(z.uuid({ error: 'Pick a page' })) }),
-  z.strictObject({ kind: z.literal('booking'), bookingPageId: z.uuid({ error: 'Pick a booking page' }) }),
+  z.strictObject({ kind: z.literal('form'), formId: uuid({ error: 'Pick a form' }), nextPageId: z.nullable(uuid({ error: 'Pick a page' })) }),
+  z.strictObject({ kind: z.literal('booking'), bookingPageId: uuid({ error: 'Pick a booking page' }) }),
 ]);
 export type LandingBlock = z.infer<typeof landingBlock>;
 const landingTitle = blockText(100, 'Name the page');
@@ -2573,7 +2576,7 @@ export const updateBookingPageInput = z.strictObject({
   expectedRevision: z.number().check(z.int(), z.minimum(0)),
   name: z.optional(bookingPageName),
   description: nullable(z.string().check(z.maxLength(1000))),
-  ownerId: z.optional(z.uuid({ error: 'Pick a person' })),
+  ownerId: z.optional(uuid({ error: 'Pick a person' })),
   durationMin: z.optional(minutes(5, 480, 'A meeting lasts 5 minutes to 8 hours')),
   bufferMin: z.optional(minutes(0, 240, 'The gap is at most 4 hours')),
   noticeMin: z.optional(minutes(0, 43200, 'Notice is at most 30 days')),
@@ -2631,7 +2634,7 @@ export const makeBookingInput = z.strictObject({
 });
 export type MakeBookingInput = z.infer<typeof makeBookingInput>;
 /** Whoever has the token may see, move and cancel the meeting. */
-const bookingToken = { id: z.uuid({ error: 'Invalid id' }), token: z.string().check(z.maxLength(100)) };
+const bookingToken = { id: uuid({ error: 'Invalid id' }), token: z.string().check(z.maxLength(100)) };
 export const openBookingInput = z.strictObject(bookingToken);
 export type OpenBookingInput = z.infer<typeof openBookingInput>;
 export const moveBookingInput = z.strictObject({ ...bookingToken, startsAt: z.iso.datetime({ error: 'Pick a time' }) });
@@ -2678,11 +2681,11 @@ export interface SetupContent {
 const workspaceTitle = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(120));
 export const createAccountInput = z.strictObject({ id: v7Id, name: workspaceTitle, snapshotId: nullable(v7Id) });
 export type CreateAccountInput = z.infer<typeof createAccountInput>;
-export const addAgencyPersonInput = z.strictObject({ userId: z.uuid({ error: 'Invalid id' }), role: z.enum(['owner', 'admin']) });
+export const addAgencyPersonInput = z.strictObject({ userId: uuid({ error: 'Invalid id' }), role: z.enum(['owner', 'admin']) });
 export type AddAgencyPersonInput = z.infer<typeof addAgencyPersonInput>;
 export const createSnapshotInput = z.strictObject({ id: v7Id, name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(100)) });
 export type CreateSnapshotInput = z.infer<typeof createSnapshotInput>;
-export const pushSnapshotInput = z.strictObject({ workspaceIds: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1, 'Pick a workspace'), z.maxLength(100)) });
+export const pushSnapshotInput = z.strictObject({ workspaceIds: z.array(uuid({ error: 'Invalid id' })).check(z.minLength(1, 'Pick a workspace'), z.maxLength(100)) });
 export type PushSnapshotInput = z.infer<typeof pushSnapshotInput>;
 /** role: what you are there; null when its owner took you out. */
 export interface AgencyAccount { id: string; name: string; createdAt: string; people: number; leads: number; lastActiveAt: string | null; role: Role | null }
@@ -2700,7 +2703,7 @@ export interface SnapshotPushed { results: { id: string; name: string; added: St
 /** In hundredths of a percent, on top of what the usage costs the agency. */
 const markupBp = z.number({ error: 'Enter a markup' }).check(z.int('Use at most 2 decimals'), z.minimum(0, 'Use 0% or more'), z.maximum(100_000, 'Use at most 1000%'));
 export const startRebillingInput = z.strictObject({
-  accountId: z.uuid({ version: 'v7', error: 'Pick a client workspace' }),
+  accountId: uuid({ version: 'v7', error: 'Pick a client workspace' }),
   markupBp,
   /** The monthly bill, made in the open workspace. */
   retainer: createRetainerInput,
@@ -2729,7 +2732,7 @@ export interface RebillingReport { rows: RebillingReportRow[] }
 const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
 const totpCode = z.string().check(z.trim(), z.regex(/^\d{6}$/, 'Enter the 6-digit code from your app'));
 export const portalSignInInput = z.strictObject({
-  workspaceId: z.uuid({ error: 'This address is incomplete' }), email,
+  workspaceId: uuid({ error: 'This address is incomplete' }), email,
   password: z.string().check(z.minLength(1, 'Enter your password'), z.maxLength(200)),
   /** Asked for after the password, by those who turned two-factor sign-in on. */
   code: z.optional(totpCode),
@@ -2743,7 +2746,7 @@ export const portalPasswordInput = z.strictObject({ token: portalToken, password
 export type PortalPasswordInput = z.infer<typeof portalPasswordInput>;
 /** `version` is the one shown to the client; an answer about an older one is refused. */
 export const portalAnswerInput = z.strictObject({
-  id: v7Id, kind: z.enum(['quote', 'milestone']), recordId: z.uuid({ error: 'Invalid id' }), version: z.string().check(z.minLength(1), z.maxLength(40)),
+  id: v7Id, kind: z.enum(['quote', 'milestone']), recordId: uuid({ error: 'Invalid id' }), version: z.string().check(z.minLength(1), z.maxLength(40)),
   answer: z.enum(['accepted', 'declined', 'approved', 'changes']),
   comment: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1, 'Write a comment'), z.maxLength(2000, 'Keep it under 2,000 characters')))),
 }).check(
@@ -2910,7 +2913,7 @@ export const filesQuery = z.strictObject({ entity: z.enum(FILE_ENTITIES), id: id
 export type FilesQuery = z.infer<typeof filesQuery>;
 /** Showing names the client on the screen, so a file never goes to one who took over since. */
 export const updateFileInput = z.discriminatedUnion('clientVisible', [
-  z.strictObject({ clientVisible: z.literal(true), clientId: z.uuid({ error: 'Invalid id' }) }),
+  z.strictObject({ clientVisible: z.literal(true), clientId: uuid({ error: 'Invalid id' }) }),
   z.strictObject({ clientVisible: z.literal(false) }),
 ]);
 export type UpdateFileInput = z.infer<typeof updateFileInput>;
@@ -2951,27 +2954,27 @@ export interface BillingCharge { id: string; number: string; about: string; curr
 export interface BillingChargePage { items: BillingCharge[]; nextCursor: string | null }
 
 export const subscribeInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Pick a plan'),
   period: z.enum(['monthly', 'yearly'], 'Pick monthly or yearly'),
   /** The running plan as it stood on the screen: a change is charged at once, so it is refused when that is another one by now. */
   seen: z.nullable(z.strictObject({
-    id: z.uuid({ version: 'v7', error: 'Invalid id' }), plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan'), period: z.enum(['monthly', 'yearly'], 'Unknown period'),
+    id: uuid({ version: 'v7', error: 'Invalid id' }), plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan'), period: z.enum(['monthly', 'yearly'], 'Unknown period'),
     ends: z.boolean(), nextPlan: z.nullable(z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan')), nextPeriod: z.nullable(z.enum(['monthly', 'yearly'], 'Unknown period')),
   })),
 });
 export type SubscribeInput = z.infer<typeof subscribeInput>;
 /** Names the subscription and how it stood on the screen. One that waits to be paid is not cancelled: it runs out. */
 export const cancelSubscriptionQuery = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   status: z.enum(['active', 'past_due'], 'Unknown status'),
 });
 export type CancelSubscriptionQuery = z.infer<typeof cancelSubscriptionQuery>;
 /** Names the top-up someone is waiting for, so its answer is not taken from another one. */
-export const refreshBillingInput = z.strictObject({ topUpId: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })) });
+export const refreshBillingInput = z.strictObject({ topUpId: z.optional(uuid({ version: 'v7', error: 'Invalid id' })) });
 export type RefreshBillingInput = z.infer<typeof refreshBillingInput>;
 export const topUpInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   amountPaise: paise.check(z.minimum(10_000, 'Top up at least \u20B9100'), z.maximum(10_000_000, 'Top up at most \u20B91,00,000 at a time')),
 });
 export type TopUpInput = z.infer<typeof topUpInput>;
@@ -3026,7 +3029,7 @@ export type PartnerReferralInput = z.infer<typeof partnerReferralInput>;
 export const removePartnerReferralInput = z.strictObject({ email });
 export type RemovePartnerReferralInput = z.infer<typeof removePartnerReferralInput>;
 export const partnerPayoutInput = z.strictObject({
-  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  id: uuid({ version: 'v7', error: 'Invalid id' }),
   /** What the screen showed and when it was read. Later refunds and commissions go into the next payout. */
   amountPaise: z.number().check(z.int(), z.minimum(1)),
   asOf: z.iso.datetime(),

@@ -53,9 +53,7 @@ export class AgencyService extends TenantService {
   }
 
   /** The client sends the id, so trying again finds the workspace already made. */
-  async createAccount(ctx: AuthContext, asked: CreateAccountInput, meta: RequestMeta): Promise<{ id: string; created: boolean }> {
-    // As the database writes them, or the same id in capitals would not be found again.
-    const input = { ...asked, id: asked.id.toLowerCase(), snapshotId: asked.snapshotId?.toLowerCase() ?? null };
+  async createAccount(ctx: AuthContext, input: CreateAccountInput, meta: RequestMeta): Promise<{ id: string; created: boolean }> {
     const { agencyId, content, had } = await this.inTenant(ctx, async (tx) => {
       const { id } = await this.mine(tx, ctx.userId);
       const accounts = await this.accounts(tx);
@@ -63,7 +61,7 @@ export class AgencyService extends TenantService {
       if (!same && accounts.length >= MAX_ACCOUNTS) throw limit();
       return { agencyId: id, had: same, content: input.snapshotId && !same ? await this.content(tx, input.snapshotId) : null };
     });
-    const hash = bodyHash(input);
+    const hash = bodyHash({ ...input, snapshotId: input.snapshotId ?? null });
     if (had) return this.madeBefore(ctx, agencyId, input.id, hash);
     try {
       await withTenant(this.db, { workspaceId: input.id, actorId: ctx.userId }, async (tx) => {

@@ -172,7 +172,7 @@ export class PartnersService {
 
   private async said(tx: Tx, q: ReturnType<typeof sql>): Promise<string> {
     const { said } = rows<{ said: string }>(await tx.execute(q))[0]!;
-    if (said === 'several') throw refused('several_accounts', 'This person owns more than one account. Use the email of another owner of the one you mean.');
+    if (said === 'several') throw conflict('several_accounts', 'This person owns more than one account. Use the email of another owner of the one you mean.');
     return said;
   }
 

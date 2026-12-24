@@ -40,6 +40,8 @@ function place(board: BoardData, id: string, deal: Deal | null): BoardData {
 export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipeline; members: Member[]; canWrite: boolean; reload: number }) {
   const [board, setBoard] = useState<BoardData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Of a change; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [dragging, setDragging] = useState<Deal | null>(null);
@@ -88,7 +90,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   async function save(deal: Deal, stage: Stage, lostReason?: string) {
     setSaving(true);
     setNote(null);
-    setError(null);
+    setFailed(null);
     show(deal.id, { ...deal, stageId: stage.id });
     try {
       const saved = await api<Deal>(`/v1/deals/${deal.id}`, {
@@ -99,13 +101,9 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
     } catch (err) {
       const latest = err instanceof ApiFailure && err.code === 'stale' ? (err.details.deal as Deal | undefined) : undefined;
       show(deal.id, latest ?? deal);
-      setError(latest ? `Someone else changed ${latest.title} first. This is the latest.` : errorMessage(err));
+      setFailed(latest ? `Someone else changed ${latest.title} first. This is the latest.` : errorMessage(err));
       // The answer may have been lost after the save, or the deal is gone: ask what is true now.
-      if (!latest) {
-        const message = errorMessage(err);
-        await load();
-        setError(message);
-      }
+      if (!latest) await load();
     } finally {
       setSaving(false);
     }
@@ -114,11 +112,11 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   async function more(stageId: string, cursor: string) {
     const g = ++gen.current; // a refresh still on its way would fold the column again
     setLoadingMore(stageId);
+    setFailed(null);
     try {
       const page = await api<DealPage>(`/v1/deals?${new URLSearchParams({ stageId, cursor, limit: '50' })}`);
       if (g !== gen.current) return;
       setExpanded(true);
-      setError(null);
       setBoard((b) => b && {
         ...b,
         columns: b.columns.map((c) => {
@@ -128,7 +126,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
         }),
       });
     } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
+      if (g === gen.current) setFailed(errorMessage(err));
     } finally {
       setLoadingMore(null);
     }
@@ -142,7 +140,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   }
   return (
     <div className="grid min-w-0 gap-3">
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {(failed ?? error) && <Alert variant="destructive"><AlertTitle>{failed ?? error}</AlertTitle></Alert>}
       <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
         <p role="status" className="text-sm text-muted-foreground">{saving ? 'Saving…' : note}</p>
         {expanded && <Button size="sm" variant="outline" disabled={saving || loadingMore !== null} onClick={() => void load()}><RefreshCw /> Refresh board</Button>}

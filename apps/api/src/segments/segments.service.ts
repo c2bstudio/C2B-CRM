@@ -76,7 +76,7 @@ export class SegmentsService extends TenantService {
   async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'segments.write');
     await this.inTenant(ctx, async (tx) => {
-      if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this segment. Look at it again first.');
+      if ((await this.lock(tx, id)).revision !== expectedRevision) throw conflict('stale', 'Someone else changed this segment. Look at it again first.');
       const [used] = await tx.select({ name: campaigns.name }).from(campaigns).where(and(eq(campaigns.segmentId, id), eq(campaigns.status, 'scheduled'))).limit(1);
       if (used) throw conflict('segment_in_use', `The campaign ${used.name} is about to go to this segment. Take it back to a draft first.`);
       await tx.update(segments).set({ deletedAt: new Date() }).where(eq(segments.id, id));

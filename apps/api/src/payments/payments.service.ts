@@ -126,7 +126,7 @@ export class PaymentsService extends TenantService {
     await this.inTenant(ctx, async (tx) => {
       const [now] = await tx.select({ revision: paymentAccounts.revision }).from(paymentAccounts).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.closing, false))).for('update');
       if (!now) return;
-      if (now.revision !== expectedRevision) throw refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+      if (now.revision !== expectedRevision) throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await tx.update(paymentAccounts).set({ closing: true, revision: now.revision + 1 }).where(eq(paymentAccounts.workspaceId, ctx.workspaceId));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'payment_account.disconnected', meta, { type: 'workspace', id: ctx.workspaceId });
     });
@@ -194,7 +194,7 @@ export class PaymentsService extends TenantService {
       if (p.method === 'razorpay') throw conflict('from_razorpay', 'A payment made through Razorpay cannot be removed. Refund it in Razorpay instead.');
       await this.lockInvoice(tx, p.invoiceId);
       const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
-      if (now && now.refundedPaise !== seenRefunded) throw refuse('stale', 'A refund of this payment was added since you opened this. Look at it again before you remove it.');
+      if (now && now.refundedPaise !== seenRefunded) throw conflict('stale', 'A refund of this payment was added since you opened this. Look at it again before you remove it.');
       const [gone] = await tx.update(payments).set({ deletedAt: sql`now()` }).where(and(eq(payments.id, id), isNull(payments.deletedAt))).returning({ id: payments.id });
       if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_removed', meta, { type: 'invoice', id: p.invoiceId });
     });
@@ -239,7 +239,7 @@ export class PaymentsService extends TenantService {
       if (providerId) {
         // What was asked above was asked of the connection there was then. Another one may know this payment, so it is asked anew.
         const { rows: [a] } = (await tx.execute(sql`select payment_account_now() as id`)) as unknown as { rows: { id: string | null }[] };
-        if (a!.id !== (first.account?.id ?? null)) throw refuse('stale', 'The Razorpay connection was changed meanwhile. Try again.');
+        if (a!.id !== (first.account?.id ?? null)) throw conflict('stale', 'The Razorpay connection was changed meanwhile. Try again.');
       }
       // Read again: the lock may have waited for another refund, or for the payment being removed.
       const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);

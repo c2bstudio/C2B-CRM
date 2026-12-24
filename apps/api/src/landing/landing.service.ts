@@ -88,7 +88,7 @@ export class LandingService extends TenantService {
   async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'landing_pages.manage');
     await this.inTenant(ctx, async (tx) => {
-      if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
+      if ((await this.lock(tx, id)).revision !== expectedRevision) throw conflict('stale', 'Someone else changed this page. Reload to see it.');
       await tx.update(landingPages).set({ deletedAt: new Date(), live: null, publishedAt: null }).where(eq(landingPages.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'landing_page.deleted', meta, { type: 'landing_page', id });
     });

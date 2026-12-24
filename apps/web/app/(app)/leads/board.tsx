@@ -41,6 +41,8 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
   const { byId } = useTags();
   const [cols, setCols] = useState<{ search: string; data: Columns } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Of a change; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [dragging, setDragging] = useState<Lead | null>(null);
@@ -93,7 +95,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
   /** One write at a time. After a failure the board asks what is true now. */
   async function write(work: () => Promise<Lead>, said: (lead: Lead) => string, put = place) {
     setBusy(true);
-    setError(null);
+    setFailed(null);
     setNote(null);
     try {
       const lead = await work();
@@ -101,8 +103,8 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
       else void latest.current();
       setNote(said(lead));
     } catch (err) {
+      setFailed(errorMessage(err));
       await latest.current(true);
-      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -129,6 +131,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
   async function more(status: LeadStatus, cursor: string) {
     const g = ++gen.current;
     setBusy(true);
+    setFailed(null);
     try {
       const p = await page(status, cursor);
       if (g !== gen.current) return;
@@ -139,7 +142,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
         return { ...c, data: { ...c.data, [status]: { items: [...c.data[status].items, ...p.items.filter((l) => !shown.has(l.id))], next: p.next } } };
       });
     } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
+      if (g === gen.current) setFailed(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -155,7 +158,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
   }
   return (
     <div className="grid min-w-0 gap-2">
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {(failed ?? error) && <Alert variant="destructive"><AlertTitle>{failed ?? error}</AlertTitle></Alert>}
       <p role="status" className="min-h-5 text-sm text-muted-foreground">{busy ? 'Saving…' : note}</p>
       <div className="relative flex flex-col gap-3 pb-3 sm:flex-row sm:overflow-x-auto">
         {leadStatus.options.map((s) => (
