@@ -38,6 +38,8 @@ function ProjectView({ id }: { id: string }) {
   const router = useRouter();
   const canWrite = me.role !== 'viewer';
   const [project, setProject] = useState<ProjectDetail | null>(null);
+  /** The project as it was when the client's answers now on the screen were read. */
+  const [shown, setShown] = useState<object>();
   const [missing, setMissing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clientName, setClientName] = useState<string | null>(null);
@@ -83,6 +85,9 @@ function ProjectView({ id }: { id: string }) {
       const p = await api<ProjectDetail>(`/v1/projects/${id}${path}`, { method, body });
       if (here.current) setProject(p);
       return p;
+    } catch (err) {
+      await answered(err);
+      throw err;
     } finally {
       if (here.current) setSaving(false);
     }
@@ -92,13 +97,22 @@ function ProjectView({ id }: { id: string }) {
     if (!project || !confirm(`Delete the project ${project.name}? You can't undo this from here.`)) return;
     setDeleting(true);
     try {
-      await api(`/v1/projects/${project.id}`, { method: 'DELETE' });
+      await api(`/v1/projects/${project.id}?answers=${project.answers}`, { method: 'DELETE' });
       if (here.current) router.push('/projects');
     } catch (err) {
+      await answered(err);
+      if (!here.current) return;
       setError(errorMessage(err));
       setDeleting(false);
     }
   }
+  /** A delete refused for an answer not seen yet: once that answer is on the screen, the next press counts as having seen it. */
+  async function answered(err: unknown) {
+    if (err instanceof ApiFailure && err.code === 'stale') await api<ProjectDetail>(`/v1/projects/${id}`).then((p) => { if (here.current) setProject(p); }, () => {});
+  }
+
+  // Any answer to a write may count one more: no delete until the client's answers were read again.
+  const unread = !!project?.answers && shown !== project;
 
   const back = <Link href="/projects" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Projects</Link>;
 
@@ -132,7 +146,7 @@ function ProjectView({ id }: { id: string }) {
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} write={write} />
+        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} unread={unread} write={write} />
 
         <div className="grid content-start gap-6">
           <Details key={version} project={project} canWrite={canWrite} saving={saving || deleting} write={write} onSaved={() => setVersion((n) => n + 1)} />
@@ -143,14 +157,14 @@ function ProjectView({ id }: { id: string }) {
                 <CardDescription>Removes it and its milestones from this workspace.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving || unread}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}
         </div>
       </div>
 
-      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} />
+      <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} onShown={setShown} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
     </div>
   );
@@ -206,7 +220,7 @@ function Details({ project, canWrite, saving, write, onSaved }: {
   );
 }
 
-function Milestones({ project, canWrite, saving, write }: { project: ProjectDetail; canWrite: boolean; saving: boolean; write: Write }) {
+function Milestones({ project, canWrite, saving, unread, write }: { project: ProjectDetail; canWrite: boolean; saving: boolean; unread: boolean; write: Write }) {
   const [error, setError] = useState<string | null>(null);
   // The revision is the one the form opened with: a refresh while it is open must not vouch for its older values.
   const [editing, setEditing] = useState<{ id: string; revision: number } | null>(null);
@@ -243,7 +257,7 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                       onSubmit={async (data) => { await write(`/milestones/${m.id}`, 'PATCH', { ...data, expectedRevision: editing.revision }); setEditing(null); }} />
                   : (
                     <div className="flex items-center gap-2">
-                      <Button type="button" variant={m.doneAt ? 'default' : 'outline'} size="icon" className="size-7 shrink-0 rounded-full"
+                      <Button type="button" variant={m.doneAt ? 'default' : 'outline'} size="icon" className="size-7 shrink-0 rounded-md"
                         aria-label={m.doneAt ? `Mark ${m.name} not done` : `Mark ${m.name} done`} aria-pressed={!!m.doneAt}
                         disabled={!canWrite || saving} onClick={() => void act(m.id, 'PATCH', { done: !m.doneAt })}>
                         {m.doneAt && <Check />}
@@ -264,8 +278,8 @@ function Milestones({ project, canWrite, saving, write }: { project: ProjectDeta
                             onClick={() => void act(m.id, 'PATCH', { position: i + 1 })}><ArrowDown /></Button>
                           <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Edit ${m.name}`} disabled={saving}
                             onClick={() => setEditing({ id: m.id, revision: m.revision })}><Pencil /></Button>
-                          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving}
-                            onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(m.id, 'DELETE'); }}><Trash2 /></Button>
+                          <Button type="button" variant="ghost" size="icon" className="size-7" aria-label={`Delete ${m.name}`} disabled={saving || unread}
+                            onClick={() => { if (confirm(`Delete the milestone ${m.name}?`)) void act(`${m.id}?answers=${project.answers}`, 'DELETE'); }}><Trash2 /></Button>
                         </div>
                       )}
                     </div>

@@ -129,9 +129,11 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      const inv = await api<Invoice>('/v1/invoices', { method: 'POST', body: { id: invoiceId.current, quoteId: quote.id } });
+      const inv = await api<Invoice>('/v1/invoices', { method: 'POST', body: { id: invoiceId.current, quoteId: quote.id, quoteRevision: quote.revision } });
       if (here.current) router.push(`/invoices/${inv.id}`);
     } catch (err) {
+      if (!here.current) return;
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (!here.current) return;
       const existing = err instanceof ApiFailure && err.code === 'quote_invoiced' ? err.details.invoiceId : undefined;
       if (typeof existing === 'string') router.push(`/invoices/${existing}`);
@@ -147,7 +149,8 @@ function ProposalView({ id }: { id: string }) {
       await api(`/v1/quotes/${quote.id}?expectedRevision=${quote.revision}`, { method: 'DELETE' });
       if (here.current) router.push('/proposals');
     } catch (err) {
-      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
+      // Text not saved yet stays; the message says what happened.
+      if (err instanceof ApiFailure && err.code === 'stale' && !dirty && !notesDirty) await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
       if (!here.current) return;
       setError(errorMessage(err));
       setDeleting(false);
@@ -168,6 +171,7 @@ function ProposalView({ id }: { id: string }) {
     return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
   }
 
+  const writing = moving || saving || deleting; // one at a time, so a late answer never covers a newer one
   const editable = canWrite && quote.status === 'draft';
   const when = (label: string, at: string | null) => at && (
     <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd>{new Date(at).toLocaleDateString()}</dd></div>
@@ -190,10 +194,10 @@ function ProposalView({ id }: { id: string }) {
           <div className="grid justify-items-end gap-1">
             <div className="flex flex-wrap gap-2">
               {quote.status === 'accepted' && (
-                <Button onClick={() => void invoice()} disabled={moving || saving || dirty || notesDirty}><Receipt /> Create invoice</Button>
+                <Button onClick={() => void invoice()} disabled={writing || dirty || notesDirty}><Receipt /> Create invoice</Button>
               )}
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
-                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={moving || saving || dirty || notesDirty}><Icon /> {label}</Button>
+                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={writing || dirty || notesDirty}><Icon /> {label}</Button>
               ))}
             </div>
             {(dirty || notesDirty) && <p className="text-xs text-muted-foreground">Save your changes first.</p>}
@@ -206,10 +210,10 @@ function ProposalView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={`editor-${version}`} quote={quote} disabled={moving || saving} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={`editor-${version}`} quote={quote} disabled={writing} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
             : <Summary quote={quote} />}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
-          <Notes quote={quote} canWrite={canWrite} locked={moving || saving} send={send} onDirty={setNotesDirty}
+          <Notes quote={quote} canWrite={canWrite} locked={writing} send={send} onDirty={setNotesDirty}
             onSaved={(q) => { if (here.current) setQuote(q); }} />
         </div>
 
@@ -237,7 +241,7 @@ function ProposalView({ id }: { id: string }) {
                 <CardDescription>Removes it from this workspace. Its number is not used again.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={deleting}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={writing}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}

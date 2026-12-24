@@ -1,4 +1,4 @@
-import { asJobRunner, newId, runWorkflows, sql, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, newId, runWorkflows, sendWebhooks, sql, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -61,6 +61,30 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const { started, steps } = await runWorkflows(db);
       return `started ${started} for overdue invoices, took ${steps} steps`;
+    },
+  },
+  {
+    // Looks every three seconds for most of the minute, so an event is on its way within seconds.
+    name: 'webhooks.send',
+    cron: '* * * * *',
+    async run(db) {
+      const key = webhookKey();
+      const until = Date.now() + 50_000;
+      let sent = 0;
+      while (Date.now() < until) {
+        const n = await sendWebhooks(db, key);
+        sent += n;
+        if (!n) await new Promise((r) => setTimeout(r, 3000));
+      }
+      return `tried ${sent} webhook deliveries`;
+    },
+  },
+  {
+    name: 'webhooks.sweep',
+    cron: '23 3 * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select webhook_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
+      return `removed ${res.rows[0]?.removed ?? 0} old webhook deliveries`;
     },
   },
 ];

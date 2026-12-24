@@ -10,6 +10,7 @@ import { isLocal, type Config } from './config.js';
 import { TRUSTED_PROXIES } from './client-ip.js';
 import { SafeErrorFilter } from './error.filter.js';
 import { NestJsonLogger, registerRequestLogging, requestId } from './logging.js';
+import { WriteOnlyInterceptor } from './public-api/write-only.interceptor.js';
 
 export interface AppOptions {
   /** Tests pass a PGlite database instead of a pool. */
@@ -34,6 +35,7 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
     crossOriginResourcePolicy: { policy: 'same-site' },
   });
   app.useGlobalFilters(new SafeErrorFilter(logger));
+  app.useGlobalInterceptors(new WriteOnlyInterceptor());
   // The web app may read X-Request-Id to show it next to an error.
   // @fastify/cors allows only GET, HEAD and POST unless told otherwise.
   app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['content-type', 'authorization', 'x-workspace-id', 'x-chat-token'], exposedHeaders: ['x-request-id'] });

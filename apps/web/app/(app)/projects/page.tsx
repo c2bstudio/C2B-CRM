@@ -12,7 +12,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api } from '@/lib/api';
+import { api, create } from '@/lib/api';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
@@ -197,7 +197,7 @@ function NewProject({ id, onCancel }: { id: string; onCancel: () => void }) {
     const f = new FormData(e.currentTarget);
     void run({ id, name: f.get('name'), contactId: contactId || null, startOn: f.get('startOn') || null, dueOn: f.get('dueOn') || null },
       async (data: CreateProjectInput) => {
-        await api<Project>('/v1/projects', { method: 'POST', body: data });
+        await create<Project>('/v1/projects', data);
         if (open.current) router.push(`/projects/${id}`);
       });
   }

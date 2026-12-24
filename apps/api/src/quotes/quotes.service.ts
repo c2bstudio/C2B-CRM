@@ -4,7 +4,7 @@ import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, t
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact } from '../paging.js';
+import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Proposal not found' } });
 const locked = () => new ConflictException({ error: { code: 'quote_locked', message: 'Move the proposal back to draft to change its contents' } });
@@ -102,8 +102,9 @@ export class QuotesService {
   async createInTx(tx: Tx, ctx: AuthContext, input: CreateQuoteInput, meta: RequestMeta): Promise<{ quote: Quote; created: boolean }> {
     assertCan(ctx.role, 'contacts.write');
     const id = input.id ?? newId();
+    const hash = bodyHash(input);
     if (input.id) {
-      const earlier = await this.replay(tx, id);
+      const earlier = await this.replay(tx, id, hash);
       if (earlier) return { quote: earlier, created: false };
     }
     if (input.contactId) await lockContact(tx, input.contactId);
@@ -111,7 +112,7 @@ export class QuotesService {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('quote_number:' || ${ctx.workspaceId}, 0))`);
     if (input.id) {
       // A concurrent retry may have committed while this one waited for the lock.
-      const earlier = await this.replay(tx, id);
+      const earlier = await this.replay(tx, id, hash);
       if (earlier) return { quote: earlier, created: false };
     }
     const [{ next }] = await tx.select({ next: sql<number>`coalesce(max(${quotes.number}), 0) + 1` }).from(quotes) as [{ next: number }];
@@ -119,7 +120,7 @@ export class QuotesService {
     const items = input.items ?? [];
     const { subtotalPaise, taxPaise, totalPaise } = quoteTotals(items);
     const [row] = await this.mapErrors(() => tx.insert(quotes).values({
-      id, workspaceId: ctx.workspaceId, number: Number(next), title: input.title, contactId: input.contactId ?? null,
+      id, workspaceId: ctx.workspaceId, createHash: hash, number: Number(next), title: input.title, contactId: input.contactId ?? null,
       currency, items, subtotalPaise, taxPaise, totalPaise, notes: input.notes ?? null, validUntil: input.validUntil ?? null,
     }).onConflictDoNothing({ target: quotes.id }).returning(columns));
     if (!row) throw new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this proposal' } });
@@ -204,11 +205,12 @@ export class QuotesService {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
-  private async replay(tx: Tx, id: string): Promise<Quote | null> {
-    const [existing] = await tx.select({ ...columns, deletedAt: quotes.deletedAt }).from(quotes).where(eq(quotes.id, id));
+  private async replay(tx: Tx, id: string, hash: Buffer): Promise<Quote | null> {
+    const [existing] = await tx.select({ ...columns, deletedAt: quotes.deletedAt, createHash: quotes.createHash }).from(quotes).where(eq(quotes.id, id));
     if (!existing) return null;
     if (existing.deletedAt) throw new GoneException({ error: { code: 'quote_deleted', message: 'This proposal was created and has since been deleted' } });
-    const { deletedAt: _deleted, ...row } = existing;
+    assertSameCreate(existing.createHash, hash);
+    const { deletedAt: _deleted, createHash: _hash, ...row } = existing;
     return toQuote(row);
   }
 

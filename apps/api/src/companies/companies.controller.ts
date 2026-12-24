@@ -8,6 +8,7 @@ import {
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
+import { InApi } from '../public-api/api-scope.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { CompaniesService } from './companies.service.js';
 
@@ -18,6 +19,7 @@ const uuid = new IdPipe();
 export class CompaniesController {
   constructor(private readonly companies: CompaniesService) {}
 
+  @InApi('companies:read', 'List companies')
   @Get()
   list(@Auth() auth: AuthContext, @Query(new ZodPipe(listCompaniesQuery)) query: ListCompaniesQuery): Promise<CompanyPage> {
     return this.companies.list(auth, query);
@@ -30,12 +32,14 @@ export class CompaniesController {
     return this.companies.import(auth, body, requestMeta(req));
   }
 
+  @InApi('companies:read', 'Get a company')
   @Get(':id')
   get(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Company> {
     return this.companies.get(auth, id);
   }
 
   /** 201 when created; 200 when a retry with the same id finds the company already made. */
+  @InApi('companies:write', 'Add a company')
   @Post()
   async create(@Auth() auth: AuthContext, @Body(new ZodPipe(createCompanyInput)) body: CreateCompanyInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Company> {
@@ -44,12 +48,14 @@ export class CompaniesController {
     return company;
   }
 
+  @InApi('companies:write', 'Change a company')
   @Patch(':id')
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateCompanyInput)) body: UpdateCompanyInput, @Req() req: FastifyRequest): Promise<Company> {
     return this.companies.update(auth, id, body, requestMeta(req));
   }
 
+  @InApi('companies:write', 'Delete a company')
   @Delete(':id')
   @HttpCode(204)
   remove(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {

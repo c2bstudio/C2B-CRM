@@ -65,6 +65,8 @@ describe('quotes', () => {
     const id = newId();
     const made = (await call('POST', '/v1/quotes', { id, title: 'Retry' }, owner)).json();
     const again = await call('POST', '/v1/quotes', { id, title: 'Retry' }, owner);
+    const other = await call('POST', '/v1/quotes', { id, title: 'Other' }, owner);
+    expect([other.statusCode, other.json().error.code]).toEqual([409, 'id_reused']);
     expect([again.statusCode, again.json().number]).toEqual([200, made.number]);
   });
 

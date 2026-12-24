@@ -5,7 +5,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
+  Download, Webhook,
 } from 'lucide-react';
 import type { Me, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -14,6 +15,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@c2b/ui/dropdown-menu';
 import { cn } from '@c2b/ui/utils';
+import { useInstall } from '@/lib/install';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
@@ -70,6 +72,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
+      { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
       { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
     ],
@@ -333,6 +336,7 @@ function WorkspaceSwitcher() {
 function UserMenu() {
   const { me } = useSession();
   const router = useRouter();
+  const install = useInstall();
   async function signOut() {
     await api('/v1/auth/sign-out', { method: 'POST' });
     router.replace('/sign-in');
@@ -352,6 +356,7 @@ function UserMenu() {
         <DropdownMenuItem asChild><Link href="/settings/profile"><UserRound /> Your profile</Link></DropdownMenuItem>
         <DropdownMenuItem asChild><Link href="/settings/security"><ShieldCheck /> Security</Link></DropdownMenuItem>
         <DropdownMenuSeparator />
+        {install && <DropdownMenuItem onSelect={install}><Download /> Install the app</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

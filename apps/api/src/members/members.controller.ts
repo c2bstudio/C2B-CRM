@@ -13,6 +13,7 @@ import type { AuthContext } from '../auth/auth.service.js';
 import { limitAuth, limitInvites } from '../auth/rate-limit.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta, sendSession } from '../auth/session-cookie.js';
+import { WebhooksService } from '../public-api/webhooks.service.js';
 import { MembersService } from './members.service.js';
 
 const uuid = new IdPipe();
@@ -20,7 +21,7 @@ const uuid = new IdPipe();
 @Controller('v1/members')
 @UseGuards(SessionGuard)
 export class MembersController {
-  constructor(private readonly members: MembersService) {}
+  constructor(private readonly members: MembersService, private readonly webhooks: WebhooksService) {}
 
   @Get()
   list(@Auth() auth: AuthContext): Promise<Member[]> {
@@ -29,9 +30,10 @@ export class MembersController {
 
   @Patch(':userId')
   @HttpCode(204)
-  changeRole(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string,
+  async changeRole(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string,
     @Body(new ZodPipe(updateMemberInput)) body: UpdateMemberInput, @Req() req: FastifyRequest): Promise<void> {
-    return this.members.changeRole(auth, userId, body.role, requestMeta(req));
+    await this.members.changeRole(auth, userId, body.role, requestMeta(req));
+    await this.webhooks.callsOver(auth, 'stopped');
   }
 
   @Post(':userId/reset-2fa')
@@ -42,8 +44,9 @@ export class MembersController {
 
   @Delete(':userId')
   @HttpCode(204)
-  remove(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.members.remove(auth, userId, requestMeta(req));
+  async remove(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string, @Req() req: FastifyRequest): Promise<void> {
+    await this.members.remove(auth, userId, requestMeta(req));
+    await this.webhooks.callsOver(auth, 'stopped');
   }
 }
 

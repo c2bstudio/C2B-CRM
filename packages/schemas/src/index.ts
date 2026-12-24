@@ -771,7 +771,14 @@ export interface Project {
   createdAt: string; updatedAt: string;
 }
 /** One project with its milestones in order. */
-export interface ProjectDetail extends Project { milestones: Milestone[] }
+export interface ProjectDetail extends Project {
+  milestones: Milestone[];
+  /** How many answers the client has given on it; only goes up. */
+  answers: number;
+}
+/** The `answers` the page showed. Needed to delete a project, or a milestone of one, that a client has answered on. */
+export const removeProjectQuery = z.strictObject({ answers: z.optional(z.coerce.number().check(z.int(), z.minimum(0))) });
+export type RemoveProjectQuery = z.infer<typeof removeProjectQuery>;
 export interface ProjectPage { items: Project[]; nextCursor: string | null }
 
 export const apiError = z.object({ error: z.object({ code: z.string(), message: z.string() }) });
@@ -826,6 +833,8 @@ export const createInvoiceInput = z.object({
   /** Made by the client (UUIDv7) so a retried create returns the same invoice. */
   id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })),
   quoteId: z.optional(z.uuid({ error: 'Invalid proposal' })),
+  /** The proposal's `revision` the page showed; refused as stale when it changed since. */
+  quoteRevision: z.optional(z.number().check(z.int(), z.minimum(1))),
   title: z.optional(invoiceTitle),
   ...invoiceFields,
 }).check(z.refine((v) => v.title !== undefined || v.quoteId !== undefined, { message: 'Give the invoice a title', path: ['title'] }));
@@ -1847,3 +1856,97 @@ export interface PortalHome { workspaceId: string; name: string; email: string; 
 export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
 export interface IssuedPortalLink { access: PortalAccess; url: string }
 export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; /** About the work as it is now, not an earlier version. */ current: boolean; createdAt: string }
+
+// The public API and webhooks ----------------------------------------------------------
+export const API_RESOURCES = ['leads', 'contacts', 'companies', 'deals', 'tasks', 'projects', 'proposals', 'invoices', 'webhooks'] as const;
+export type ApiResource = (typeof API_RESOURCES)[number];
+export type ApiScope = `${ApiResource}:${'read' | 'write'}`;
+export const API_SCOPES = API_RESOURCES.flatMap((r) => [`${r}:read`, `${r}:write`]) as ApiScope[];
+
+export const createApiKeyInput = z.strictObject({
+  id: v7Id,
+  name: z.string().check(z.trim(), z.minLength(1, 'Give the key a name, like Zapier'), z.maxLength(60, 'Keep it under 60 characters')),
+  scopes: z.array(z.enum(API_SCOPES as [ApiScope, ...ApiScope[]])).check(
+    z.minLength(1, 'Pick at least one thing the key may do'), z.maxLength(API_SCOPES.length), z.refine((v) => new Set(v).size === v.length, 'Pick each once')),
+});
+export type CreateApiKeyInput = z.infer<typeof createApiKeyInput>;
+export interface ApiKey {
+  id: string; name: string; prefix: string; scopes: ApiScope[];
+  /** Who made it, and so who it acts as; null once they have left, which stops the key. */
+  actsAs: string | null;
+  createdAt: string; lastUsedAt: string | null; revokedAt: string | null;
+}
+/** Returned once, when the key is made: the secret is not stored and cannot be shown again. */
+export interface IssuedApiKey { key: ApiKey; secret: string }
+
+/** What a webhook can be told about, and the part of the API it belongs to. */
+export const WEBHOOK_EVENTS = {
+  'lead.created': { label: 'New lead', resource: 'leads' },
+  'lead.status_changed': { label: 'Lead status changed', resource: 'leads' },
+  'contact.created': { label: 'New contact', resource: 'contacts' },
+  'deal.created': { label: 'New deal', resource: 'deals' },
+  'deal.stage_changed': { label: 'Deal moved to another stage', resource: 'deals' },
+  'deal.won': { label: 'Deal won', resource: 'deals' },
+  'deal.lost': { label: 'Deal lost', resource: 'deals' },
+  'proposal.sent': { label: 'Proposal sent', resource: 'proposals' },
+  'proposal.accepted': { label: 'Proposal accepted', resource: 'proposals' },
+  'proposal.declined': { label: 'Proposal declined', resource: 'proposals' },
+  'project.completed': { label: 'Project done', resource: 'projects' },
+  'invoice.sent': { label: 'Invoice issued', resource: 'invoices' },
+  'invoice.paid': { label: 'Invoice paid', resource: 'invoices' },
+  'invoice.void': { label: 'Invoice voided', resource: 'invoices' },
+  'task.created': { label: 'New task', resource: 'tasks' },
+  'task.completed': { label: 'Task done', resource: 'tasks' },
+  // Conversations are not in the API, so a key cannot ask for these.
+  'message.received': { label: 'New chat message from a visitor', resource: null },
+} as const satisfies Record<string, { label: string; resource: ApiResource | null }>;
+export type WebhookEvent = keyof typeof WEBHOOK_EVENTS;
+
+function publicHttps(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const u = new URL(value);
+  // A name, not an address: the worker checks where the name leads before each call.
+  return u.protocol === 'https:' && !u.username && !u.password && /\.[a-z][a-z0-9-]*\.?$/i.test(u.hostname);
+}
+const webhookUrl = z.string().check(z.trim(), z.maxLength(500), z.regex(/^https:\/\/\S+$/, 'Start with https://'), z.refine(publicHttps, 'Give a public https address, like https://example.com/hook'));
+const webhookEvents = z.array(z.enum(Object.keys(WEBHOOK_EVENTS) as [WebhookEvent, ...WebhookEvent[]])).check(
+  z.minLength(1, 'Pick at least one event'), z.maxLength(40), z.refine((v) => new Set(v).size === v.length, 'Pick each once'));
+export const createWebhookInput = z.strictObject({ id: v7Id, url: webhookUrl, events: webhookEvents });
+export type CreateWebhookInput = z.infer<typeof createWebhookInput>;
+export const updateWebhookInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  url: z.optional(webhookUrl),
+  events: z.optional(webhookEvents),
+  active: z.optional(z.boolean()),
+  /** Makes a new signing secret; the old one signs too for one more day. */
+  newSecret: z.optional(z.literal(true)),
+}).check(z.refine((v) => Object.keys(v).length > 1, 'Nothing to change'));
+export type UpdateWebhookInput = z.infer<typeof updateWebhookInput>;
+export interface Webhook {
+  id: string; url: string; events: WebhookEvent[]; active: boolean; revision: number;
+  /** When it was turned off by itself, after a day of nothing but failures. */
+  gaveUpAt: string | null;
+  failingSince: string | null; createdAt: string;
+}
+/** `secret` is there when the webhook is made or gets a new one, and not again. */
+export type IssuedWebhook = Webhook & { secret?: string };
+/** The webhook as the person saw it: a call is not sent again to an address they were not shown. */
+export const sendAgainInput = z.strictObject({ expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type SendAgainInput = z.infer<typeof sendAgainInput>;
+export const listDeliveriesQuery = z.strictObject({
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+});
+export type ListDeliveriesQuery = z.infer<typeof listDeliveriesQuery>;
+export interface WebhookDelivery {
+  id: string; eventId: string; event: WebhookEvent | 'ping'; status: 'pending' | 'sent' | 'failed'; attempts: number;
+  lastStatus: number | null;
+  /** http, timeout, dns, connection, certificate, blocked or turned_off. */
+  lastError: string | null;
+  /** Where the last call went; null before the first. */
+  sentTo: string | null;
+  data: Record<string, unknown>;
+  /** When it is tried next; null when it is not waiting. */
+  nextAt: string | null; sentAt: string | null; createdAt: string;
+}
+export interface WebhookDeliveryPage { items: WebhookDelivery[]; nextCursor: string | null }

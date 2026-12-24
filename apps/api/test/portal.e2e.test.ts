@@ -335,12 +335,21 @@ describe('answers', () => {
     expect((await answer(b, { ...say, version, answer: 'approved' })).json().error.code).toBe('stale');
     await call('PATCH', `/v1/projects/${p.id}`, { contactId: c.id }, owner);
     expect((await now())!.version).toBe(version);
-    expect((await call('DELETE', `/v1/projects/${p.id}/milestones/${step}`, undefined, owner)).statusCode).toBeLessThan(300);
+    const seen = (await call('GET', `/v1/projects/${p.id}`, undefined, owner)).json().answers as number;
+    expect(seen).toBeGreaterThan(1);
+    for (const url of [`/v1/projects/${p.id}`, `/v1/projects/${p.id}/milestones/${step}`]) {
+      for (const query of ['', `?answers=${seen - 1}`]) expect((await call('DELETE', url + query, undefined, owner)).json().error.code).toBe('stale');
+      expect((await call('DELETE', `${url}?answers=x`, undefined, owner)).statusCode).toBe(400);
+    }
+    const kept = (await call('GET', `/v1/projects/${p.id}`, undefined, owner)).json();
+    expect(kept.milestones).toHaveLength(1);
+    for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/projects/${p.id}/milestones/${step}?answers=${seen}`, undefined, owner)).statusCode).toBe(200);
     await made(`/v1/projects/${p.id}/milestones`, { id: step, name: 'Design', clientVisible: true });
     expect((await now())!.answer).toMatchObject({ current: false });
     expect((await answer(a, { ...say, answer: 'approved' })).json().error.code).toBe('stale');
     await call('PATCH', `/v1/projects/${p.id}/milestones/${step}`, { clientVisible: false }, owner);
     expect(await now()).toBeUndefined();
     expect((await answer(a, { ...say, version: '2', answer: 'approved' })).statusCode).toBe(404);
+    for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/projects/${p.id}?answers=${seen}`, undefined, owner)).statusCode).toBe(204);
   });
 });
