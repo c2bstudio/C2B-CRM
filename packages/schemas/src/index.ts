@@ -42,6 +42,8 @@ export const me = z.object({
   mfaSetupRequired: z.boolean(),
   /** This workspace runs the product: its owners and admins see how it is used. */
   operator: z.boolean(),
+  /** One of the people of the agency this workspace belongs to. */
+  agency: z.boolean(),
   workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role })),
 });
 export type Me = z.infer<typeof me>;
@@ -1862,6 +1864,38 @@ export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
 export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
 export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
 
+// Agency mode --------------------------------------------------------------------------
+/** What a snapshot holds: how a workspace is set up, never its records. */
+export interface SetupContent {
+  pipelines: { name: string; stages: { name: string; probability: number; kind: 'open' | 'won' | 'lost' }[] }[];
+  fields: { entity: string; key: string; label: string; type: string; options: string[] }[];
+  tags: { name: string; colour: string }[];
+  workflows: { name: string; trigger: WorkflowTrigger; steps: WorkflowStepInput[] }[];
+}
+const workspaceTitle = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(120));
+export const createAccountInput = z.strictObject({ id: v7Id, name: workspaceTitle, snapshotId: nullable(v7Id) });
+export type CreateAccountInput = z.infer<typeof createAccountInput>;
+export const addAgencyPersonInput = z.strictObject({ userId: z.uuid({ error: 'Invalid id' }), role: z.enum(['owner', 'admin']) });
+export type AddAgencyPersonInput = z.infer<typeof addAgencyPersonInput>;
+/** ownerId: whom it was handed to on the screen; refused when they are no owner there any more. keepIds: who of those the agency invited is the client's and stays. */
+export const releaseAccountInput = z.strictObject({ ownerId: z.uuid({ error: 'Invalid id' }), keepIds: z.array(z.uuid({ error: 'Invalid id' })).check(z.maxLength(1000)) });
+export type ReleaseAccountInput = z.infer<typeof releaseAccountInput>;
+export const createSnapshotInput = z.strictObject({ id: v7Id, name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(100)) });
+export type CreateSnapshotInput = z.infer<typeof createSnapshotInput>;
+export const pushSnapshotInput = z.strictObject({ workspaceIds: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1, 'Pick a workspace'), z.maxLength(100)) });
+export type PushSnapshotInput = z.infer<typeof pushSnapshotInput>;
+/** role: what you are there; null when its owner took you out. owners: whom you can hand it over to. invited: whom your agency invited, who lose their access then unless you say they stay. */
+export interface AgencyAccount { id: string; name: string; createdAt: string; people: number; leads: number; lastActiveAt: string | null; role: Role | null; owners: { userId: string; name: string; email: string }[]; invited: { userId: string; name: string; email: string }[] }
+export interface AgencyPerson { userId: string; name: string; email: string; role: 'owner' | 'admin' }
+/** keptIn: workspaces they are the only owner of, which they stay in. */
+export interface AgencyPersonRemoved { keptIn: string[] }
+export interface Snapshot { id: string; name: string; createdAt: string; pipelines: number; fields: number; tags: number; workflows: number }
+export interface Agency { role: 'owner' | 'admin'; accounts: AgencyAccount[]; people: AgencyPerson[]; snapshots: Snapshot[] }
+/** skipped: workflows that name a tag, stage, form or person of this workspace, which another does not have. */
+export interface SnapshotTaken { snapshot: Snapshot; skipped: string[] }
+/** added is null where it could not be added. */
+export interface SnapshotPushed { results: { id: string; name: string; added: StarterResult | null }[] }
+
 // Client portal ----------------------------------------------------------------------
 const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
 export const portalSignInInput = z.strictObject({
@@ -1973,6 +2007,10 @@ export interface Webhook {
   /** When it was turned off by itself, after a day of nothing but failures. */
   gaveUpAt: string | null;
   failingSince: string | null; createdAt: string;
+  /** The workspace changed hands since: send `url` and `newSecret` together before it can be turned on. */
+  handedOver: boolean;
+  /** Whoever answered for it is gone or may no longer: it ends with nobody until someone saves it. */
+  ownerless: boolean;
 }
 /** `secret` is there when the webhook is made or gets a new one, and not again. */
 export type IssuedWebhook = Webhook & { secret?: string };

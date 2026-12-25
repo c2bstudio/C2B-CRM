@@ -3,7 +3,7 @@ import { Inject, Injectable } from '@nestjs/common';
 import {
   asc, companies, contacts, customFields, deals, eq, leads, newId, pipelines, projects, sampleRecords, sql, stages, tags, tasks, withTenant, workflows, type Db, type Tx,
 } from '@c2b/db';
-import { MAX_TAGS, STARTERS, WORKFLOW_TEMPLATES, type Industry, type SetupState, type Starter, type StarterResult } from '@c2b/schemas';
+import { MAX_TAGS, STARTERS, WORKFLOW_TEMPLATES, type Industry, type SetupContent, type SetupState, type Starter, type StarterResult } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash } from '../paging.js';
@@ -38,44 +38,57 @@ export class SetupService {
     assertCan(ctx.role, 'workspace.update');
     const set: Starter = STARTERS[industry];
     return this.inTenant(ctx, async (tx) => {
-      // The locks the screens for each of these take, so a name or a limit holds against them too.
-      for (const what of ['setup', 'pipelines', 'custom_fields', 'tags', 'workflows']) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`${what}:`} || app_workspace_id()::text, 0))`);
-      const added: StarterResult = { pipelines: 0, fields: 0, tags: 0, workflows: 0 };
-      const workspaceId = ctx.workspaceId;
-
-      const had = await tx.select({ name: pipelines.name, position: pipelines.position }).from(pipelines);
-      if (!had.some((p) => p.name.toLowerCase() === set.pipeline.name.toLowerCase())) {
-        const pipelineId = newId();
-        await tx.insert(pipelines).values({ id: pipelineId, workspaceId, name: set.pipeline.name, position: Math.max(-1, ...had.map((p) => p.position)) + 1 });
-        const open = set.pipeline.stages.map(([name, probability]) => ({ name, probability, kind: 'open' as const }));
-        await tx.insert(stages).values([...open, { name: 'Won', probability: 100, kind: 'won' as const }, { name: 'Lost', probability: 0, kind: 'lost' as const }]
-          .map((s, position) => ({ ...s, id: newId(), workspaceId, pipelineId, position })));
-        added.pipelines = 1;
-      }
-
-      const keys = await tx.select({ entity: customFields.entity, key: customFields.key }).from(customFields);
-      const fields = set.fields.flatMap((f) => {
-        const same = keys.filter((k) => k.entity === f.entity);
-        const position = same.length;
-        if (position >= MAX_FIELDS || same.some((k) => k.key === f.key)) return [];
-        keys.push({ entity: f.entity, key: f.key });
-        return [{ ...f, options: f.options ?? [], id: newId(), workspaceId, position }];
+      const added = await this.addMissing(tx, ctx.workspaceId, {
+        pipelines: [{
+          name: set.pipeline.name,
+          stages: [...set.pipeline.stages.map(([name, probability]) => ({ name, probability, kind: 'open' as const })), { name: 'Won', probability: 100, kind: 'won' }, { name: 'Lost', probability: 0, kind: 'lost' }],
+        }],
+        fields: set.fields.map((f) => ({ ...f, options: f.options ?? [] })),
+        tags: set.tags.map(([name, colour]) => ({ name, colour })),
+        workflows: WORKFLOW_TEMPLATES.filter((t) => set.workflows.includes(t.key) && !t.needs),
       });
-      if (fields.length) added.fields = (await tx.insert(customFields).values(fields).onConflictDoNothing().returning({ id: customFields.id })).length;
-
-      const tagNames = (await tx.select({ name: tags.name }).from(tags)).map((t) => t.name.toLowerCase());
-      const newTags = set.tags.filter(([name]) => !tagNames.includes(name.toLowerCase())).slice(0, Math.max(0, MAX_TAGS - tagNames.length)).map(([name, colour]) => ({ id: newId(), workspaceId, name, colour }));
-      if (newTags.length) added.tags = (await tx.insert(tags).values(newTags).onConflictDoNothing().returning({ id: tags.id })).length;
-
-      const flows = (await tx.select({ name: workflows.name }).from(workflows).where(sql`${workflows.deletedAt} is null`)).map((w) => w.name.toLowerCase());
-      const drafts = WORKFLOW_TEMPLATES.filter((t) => set.workflows.includes(t.key) && !t.needs && !flows.includes(t.name.toLowerCase())).slice(0, Math.max(0, MAX_WORKFLOWS - flows.length))
-        .map(({ name, trigger, steps }) => { const id = newId(); return { id, workspaceId, name, trigger, steps, createHash: bodyHash({ id, name }) }; });
-      if (drafts.length) await tx.insert(workflows).values(drafts);
-      added.workflows = drafts.length;
-
-      await this.auth.audit(tx, workspaceId, ctx.userId, 'setup.starter_applied', meta, { type: 'workspace', id: workspaceId, diff: { industry } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'setup.starter_applied', meta, { type: 'workspace', id: ctx.workspaceId, diff: { industry } });
       return added;
     });
+  }
+
+  /** Adds what the workspace does not have yet, matched by name, up to the limits its screens keep. A pipeline that is there keeps its own stages: one missing may be one they took out. */
+  async addMissing(tx: Tx, workspaceId: string, set: SetupContent): Promise<StarterResult> {
+    // The locks the screens for each of these take, so a name or a limit holds against them too.
+    for (const what of ['setup', 'pipelines', 'custom_fields', 'tags', 'workflows']) await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`${what}:`} || app_workspace_id()::text, 0))`);
+    const added: StarterResult = { pipelines: 0, fields: 0, tags: 0, workflows: 0 };
+
+    const had = await tx.select({ name: pipelines.name, position: pipelines.position }).from(pipelines);
+    const names = new Set(had.map((p) => p.name.toLowerCase()));
+    const newPipelines = set.pipelines.filter((p) => !names.has(p.name.toLowerCase())).map((p) => ({ ...p, id: newId() }));
+    if (newPipelines.length) {
+      const first = Math.max(-1, ...had.map((p) => p.position)) + 1;
+      await tx.insert(pipelines).values(newPipelines.map((p, i) => ({ id: p.id, workspaceId, name: p.name, position: first + i })));
+      await tx.insert(stages).values(newPipelines.flatMap((p) => p.stages.map((s, position) => ({ ...s, id: newId(), workspaceId, pipelineId: p.id, position }))));
+      added.pipelines = newPipelines.length;
+    }
+
+    const hadFields = await tx.select({ entity: customFields.entity, key: customFields.key }).from(customFields);
+    const counts = new Map<string, number>();
+    for (const f of hadFields) counts.set(f.entity, (counts.get(f.entity) ?? 0) + 1);
+    const fields = set.fields.filter((f) => !hadFields.some((h) => h.entity === f.entity && h.key === f.key)).flatMap((f) => {
+      const position = counts.get(f.entity) ?? 0;
+      if (position >= MAX_FIELDS) return [];
+      counts.set(f.entity, position + 1);
+      return [{ ...f, id: newId(), workspaceId, position }];
+    });
+    if (fields.length) added.fields = (await tx.insert(customFields).values(fields).onConflictDoNothing().returning({ id: customFields.id })).length;
+
+    const hadTags = (await tx.select({ name: tags.name }).from(tags)).map((t) => t.name.toLowerCase());
+    const newTags = set.tags.filter((t) => !hadTags.includes(t.name.toLowerCase())).slice(0, Math.max(0, MAX_TAGS - hadTags.length)).map((t) => ({ ...t, id: newId(), workspaceId }));
+    if (newTags.length) added.tags = (await tx.insert(tags).values(newTags).onConflictDoNothing().returning({ id: tags.id })).length;
+
+    const flows = (await tx.select({ name: workflows.name }).from(workflows).where(sql`${workflows.deletedAt} is null`)).map((w) => w.name.toLowerCase());
+    const drafts = set.workflows.filter((w) => !flows.includes(w.name.toLowerCase())).slice(0, Math.max(0, MAX_WORKFLOWS - flows.length))
+      .map(({ name, trigger, steps }) => { const id = newId(); return { id, workspaceId, name, trigger, steps, createHash: bodyHash({ id, name }) }; });
+    if (drafts.length) await tx.insert(workflows).values(drafts);
+    added.workflows = drafts.length;
+    return added;
   }
 
   /** A few made-up records to look around with. Adding them twice changes nothing. */

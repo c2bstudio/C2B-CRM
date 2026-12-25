@@ -76,7 +76,7 @@ export default function MembersPage() {
 
   async function remove(m: Member) {
     const self = m.userId === me.user.id;
-    if (!confirm(self ? `Leave ${me.workspace.name}?` : `Remove ${m.name} from ${me.workspace.name}? They are signed out of it at once.`)) return;
+    if (!confirm(self ? `Leave ${me.workspace.name}? API keys and webhooks you set up stop working.` : `Remove ${m.name} from ${me.workspace.name}? They are signed out of it at once, and API keys and webhooks they set up stop working.`)) return;
     setError(null);
     try {
       await api(`/v1/members/${m.userId}`, { method: 'DELETE' });

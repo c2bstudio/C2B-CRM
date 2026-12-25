@@ -32,8 +32,7 @@ export class MembersController {
   @HttpCode(204)
   async changeRole(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string,
     @Body(new ZodPipe(updateMemberInput)) body: UpdateMemberInput, @Req() req: FastifyRequest): Promise<void> {
-    await this.members.changeRole(auth, userId, body.role, requestMeta(req));
-    await this.webhooks.callsOver(auth, 'stopped');
+    await this.webhooks.callsOver(auth, await this.members.changeRole(auth, userId, body.role, requestMeta(req)));
   }
 
   @Post(':userId/reset-2fa')
@@ -45,8 +44,7 @@ export class MembersController {
   @Delete(':userId')
   @HttpCode(204)
   async remove(@Auth() auth: AuthContext, @Param('userId', uuid) userId: string, @Req() req: FastifyRequest): Promise<void> {
-    await this.members.remove(auth, userId, requestMeta(req));
-    await this.webhooks.callsOver(auth, 'stopped');
+    await this.webhooks.callsOver(auth, await this.members.remove(auth, userId, requestMeta(req)));
   }
 }
 

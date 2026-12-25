@@ -336,10 +336,11 @@ describe('webhooks', () => {
 
     await role('viewer');
     await expect(hook(['lead.created'])).rejects.toThrow();
-    await as(a, (tx) => tx.update(webhooks).set({ active: false }).where(eq(webhooks.id, id)));
+    // It stopped with the right of the one who answers for it, and they cannot turn it on again.
+    await as(a, (tx) => tx.update(webhooks).set({ active: true }).where(eq(webhooks.id, id)));
     await as(a, (tx) => tx.update(webhookDeliveries).set({ attempts: 9 }).where(eq(webhookDeliveries.webhookId, id)));
     await role('owner');
-    expect(await as(a, (tx) => tx.select({ active: webhooks.active }).from(webhooks).where(eq(webhooks.id, id)))).toEqual([{ active: true }]);
+    expect(await as(a, (tx) => tx.select({ active: webhooks.active }).from(webhooks).where(eq(webhooks.id, id)))).toEqual([{ active: false }]);
     expect((await log(id)).map((d) => d.attempts)).toEqual([0]);
     await drop(id);
   });

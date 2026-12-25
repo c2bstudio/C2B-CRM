@@ -198,7 +198,7 @@ function Webhooks({ revoked }: { revoked: number }) {
       </CardHeader>
       <CardContent className="grid gap-4">
         <Button className="w-fit" onClick={() => { setIssued(null); setEditing('new'); }}><Plus /> Add a webhook</Button>
-        {issued && <Secret key={issued.secret} title="Signing secret" value={issued.secret} label="Signing secret">For {issued.url}. Your side uses it to check that a call came from us. Copy it now; it is not shown again.</Secret>}
+        {issued && <Secret key={issued.secret} title="Signing secret" value={issued.secret} label="Signing secret">For {issued.url}. Your side uses it to check that a call came from us, so put it in place there. Copy it now; it is not shown again.</Secret>}
         <ListState list={list} empty="No webhooks yet." />
         {!!list.items?.length && (
           <ul className="divide-y">
@@ -211,6 +211,8 @@ function Webhooks({ revoked }: { revoked: number }) {
                   </div>
                   <p className="text-xs text-muted-foreground">{w.events.map((e) => WEBHOOK_EVENTS[e].label).join(', ')}</p>
                   {w.gaveUpAt && <p className="text-xs text-destructive">Turned off on {new Date(w.gaveUpAt).toLocaleString()} after a day of failures. Fix your side, then turn it on again.</p>}
+                  {w.handedOver && <p className="text-xs text-destructive">Turned off when this workspace was handed over. Edit it to check where it goes and get a new signing secret.</p>}
+                  {w.ownerless && !w.handedOver && <p className="text-xs text-destructive">Whoever set this up has left or may no longer manage it. Edit it and check where it goes: save it to answer for it, or delete it.</p>}
                 </div>
                 <div className="flex gap-1">
                   <Button variant="ghost" size="sm" aria-label={`Calls to ${w.url}`} onClick={() => setShowing(w)}>Calls</Button>
@@ -241,6 +243,8 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
   const [events, setEvents] = useState<WebhookEvent[]>(opened?.events ?? []);
   const [active, setActive] = useState(opened?.active ?? true);
   const [deleting, setDeleting] = useState(false);
+  /** It got a new secret since it was opened, which was not shown here. */
+  const [unseen, setUnseen] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
   const busy = creating.busy || updating.busy || deleting;
 
@@ -250,11 +254,13 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
     if (!now) return 'Someone deleted this webhook. Close this.';
     if (url === webhook!.url) setUrl(now.url);
     if (events.join() === webhook!.events.join()) setEvents(now.events);
-    if (active === webhook!.active) setActive(now.active);
+    if (active === webhook!.active || now.handedOver) setActive(now.active);
+    if (now.handedOver) setUnseen(false);
+    else if (webhook!.handedOver) setUnseen(true);
     setWebhook(now);
     return 'Someone changed this webhook since you opened it. What you had not changed now shows their version. Look at it, then save again.';
   }
-  const change = (over: { newSecret?: true } = {}) => void updating.run({
+  const change = (over: { newSecret?: true; url?: string } = {}) => void updating.run({
     expectedRevision: webhook!.revision, ...(url !== webhook!.url && { url }), ...(events.join() !== webhook!.events.join() && { events }), ...(active !== webhook!.active && { active }), ...over,
   }, async (data) => {
     const saved = await api<IssuedWebhook>(`/v1/webhooks/${webhook!.id}`, { method: 'PATCH', body: data }).catch(async (err: unknown) => {
@@ -267,7 +273,9 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
   function submit(e: FormEvent) {
     e.preventDefault();
     setFailed(null);
+    if (webhook?.handedOver) return change({ url, newSecret: true });
     if (webhook) {
+      if (webhook.ownerless) return change({ url }); // saving it as it is counts
       if (url === webhook.url && active === webhook.active && events.join() === webhook.events.join()) return onClose();
       return change();
     }
@@ -301,6 +309,7 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
         </DialogHeader>
         <form onSubmit={submit} noValidate className="grid gap-4">
           <fieldset disabled={busy} className="grid min-w-0 gap-4">
+            {webhook?.handedOver && <p className="text-sm">This is from before the workspace was handed over. Check that the address is yours. Saving makes a new signing secret, and the old one no longer works: put the new one in place on your side, then turn this on.</p>}
             <Field label="Address" htmlFor="hook-url">
               <Input id="hook-url" type="url" autoComplete="off" maxLength={500} placeholder="https://example.com/hook" value={url} onChange={(e) => { guard.touch(); setUrl(e.target.value); }} />
             </Field>
@@ -315,18 +324,19 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
                 </label>
               ))}
             </fieldset>
-            {webhook && (
+            {webhook && !webhook.handedOver && (
               <label className="flex items-center gap-2 text-sm font-medium">
-                <input type="checkbox" className="size-4 accent-primary" checked={active} onChange={(e) => { guard.touch(); setActive(e.target.checked); }} /> On
+                <input type="checkbox" className="size-4 accent-primary" checked={active} disabled={unseen && !active} onChange={(e) => { guard.touch(); setActive(e.target.checked); }} /> On
               </label>
             )}
+            {unseen && <p className="text-sm text-muted-foreground">It has a new signing secret since you opened this. If you do not have it, use New secret to make another one, then turn the webhook on.</p>}
           </fieldset>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <div className="flex flex-wrap justify-between gap-2">
             {webhook && (
               <div className="flex flex-wrap gap-1">
                 <Button type="button" variant="ghost" disabled={busy} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
-                <Button type="button" variant="ghost" disabled={busy} onClick={() => { if (confirm('Make a new signing secret? The old one works for one more day, so put the new one in place on your side before then.')) { setFailed(null); change({ newSecret: true }); } }}>New secret</Button>
+                {!webhook.handedOver && <Button type="button" variant="ghost" disabled={busy} onClick={() => { if (confirm('Make a new signing secret? The old one works for one more day, so put the new one in place on your side before then.')) { setFailed(null); change({ newSecret: true }); } }}>New secret</Button>}
               </div>
             )}
             <div className="ml-auto flex gap-2">

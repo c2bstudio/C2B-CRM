@@ -11,7 +11,7 @@ import { useSession } from '@/lib/session';
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const said = (r: StarterResult) => {
   const parts = [r.pipelines && count(r.pipelines, 'pipeline'), r.fields && count(r.fields, 'field'), r.tags && count(r.tags, 'tag'), r.workflows && `${count(r.workflows, 'workflow')} (switched off)`].filter(Boolean);
-  return parts.length ? `Added ${parts.join(', ')}.` : 'You have all of this already. Nothing was added.';
+  return parts.length ? `Added ${parts.join(', ')}.` : 'Nothing was added. You have all of this already, or as many as a workspace can hold.';
 };
 
 /** Settings › Starter sets: ready-made setups for an industry, and sample data to look around with. */

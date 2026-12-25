@@ -9,6 +9,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, rows, sha256, type AuthContext, type IssuedSession, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan, can } from '../permissions.js';
+import { callsOut } from '../public-api/webhooks.service.js';
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const forbidden = (message = 'Your role does not allow this') => new ForbiddenException({ error: { code: 'forbidden', message } });
@@ -42,21 +43,22 @@ export class MembersService {
   /**
    * Owners and admins change roles; only owners grant or take away ownership.
    * The database refuses the same changes (row-level security) and keeps at
-   * least one owner (trigger).
+   * least one owner (trigger). Answers the webhook calls still out, as remove() does.
    */
-  async changeRole(ctx: AuthContext, userId: string, role: Role, meta: RequestMeta): Promise<void> {
+  async changeRole(ctx: AuthContext, userId: string, role: Role, meta: RequestMeta): Promise<string[]> {
     assertCan(ctx.role, 'members.manage');
-    await this.inTenant(ctx, async (tx) => {
+    return this.inTenant(ctx, async (tx) => {
       await this.lockMember(tx, userId);
       const current = await this.memberRole(tx, userId);
       if ((current === 'owner' || role === 'owner') && !can(ctx.role, 'members.grant_owner')) throw forbidden('Only an owner can change ownership');
-      if (current === role) return;
+      if (current === role) return callsOut(tx);
       let changed = 0;
       await this.ownerGuard(async () => {
         changed = (await tx.update(memberships).set({ role }).where(eq(memberships.userId, userId)).returning({ id: memberships.id })).length;
       });
       if (!changed) throw this.memberNotFound();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.role_changed', meta, { type: 'user', id: userId, diff: { from: current, to: role } });
+      return callsOut(tx);
     });
   }
 
@@ -77,10 +79,10 @@ export class MembersService {
   }
 
   /** Removes someone (owners and admins), or leaves the workspace (anyone, for themselves). */
-  async remove(ctx: AuthContext, userId: string, meta: RequestMeta): Promise<void> {
+  async remove(ctx: AuthContext, userId: string, meta: RequestMeta): Promise<string[]> {
     const self = userId === ctx.userId;
     if (!self) assertCan(ctx.role, 'members.manage');
-    await this.inTenant(ctx, async (tx) => {
+    return this.inTenant(ctx, async (tx) => {
       // One membership change per person at a time (same lock as the database's
       // session move), so two "leave" requests cannot both pass the check below.
       await this.lockMember(tx, userId);
@@ -98,6 +100,7 @@ export class MembersService {
         throw new BadRequestException({ error: { code: 'last_workspace', message: 'This is your only workspace, so you cannot leave it.' } });
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, self ? 'member.left' : 'member.removed', meta, { type: 'user', id: userId, diff: { role: current } });
+      return callsOut(tx);
     });
   }
 
@@ -126,18 +129,28 @@ export class MembersService {
     const token = randomBytes(32).toString('base64url');
     const expiresAt = new Date(Date.now() + INVITE_TTL_MS);
     return this.inTenant(ctx, async (tx) => {
+      // Held to the end: whoever is being put out right now leaves no invitation behind.
+      const [me] = await tx.select({ role: memberships.role }).from(memberships).where(eq(memberships.userId, ctx.userId)).for('share');
+      if (!me) throw this.memberNotFound();
+      assertCan(me.role, 'invitations.manage');
       const already = await tx
         .select({ id: memberships.id })
         .from(memberships)
         .innerJoin(users, eq(users.id, memberships.userId))
         .where(eq(users.email, email));
       if (already.length) throw new ConflictException({ error: { code: 'already_member', message: 'This person is already a member' } });
-      await tx.delete(invitations).where(and(eq(invitations.email, email), isNull(invitations.acceptedAt)));
+      // One after another for one address, so that neither replaces the other unseen.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('invitation:' || app_workspace_id()::text || ${email.toLowerCase()}, 0))`);
+      const before = await tx.delete(invitations).where(and(eq(invitations.email, email), isNull(invitations.acceptedAt))).returning({ byAgency: invitations.byAgency, open: sql<boolean>`${invitations.expiresAt} > now()` });
       const id = newId();
       const [created] = await tx
         .insert(invitations)
         .values({ id, workspaceId: ctx.workspaceId, email, role, tokenHash: sha256(token), invitedBy: ctx.userId, expiresAt })
-        .returning({ createdAt: invitations.createdAt });
+        .returning({ createdAt: invitations.createdAt, byAgency: invitations.byAgency });
+      // It decides their role, and whose they are when the workspace is handed over: the agency does not decide that for the client by the way.
+      if (created!.byAgency && before.some((i) => i.open && !i.byAgency)) {
+        throw new ConflictException({ error: { code: 'already_invited', message: 'Someone who is not in your agency has invited this person already. Cancel that invitation first if yours should count.' } });
+      }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.invited', meta, { type: 'invitation', id, diff: { role } });
       return {
         invitation: { id, email, role, invitedBy: null, expiresAt: expiresAt.toISOString(), createdAt: created!.createdAt.toISOString() },

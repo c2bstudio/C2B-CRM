@@ -55,6 +55,23 @@ export const agencyMembers = pgTable('agency_members', {
   createdAt: created(),
 });
 
+/** Setup an agency copies into its clients' workspaces; it belongs to the agency (migration 0047). */
+export const snapshots = pgTable('snapshots', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  name: text('name').notNull(),
+  content: jsonb('content').notNull(),
+  skipped: text('skipped').array().notNull().default([]),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'snapshots_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('cascade'),
+  unique('uq_snapshots_agency_id').on(t.agencyId, t.id),
+  unique('uq_snapshots_agency_name').on(t.agencyId, t.name),
+  check('snapshots_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 100`),
+  check('snapshots_content_check', sql`jsonb_typeof(content) = 'object' and char_length(content::text) <= 1000000`),
+  check('snapshots_skipped_check', sql`cardinality(skipped) <= 1000`),
+]);
+
 export const workspaces = pgTable('workspaces', {
   id: uuid('id').primaryKey(),
   agencyId: uuid('agency_id').notNull(),
@@ -76,7 +93,8 @@ export const workspaces = pgTable('workspaces', {
   revision: integer('revision').notNull().default(0),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
-}, () => [
+}, (t) => [
+  index('idx_workspaces_agency_live').on(t.agencyId, t.createdAt).where(sql`deleted_at is null`),
   check('workspaces_revision_check', sql`revision >= 0`),
   check('workspaces_legal_name_check', sql`char_length(legal_name) <= 200`),
   check('workspaces_website_check', sql`website ~ '^https?://[^\\s]+$' and char_length(website) <= 200`),
@@ -94,6 +112,10 @@ export const memberships = pgTable('memberships', {
   role: text('role', { enum: ['owner', 'admin', 'member', 'viewer'] }).notNull(),
   permissions: jsonb('permissions').notNull().default({}),
   createdAt: created(),
+  /** Let in by the agency, not by an invitation to this workspace. */
+  fromAgency: boolean('from_agency').notNull().default(false),
+  /** Came by an invitation of the agency's: a hand-over asks whether they are the client's. */
+  invitedByAgency: boolean('invited_by_agency').notNull().default(false),
 }, (t) => [unique('uq_memberships_ws_user').on(t.workspaceId, t.userId)]);
 
 export const invitations = pgTable('invitations', {
@@ -103,6 +125,7 @@ export const invitations = pgTable('invitations', {
   role: text('role', { enum: ['admin', 'member', 'viewer'] }).notNull(),
   tokenHash: text('token_hash').notNull(),
   invitedBy: uuid('invited_by'),
+  byAgency: boolean('by_agency').notNull().default(false),
   expiresAt: ts('expires_at').notNull(),
   acceptedAt: ts('accepted_at'),
   createdAt: created(),
@@ -342,6 +365,10 @@ export const intakeKeys = pgTable('intake_keys', {
   prefix: text('prefix').notNull(),
   keyHash: bytea('key_hash').notNull(),
   createdBy: uuid('created_by'),
+  /** Someone who is or was in the agency knows it: ends when the workspace is handed over. */
+  byAgency: boolean('by_agency').notNull().default(false),
+  /** Stays when they leave; created_by does not. */
+  madeBy: uuid('made_by'),
   createdAt: created(),
   lastUsedAt: ts('last_used_at'),
   revokedAt: ts('revoked_at'),
@@ -354,6 +381,7 @@ export const intakeKeys = pgTable('intake_keys', {
   check('intake_keys_key_hash_check', sql`octet_length(key_hash) = 32`),
   index('idx_intake_keys_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_intake_keys_ws_creator').on(t.workspaceId, t.createdBy),
+  index('idx_intake_keys_ws_maker').on(t.workspaceId, t.madeBy).where(sql`not by_agency`),
 ]);
 
 /**
@@ -1354,6 +1382,8 @@ export const webhooks = pgTable('webhooks', {
   /** The secrets from this one on sign too until then. */
   oldSecretVersion: integer('old_secret_version'),
   oldSecretUntil: ts('old_secret_until'),
+  /** From before a hand-over: off until it gets an address and a secret again. */
+  handedOver: boolean('handed_over').notNull().default(false),
   createdBy: uuid('created_by'),
   /** The key it ends with; null once a person saved it. */
   apiKeyId: uuid('api_key_id'),
@@ -1375,6 +1405,7 @@ export const webhooks = pgTable('webhooks', {
   check('webhooks_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('webhooks_revision_check', sql`revision >= 0`),
   check('ck_webhooks_gave_up', sql`gave_up_at is null or not active`),
+  check('ck_webhooks_handed_over', sql`not (active and handed_over)`),
   index('idx_webhooks_live').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_webhooks_created_by').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
   index('idx_webhooks_api_key').on(t.workspaceId, t.apiKeyId).where(sql`api_key_id is not null`),
@@ -1419,7 +1450,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 ]);
 
 export const tables = {
-  agencies, users, agencyMembers, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
+  agencies, users, agencyMembers, snapshots, workspaces, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
