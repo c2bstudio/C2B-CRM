@@ -1,12 +1,14 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
-import { newId } from '@c2b/db';
+import { contacts, newId, sql, withTenant, type Db } from '@c2b/db';
 import type { Contact, ContactPage, Me, Segment, SegmentCondition, SegmentPreview, Tag } from '@c2b/schemas';
+import { segmentWhere } from '../src/segments/segment-where.js';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
 let pg: PGlite;
+let db: Db;
 let ip = 0;
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.49.0.${++ip}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -31,7 +33,7 @@ const who = async (conditions: SegmentCondition[], match: 'all' | 'any' = 'all')
 };
 
 beforeAll(async () => {
-  ({ app, pg } = await testApp());
+  ({ app, pg, db } = await testApp());
   owner = await signUp('sara');
   other = await signUp('elsewhere');
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'viewer@seg.test', role: 'viewer' })).json();
@@ -112,4 +114,16 @@ it('saves a segment, filters the contacts by it, and refuses one that points at 
   expect((await remove('?expectedRevision=1')).statusCode).toBe(204);
   expect((await remove('?expectedRevision=1')).statusCode).toBe(404);
   expect((await listed()).statusCode).toBe(404);
+});
+
+it('matches nobody, instead of everybody, when a tag goes between the check and the search', async () => {
+  const { workspace } = (await call('GET', '/v1/auth/me')).json() as Me;
+  const tag = (await call('POST', '/v1/tags', { name: 'Passing', colour: 'red' })).json() as Tag;
+  await withTenant(db, { workspaceId: workspace.id, actorId: ownerId }, async (tx) => {
+    const where = await segmentWhere(tx, { match: 'any', conditions: [{ kind: 'tag', tagId: tag.id, op: 'is_not' }] });
+    const count = async () => (await tx.select({ n: sql<number>`count(*)::int` }).from(contacts).where(where))[0]!.n;
+    expect(await count()).toBeGreaterThan(0);
+    await tx.execute(sql`delete from tags where id = ${tag.id}`);
+    expect(await count()).toBe(0);
+  });
 });

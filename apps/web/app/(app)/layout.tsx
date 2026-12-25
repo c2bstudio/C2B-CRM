@@ -21,7 +21,7 @@ import { renewPush, turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
 import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
-import { moveSession } from '@/lib/save';
+import { moveSession, useLeaveQuestion } from '@/lib/save';
 import { SessionProvider, useSession } from '@/lib/session';
 import { dueText, taskHref } from './task-list';
 
@@ -105,6 +105,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const { chats, ...bell } = useNotifications(me.workspace.id);
+  useLeaveQuestion();
   useEffect(() => { void renewPush(me.user.id).catch(() => {}); }, [me.user.id]); // the profile page tells when this goes wrong
 
   // The page changed some other way than a drawer link (Back, a link in the
@@ -359,7 +360,7 @@ function UserMenu() {
   const router = useRouter();
   const install = useInstall();
   async function signOut() {
-    await turnOffPush().catch(() => {}); // this device is no longer mine
+    await turnOffPush(me.user.id).catch(() => {}); // this device is no longer mine
     await api('/v1/auth/sign-out', { method: 'POST' });
     router.replace('/sign-in');
   }

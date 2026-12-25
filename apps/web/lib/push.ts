@@ -52,16 +52,20 @@ export async function renewPush(userId: string): Promise<void> {
   if (await subscription()) await check(userId, turn);
 }
 
-export async function turnOffPush(): Promise<void> {
+/** `leaving`: who signs out here; nothing of theirs stays on, also when another tab just turned it on. Answers whether it stayed on after all. */
+export async function turnOffPush(leaving?: string): Promise<boolean> {
   const mine = newTurn();
   setOwner(null);
   try {
     const sub = await subscription();
     // Turned on again in another tab meanwhile: that one stays.
-    if (!sub || (mine !== turnNow() && hasOwner())) return;
+    if (mine !== turnNow() && hasOwner() && !(leaving && isMine(leaving))) return true;
+    if (leaving) { newTurn(); setOwner(null); } // a turning on still under way in another tab stops there
+    if (!sub) return false;
     await sub.unsubscribe();
     // Signing out waits for this, so not for long; if it fails, the push service tells the server later.
     await within(3000, api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}));
+    return false;
   } finally {
     // Those still on the screen are for someone who is leaving.
     if (supported()) for (const n of (await (await navigator.serviceWorker.getRegistration())?.getNotifications()) ?? []) n.close();
@@ -95,8 +99,7 @@ export function usePush(userId: string) {
     const mine = on ? newTurn() : '';
     try {
       if (!on) {
-        await turnOffPush();
-        return setState('off');
+        return setState((await turnOffPush()) ? await check(userId) : 'off');
       }
       // Asked first: browsers want this straight from the click.
       if ((await Notification.requestPermission()) !== 'granted') return setState(Notification.permission === 'denied' ? 'blocked' : 'off');

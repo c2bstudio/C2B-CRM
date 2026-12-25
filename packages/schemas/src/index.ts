@@ -1558,7 +1558,7 @@ export interface ExpensePage { items: Expense[]; nextCursor: string | null; tota
 // Workflows ---------------------------------------------------------------------
 /** What starts a workflow, and the kind of record it is then about. */
 export const WORKFLOW_TRIGGERS = {
-  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', contact_tagged: 'contact', contact_booked: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
   quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
 } as const;
 export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
@@ -1629,7 +1629,7 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
-    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'contact_booked', 'deal_stage'];
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'deal_stage'];
     if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {

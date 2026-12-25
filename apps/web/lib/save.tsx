@@ -57,12 +57,33 @@ export function useUnloadWarning(dirty: boolean) {
   }, [dirty]);
 }
 
+/** Whatever asks before a reload is asked here too. True when nothing is unsaved, or the person leaves it. */
+const mayLeave = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true })) || confirm('Leave without saving your changes?');
+
+/**
+ * Links within the app load no new page, so the browser does not ask about unsaved work: this does, for every link.
+ * shortcut: the browser's Back button is not caught, until Next.js offers a way to hold it.
+ */
+export function useLeaveQuestion() {
+  useEffect(() => {
+    const ask = (e: MouseEvent) => {
+      const link = e.target instanceof Element ? e.target.closest<HTMLAnchorElement>('a[href]') : null;
+      if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || link.target === '_blank' || link.hasAttribute('download')) return;
+      const to = new URL(link.href, location.href);
+      if (to.origin !== location.origin || to.pathname === location.pathname) return; // the browser asks, or the page stays
+      if (!mayLeave()) { e.preventDefault(); e.stopPropagation(); }
+    };
+    window.addEventListener('click', ask, { capture: true }); // before the link's own handler
+    return () => window.removeEventListener('click', ask, { capture: true });
+  }, []);
+}
+
 /**
  * Moves the session to another workspace and starts over there. Asks about unsaved work first, as this page is of no
  * use afterwards, and takes no more of it while it waits. Does nothing when the person stays.
  */
 export async function moveSession(workspaceId: string) {
-  if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true })) && !confirm('Leave without saving your changes?')) return;
+  if (!mayLeave()) return;
   document.body.inert = true;
   try {
     await api('/v1/auth/switch-workspace', { method: 'POST', body: { workspaceId } });

@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import type { FormReceipt, PublicForm, PublicFormField } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -24,6 +24,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
   /** One id for the same answers across tries, so a lost reply never makes a second lead; corrected answers are a new send. */
   const sending = useRef<{ id: string; answers: string }>(undefined);
   const done = useRef<HTMLDivElement>(null);
+  const uid = useId(); // a page can hold two forms
 
   useEffect(() => {
     let live = true;
@@ -57,7 +58,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
         await api<PublicForm>(`/v1/public-forms/${encodeURIComponent(id)}`).then(setForm, () => {});
       }
       setError({ field, text: errorMessage(err) });
-      if (field) document.getElementById(`f-${field}`)?.focus();
+      if (field) document.getElementById(`${uid}-${field}`)?.focus();
     } finally {
       setBusy(false);
     }
@@ -80,7 +81,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
         <Heading className="text-xl font-semibold break-words">{form.name}</Heading>
         {next === undefined && <p className="text-sm text-muted-foreground">{form.businessName}</p>}
       </header>
-      {form.fields.map((f) => <Answer key={f.target} field={f} error={error?.field === f.target ? error.text : null} />)}
+      {form.fields.map((f) => <Answer key={f.target} id={`${uid}-${f.target}`} field={f} error={error?.field === f.target ? error.text : null} />)}
       {/* Hidden from people and screen readers; bots fill it in. */}
       <div aria-hidden className="absolute -left-[9999px]"><label>Homepage<input name="homepage" tabIndex={-1} autoComplete="off" maxLength={500} /></label></div>
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
@@ -91,8 +92,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
 
 const AUTOFILL: Record<string, string> = { name: 'name', email: 'email', phone: 'tel', company: 'organization', websiteUrl: 'url' };
 
-function Answer({ field: f, error }: { field: PublicFormField; error: string | null }) {
-  const id = `f-${f.target}`;
+function Answer({ id, field: f, error }: { id: string; field: PublicFormField; error: string | null }) {
   const label = f.required ? `${f.label} *` : f.label;
   if (f.type === 'checkbox') {
     return (

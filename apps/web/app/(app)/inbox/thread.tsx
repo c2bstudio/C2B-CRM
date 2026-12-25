@@ -131,7 +131,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     setError(null);
     try {
       setLead(await create<Lead>('/v1/leads', {
-        id: conversation.id, name: nameOf(conversation), source: 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
+        id: conversation.id, name: nameOf(conversation).slice(0, 200), source: 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
       }));
     } catch (err) {
       setError({ text: errorMessage(err) });

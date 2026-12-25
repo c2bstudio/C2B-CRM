@@ -41,6 +41,10 @@ beforeAll(async () => {
 afterAll(async () => { vi.useRealTimers(); await app?.close(); });
 
 it('is set up by owners and admins', async () => {
+  const make = (body: object, token = owner) => call('POST', '/v1/booking-pages', body, token).then((r) => r.statusCode);
+  expect([await make({ id: newId(), name: 'Mine' }, viewer), await make({ id: newId(), name: ' ' }), await make({ id: 'x', name: 'Bad id' }), await make({ id: newId(), name: 'Extra', ownerId: newId() })]).toEqual([403, 400, 400, 400]);
+  const one = await call('GET', `/v1/booking-pages/${page.id}`, undefined, viewer);
+  expect([one.statusCode, one.json()]).toEqual([200, page]);
   const change = { expectedRevision: page.revision, questions: [{ label: 'What do you do?', required: true }], location: 'https://meet.example.com/room', description: '' };
   expect((await call('PATCH', `/v1/booking-pages/${page.id}`, change, viewer)).statusCode).toBe(403);
   expect((await call('PATCH', `/v1/booking-pages/${page.id}`, change, other)).statusCode).toBe(404);
@@ -49,6 +53,11 @@ it('is set up by owners and admins', async () => {
   expect([res.statusCode, res.json().description, res.json().revision]).toEqual([200, null, page.revision + 1]);
   expect((await call('PATCH', `/v1/booking-pages/${page.id}`, change)).json().error.code).toBe('stale');
   page = res.json();
+  // Two people save what they both had open: one gets through, the other is told.
+  const both = await Promise.all(['One', 'Two'].map((name) => call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision, name })));
+  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+  page = (await call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision + 1, name: 'Intro call' })).json();
   // The same request again, after the page was renamed, is still the same page.
   const renamed = await call('PATCH', `/v1/booking-pages/${page.id}`, { expectedRevision: page.revision, name: 'First call' });
   expect((await call('POST', '/v1/booking-pages', { id: page.id, name: 'Intro call' })).json().name).toBe('First call');
@@ -81,6 +90,8 @@ it('lets a visitor book, move and cancel', async () => {
   const { token } = receipt;
   const act = (what: string, body: object) => call('POST', `/v1/public-bookings/${what}`, body, '');
   expect((await act('open', { id, token: 'wrong' })).statusCode).toBe(404);
+  const bad = [['open', {}], ['open', { id: 'x', token }], ['open', { id, token, more: 1 }], ['move', { id, token }], ['move', { id, token, startsAt: 'soon' }], ['cancel', { id }], ['cancel', { id, token, startsAt: second }]] as const;
+  for (const [what, body] of bad) expect((await act(what, body)).statusCode, `${what} ${JSON.stringify(body)}`).toBe(400);
   expect((await act('cancel', { id, token: `${token.slice(0, -2)}AA` })).statusCode).toBe(404);
   expect((await act('open', { id, token })).json().startsAt).toBe(first);
   expect((await act('move', { id, token, startsAt: second })).json().startsAt).toBe(second);

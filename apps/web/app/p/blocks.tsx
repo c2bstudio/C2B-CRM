@@ -29,15 +29,18 @@ function Block({ b, main, preview }: { b: LandingBlock; main: boolean; preview?:
 
 const Stand = ({ text }: { text: string }) => <p className="rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">{text}</p>;
 
-/** Counts the page once per visit; a reload in the same tab is the same visit. */
+const counting = new Set<string>();
+
+/** Counts the page once per visit; a reload in the same tab is the same visit. One that could not be sent is tried on the next load. */
 export function CountVisit({ id }: { id: string }) {
   useEffect(() => {
     const key = `visited/${id}`;
-    try {
-      if (sessionStorage.getItem(key)) return;
-      sessionStorage.setItem(key, '1');
-    } catch { /* storage is blocked: the visit still counts */ }
-    void api(`/v1/public-pages/${id}/visits`, { method: 'POST' }).catch(() => {}); // a count is never worth an error
+    if (counting.has(id)) return;
+    try { if (sessionStorage.getItem(key)) return; } catch { /* storage is blocked: the visit still counts */ }
+    counting.add(id);
+    api(`/v1/public-pages/${id}/visits`, { method: 'POST' })
+      .then(() => { try { sessionStorage.setItem(key, '1'); } catch { /* as above */ } }, () => {}) // a count is never worth an error
+      .finally(() => counting.delete(id));
   }, [id]);
   return null;
 }

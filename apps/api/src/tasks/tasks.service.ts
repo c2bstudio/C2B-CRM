@@ -176,7 +176,7 @@ export class TasksService {
       const [count] = rows<{ unread: number; as_of: string }>(await tx.execute(sql`select count(*)::int as unread, to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as as_of ${mine} and n.read_at is null`));
       const [chats] = rows<{ n: number }>(await tx.execute(sql`select count(*)::int as n from (select from conversations c
         left join conversation_reads r on r.workspace_id = c.workspace_id and r.conversation_id = c.id and r.user_id = ${ctx.userId}
-        where c.workspace_id = app_workspace_id() and c.status <> 'closed' and c.last_inbound_at > coalesce(r.read_at, '-infinity') limit 100) x`));
+        where c.workspace_id = app_workspace_id() and (c.status = 'open' or (c.status = 'snoozed' and c.snoozed_until <= now())) and c.last_inbound_at > coalesce(r.read_at, '-infinity') limit 100) x`));
       const taskIds = latest.flatMap((n) => n.task_id ?? []);
       const about = new Map(taskIds.length ? (await this.read(tx, ctx.userId, inIds(taskIds), dueKey, sql`t.id`, taskIds.length)).map((r) => [r.id, toTask(r)]) : []);
       return {

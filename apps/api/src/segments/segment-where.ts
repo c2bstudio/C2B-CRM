@@ -14,12 +14,16 @@ export async function segmentWhere(tx: Tx, rules: SegmentRules): Promise<SQL> {
   if (tagIds.length && (await tx.select({ id: tags.id }).from(tags).where(inArray(tags.id, tagIds))).length < tagIds.length) throw gone('tag');
   const people = [...new Set(rules.conditions.flatMap((c) => (c.kind === 'owner' && c.ownerId ? c.ownerId.toLowerCase() : [])))];
   if (people.length && (await tx.select({ id: memberships.userId }).from(memberships).where(inArray(memberships.userId, people))).length < people.length) throw gone('person');
+  // Looked at again within the query itself: a tag deleted since the look above would turn "is not" into everyone.
+  const still = rules.conditions.flatMap((c) => (c.kind === 'tag' ? sql`exists (select from tags t where t.id = ${c.tagId})`
+    : c.kind === 'owner' && c.ownerId ? sql`exists (select from memberships m where m.user_id = ${c.ownerId})`
+      : c.kind === 'custom' ? sql`exists (select from custom_fields f where f.entity = 'contact' and f.key = ${c.field} and f.archived_at is null)` : []));
   const parts: SQL[] = [];
   for (const c of rules.conditions) {
     const is = await condition(tx, c);
     parts.push(c.op === 'is' ? sql`coalesce(${is}, false)` : sql`not coalesce(${is}, false)`);
   }
-  return (rules.match === 'all' ? and(...parts) : or(...parts))!;
+  return and(...still, rules.match === 'all' ? and(...parts) : or(...parts))!;
 }
 
 async function condition(tx: Tx, c: SegmentCondition): Promise<SQL> {

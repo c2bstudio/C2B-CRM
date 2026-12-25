@@ -29,8 +29,11 @@ it('is built by owners and admins, safely retried, and never by another workspac
   expect((await call('POST', '/v1/landing-pages', body, member)).statusCode).toBe(403);
   expect((await call('POST', '/v1/landing-pages', body)).statusCode).toBe(201);
   expect((await call('POST', '/v1/landing-pages', body)).statusCode).toBe(200);
-  expect((await call('POST', '/v1/landing-pages', { ...body, title: 'Else' })).json().error.code).toBe('id_taken');
-  expect((await call('POST', '/v1/landing-pages', body, other)).json().error.code).toBe('id_taken');
+  const answer = (r: Awaited<ReturnType<typeof call>>) => [r.statusCode, r.json().error?.code];
+  expect(answer(await call('POST', '/v1/landing-pages', { ...body, title: 'Else' }))).toEqual([409, 'id_taken']);
+  expect(answer(await call('POST', '/v1/landing-pages', body, other))).toEqual([409, 'id_taken']);
+  for (const bad of [{ id: newId(), title: ' ' }, { id: 'x', title: 'Bad id' }, { id: newId() }, { id: newId(), title: 'Extra', publishedAt: null }]) expect((await call('POST', '/v1/landing-pages', bad)).statusCode, JSON.stringify(bad)).toBe(400);
+  for (const [method, path] of [['GET', '/v1/landing-pages/x'], ['GET', '/v1/public-pages/x'], ['POST', '/v1/public-pages/x/visits']] as const) expect((await call(method, path)).statusCode, path).toBe(404);
   const url = `/v1/landing-pages/${body.id}`;
   expect((await call('GET', url, undefined, member)).json()).toMatchObject({ title: 'Free check', blocks: [{ kind: 'heading', text: 'Free check' }], publishedAt: null, changed: false });
   for (const [method, b] of [['GET', undefined], ['PATCH', { expectedRevision: 0, title: 'Mine' }], ['DELETE', undefined]] as const) expect((await call(method, method === 'DELETE' ? `${url}?expectedRevision=0` : url, b, other)).statusCode).toBe(404);
@@ -53,6 +56,11 @@ it('refuses blocks that lead nowhere, to an unsafe address or into another works
   expect(await tried({ kind: 'button', label: 'Go', url: 'https:example.com', pageId: null })).toBe(400);
   expect(await tried({ kind: 'button', label: 'Go', url: 'https://example.com', pageId: null })).toBe(200);
   expect((await call('PATCH', `/v1/landing-pages/${page.id}`, { expectedRevision: 0, title: 'Late' })).json().error.code).toBe('stale');
+  // Two people save what they both had open: one gets through and is what is stored.
+  const both = await Promise.all(['One', 'Two'].map((title) => call('PATCH', `/v1/landing-pages/${page.id}`, { expectedRevision: 1, title })));
+  expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+  expect((await call('GET', `/v1/landing-pages/${page.id}`)).json()).toMatchObject({ title: both.find((r) => r.statusCode === 200)!.json().title, revision: 2 });
 });
 
 it('is not published with a booking page that is closed', async () => {

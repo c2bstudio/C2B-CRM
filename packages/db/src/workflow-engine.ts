@@ -26,6 +26,9 @@ export type WorkflowStep = { id: string } & (
 export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
 export interface WorkflowPreview { stepId: string; kind: string; detail: string }
 
+/** Every kind of step above. The queue keeps runs with any other from this worker, for a newer one during a deploy. */
+const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
+
 interface Claim { id: string; workspace_id: string; workflow_id: string; actor_id: string | null; lease: number }
 interface Held { todo: WorkflowStep[]; subject_type: WorkflowRecordType; subject_id: string; chain: string[] }
 
@@ -40,10 +43,10 @@ const rows = <T>(res: unknown): T[] => (res as { rows: T[] }).rows;
 export const WORKFLOW_RECORDS: Record<WorkflowRecordType, { table: string; name: string; owner: boolean; fields: Record<string, string> }> = {
   lead: { table: 'leads', name: 'name', owner: true, fields: { status: 'status', source: 'source', score: 'score', email: 'email', phone: 'phone' } },
   contact: { table: 'contacts', name: 'name', owner: true, fields: { source: 'source', email: 'email', phone: 'phone' } },
-  deal: { table: 'deals', name: 'title', owner: true, fields: { status: 'status', value: 'value_paise' } },
-  quote: { table: 'quotes', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise' } },
+  deal: { table: 'deals', name: 'title', owner: true, fields: { status: 'status', value: 'value_paise', currency: 'currency' } },
+  quote: { table: 'quotes', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise', currency: 'currency' } },
   project: { table: 'projects', name: 'name', owner: false, fields: { status: 'status' } },
-  invoice: { table: 'invoices', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise' } },
+  invoice: { table: 'invoices', name: 'title', owner: false, fields: { status: 'status', total: 'total_paise', currency: 'currency' } },
 };
 
 /** The record as it is now; null once it is deleted. */
@@ -234,7 +237,7 @@ export async function runWorkflows(db: Db, ms = 50_000): Promise<{ started: numb
   const [o] = rows<{ n: number }>(await asJobRunner(db, (tx) => tx.execute(sql`select start_overdue_workflow_runs() as n`)));
   let steps = 0;
   while (Date.now() < until) {
-    const claims = rows<Claim>(await asJobRunner(db, (tx) => tx.execute(sql`select id, workspace_id, workflow_id, actor_id, lease from claim_workflow_runs(60)`)));
+    const claims = rows<Claim>(await asJobRunner(db, (tx) => tx.execute(sql`select id, workspace_id, workflow_id, actor_id, lease from claim_workflow_runs(60, ${`{${STEPS.join(',')}}`}::text[])`)));
     if (!claims.length) break;
     const queue = [...claims];
     // Three at a time: the worker keeps a connection free for its other jobs.

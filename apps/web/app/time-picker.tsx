@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { BookingTimes } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
@@ -18,6 +18,7 @@ export const meetingTime = (at: string, timeZone: string) =>
 export function TimePicker({ pageId, daysAhead, zone, onZone, picked, onPick }: {
   pageId: string; daysAhead: number; zone: string; onZone: (z: string) => void; picked: string | null; onPick: (at: string | null) => void;
 }) {
+  const uid = useId();
   const zones = useTimeZones(zone);
   const [times, setTimes] = useState<string[]>([]);
   const [from, setFrom] = useState(-1); // a day early: the page's clock may be behind this one
@@ -59,11 +60,11 @@ export function TimePicker({ pageId, daysAhead, zone, onZone, picked, onPick }: 
 
   return (
     <div className="grid grid-cols-1 gap-4">
-      <Field label="Your time zone" htmlFor="zone"><NativeSelect id="zone" value={zone} onChange={(e) => onZone(e.target.value)}>{zones.map((z) => <option key={z} value={z}>{z.replaceAll('_', ' ')}</option>)}</NativeSelect></Field>
+      <Field label="Your time zone" htmlFor={`${uid}-zone`}><NativeSelect id={`${uid}-zone`} value={zone} onChange={(e) => onZone(e.target.value)}>{zones.map((z) => <option key={z} value={z}>{z.replaceAll('_', ' ')}</option>)}</NativeSelect></Field>
       {days.size > 0 && (
         <>
-          <Field label="Day" htmlFor="day">
-            <NativeSelect id="day" value={open} onChange={(e) => { setDay(e.target.value); onPick(null); }}>
+          <Field label="Day" htmlFor={`${uid}-day`}>
+            <NativeSelect id={`${uid}-day`} value={open} onChange={(e) => { setDay(e.target.value); onPick(null); }}>
               {[...days].map(([d, list]) => <option key={d} value={d}>{new Date(`${d}T12:00:00Z`).toLocaleDateString(undefined, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' })} ({list.length} free)</option>)}
             </NativeSelect>
           </Field>

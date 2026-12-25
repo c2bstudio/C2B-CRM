@@ -176,7 +176,7 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
       : kind === 'lead_tagged' || kind === 'contact_tagged' ? { label: 'Which tag', any: 'Any tag', options: lists.tags.map((t) => [t.id, t.name]) }
         : kind === 'deal_stage' ? { label: 'Which stage', any: 'Any stage', options: lists.pipelines.flatMap((p) => p.stages.filter((s) => !s.archivedAt).map((s): [string, string] => [s.id, lists.pipelines.length > 1 ? `${p.name}: ${s.name}` : s.name])) }
           : kind === 'form_submitted' ? { label: 'Which form', any: 'Any form', options: lists.forms.filter((f) => !f.archived).map((f) => [f.id, f.name]) }
-            : kind === 'lead_booked' || kind === 'contact_booked' ? { label: 'Which booking page', any: 'Any booking page', options: lists.bookings.filter((b) => !b.archived).map((b) => [b.id, b.name]) }
+            : kind === 'lead_booked' ? { label: 'Which booking page', any: 'Any booking page', options: lists.bookings.filter((b) => !b.archived).map((b) => [b.id, b.name]) }
               : null;
   return (
     <Card>

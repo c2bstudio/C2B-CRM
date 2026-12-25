@@ -141,7 +141,7 @@ export class BookingsService {
   /** What the visitor's page shows. */
   async open(id: string, ip: string): Promise<PublicBookingPage> {
     await limitBookingRead(ip);
-    const page = await this.stored(id);
+    const { revision: _, ...page } = await this.stored(id);
     return { ...page, started: signOpened(this.config.SESSION_SECRET, openedFor(page)) };
   }
 
@@ -173,8 +173,9 @@ export class BookingsService {
     const { number, details, utm } = leadParts(lead);
     const [{ said }] = await withoutTenant(this.db, async (tx) => rows<{ said: string }>(await tx.execute(sql`
       select booking_make(${id}::uuid, ${input.id}::uuid, ${input.startsAt}::timestamptz, ${lead.name}, ${input.email}::citext, ${number}, ${JSON.stringify(answers.filter((a) => a.answer))}::jsonb,
-        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet, ${hash}) as said`))) as [{ said: string }];
+        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet, ${hash}, ${page.revision}) as said`))) as [{ said: string }];
     if (said === 'closed') throw closed();
+    if (said === 'changed') throw new BadRequestException({ error: { code: 'form_stale', message: 'The page just changed. Reload it and try again.' } });
     if (said === 'taken') throw taken();
     if (said !== 'ok') throw idTaken();
     return this.receipt(input.id);
@@ -209,8 +210,8 @@ export class BookingsService {
     if (!found?.b) throw notFound('Meeting');
     return { ...found.b, startsAt: new Date(found.b.startsAt).toISOString(), endsAt: new Date(found.b.endsAt).toISOString(), token: this.token(id).toString('base64url') };
   }
-  private async stored(id: string): Promise<Omit<PublicBookingPage, 'started'>> {
-    const [found] = await withoutTenant(this.db, async (tx) => rows<{ page: Omit<PublicBookingPage, 'started'> | null }>(await tx.execute(sql`select public_booking_page(${id}::uuid) as page`)));
+  private async stored(id: string): Promise<Omit<PublicBookingPage, 'started'> & { revision: number }> {
+    const [found] = await withoutTenant(this.db, async (tx) => rows<{ page: Omit<PublicBookingPage, 'started'> & { revision: number } | null }>(await tx.execute(sql`select public_booking_page(${id}::uuid) as page`)));
     if (!found?.page) throw closed();
     return found.page;
   }

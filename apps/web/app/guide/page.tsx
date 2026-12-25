@@ -21,11 +21,11 @@ const TOPICS: { id: string; title: string; intro: string; steps: string[] }[] = 
     ],
   },
   {
-    id: 'leads', title: 'Get leads from your website', intro: 'Each of these makes a lead and tells your team.',
+    id: 'leads', title: 'Get leads from your website', intro: 'Each of these tells your team. All but the chat make the lead by themselves.',
     steps: [
       'Settings, Forms: build a form and paste one line of code where it should appear, or share its own page.',
       'Settings, Booking pages: visitors pick a time you are free, and can move or cancel it themselves.',
-      'Settings, Website chat: talk to visitors from the Inbox.',
+      'Settings, Website chat: talk to visitors from the Inbox. Choose Make a lead in a conversation to follow it up.',
       'Settings, Landing pages: a page for one offer, with your form or booking page on it.',
     ],
   },

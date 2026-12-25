@@ -156,7 +156,7 @@ create function public_booking_page(p_id uuid) returns jsonb
   set search_path = public, pg_temp
   as $$
   select jsonb_build_object('id', p.id, 'name', p.name, 'businessName', w.name, 'host', u.name, 'description', p.description,
-    'durationMin', p.duration_min, 'daysAhead', p.days_ahead, 'timeZone', p.time_zone, 'questions', p.questions)
+    'durationMin', p.duration_min, 'daysAhead', p.days_ahead, 'timeZone', p.time_zone, 'questions', p.questions, 'revision', p.revision)
   from booking_pages p join workspaces w on w.id = p.workspace_id and w.deleted_at is null left join users u on u.id = p.owner_id
   where p.id = p_id and p.archived_at is null
   $$;
@@ -170,13 +170,15 @@ create function booking_times(p_page uuid, p_from date, p_to date, p_skip uuid d
     select b.*, known_time_zone(b.time_zone) as zone from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null
     where b.id = p_page and b.archived_at is null and b.owner_id is not null
   ), slots as (
-    -- Distinct: when clocks go forward two wall times can be one moment.
-    select distinct (d.day::date + make_interval(mins => m.at)) at time zone p.zone as at
+    select w.at at time zone p.zone as at
     from p
     cross join lateral generate_series(greatest(p_from, (now() at time zone p.zone)::date)::timestamp,
       least(p_to, p_from + 62, (now() at time zone p.zone)::date + p.days_ahead)::timestamp, interval '1 day') d(day)
     cross join lateral jsonb_array_elements(p.hours -> (extract(isodow from d.day)::int - 1)) h
     cross join lateral generate_series((h ->> 0)::int, (h ->> 1)::int - p.duration_min, least(p.duration_min, 30)) m(at)
+    cross join lateral (select d.day::date + make_interval(mins => m.at)) w(at)
+    -- When clocks go forward an hour is skipped: Postgres would move those times to outside the hours of the day.
+    where (w.at at time zone p.zone) at time zone p.zone = w.at
   )
   select s.at from slots s cross join p
   where s.at >= now() + make_interval(mins => p.notice_min)
@@ -209,9 +211,9 @@ create function booking_known(p_id uuid, p_hash bytea) returns text
   set search_path = public, pg_temp
   as $$ select case when b.create_hash = p_hash and b.status = 'booked' then 'ok' else 'id_taken' end from bookings b where b.id = p_id $$;
 
-/** Takes a time, or says why not: 'ok', 'closed', 'taken' or 'id_taken'. The same booking again is 'ok'. */
+/** Takes a time, or says why not: 'ok', 'closed', 'changed' (not the page the answers were checked against), 'taken' or 'id_taken'. The same booking again is 'ok'. */
 create function booking_make(p_page uuid, p_id uuid, p_start timestamptz, p_name text, p_email citext, p_phone text, p_answers jsonb, p_time_zone text,
-  p_lead uuid, p_task uuid, p_source text, p_utm jsonb, p_details jsonb, p_ip inet, p_hash bytea) returns text
+  p_lead uuid, p_task uuid, p_source text, p_utm jsonb, p_details jsonb, p_ip inet, p_hash bytea, p_revision integer default null) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -224,12 +226,15 @@ declare
   host uuid;
 begin
   if had is not null then return had; end if;
+  -- One id is one meeting, also when it is sent to two pages at once.
+  perform pg_advisory_xact_lock(hashtextextended('booking-id:' || p_id::text, 0));
   -- The person before their page: the order removing them takes both in.
   select b.owner_id into host from booking_pages b where b.id = p_page;
   perform from booking_pages b join memberships m on m.workspace_id = b.workspace_id and m.user_id = host where b.id = p_page for key share of m;
   select b.* into p from booking_pages b join workspaces w on w.id = b.workspace_id and w.deleted_at is null where b.id = p_page and b.archived_at is null
     for share of b; -- it keeps its owner until we are done
   if not found then return 'closed'; end if;
+  if p.revision <> p_revision then return 'changed'; end if;
   if p.owner_id is distinct from host then return 'taken'; end if; -- it went to someone else just now
   perform pg_advisory_xact_lock(hashtextextended('booking:' || p.workspace_id::text || coalesce(p.owner_id::text, ''), 0));
   had := booking_known(p_id, p_hash);
@@ -314,9 +319,9 @@ alter function public_booking_page(uuid) owner to auth_definer;
 alter function booking_times(uuid, date, date, uuid) owner to auth_definer;
 alter function booking_open(uuid) owner to auth_definer;
 alter function booking_known(uuid, bytea) owner to auth_definer;
-alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea) owner to auth_definer;
+alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer) owner to auth_definer;
 alter function booking_change(uuid, timestamptz, inet) owner to auth_definer;
 revoke all on function booking_follow(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
-  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea), booking_change(uuid, timestamptz, inet) from public;
+  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) from public;
 grant execute on function public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
-  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea), booking_change(uuid, timestamptz, inet) to app_user;
+  booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) to app_user;

@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState, type FormEvent } from 'react';
-import { makeBookingInput, type BookingReceipt, type PublicBookingPage } from '@c2b/schemas';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
+import { makeBookingInput, type BookingReceipt, type MakeBookingInput, type PublicBookingPage } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
@@ -26,8 +26,13 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
   const [error, setError] = useState<{ field: string | null; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [booked, setBooked] = useState<BookingReceipt | null>(null);
-  /** One id for a time, kept across tries, so a lost answer never books twice. */
-  const sent = useRef({ at: '', id: '' });
+  /** One id for all tries from this form, so whatever happens they make one meeting at most. */
+  const bookingId = useRef('');
+  /** What was sent and never answered: one of these may have been booked. */
+  const unsure = useRef<MakeBookingInput[]>([]);
+  const [earlier, setEarlier] = useState(false);
+  /** A page can hold this form twice. */
+  const uid = useId();
   const done = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -42,28 +47,36 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
     if (busy || !page || !picked) return;
     const data = new FormData(e.currentTarget);
     const text = (name: string) => String(data.get(name) ?? '');
-    const about = `${picked}/${text('email').trim().toLowerCase()}`;
-    if (sent.current.at !== about) sent.current = { at: about, id: uuidv7() };
+    bookingId.current ||= uuidv7();
     const homepage = text('homepage');
     const parsed = makeBookingInput.safeParse({
-      id: sent.current.id, started: page.started, startsAt: picked, name: text('name'), email: text('email'), phone: text('phone'),
+      id: bookingId.current, started: page.started, startsAt: picked, name: text('name'), email: text('email'), phone: text('phone'),
       answers: page.questions.map((_, i) => text(`q${i}`)), timeZone: zone, attribution: attribution(), ...(homepage && { homepage }),
     });
     if (!parsed.success) {
       const issue = parsed.error.issues[0]!;
       const field = issue.path[0] === 'answers' ? `q${String(issue.path[1])}` : String(issue.path[0]);
       setError({ field, text: issue.message });
-      document.getElementById(`b-${field}`)?.focus();
+      document.getElementById(`${uid}-${field}`)?.focus();
       return;
     }
     setBusy(true);
     setError(null);
+    const book = (body: MakeBookingInput) => api<BookingReceipt>(`/v1/public-bookings/pages/${page.id}`, { method: 'POST', body });
     try {
-      setBooked(await api<BookingReceipt>(`/v1/public-bookings/pages/${page.id}`, { method: 'POST', body: parsed.data }));
+      setBooked(await book(parsed.data));
     } catch (err) {
+      if (!(err instanceof ApiFailure) || err.status >= 500) unsure.current.push(parsed.data);
+      // The id is in use, so an earlier try did get through. Sent again word for word it answers with its meeting, and never makes one.
+      if (err instanceof ApiFailure && err.code === 'id_taken') {
+        for (const body of unsure.current) {
+          const found = await book(body).catch(() => null);
+          if (found) { setEarlier(true); return setBooked(found); }
+        }
+      }
       const field = err instanceof ApiFailure && typeof err.details.field === 'string' ? err.details.field : null;
       setError({ field, text: errorMessage(err) });
-      if (field) document.getElementById(`b-${field}`)?.focus();
+      if (field) document.getElementById(`${uid}-${field}`)?.focus();
       if (err instanceof ApiFailure && err.code === 'time_taken') { setPicked(null); setRound((n) => n + 1); }
     } finally {
       setBusy(false);
@@ -77,6 +90,7 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
       <div ref={done} tabIndex={-1} className="grid gap-4 outline-none">
         <Heading className="text-xl font-semibold">Your meeting is booked</Heading>
         <MeetingDetails meeting={booked} zone={zone} />
+        {earlier && <p className="text-sm">Your first try had gone through, so this is the meeting you asked for then. What you changed after it is not included.</p>}
         <p className="text-sm text-muted-foreground">Keep this link to move or cancel it: <a className="font-medium text-foreground underline" href={`/meeting/${booked.id}#${booked.token}`} target="_blank" rel="noreferrer">Change your meeting</a></p>
       </div>
     );
@@ -96,11 +110,11 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
       {begun && (
         <form hidden={!picked} onSubmit={(e) => void onSubmit(e)} noValidate className="grid gap-4 border-t pt-4">
           <p className="font-medium">{picked && meetingTime(picked, zone)}</p>
-          <Field label="Your name *" htmlFor="b-name" error={errorFor('name')}><Input id="b-name" name="name" autoComplete="name" maxLength={200} aria-required /></Field>
-          <Field label="Email *" htmlFor="b-email" error={errorFor('email')}><Input id="b-email" name="email" type="email" autoComplete="email" maxLength={254} aria-required /></Field>
-          <Field label="Phone" htmlFor="b-phone" error={errorFor('phone')}><Input id="b-phone" name="phone" type="tel" autoComplete="tel" maxLength={40} /></Field>
+          <Field label="Your name *" htmlFor={`${uid}-name`} error={errorFor('name')}><Input id={`${uid}-name`} name="name" autoComplete="name" maxLength={200} aria-required /></Field>
+          <Field label="Email *" htmlFor={`${uid}-email`} error={errorFor('email')}><Input id={`${uid}-email`} name="email" type="email" autoComplete="email" maxLength={254} aria-required /></Field>
+          <Field label="Phone" htmlFor={`${uid}-phone`} error={errorFor('phone')}><Input id={`${uid}-phone`} name="phone" type="tel" autoComplete="tel" maxLength={40} /></Field>
           {page.questions.map((q, i) => (
-            <Field key={i} label={q.required ? `${q.label} *` : q.label} htmlFor={`b-q${i}`} error={errorFor(`q${i}`)}><Textarea id={`b-q${i}`} name={`q${i}`} rows={2} maxLength={1000} aria-required={q.required} /></Field>
+            <Field key={i} label={q.required ? `${q.label} *` : q.label} htmlFor={`${uid}-q${i}`} error={errorFor(`q${i}`)}><Textarea id={`${uid}-q${i}`} name={`q${i}`} rows={2} maxLength={1000} aria-required={q.required} /></Field>
           ))}
           {/* Hidden from people and screen readers; bots fill it in. */}
           <div aria-hidden className="absolute -left-[9999px]"><label>Homepage<input name="homepage" tabIndex={-1} autoComplete="off" maxLength={500} /></label></div>

@@ -114,6 +114,19 @@ describe('a run', () => {
     expect(await tasksFor(high)).toHaveLength(before);
   });
 
+  it('keeps runs with a newer kind of step from a worker that does not know it', async () => {
+    const inner = step({ kind: 'if', field: 'email', op: 'set', value: '', then: [], else: [step({ kind: 'tell_webhooks' })] });
+    const [newer, older] = [await publish('lead_created', null, [task('First'), inner]), await publish('lead_created', null, [task('Only')])];
+    await addLead();
+    const claimed = (await pg.query<{ workflow_id: string }>('select workflow_id from claim_workflow_runs(10)')).rows.map((r) => r.workflow_id);
+    expect(claimed).toEqual([older]);
+    await pg.query('update workflow_runs set locked_until = null');
+    await runWorkflows(db);
+    expect([(await runsOf(newer))[0]!.status, (await runsOf(older))[0]!.status]).toEqual(['done', 'done']);
+    await off(newer);
+    await off(older);
+  });
+
   it('tells the webhooks that listen, in its own workspace only', async () => {
     const hook = async (events: string[], w = a, active = true) => {
       const id = newId();

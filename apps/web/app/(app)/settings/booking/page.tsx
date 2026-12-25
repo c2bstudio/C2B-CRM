@@ -10,7 +10,7 @@ import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
 import { Input } from '@c2b/ui/input';
 import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 
@@ -26,6 +26,7 @@ function Pages({ canManage }: { canManage: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [busy, setBusy] = useState(false);
+  useUnloadWarning(!!name.trim() && !busy);
   /** The same name tried again keeps its id, so a lost answer never makes a second page. */
   const tried = useRef({ name: '', id: '' });
 

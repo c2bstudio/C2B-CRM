@@ -42,6 +42,8 @@ function Contacts({ asked }: { asked: string }) {
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [segments, setSegments] = useState<Segment[]>([]);
   const [segment, setSegment] = useState(asked);
+  const [followed, setFollowed] = useState(asked);
+  if (followed !== asked) { setFollowed(asked); setSegment(asked); } // another segment's link, with the list already open
   /** Rows ticked for a bulk tag change; cleared when the search changes. */
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [bulk, setBulk] = useState<{ ok: boolean; text: string } | null>(null);

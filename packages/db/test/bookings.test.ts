@@ -47,6 +47,18 @@ describe('free times', () => {
     expect(await times(await page({ hours, archivedAt: new Date() }), d)).toEqual([]);
   });
 
+  it('leave out an hour the clocks skip', async () => {
+    // The next time clocks go forward somewhere, and a quarter past the first hour that is not there.
+    const [gap] = (await pg.query<{ zone: string; day: string; at: number }>(`select z as zone, d::date::text as day, m as at
+      from unnest(array['America/New_York', 'Europe/London', 'Africa/Cairo', 'Australia/Sydney']) z cross join generate_series(current_date + 2, current_date + 178, '1 day') d cross join unnest(array[0, 60, 120]) m
+      where ((d::date + make_interval(mins => m)) at time zone z) at time zone z <> d::date + make_interval(mins => m) order by d limit 1`)).rows;
+    expect(gap).toBeDefined();
+    const id = await page({ timeZone: gap!.zone, daysAhead: 180, hours: ALL_DAY.map(() => [[gap!.at, gap!.at + 60]]) });
+    expect(await times(id, gap!.day)).toEqual([]);
+    const next = new Date(Date.parse(gap!.day) + 86_400_000).toISOString().slice(0, 10);
+    expect(await times(id, next)).toHaveLength(2);
+  });
+
   it('leave out what is booked with the same person, the gap around it, and full days', async () => {
     await clear();
     const d = day(4);
@@ -82,6 +94,24 @@ describe('booking', () => {
     expect((await make(id, `${day(5)}T10:07:00Z`)).said).toBe('taken');
     expect((await make(newId(), at)).said).toBe('closed');
     expect((await pg.query('select 1 from bookings')).rows).toHaveLength(1);
+  });
+
+  it('is one meeting for one id, also when two pages are asked at once', async () => {
+    await clear();
+    const mate = newId();
+    await pg.query(`insert into users (id, email, name) values ($1, 'second@book.test', 'S')`, [mate]);
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), a.workspaceId, mate]);
+    const [mine, theirs, id, at] = [await page(), await page({ ownerId: mate }), newId(), `${day(5)}T10:00:00Z`];
+    expect((await Promise.all([make(mine, at, 'v@x.test', id), make(theirs, at, 'v@x.test', id)])).map((r) => r.said).sort()).toEqual(['id_taken', 'ok']);
+  });
+
+  it('is refused when the page is not the one the answers were checked against', async () => {
+    await clear();
+    const id = await page();
+    const at = `${day(5)}T10:00:00Z`;
+    const book = async (revision: number) => (await visitor<{ said: string }>(sql`select booking_make(${id}::uuid, ${newId()}::uuid, ${at}::timestamptz, 'Vera', 'v@x.test'::citext, null, '[]'::jsonb, 'UTC', ${newId()}::uuid, ${newId()}::uuid, 'Call', '{}'::jsonb, '{}'::jsonb, null, ${hashOf(id, at)}, ${revision}) as said`))[0]!.said;
+    await pg.query('update booking_pages set revision = 3 where id = $1', [id]);
+    expect([await book(2), await book(3)]).toEqual(['changed', 'ok']);
   });
 
   it('finds the contact or lead by email, else adds a lead, with a task and one notice', async () => {
@@ -152,9 +182,11 @@ it('refuses rows that break a rule', async () => {
     expect(pg.query(`update ${table} set ${set} where id = $1`, [row]), set).rejects.toThrow(rule);
   for (const [set, rule] of [["ends_at = starts_at + interval '9 hours'", 'ck_bookings_span'], ['ends_at = starts_at', 'ck_bookings_span'], ["status = 'cancelled'", 'ck_bookings_cancelled'], ["phone = ' '", 'bookings_phone_check'],
     ["time_zone = ''", 'bookings_time_zone_check'], ["create_hash = 'x'", 'bookings_create_hash_check'], ['revision = -1', 'bookings_revision_check'], ["name = ' '", 'bookings_name_check'],
-    ['lead_id = null', 'ck_bookings_who'], [`owner_id = '${b.ownerId}'`, 'fk_bookings_owner']] as const) await refused('bookings', set, rule, meeting);
+    ['lead_id = null', 'ck_bookings_who'], ["status = 'maybe'", 'bookings_status_check'], ["status = 'cancelled', cancelled_by = 'nobody'", 'bookings_cancelled_by_check'], ["cancelled_by = 'team'", 'ck_bookings_cancelled'],
+    ["email = 'x'", 'bookings_email_check'], ["answers = '{}'", 'bookings_answers_check'], [`owner_id = '${b.ownerId}'`, 'fk_bookings_owner']] as const) await refused('bookings', set, rule, meeting);
   for (const [set, rule] of [["time_zone = ' '", 'booking_pages_time_zone_check'], ["questions = '{}'", 'booking_pages_questions_check'], ['days_ahead = 0', 'booking_pages_days_ahead_check'], ['max_per_day = 0', 'booking_pages_max_per_day_check'],
-    ['notice_min = -1', 'booking_pages_notice_min_check'], [`created_by = '${b.ownerId}'`, 'fk_booking_pages_creator']] as const) await refused('booking_pages', set, rule, id);
+    ['notice_min = -1', 'booking_pages_notice_min_check'], ["name = ' x'", 'booking_pages_name_check'], ["description = ' '", 'booking_pages_description_check'], ['buffer_min = 241', 'booking_pages_buffer_min_check'],
+    ["location = ' '", 'booking_pages_location_check'], ['revision = -1', 'booking_pages_revision_check'], ["create_hash = 'x'", 'booking_pages_create_hash_check'], ['duration_min = 4', 'booking_pages_duration_min_check'], [`created_by = '${b.ownerId}'`, 'fk_booking_pages_creator']] as const) await refused('booking_pages', set, rule, id);
 });
 
 it('keeps each workspace to its own, and times to the functions', async () => {
@@ -175,7 +207,7 @@ it('keeps each workspace to its own, and times to the functions', async () => {
   await expect(page({ hours: [] })).rejects.toThrow();
 });
 
-it('starts the workflows of its page, once, about the lead or contact who booked', async () => {
+it('starts the workflows of its page, once, and only about a lead the booking itself made', async () => {
   await clear();
   const id = await page();
   const listen = async (kind: string, match: string | null) => {
@@ -188,14 +220,16 @@ it('starts the workflows of its page, once, about the lead or contact who booked
     });
     return w;
   };
-  const [any, here, elsewhere, contact] = [await listen('lead_booked', null), await listen('lead_booked', id), await listen('lead_booked', newId()), await listen('contact_booked', null)];
+  const [any, here, elsewhere] = [await listen('lead_booked', null), await listen('lead_booked', id), await listen('lead_booked', newId())];
   const who = newId();
   await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Known', 'known@x.test')`, [who, a.workspaceId]);
-  const first = await make(id, `${day(9)}T10:00:00Z`, 'new@x.test');
-  expect((await make(id, `${day(9)}T10:00:00Z`, 'new@x.test', first.id)).said).toBe('ok'); // a retry
+  const first = await make(id, `${day(9)}T10:00:00Z`, 'fresh@x.test');
+  expect((await make(id, `${day(9)}T10:00:00Z`, 'fresh@x.test', first.id)).said).toBe('ok'); // a retry
   expect(await change(first.id, `${day(9)}T12:00:00Z`)).toBe('ok');
+  // Anyone can type the address of someone known: those get a meeting, and no workflow.
   expect((await make(id, `${day(9)}T14:00:00Z`, 'known@x.test')).said).toBe('ok');
+  expect((await make(id, `${day(9)}T16:00:00Z`, 'fresh@x.test')).said).toBe('ok');
   const runs = async (w: string) => (await as(a, (tx) => tx.select().from(workflowRuns).where(eq(workflowRuns.workflowId, w)))).map((r) => [r.subjectType, r.subjectId]);
   const lead = (await pg.query<{ lead_id: string }>('select lead_id from bookings where id = $1', [first.id])).rows[0]!.lead_id;
-  expect([await runs(any), await runs(here), await runs(elsewhere), await runs(contact)]).toEqual([[['lead', lead]], [['lead', lead]], [], [['contact', who]]]);
+  expect([await runs(any), await runs(here), await runs(elsewhere)]).toEqual([[['lead', lead]], [['lead', lead]], []]);
 });

@@ -1,8 +1,8 @@
 import type { WorkflowOp, WorkflowRunStatus, WorkflowStepInput, WorkflowSubject, WorkflowTriggerKind } from '@c2b/schemas';
 
 export const TRIGGER: Record<WorkflowTriggerKind, string> = {
-  lead_created: 'A lead comes in', form_submitted: 'A form is sent in', lead_status: 'A lead’s status changes', lead_tagged: 'A lead gets a tag', lead_booked: 'A lead books a meeting',
-  contact_tagged: 'A contact gets a tag', contact_booked: 'A contact books a meeting', deal_stage: 'A deal moves to a stage', deal_won: 'A deal is won', quote_sent: 'A proposal is sent', project_done: 'A project is done',
+  lead_created: 'A lead comes in', form_submitted: 'A form is sent in', lead_status: 'A lead’s status changes', lead_tagged: 'A lead gets a tag', lead_booked: 'Someone new books a meeting',
+  contact_tagged: 'A contact gets a tag', deal_stage: 'A deal moves to a stage', deal_won: 'A deal is won', quote_sent: 'A proposal is sent', project_done: 'A project is done',
   invoice_overdue: 'An invoice goes past its due date',
 };
 export const STEP: Record<WorkflowStepInput['kind'], string> = {

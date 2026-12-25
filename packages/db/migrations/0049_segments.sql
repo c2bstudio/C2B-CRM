@@ -8,7 +8,7 @@ create table segments (
   id uuid primary key,
   workspace_id uuid not null references workspaces (id) on delete restrict,
   name text not null check (btrim(name) = name and name <> '' and char_length(name) <= 100),
-  rules jsonb not null check (jsonb_typeof(rules) = 'object' and char_length(rules::text) <= 20000),
+  rules jsonb not null check (jsonb_typeof(rules) = 'object' and char_length(rules::text) <= 20000 and coalesce(rules ->> 'match' = any (array['all', 'any']), false) and case when jsonb_typeof(rules -> 'conditions') = 'array' then jsonb_array_length(rules -> 'conditions') >= 1 and jsonb_array_length(rules -> 'conditions') <= 10 else false end),
   revision integer not null default 0 check (revision >= 0),
   created_by uuid,
   deleted_at timestamptz,
