@@ -9,7 +9,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, rows, sha256, type AuthContext, type IssuedSession, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan, can } from '../permissions.js';
-import { callsOut } from '../public-api/webhooks.service.js';
+import { callsOut, callsOver } from '../public-api/calls-out.js';
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const forbidden = (message = 'Your role does not allow this') => new ForbiddenException({ error: { code: 'forbidden', message } });
@@ -187,12 +187,15 @@ export class MembersService {
   async accept(ctx: AuthContext, token: string, meta: RequestMeta): Promise<void> {
     // One transaction: joining, spending the invitation, moving the session and
     // the audit record all commit together, so a failure leaves the invitation usable.
-    await withoutTenant(this.db, async (tx) => {
+    const { workspaceId, calls } = await withoutTenant(this.db, async (tx) => {
       const joined = await this.acceptIn(tx, token);
       if (!(await this.auth.moveSession(tx, ctx.sessionId, joined.workspaceId))) throw this.auth.invitationGone();
       await enterWorkspace(tx, joined.workspaceId);
       if (joined.status === 'joined') await this.auth.joinedAudit(tx, joined.workspaceId, ctx.userId, joined.role, meta);
+      return { workspaceId: joined.workspaceId, calls: joined.status === 'already_member' ? await callsOut(tx) : [] };
     }, { actorId: ctx.userId });
+    // The client may have invited them with less than the agency gave them, which stops their webhooks.
+    await callsOver(this.db, { workspaceId, userId: ctx.userId }, calls);
   }
 
   /** Someone without an account: creates it with the invited email, joins and signs in, in one transaction. */

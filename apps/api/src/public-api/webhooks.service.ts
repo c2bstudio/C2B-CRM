@@ -7,6 +7,7 @@ import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { callsOver } from './calls-out.js';
 
 const MAX_WEBHOOKS = 20;
 /** The most secrets that sign at once, however often a new one is made in a day. */
@@ -30,13 +31,6 @@ const deliveryColumns = {
   sentAt: webhookDeliveries.sentAt, createdAt: webhookDeliveries.createdAt,
   at: sql<string>`to_char(${webhookDeliveries.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`,
 };
-
-/**
- * The calls of webhooks that are off which are out right now. Asked before a change that turned some off is saved: a
- * moment later someone may turn one on again, and its last call to the old place would not be waited for.
- */
-export const callsOut = async (tx: Tx): Promise<string[]> =>
-  rows<{ claim: string }>(await tx.execute(sql`select c.claim from webhook_calls_out(null, null) c(claim)`)).map((c) => c.claim);
 
 @Injectable()
 export class WebhooksService {
@@ -124,22 +118,9 @@ export class WebhooksService {
     await this.callsOver(ctx, { id });
   }
 
-  /**
-   * Waits for the calls that went out before a change was saved, so nothing goes to the old address, or signed with
-   * only the old secret, once the person is told it is done. Takes one webhook, or what callsOut() found. Every call ends within ten seconds of asking where it goes, so after twelve none is left,
-   * even one whose worker died before it could say so. Asked through a function of its own: whoever just left, or
-   * gave up their own role, may not read the log any more.
-   */
-  async callsOver(ctx: AuthContext, of: { id: string } | string[]): Promise<void> {
-    let out = Array.isArray(of) ? of : null;
-    const id = Array.isArray(of) ? null : of.id;
-    for (let i = 0; i < 24 && (!out || out.length); i++) {
-      const still: { claim: string }[] = await this.inTenant(ctx, async (tx) => rows<{ claim: string }>(await tx.execute(
-        sql`select c.claim from webhook_calls_out(${id}::uuid, ${out && `{${out.join(',')}}`}::uuid[]) c(claim)`)));
-      if (!still.length) return;
-      out = still.map((d) => d.claim);
-      await new Promise((done) => setTimeout(done, 500));
-    }
+  /** See calls-out.ts. */
+  callsOver(ctx: AuthContext, of: { id: string } | string[]): Promise<void> {
+    return callsOver(this.db, ctx, of);
   }
 
   /** Puts a made-up event in the queue, to see whether the other side answers. */

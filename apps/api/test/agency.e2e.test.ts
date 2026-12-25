@@ -154,3 +154,34 @@ it('checks what is sent, and keeps other agencies out', async () => {
   expect((await call('DELETE', `/v1/agency/snapshots/${snapshot!.id}`)).statusCode).toBe(204);
   expect((await call('GET', '/v1/agency', undefined, '')).statusCode).toBe(401);
 });
+
+it('waits for a webhook call that is out when accepting the client’s invitation lowers someone', async () => {
+  for (const door of ['signed in', 'signing in'] as const) {
+    const name = door.replace(' ', '-');
+    const person = await invite(name, 'member');
+    const { user } = await me(person);
+    const { id } = await open(`Clinic ${name}`);
+    await go(id);
+    // The client's own owner invites them, before the agency lets them in with more.
+    const client = await invite(`client-${name}`, 'admin');
+    await call('PATCH', `/v1/members/${(await me(client)).user.id}`, { role: 'owner' });
+    const { inviteUrl } = (await call('POST', '/v1/invitations', { email: user.email, role: 'member' }, client)).json();
+    const token = inviteUrl.split('#')[1];
+    await go(home);
+    expect((await call('POST', '/v1/agency/people', { userId: user.id, role: 'admin' })).statusCode).toBe(204);
+    await go(id, person);
+    const hook = (await call('POST', '/v1/webhooks', { id: newId(), url: 'https://hooks.example.com/x', events: ['lead.created'] }, person)).json() as IssuedWebhook;
+    await call('POST', '/v1/leads', { name: 'Asha' }, person);
+    await pg.query(`update webhook_deliveries set claim = $2, next_at = now() + interval '1 minute' where webhook_id = $1`, [hook.id, newId()]);
+
+    let done = false;
+    const accepted = (door === 'signed in' ? call('POST', '/v1/invitations/accept', { token }, person) : call('POST', '/v1/auth/sign-in', { email: user.email, password: PASSWORD, invite: token }, ''))
+      .then((r) => { done = true; return r.statusCode; });
+    await expect.poll(async () => (await pg.query('select role from memberships where workspace_id = $1 and user_id = $2', [id, user.id])).rows, { timeout: 5000 }).toEqual([{ role: 'member' }]);
+    await new Promise((later) => setTimeout(later, 700));
+    expect([door, done]).toEqual([door, false]);
+    await pg.query('update webhook_deliveries set claim = null where webhook_id = $1', [hook.id]);
+    expect(await accepted).toBeLessThan(300);
+    expect((await pg.query('select active from webhooks where id = $1', [hook.id])).rows).toEqual([{ active: false }]);
+  }
+});

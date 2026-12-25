@@ -114,6 +114,8 @@ create or replace function auth_accept_invitation(p_token_hash text, p_membershi
     -- The person's row first, as sign-in does: a 2FA reset (member_reset_mfa)
     -- takes the same lock, so it never checks memberships while one is being added.
     select u.email into user_email from users u where u.id = app_actor_id() and u.deleted_at is null for no key update;
+    -- As the API does since this one: one from before it takes this only afterwards, and would wait in a circle with someone putting them out.
+    perform member_lock(app_actor_id());
     -- Then their place there, if any, before the invitation, as when someone is put out.
     perform 1 from memberships m where m.user_id = app_actor_id()
       and m.workspace_id = (select i.workspace_id from invitations i where i.token_hash = p_token_hash) for no key update;

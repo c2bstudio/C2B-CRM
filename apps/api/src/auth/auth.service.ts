@@ -9,6 +9,7 @@ import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/sch
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { mfaStampOf, signChallenge } from '../mfa/totp.js';
+import { callsOut, callsOver } from '../public-api/calls-out.js';
 
 /** Idle sessions expire after 14 days; activity slides that window. */
 export const SESSION_TTL = '14 days';
@@ -124,7 +125,7 @@ export class AuthService {
    * if the password changed since, no session is issued.
    */
   async completeSignIn(userId: string, passwordStamp: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
-    return withoutTenant(this.db, async (tx) => {
+    const { session, target, calls } = await withoutTenant(this.db, async (tx) => {
       // Row lock held until the session is issued: sign-in serializes with
       // 2FA setup, turn-on and turn-off (MfaService takes the same lock) and
       // with password changes (ProfileService), so the check below is current.
@@ -152,8 +153,11 @@ export class AuthService {
       if (accepted?.status === 'joined') await this.joinedAudit(tx, target, userId, accepted.role!, meta);
       await this.audit(tx, target, userId, 'auth.sign_in', meta);
       const session = await this.issueSession(tx, userId, target, meta);
-      return accepted ? { ...session, invite: accepted.status } : session;
+      return { target, calls: accepted?.status === 'already_member' ? await callsOut(tx) : [], session: accepted ? { ...session, invite: accepted.status } : session };
     }, { actorId: userId });
+    // The client may have invited them with less than the agency gave them, which stops their webhooks.
+    await callsOver(this.db, { workspaceId: target, userId }, calls);
+    return session;
   }
 
   /**

@@ -10,7 +10,7 @@ import { assertCan } from '../permissions.js';
 import { idReused } from '../paging.js';
 import { checkBadIntake, limitBadIntake, spendApiCall } from '../auth/rate-limit.js';
 import type { ApiAccess } from './api-scope.js';
-import { callsOut } from './webhooks.service.js';
+import { callsOut } from './calls-out.js';
 
 /** c2ba_ then 43 base64url characters (32 random bytes). */
 const SECRET = /^c2ba_[A-Za-z0-9_-]{43}$/;
