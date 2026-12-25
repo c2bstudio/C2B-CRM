@@ -1,7 +1,7 @@
 import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { agencies, agencyMembers, and, asc, customFields, desc, eq, inArray, isNull, memberships, newId, pipelines, snapshots, sql, stages, tags, withTenant, workflows, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  allWorkflowSteps, type AddAgencyPersonInput, type Agency, type AgencyAccount, type CreateAccountInput, type CreateSnapshotInput, type SetupContent, type Snapshot, type SnapshotPushed, type SnapshotTaken,
+  allWorkflowSteps, type AddAgencyPersonInput, type Agency, type AgencyAccount, type CreateAccountInput, type CreateSnapshotInput, type ReleaseAccountInput, type SetupContent, type Snapshot, type SnapshotPushed, type SnapshotTaken,
   type WorkflowStepInput, type WorkflowTrigger,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -27,7 +27,7 @@ const howMany = (part: 'pipelines' | 'fields' | 'tags' | 'workflows') => sql<num
 const snapshotColumns = { id: snapshots.id, name: snapshots.name, createdAt: snapshots.createdAt, pipelines: howMany('pipelines'), fields: howMany('fields'), tags: howMany('tags'), workflows: howMany('workflows') };
 const toSnapshot = (s: Omit<Snapshot, 'createdAt'> & { createdAt: Date }): Snapshot => ({ ...s, createdAt: s.createdAt.toISOString() });
 
-interface AccountRow { id: string; name: string; created_at: string | Date; people: number; leads: number; last_active_at: string | Date | null; role: AgencyAccount['role'] }
+interface AccountRow { id: string; name: string; created_at: string | Date; people: number; leads: number; last_active_at: string | Date | null; role: AgencyAccount['role']; owners: AgencyAccount['owners']; invited: AgencyAccount['invited'] }
 
 /**
  * An agency and its clients' workspaces. The database functions of migration 0047
@@ -85,6 +85,20 @@ export class AgencyService extends TenantService {
     const [made] = await withTenant(this.db, { workspaceId: id, actorId: ctx.userId }, (tx) => tx.select({ hash: workspaces.createHash }).from(workspaces).where(and(eq(workspaces.id, id), eq(workspaces.agencyId, agencyId))));
     if (!made?.hash || !hash.equals(made.hash)) throw conflict('id_taken', 'This workspace was just made with another name or setup. Reload to see it.');
     return { id, created: false };
+  }
+
+  /** Answers the calls of its webhooks that are still out. */
+  async release(ctx: AuthContext, workspaceId: string, { ownerId, keepIds }: ReleaseAccountInput, meta: RequestMeta): Promise<string[]> {
+    return this.inTenant(ctx, async (tx) => {
+      const [row] = rows<{ said: string; calls: string[] }>(await tx.execute(sql`select said, calls from agency_release(${workspaceId}::uuid, ${ownerId}::uuid, ${`{${keepIds.join()}}`}::uuid[])`));
+      if (row!.said === 'forbidden') throw forbidden('Only an owner of the agency can do this');
+      if (row!.said === 'not_found') throw notFound('Workspace');
+      if (row!.said === 'not_owner') throw forbidden('Only an owner of that workspace can hand it over. Ask the client to make you one again, under Team.');
+      if (row!.said === 'open_now') throw conflict('open_now', 'You are in this workspace. Switch to another one first.');
+      if (row!.said === 'no_owner') throw conflict('no_owner', 'Choose someone from the client who is an owner of the workspace. You make someone an owner under Team.');
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'agency.workspace_released', meta, { type: 'workspace', id: workspaceId });
+      return row!.calls;
+    });
   }
 
   async addPerson(ctx: AuthContext, input: AddAgencyPersonInput, meta: RequestMeta): Promise<void> {
@@ -197,7 +211,7 @@ export class AgencyService extends TenantService {
 
   async accounts(tx: Tx): Promise<AgencyAccount[]> {
     return rows<AccountRow>(await tx.execute(sql`select * from agency_accounts()`)).map((a) => ({
-      id: a.id, name: a.name, people: a.people, leads: a.leads, role: a.role,
+      id: a.id, name: a.name, people: a.people, leads: a.leads, role: a.role, owners: a.owners, invited: a.invited,
       createdAt: new Date(a.created_at).toISOString(), lastActiveAt: a.last_active_at && new Date(a.last_active_at).toISOString(),
     }));
   }

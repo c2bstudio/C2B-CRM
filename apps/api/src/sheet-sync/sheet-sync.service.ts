@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { and, eq, inArray, isNull, leads, newId, readText, sheetConnections, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, eq, inArray, isNull, leads, memberships, newId, readText, sheetConnections, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { newTraceId, runWithTrace } from '@c2b/log';
 import { importLeadRow, type LeadStatus, type SheetConnection, type SheetConnectionInput, type SheetSyncResult } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -42,15 +42,18 @@ const COLUMN: Record<string, string> = {
 interface Actor { workspaceId: string; actorId: string }
 interface ExportedRow { row: number; values: Record<string, unknown> }
 
+/** Throws when the sheet we are syncing is no longer the connected one. */
+type Held = (tx: Tx) => Promise<void>;
 const notConnected = () => new NotFoundException({ error: { code: 'not_found', message: 'No Google Sheet is connected' } });
 const scriptFailed = (message: string) => new BadGatewayException({ error: { code: 'sheet_unreachable', message } });
 
-const toConnection = (c: typeof sheetConnections.$inferSelect): SheetConnection => ({
+const toConnection = (c: typeof sheetConnections.$inferSelect, role: string | null): SheetConnection => ({
   url: c.url,
   connectedAt: c.createdAt.toISOString(),
   lastSyncAt: c.lastSyncAt?.toISOString() ?? null,
   lastCreated: c.lastCreated,
   lastError: c.lastError,
+  stopped: role !== 'owner' && role !== 'admin',
 });
 
 /** A sheet cell as text: dates as ISO times, numbers as typed, empty as nothing. */
@@ -130,8 +133,14 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
 
   async get(ctx: AuthContext): Promise<SheetConnection | null> {
     assertCan(ctx.role, 'sheet.manage');
-    const [c] = await this.inTenant(ctx, (tx) => tx.select().from(sheetConnections).where(eq(sheetConnections.workspaceId, ctx.workspaceId)));
-    return c ? toConnection(c) : null;
+    return this.read(ctx);
+  }
+
+  private async read(ctx: AuthContext): Promise<SheetConnection | null> {
+    const [c] = await this.inTenant(ctx, (tx) => tx.select({ c: sheetConnections, role: memberships.role }).from(sheetConnections)
+      .leftJoin(memberships, and(eq(memberships.workspaceId, sheetConnections.workspaceId), eq(memberships.userId, sheetConnections.connectedBy)))
+      .where(eq(sheetConnections.workspaceId, ctx.workspaceId)));
+    return c ? toConnection(c.c, c.role) : null;
   }
 
   /** Checks the script answers with this secret, then saves the connection and syncs. */
@@ -148,8 +157,9 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sheet.connected', meta, { type: 'sheet_connection', id: null });
     });
     await this.run({ workspaceId: ctx.workspaceId, actorId: ctx.userId }).catch(() => undefined);
-    const [c] = await this.inTenant(ctx, (tx) => tx.select().from(sheetConnections).where(eq(sheetConnections.workspaceId, ctx.workspaceId)));
-    return toConnection(c!);
+    const saved = await this.read(ctx);
+    if (!saved) throw notConnected(); // taken away again meanwhile
+    return saved;
   }
 
   /** Stops syncing. Leads already in stay, and keep their row ids, so connecting again makes no copies. */
@@ -213,22 +223,28 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
     // Not connected, or the member who connected it is no longer an owner or admin.
     if (!c) throw notConnected();
     const secret = openSecret(c.secretSealed, this.config.MFA_ENCRYPTION_KEY).toString();
+    // Sealed anew at every connect, so this is the connection we began with. It can go, or be another one, while we work.
+    const same = and(eq(sheetConnections.workspaceId, actor.workspaceId), eq(sheetConnections.secretSealed, c.secretSealed));
+    const held: Held = async (tx) => {
+      if (!(await tx.select({ id: sheetConnections.workspaceId }).from(sheetConnections).where(same).for('share')).length) throw notConnected();
+    };
     try {
-      const result = await this.pull(actor, c.url, secret);
-      result.pushed = await this.push(actor, c.url, secret);
+      const result = await this.pull(actor, c.url, secret, held);
+      result.pushed = await this.push(actor, c.url, secret, held);
       await this.inTenant(actor, (tx) => tx.update(sheetConnections)
-        .set({ lastSyncAt: sql`now()`, lastCreated: result.created, lastError: null }).where(eq(sheetConnections.workspaceId, actor.workspaceId)));
+        .set({ lastSyncAt: sql`now()`, lastCreated: result.created, lastError: null }).where(same));
       return result;
     } catch (err) {
+      if (err instanceof NotFoundException) throw err;
       const message = err instanceof BadGatewayException ? (err.getResponse() as { error: { message: string } }).error.message : 'The sync stopped on an unexpected error';
-      await this.inTenant(actor, (tx) => tx.update(sheetConnections).set({ lastSyncAt: sql`now()`, lastError: message.slice(0, 300) }).where(eq(sheetConnections.workspaceId, actor.workspaceId))).catch(() => undefined);
+      await this.inTenant(actor, (tx) => tx.update(sheetConnections).set({ lastSyncAt: sql`now()`, lastError: message.slice(0, 300) }).where(same)).catch(() => undefined);
       if (!(err instanceof BadGatewayException)) this.log.error(`sync failed: ${(err as Error).message.split('\n')[0]}`);
       throw err instanceof BadGatewayException ? err : scriptFailed(message);
     }
   }
 
   /** Reads every row and makes a lead of each one not seen before. */
-  private async pull(actor: Actor, url: string, secret: string): Promise<SheetSyncResult> {
+  private async pull(actor: Actor, url: string, secret: string, held: Held): Promise<SheetSyncResult> {
     const answer = await this.call(url, secret, { action: 'crm.export' }) as { rows?: unknown };
     if (!Array.isArray(answer.rows)) throw scriptFailed('The sheet answered without rows. Paste the latest Code.gs and deploy a new version.');
     const exported = answer.rows as ExportedRow[];
@@ -254,6 +270,7 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
           made += ids.length;
         }
         if (made) await this.auth.audit(tx, actor.workspaceId, actor.actorId, 'leads.synced', {}, { type: 'lead', id: null, diff: { created: made } });
+        await held(tx); // last: whoever hands the workspace over locks that first
         return made;
       });
     }
@@ -266,7 +283,7 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
    * the status that was sent, not its status now: one changed again while
    * the request was out stays pending and goes in the next round.
    */
-  private async push(actor: Actor, url: string, secret: string): Promise<number> {
+  private async push(actor: Actor, url: string, secret: string, held: Held): Promise<number> {
     let pushed = 0;
     for (let round = 0; round < PUSH_ROUNDS; round++) {
       const pending = await this.inTenant(actor, (tx) => tx.select({ id: leads.id, ref: leads.sheetRef, status: leads.status }).from(leads)
@@ -274,6 +291,7 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
         .limit(PUSH_BATCH));
       if (!pending.length) return pushed;
       for (const chunk of statusChunks(pending, secret)) {
+        await this.inTenant(actor, held);
         await this.call(url, secret, { action: 'crm.setStatuses', updates: chunk.map((p) => ({ ref: p.ref, status: SHEET_STATUS[p.status as LeadStatus] ?? p.status })) });
         // Only the chunks the script took are marked. A row deleted from the sheet is marked too, so it is not sent again and again.
         await this.inTenant(actor, async (tx) => {
@@ -281,6 +299,7 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
             await tx.update(leads).set({ sheetStatus: status })
               .where(inArray(leads.id, chunk.filter((p) => p.status === status).map((p) => p.id)));
           }
+          await held(tx);
         });
         pushed += chunk.length;
       }

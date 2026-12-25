@@ -19,11 +19,11 @@ const idTaken = () => new ConflictException({ error: { code: 'id_taken', message
 
 const columns = {
   id: webhooks.id, url: webhooks.url, events: webhooks.events, active: webhooks.active, revision: webhooks.revision,
-  gaveUpAt: webhooks.gaveUpAt, failingSince: webhooks.failingSince, createdAt: webhooks.createdAt,
+  gaveUpAt: webhooks.gaveUpAt, failingSince: webhooks.failingSince, createdAt: webhooks.createdAt, handedOver: webhooks.handedOver,
   // Also someone who is still here, but may no longer manage webhooks.
   ownerless: sql<boolean>`not exists (select from memberships m where m.workspace_id = webhooks.workspace_id and m.user_id = webhooks.created_by and m.role in ('owner', 'admin'))`,
 };
-const toWebhook = (r: { id: string; url: string; events: string[]; active: boolean; revision: number; gaveUpAt: Date | null; failingSince: Date | null; createdAt: Date; ownerless: boolean }): Webhook => ({
+const toWebhook = (r: { id: string; url: string; events: string[]; active: boolean; revision: number; gaveUpAt: Date | null; failingSince: Date | null; createdAt: Date; handedOver: boolean; ownerless: boolean }): Webhook => ({
   ...r, events: r.events as WebhookEvent[], gaveUpAt: r.gaveUpAt?.toISOString() ?? null, failingSince: r.failingSince?.toISOString() ?? null, createdAt: r.createdAt.toISOString(),
 });
 
@@ -54,8 +54,9 @@ export class WebhooksService extends TenantService {
     this.mayHear(ctx, input.events);
     const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
-      await this.hold(tx, ctx);
+      // First, as when an agency hands the workspace over, which turns every webhook off.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('webhooks:' || app_workspace_id()::text, 0))`);
+      await this.hold(tx, ctx);
       const had = await tx.select({ id: webhooks.id }).from(webhooks).where(isNull(webhooks.deletedAt));
       if (had.length >= MAX_WEBHOOKS && !had.some((w) => w.id === input.id)) {
         throw new ConflictException({ error: { code: 'too_many', message: `A workspace can have ${MAX_WEBHOOKS} webhooks. Remove one first.` } });
@@ -86,6 +87,11 @@ export class WebhooksService extends TenantService {
       if (now.revision !== input.expectedRevision) {
         throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this webhook since you opened it' } });
       }
+      // Whoever handed the workspace over knows the secret, and may be the one the address belongs to.
+      const checked = input.newSecret && input.url !== undefined;
+      if (now.handedOver && input.active) {
+        throw new ConflictException({ error: { code: 'handed_over', message: 'This webhook is from before the workspace was handed over. Save its address with a new signing secret first, and turn it on once your side has that secret.' } });
+      }
       const version = now.version + (input.newSecret ? 1 : 0);
       const [row] = await tx.update(webhooks).set({
         ...(input.url !== undefined && { url: input.url }),
@@ -96,7 +102,9 @@ export class WebhooksService extends TenantService {
         ...(input.active !== undefined && { active: input.active, gaveUpAt: null, failingSince: null }),
         apiKeyId: ctx.keyId ?? null, // who saves it answers for it, and it ends with them: the database notes the person
         // The secret the receiver still has signs too for a day, also when the answer with the new one was lost and another is made.
-        ...(input.newSecret && { oldSecretVersion: Math.max(now.oldest ?? now.version, version - MAX_SECRETS + 1), oldSecretUntil: sql`now() + interval '1 day'` }),
+        ...(now.handedOver && checked && { handedOver: false }),
+        ...(input.newSecret && now.handedOver && { oldSecretVersion: null, oldSecretUntil: null }),
+        ...(input.newSecret && !now.handedOver && { oldSecretVersion: Math.max(now.oldest ?? now.version, version - MAX_SECRETS + 1), oldSecretUntil: sql`now() + interval '1 day'` }),
         secretVersion: version, revision: now.revision + 1,
       }).where(eq(webhooks.id, id)).returning(columns);
       const { expectedRevision: _, ...changes } = input;

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import { createAccountInput, createSnapshotInput, type Agency, type AgencyPersonRemoved, type Member, type Snapshot, type SnapshotPushed, type SnapshotTaken, type StarterResult } from '@c2b/schemas';
+import { createAccountInput, createSnapshotInput, type Agency, type AgencyAccount, type AgencyPersonRemoved, type Member, type Snapshot, type SnapshotPushed, type SnapshotTaken, type StarterResult } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -20,7 +20,7 @@ const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const holds = (s: StarterResult) => [s.pipelines && count(s.pipelines, 'pipeline'), s.fields && count(s.fields, 'field'), s.tags && count(s.tags, 'tag'), s.workflows && count(s.workflows, 'workflow')].filter(Boolean).join(', ');
 const day = (d: string) => new Date(d).toLocaleDateString(undefined, { dateStyle: 'medium' });
 
-type Ask = { title: string; text: string; button: string; work: () => Promise<unknown> };
+type Ask = { title: string; text: string; button: string; owners?: AgencyAccount['owners']; invited?: AgencyAccount['invited']; work: (ownerId: string, keepIds: string[]) => Promise<unknown> };
 
 /** An agency's client workspaces, its people, and the setup it copies. Clients never see this page. */
 export default function AgencyPage() {
@@ -31,6 +31,8 @@ export default function AgencyPage() {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ at: string; text: string; bad?: boolean } | null>(null);
   const [ask, setAsk] = useState<Ask | null>(null);
+  const [heir, setHeir] = useState('');
+  const [keep, setKeep] = useState<string[]>([]);
   const [pushing, setPushing] = useState<Snapshot | null>(null);
   const gen = useRef(0);
 
@@ -61,6 +63,19 @@ export default function AgencyPage() {
     } finally {
       setBusy(false);
     }
+  }
+  function handOver(a: AgencyAccount) {
+    if (!a.owners.length) {
+      setNote({ at: 'accounts', bad: true, text: a.role === 'owner' ? `First make someone from the client an owner of ${a.name}, under Team there.` : `Only an owner of ${a.name} can hand it over. Ask the client to make you one again, under Team.` });
+      return;
+    }
+    setHeir(a.owners.length === 1 ? a.owners[0]!.userId : '');
+    setKeep([]);
+    setAsk({
+      title: `Hand over ${a.name}?`, button: 'Hand over', owners: a.owners, invited: a.invited,
+      text: 'The workspace leaves your agency with all its data. You and everyone in your agency can no longer open it, nor use the invitations and API keys they made there. The same goes for someone you have let go who was its only owner. Lead intake keys your agency made stop working, and a Google Sheet your agency connected is disconnected. Every webhook is turned off until the client checks its address and puts a new signing secret in place. If you bill this client, that stops too. You cannot undo this.',
+      work: (ownerId, keepIds) => act('accounts', async () => { await api(`/v1/agency/accounts/${a.id}/release`, { method: 'POST', body: { ownerId, keepIds } }); await refresh(); return `${a.name} is on its own now.`; }),
+    });
   }
   const said = (at: string) => <p role={note?.at === at && note.bad ? 'alert' : 'status'} className={`text-sm ${note?.bad ? 'text-destructive' : 'text-muted-foreground'}`}>{note?.at === at && note.text}</p>;
 
@@ -113,6 +128,9 @@ export default function AgencyPage() {
                 </div>
                 <div className="flex flex-wrap gap-2">
                   {a.role && a.id !== me.workspace.id && <Button size="sm" variant="outline" disabled={busy} aria-label={`Open ${a.name}`} onClick={() => void open(a.id)}>Open</Button>}
+                  {isOwner && a.id !== me.workspace.id && (
+                    <Button size="sm" variant="ghost" disabled={busy} aria-label={`Hand over ${a.name}`} onClick={() => handOver(a)}>Hand over</Button>
+                  )}
                 </div>
               </li>
             ))}
@@ -180,9 +198,29 @@ export default function AgencyPage() {
         <Dialog open onOpenChange={(o) => { if (!o && !busy) setAsk(null); }}>
           <DialogContent>
             <DialogHeader><DialogTitle>{ask.title}</DialogTitle><DialogDescription>{ask.text}</DialogDescription></DialogHeader>
+            {ask.owners && (
+              <Field label="It goes to" htmlFor="h-owner">
+                <NativeSelect id="h-owner" disabled={busy} value={heir} onChange={(e) => setHeir(e.target.value)}>
+                  <option value="" disabled>Choose an owner</option>
+                  {ask.owners.map((o) => <option key={o.userId} value={o.userId}>{o.name} ({o.email})</option>)}
+                </NativeSelect>
+              </Field>
+            )}
+            {ask.invited?.some((p) => p.userId !== heir) && (
+              <fieldset className="space-y-2" disabled={busy}>
+                <legend className="text-sm font-medium">Who else works for the client?</legend>
+                <p className="text-sm text-muted-foreground">Your agency invited these people. Tick the ones who stay. The others lose their access to this workspace.</p>
+                <div className="grid max-h-48 gap-2 overflow-y-auto">{ask.invited.filter((p) => p.userId !== heir).map((p) => (
+                  <label key={p.userId} className="flex items-start gap-2 text-sm">
+                    <input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={keep.includes(p.userId)} onChange={(e) => setKeep((had) => (e.target.checked ? [...had, p.userId] : had.filter((x) => x !== p.userId)))} />
+                    <span className="min-w-0 break-words">{p.name} ({p.email})</span>
+                  </label>
+                ))}</div>
+              </fieldset>
+            )}
             <DialogFooter>
               <Button variant="outline" disabled={busy} onClick={() => setAsk(null)}>Cancel</Button>
-              <Button variant="destructive" disabled={busy} onClick={() => void ask.work().then(() => setAsk(null))}>{busy ? 'Working…' : ask.button}</Button>
+              <Button variant="destructive" disabled={busy || (!!ask.owners && !heir)} onClick={() => void ask.work(heir, keep).then(() => setAsk(null))}>{busy ? 'Working…' : ask.button}</Button>
             </DialogFooter>
           </DialogContent>
         </Dialog>

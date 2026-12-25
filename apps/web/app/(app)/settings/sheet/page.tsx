@@ -108,7 +108,7 @@ export default function SheetPage() {
               <CardHeader>
                 <CardTitle className="flex items-center gap-2 text-base">
                   <Sheet className="size-4" aria-hidden /> Leads sheet
-                  {conn.lastError ? <Badge variant="outline">Needs attention</Badge> : <Badge variant="success">Connected</Badge>}
+                  {conn.lastError || conn.stopped ? <Badge variant="outline">Needs attention</Badge> : <Badge variant="success">Connected</Badge>}
                 </CardTitle>
                 <CardDescription className="break-all font-mono text-xs">{conn.url}</CardDescription>
               </CardHeader>
@@ -119,6 +119,7 @@ export default function SheetPage() {
                 <p>
                   {conn.lastSyncAt ? <>Last sync {new Date(conn.lastSyncAt).toLocaleString()}{conn.lastError ? '' : ` · ${conn.lastCreated ?? 0} new`}</> : 'Not synced yet'}
                 </p>
+                {conn.stopped && <Alert variant="destructive"><AlertTitle>New rows no longer come in by themselves</AlertTitle><AlertDescription>Whoever connected this sheet is no longer an owner or admin here. Choose Change and connect it again to go on.</AlertDescription></Alert>}
                 {conn.lastError && <Alert variant="destructive"><AlertTitle>The last sync stopped</AlertTitle><AlertDescription>{conn.lastError}</AlertDescription></Alert>}
                 {result && (
                   <Alert>
