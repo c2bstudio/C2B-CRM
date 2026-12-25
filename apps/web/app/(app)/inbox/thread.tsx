@@ -142,7 +142,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
         {back}
         <div className="min-w-0">
           <h2 className="truncate font-semibold">{nameOf(c)}</h2>
-          <p className="truncate text-sm text-muted-foreground">{c.email ?? 'No email yet'}{snoozed && ` · comes back ${snoozed}`}</p>
+          <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
         </div>
         {canWrite && (
           <div className="grid gap-2 sm:grid-cols-2">

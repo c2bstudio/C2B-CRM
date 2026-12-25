@@ -6,9 +6,9 @@ import { useCallback, useEffect, useRef, useState, type ComponentType } from 're
 import {
   BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
-  Download, Webhook,
+  Download, Webhook, Gauge, LifeBuoy
 } from 'lucide-react';
-import type { Me, NotificationList } from '@c2b/schemas';
+import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import {
@@ -16,6 +16,7 @@ import {
 } from '@c2b/ui/dropdown-menu';
 import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
+import { renewPush, turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { SessionProvider, useSession } from '@/lib/session';
@@ -99,6 +100,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
   const bell = useNotifications(me.workspace.id);
+  useEffect(() => { void renewPush(me.user.id).catch(() => {}); }, [me.user.id]); // the profile page tells when this goes wrong
 
   // The page changed some other way than a drawer link (Back, a link in the
   // page): close the drawer too. Adjusted during render, React's pattern for
@@ -221,14 +223,15 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   );
 }
 
-/** My reminders, asked for again every minute and on return to the tab. */
+/** My notices, asked for again every minute and on return to the tab. */
 function useNotifications(workspaceId: string) {
   const [state, setState] = useState<{ ws: string; list: NotificationList } | null>(null);
   const gen = useRef(0);
   const list = state?.ws === workspaceId ? state.list : null;
   const load = useCallback(() => {
     const g = ++gen.current;
-    api<NotificationList>('/v1/notifications').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: next }); }, () => {}); // tried again in a minute
+    // A tab left open may get kinds that came after it: those it leaves out.
+    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: { ...next, items: next.items.filter(notice) } }); }, () => {}); // tried again in a minute
   }, [workspaceId]);
   useEffect(() => {
     load();
@@ -241,9 +244,18 @@ function useNotifications(workspaceId: string) {
   const markRead = () => {
     const ids = list?.items.filter((n) => !n.readAt).map((n) => n.id) ?? [];
     if (!ids.length) return;
-    api('/v1/notifications/read', { method: 'POST', body: { ids } }).then(load, () => {}); // still unread: opening it again retries
+    api('/v1/notifications/read', { method: 'POST', body: { ids, asOf: list!.asOf } }).then(load, () => {}); // still unread: opening it again retries
   };
   return { list, markRead };
+}
+
+function notice(n: Notification): { title: string; text: string; href: string } {
+  switch (n.kind) {
+    case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
+    case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
+    case 'support_reply': return { title: 'Your question was answered', text: 'Help and feedback', href: '/help' };
+    case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
+  }
 }
 
 function NotificationBell({ list, markRead, className }: ReturnType<typeof useNotifications> & { className?: string }) {
@@ -251,20 +263,20 @@ function NotificationBell({ list, markRead, className }: ReturnType<typeof useNo
   return (
     <DropdownMenu onOpenChange={(open) => { if (!open) markRead(); }}>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="icon" className={cn('relative shrink-0', className)} aria-label={unread ? `Reminders, ${unread} new` : 'Reminders'}>
+        <Button variant="ghost" size="icon" className={cn('relative shrink-0', className)} aria-label={unread ? `Notifications, ${unread} new` : 'Notifications'}>
           <Bell />
           {unread > 0 && <span aria-hidden className="absolute top-0.5 right-0.5 grid h-4 min-w-4 place-items-center rounded-sm bg-destructive px-1 text-[10px] font-semibold text-white">{unread > 9 ? '9+' : unread}</span>}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
-        <DropdownMenuLabel>Reminders</DropdownMenuLabel>
+        <DropdownMenuLabel>Notifications</DropdownMenuLabel>
         {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
-        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due.</p>}
+        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in or a visitor writes.</p>}
         {list?.items.map((n) => (
           <DropdownMenuItem key={n.id} asChild>
-            <Link href={taskHref(n.task)} className="grid gap-0.5">
-              <span className={cn('min-w-0 break-words', !n.readAt && 'font-semibold')}>{!n.readAt && <span className="sr-only">New: </span>}{n.task.title}</span>
-              <span className="text-xs text-muted-foreground">{[dueText(n.task), n.task.link?.name].filter(Boolean).join(' · ')}</span>
+            <Link href={notice(n).href} className="grid gap-0.5">
+              <span className={cn('min-w-0 break-words', !n.readAt && 'font-semibold')}>{!n.readAt && <span className="sr-only">New: </span>}{notice(n).title}</span>
+              <span className="line-clamp-2 text-xs text-muted-foreground">{notice(n).text}</span>
             </Link>
           </DropdownMenuItem>
         ))}
@@ -338,6 +350,7 @@ function UserMenu() {
   const router = useRouter();
   const install = useInstall();
   async function signOut() {
+    await turnOffPush().catch(() => {}); // this device is no longer mine
     await api('/v1/auth/sign-out', { method: 'POST' });
     router.replace('/sign-in');
   }
@@ -355,6 +368,8 @@ function UserMenu() {
       <DropdownMenuContent align="start" side="top" className="w-56">
         <DropdownMenuItem asChild><Link href="/settings/profile"><UserRound /> Your profile</Link></DropdownMenuItem>
         <DropdownMenuItem asChild><Link href="/settings/security"><ShieldCheck /> Security</Link></DropdownMenuItem>
+        <DropdownMenuItem asChild><Link href="/help"><LifeBuoy /> Help and feedback</Link></DropdownMenuItem>
+        {me.operator && (me.role === 'owner' || me.role === 'admin') && <DropdownMenuItem asChild><Link href="/product"><Gauge /> Product metrics</Link></DropdownMenuItem>}
         <DropdownMenuSeparator />
         {install && <DropdownMenuItem onSelect={install}><Download /> Install the app</DropdownMenuItem>}
         <DropdownMenuItem onSelect={() => void signOut()}><LogOut /> Sign out</DropdownMenuItem>

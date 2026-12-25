@@ -226,6 +226,8 @@ describe('webhooks', () => {
     expect(up.got[0]!.headers['webhook-id']).toBe(down.got[0]!.headers['webhook-id']);
     expect((await log(hook.id))[0]).toMatchObject({ status: 'sent', nextAt: null });
 
+    for (const [token, status] of [[member, 403], [other, 404]] as const) expect((await call('POST', `/v1/webhooks/${hook.id}/test`, undefined, token)).statusCode).toBe(status);
+    for (const bad of ['limit=0', 'limit=101', 'cursor=x', 'page=2']) expect((await call('GET', `/v1/webhooks/${hook.id}/deliveries?${bad}`, undefined, owner)).statusCode, bad).toBe(400);
     expect((await call('POST', `/v1/webhooks/${hook.id}/test`, undefined, owner)).json()).toMatchObject({ event: 'ping', status: 'pending' } satisfies Partial<WebhookDelivery>);
     expect(await up.send()).toBe(1);
     const first = (await call('GET', `/v1/webhooks/${hook.id}/deliveries?limit=1`, undefined, owner)).json() as WebhookDeliveryPage;

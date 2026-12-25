@@ -9,11 +9,12 @@ export {
   isPublicAddress, postWebhook, sendWebhooks, signWebhook, webhookKey, webhookSecret,
   type WebhookPost, type WebhookResult,
 } from './webhooks.js';
+export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';
 export { newId } from './ids.js';
 export { assertSafeConnection, connectionProblems, inspectConnection, type ConnectionReport } from './safety.js';
 // Query operators re-exported so every app uses this package's single copy of
 // drizzle-orm (two copies make column types incompatible).
-export { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm';
+export { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
 export type { SQL } from 'drizzle-orm';

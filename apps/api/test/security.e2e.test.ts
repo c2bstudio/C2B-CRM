@@ -4,7 +4,7 @@ import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { drizzle } from 'drizzle-orm/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { migrate, schema, sql, withTenant, type Db } from '@c2b/db';
+import { migrate, newId, schema, sql, withTenant, type Db } from '@c2b/db';
 import { createApp } from '../src/app.js';
 import { testConfig } from './helpers.js';
 import { loadConfig } from '../src/config.js';
@@ -83,6 +83,16 @@ describe('headers and errors (findings 6, 7, 8)', () => {
     expect(res.headers['x-content-type-options']).toBe('nosniff');
     expect(String(res.headers['content-security-policy'])).toContain("default-src 'none'");
     expect(res.headers['x-powered-by']).toBeUndefined();
+  });
+
+  it('answers text that cannot be stored with a 400', async () => {
+    const up = async (name: string) => (await req('POST', '/v1/auth/sign-up', { name, email: 'nul@x.test', password: 'long enough pass', workspaceName: 'Nul' }, {}, '203.0.113.77'));
+    expect((await up('A\u0000B')).statusCode).toBe(400);
+    const { token } = (await up('Asha')).json();
+    for (const text of ['a\u0000b', 'a\ud800b']) {
+      const res = await req('POST', '/v1/quotes', { id: newId(), title: 'T', items: [{ description: text, qty: 1, unitPaise: 1, taxRateBp: 0 }] }, { authorization: `Bearer ${token}` }, '203.0.113.77');
+      expect([res.statusCode, res.json().error.code], JSON.stringify(text)).toEqual([400, 'invalid_input']);
+    }
   });
 
   it('keeps query parameters out of error logs', () => {

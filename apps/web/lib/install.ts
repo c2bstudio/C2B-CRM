@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { WORKER } from './push';
 
 type InstallEvent = Event & { prompt: () => Promise<unknown> };
 /** Browsers announce this once, often before the menu that uses it is on the page. */
@@ -21,7 +22,7 @@ export function useInstall(): (() => void) | null {
   const [can, setCan] = useState(false);
   useEffect(() => {
     // Next's development server changes files under the worker, so only real builds use it.
-    if (process.env.NODE_ENV === 'production') navigator.serviceWorker?.register('/sw.js').catch(() => {}); // the app works without it
+    if (process.env.NODE_ENV === 'production') navigator.serviceWorker?.register(WORKER).catch(() => {}); // the app works without it
     const update = () => setCan(waiting !== null);
     update();
     window.addEventListener(CHANGED, update);

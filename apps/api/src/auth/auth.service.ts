@@ -237,6 +237,7 @@ export class AuthService {
           user: { id: users.id, email: users.email, name: users.name },
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
+          operator: sql<boolean>`is_operator()`,
         })
         .from(users)
         .innerJoin(workspaces, sql`true`)
@@ -249,6 +250,7 @@ export class AuthService {
         user: row.user,
         workspace: row.workspace,
         role: auth.role,
+        operator: row.operator,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),

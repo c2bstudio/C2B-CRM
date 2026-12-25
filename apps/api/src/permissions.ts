@@ -40,6 +40,9 @@ const RULES = {
   'inbox.read': ['owner', 'admin', 'member', 'viewer'],
   'inbox.write': ['owner', 'admin', 'member'],
   'chat_widget.manage': ['owner', 'admin'],
+  // Help from the people who make the product, and what they may see of its use (migration 0046).
+  'support.use': ['owner', 'admin', 'member', 'viewer'],
+  'product.metrics': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
   // Migration 0044 enforces the same in row-level security.

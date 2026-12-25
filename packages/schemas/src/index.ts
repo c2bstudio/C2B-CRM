@@ -40,6 +40,8 @@ export const me = z.object({
   mfaEnabled: z.boolean(),
   /** Owners and admins must turn on two-factor sign-in. */
   mfaSetupRequired: z.boolean(),
+  /** This workspace runs the product: its owners and admins see how it is used. */
+  operator: z.boolean(),
   workspaces: z.array(z.object({ id: z.uuid(), name: z.string(), role })),
 });
 export type Me = z.infer<typeof me>;
@@ -1243,12 +1245,35 @@ export interface Task {
 export interface TaskPage { items: Task[]; nextCursor: string | null }
 export interface TaskCounts { overdue: number; today: number }
 
-export interface Notification { id: string; kind: 'task_due'; createdAt: string; readAt: string | null; task: Task }
-export interface NotificationList { unread: number; items: Notification[] }
+/** What a notice is about: a task that is due, a new lead, or a chat a visitor wrote in. */
+export type Notification = { id: string; createdAt: string; readAt: string | null; /** When it woke the phones. */ pushedAt: string | null } & (
+  | { kind: 'task_due'; task: Task }
+  | { kind: 'lead_new'; lead: { id: string; name: string } }
+  | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
+  | { kind: 'support_reply' });
+export interface NotificationList { unread: number; items: Notification[]; /** When this was looked up. */ asOf: string }
+/** `all` is said by a page that copes with kinds it does not know. One still open from before that gets the tasks only. */
+export const listNotificationsQuery = z.strictObject({ all: z.optional(z.literal('1')) });
+export type ListNotificationsQuery = z.infer<typeof listNotificationsQuery>;
 export const readNotificationsInput = z.strictObject({
   ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
+  /** The list's `asOf`: a chat with a message since then stays new. */
+  asOf: z.optional(z.iso.datetime()),
 });
 export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;
+
+/** The companies that carry pushes for Chrome, Edge, Firefox and Safari; nothing else is ever called. */
+const PUSH_HOSTS = /^(fcm\.googleapis\.com|jmt17\.google\.com|([a-z0-9-]+\.)*push\.services\.mozilla\.com|([a-z0-9-]+\.)*push\.apple\.com|([a-z0-9-]+\.)*notify\.windows\.com)$/;
+export const pushSubscriptionInput = z.strictObject({
+  endpoint: z.string().check(z.maxLength(1000), z.regex(/^https:\/\/[^\s]+$/, 'Not a push address'), z.refine((v) => {
+    if (!URL.canParse(v)) return false;
+    const u = new URL(v);
+    return PUSH_HOSTS.test(u.hostname) && !u.port && !u.username && !u.password;
+  }, 'Not a push address')),
+});
+export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>;
+/** The key a browser subscribes with; null when push is not set up on this server. */
+export interface PushSetup { publicKey: string | null }
 
 // Printed documents -----------------------------------------------------------------
 export interface DocumentParty {
@@ -1744,6 +1769,8 @@ export interface Conversation {
   id: string; channel: 'chat'; name: string | null; email: string | null;
   status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
   preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
+  /** Set when someone asked from inside the app: the workspace they are in, and what they thought of the help. */
+  customerWorkspace: string | null; rating: 'good' | 'bad' | null;
 }
 export interface ConversationPage { items: Conversation[]; nextCursor: string | null }
 export interface Message { id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string }
@@ -1772,6 +1799,25 @@ export interface PublicChat {
 }
 /** The token opens the conversation where the browser keeps no cookie for a framed page. */
 export interface VisitorReceipt { token: string }
+
+// Help inside the app, and how the product is used ------------------------------------
+export const supportMessageInput = z.strictObject({ id: v7Id, body: z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(5000)) });
+export type SupportMessageInput = z.infer<typeof supportMessageInput>;
+export const rateSupportInput = z.strictObject({ rating: z.enum(['good', 'bad']) });
+export type RateSupportInput = z.infer<typeof rateSupportInput>;
+export interface SupportChat {
+  businessName: string; replyWithinHours: number; online: boolean; started: boolean; rating: 'good' | 'bad' | null; messages: VisitorMessage[];
+}
+/** Counts for the workspace that runs the product. Weeks start on Monday, India time. */
+export interface ProductMetrics {
+  workspaces: number; automated: number;
+  /** Newest first; active: someone did something on three or more days of that week. */
+  weeks: { starts: string; active: number; workspaces: number }[];
+  /** By month of sign-up, newest first. */
+  months: { starts: string; signedUp: number; activated: number; stillActive: number }[];
+  actions: { action: string; times: number; workspaces: number }[];
+  latest: { id: string; name: string; createdAt: string; people: number; activated: boolean; automated: boolean; lastActiveAt: string | null; activeDays: number }[];
+}
 
 // Setting up a new workspace ---------------------------------------------------------
 type StarterField = Pick<CreateCustomFieldInput, 'entity' | 'key' | 'label' | 'type' | 'options'>;

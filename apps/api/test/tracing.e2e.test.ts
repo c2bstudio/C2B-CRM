@@ -11,11 +11,12 @@ import { createApp } from '../src/app.js';
 import { testConfig } from './helpers.js';
 
 let app: NestFastifyApplication;
+let pg: PGlite;
 const raw: string[] = [];
 const lines = () => raw.map((l) => JSON.parse(l) as Record<string, unknown>);
 
 beforeAll(async () => {
-  const pg = new PGlite({ extensions: { citext, pg_trgm } });
+  pg = new PGlite({ extensions: { citext, pg_trgm } });
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
   const destination = new Writable({
@@ -95,9 +96,10 @@ describe('access log', () => {
 
 describe('errors', () => {
   it('uses the request id as the error reference, and logs it once with the same id', async () => {
-    // A NUL byte passes validation but Postgres rejects it: an unexpected 500.
+    // Passes validation, but the database refuses it: an unexpected 500, with the values in the error's own text.
+    await pg.exec(`alter table users add constraint only_here check (name <> 'Broken') not valid`);
     const res = await send('POST', '/v1/auth/sign-up',
-      { name: 'Nul\u0000Name', email: 'nul.user@x.test', password: 'long enough pass', workspaceName: 'Nul Co' }, {}, '10.3.0.9');
+      { name: 'Broken', email: 'nul.user@x.test', password: 'long enough pass', workspaceName: 'Nul Co' }, {}, '10.3.0.9');
     expect(res.statusCode).toBe(500);
     const id = String(res.headers['x-request-id']);
     expect(res.json().error.message).toContain(id);

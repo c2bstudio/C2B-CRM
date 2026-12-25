@@ -1,6 +1,6 @@
 import { ConflictException, HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, eq, inArray, isNull, notifications, sql, tasks, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { CreateTaskInput, ListTasksQuery, NotificationList, Task, TaskBucket, TaskCounts, TaskEntity, TaskPage, UpdateTaskInput } from '@c2b/schemas';
+import type { CreateTaskInput, ListTasksQuery, Notification, NotificationList, ReadNotificationsInput, Task, TaskBucket, TaskCounts, TaskEntity, TaskPage, UpdateTaskInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -40,6 +40,9 @@ const bucket = sql`case when t.done_at is not null then 'done' when ${localDay} 
 interface Row { id: string; title: string; priority: Task['priority']; assignee_id: string | null; assignee_name: string | null;
   due_day: string | null; due_time: string | null; bucket: TaskBucket; link_entity: TaskEntity | null; link_id: string | null; link_name: string | null;
   done_at: string | Date | null; created_at: string | Date; revision: number; key_text: string }
+
+interface NoticeRow { id: string; kind: string; task_id: string | null; lead_id: string | null; lead_name: string | null; conversation_id: string | null; chat_name: string | null; preview: string | null;
+  read_at: string | Date | null; pushed_at: string | Date | null; created_at: string | Date }
 
 const toTask = (r: Row): Task => ({
   id: r.id, title: r.title, priority: r.priority, assigneeId: r.assignee_id, assigneeName: r.assignee_name,
@@ -159,33 +162,41 @@ export class TasksService {
   }
 
   /** My 20 latest notifications, unread ones first so that reading those brings up the rest, and how many are unread. */
-  async notifications(ctx: AuthContext): Promise<NotificationList> {
+  async notifications(ctx: AuthContext, all: boolean): Promise<NotificationList> {
     assertCan(ctx.role, 'tasks.read');
-    // A task since deleted, given to someone else or moved to another time is no longer news.
-    const current = sql`t.deleted_at is null and t.assignee_id = n.user_id and t.reminded_at is not null`;
     return this.inTenant(ctx, async (tx) => {
-      const latest = rows<{ id: string; kind: 'task_due'; task_id: string; read_at: string | Date | null; created_at: string | Date }>(await tx.execute(sql`
-        select n.id, n.kind, n.task_id, n.read_at, n.created_at from notifications n join tasks t on t.id = n.task_id
-        where n.user_id = ${ctx.userId} and ${current} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
-      const [count] = rows<{ unread: number }>(await tx.execute(sql`select count(*)::int as unread from notifications n join tasks t on t.id = n.task_id
-        where n.user_id = ${ctx.userId} and n.read_at is null and ${current}`));
-      const about = new Map(latest.length
-        ? (await this.read(tx, ctx.userId, inIds(latest.map((n) => n.task_id)), dueKey, sql`t.id`, latest.length)).map((r) => [r.id, toTask(r)]) : []);
+      // Left out: notices about something deleted since, or a task given to someone else or moved to another time.
+      const mine = sql`from notifications n left join tasks t on t.id = n.task_id left join leads l on l.id = n.lead_id left join conversations c on c.id = n.conversation_id
+        where n.user_id = ${ctx.userId} and t.deleted_at is null and l.deleted_at is null
+          and (t.id is null or (t.assignee_id = n.user_id and t.reminded_at is not null)) and (${all} or n.kind = 'task_due')`;
+      const latest = rows<NoticeRow>(await tx.execute(sql`
+        select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, c.name as chat_name, c.preview, n.read_at, n.pushed_at, n.created_at
+        ${mine} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
+      const [count] = rows<{ unread: number; as_of: string }>(await tx.execute(sql`select count(*)::int as unread, to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as as_of ${mine} and n.read_at is null`));
+      const taskIds = latest.flatMap((n) => n.task_id ?? []);
+      const about = new Map(taskIds.length ? (await this.read(tx, ctx.userId, inIds(taskIds), dueKey, sql`t.id`, taskIds.length)).map((r) => [r.id, toTask(r)]) : []);
       return {
         unread: count!.unread,
-        items: latest.flatMap((n) => {
-          const task = about.get(n.task_id);
-          return task ? [{ id: n.id, kind: n.kind, createdAt: new Date(n.created_at).toISOString(), readAt: n.read_at && new Date(n.read_at).toISOString(), task }] : [];
+        asOf: count!.as_of,
+        items: latest.flatMap((n): Notification[] => {
+          const base = { id: n.id, createdAt: new Date(n.created_at).toISOString(), readAt: n.read_at && new Date(n.read_at).toISOString(), pushedAt: n.pushed_at && new Date(n.pushed_at).toISOString() };
+          if (n.lead_id) return [{ ...base, kind: 'lead_new' as const, lead: { id: n.lead_id, name: n.lead_name! } }];
+          if (n.conversation_id) return [{ ...base, kind: 'message_new' as const, conversation: { id: n.conversation_id, name: n.chat_name, preview: n.preview ?? '' } }];
+          if (n.kind === 'support_reply') return [{ ...base, kind: 'support_reply' as const }];
+          const task = about.get(n.task_id!);
+          return task ? [{ ...base, kind: 'task_due' as const, task }] : [];
         }),
       };
     });
   }
 
   /** Marks some of my notifications read; ids that are not mine change nothing. */
-  async markRead(ctx: AuthContext, ids: string[]): Promise<void> {
+  async markRead(ctx: AuthContext, { ids, asOf }: ReadNotificationsInput): Promise<void> {
     assertCan(ctx.role, 'tasks.read');
     await this.inTenant(ctx, (tx) => tx.update(notifications).set({ readAt: new Date() })
-      .where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt))));
+      .where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt),
+        // One notice stands for all that is new in a chat, so also for what came after the list was shown.
+        asOf ? sql`not exists (select from messages m where m.workspace_id = notifications.workspace_id and m.conversation_id = notifications.conversation_id and m.direction = 'in' and m.created_at > ${asOf}::timestamptz)` : undefined)));
   }
 
   private async read(tx: Tx, userId: string, where: SQL, key: SQL, order: SQL, limit: number): Promise<Row[]> {

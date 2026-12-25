@@ -74,6 +74,19 @@ Uptime: point a free checker (Better Stack or UptimeRobot) at `https://<api host
 
 A route takes API keys only when it is marked `@InApi('<scope>', '<summary>')`; that mark also puts it in `/v1/openapi.json` and on the `/developers` page. A key acts as the person who made it, with their role of the moment. Webhook events are queued by database triggers (migration 0044) and sent by the worker to public https addresses only.
 
+## Help chat and product metrics
+
+One workspace runs the product. People in every other workspace ask it for help under **Help and feedback**, and their
+questions arrive in its inbox with their workspace named. Its owners and admins also get **Product metrics** in the
+account menu. Set it once per database, as the database owner, with the workspace's id:
+
+```sql
+insert into product_operator (workspace_id, reply_within_hours) values ('<workspace id>', 24);
+```
+
+Turn on **Website chat** in that workspace too; the help chat uses it. Metrics come from the audit trail, so nothing is
+tracked in the browser. Add what changed to `apps/web/app/changelog/page.tsx`.
+
 ## Deploying
 
 Kamal 2, zero downtime: `config/deploy.yml` (API and worker, one image from `Dockerfile`) and `config/deploy.web.yml` (web, `apps/web/Dockerfile`). Traffic goes Cloudflare → Cloudflare Tunnel → kamal-proxy → containers, so TLS ends at Cloudflare. Deploys run from the **Deploy** workflow in GitHub Actions (manual): migrations first, as the owner login, then both apps.
@@ -83,7 +96,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN` |
 
 First time on a new server, in this order, with the same variables in your shell:
 
