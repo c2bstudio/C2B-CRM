@@ -57,6 +57,11 @@ create function invitation_by_agency() returns trigger
   set search_path = public, pg_temp
   as $$
 begin
+  -- Held until this is saved, so that it ends with their right to invite, also when that is taken away right now.
+  if new.invited_by is not null then
+    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.invited_by and m.role = any (array['owner', 'admin']) for share;
+    if not found then raise exception 'permission denied: may no longer invite' using errcode = 'insufficient_privilege'; end if;
+  end if;
   new.by_agency := new.invited_by is null
     or exists (select from workspaces w join agency_members a on a.agency_id = w.agency_id where w.id = new.workspace_id and a.user_id = new.invited_by)
     or exists (select from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.invited_by and m.from_agency);
@@ -333,8 +338,9 @@ begin
     person := new.user_id;
   end if;
   perform 1 from webhooks h where h.workspace_id = new.workspace_id and (h.api_key_id = any (keys) or h.created_by = person) order by h.id for update;
-  update webhooks h set active = false, revision = h.revision + 1
-    where h.workspace_id = new.workspace_id and (h.api_key_id = any (keys) or h.created_by = person) and h.active and h.deleted_at is null;
+  -- Nobody answers for theirs from here on, also when they get the role back: somebody has to look at it and save it.
+  update webhooks h set active = false, created_by = case when h.created_by = person then null else h.created_by end, revision = h.revision + 1
+    where h.workspace_id = new.workspace_id and ((h.api_key_id = any (keys) and h.active) or h.created_by = person) and h.deleted_at is null;
   return null;
 end $$;
 create or replace function lock_webhooks_of_leaver() returns trigger
@@ -349,17 +355,24 @@ begin
     where h.workspace_id = old.workspace_id and h.created_by = old.user_id and h.active and h.deleted_at is null;
   return old;
 end $$;
+grant update (created_by) on webhooks to auth_definer;
 /** Here and not in the API, so it also holds for one from before this that is still running. */
 create function webhook_answered_for() returns trigger
   language plpgsql
   set search_path = public, pg_temp
   as $$
 begin
-  if current_user = 'app_user' and app_actor_id() is not null then new.created_by := app_actor_id(); end if;
+  if current_user = 'app_user' and app_actor_id() is not null then
+    -- Held until this is saved: someone who may no longer manage webhooks right now would leave one running.
+    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = app_actor_id() and m.role = any (array['owner', 'admin']) for share;
+    if not found then raise exception 'permission denied: may no longer manage webhooks' using errcode = 'insufficient_privilege'; end if;
+    new.created_by := app_actor_id();
+  end if;
   return new;
 end $$;
 create trigger trg_webhooks_answered_for before update on webhooks for each row
   when (new.revision <> old.revision) execute function webhook_answered_for();
+create trigger trg_webhooks_first_answered_for before insert on webhooks for each row execute function webhook_answered_for();
 -- Who saved one last was only in the log until now. Where that person has left or got less, nobody answers for it:
 -- it goes on as it did, as stopping it here would lose events, and the settings ask an owner or admin to look at it.
 update webhooks h set created_by = (select m.user_id from memberships m where m.workspace_id = h.workspace_id and m.role = any (array['owner', 'admin'])

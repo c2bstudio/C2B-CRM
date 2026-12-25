@@ -83,6 +83,9 @@ it('gives the agency only its own workspaces, and the client no names of its oth
   await call('agency owner', 'POST', '/v1/agency/accounts', { id: second, name: 'Rival clinic', snapshotId: null });
   expect(((await call('agency owner', 'GET', '/v1/agency')).json() as Agency).accounts.map((a) => a.id)).toEqual([home, clinic, second]);
   expect(((await call('other agency', 'GET', '/v1/agency')).json() as Agency).accounts).toHaveLength(1);
+  // Someone else's creation, guessed right, is not confirmed to another agency.
+  expect((await call('other agency', 'POST', '/v1/agency/accounts', { id: second, name: 'Rival clinic', snapshotId: null })).json().error.code).toBe('id_taken');
+  expect((await call('agency owner', 'POST', '/v1/agency/accounts', { id: second, name: 'Rival clinic', snapshotId: null })).statusCode).toBe(200);
   for (const who of ['client owner', 'client admin', 'client member', 'client viewer', 'other agency'] as const) {
     // The same answer as for one that does not exist.
     const [theirs, none] = [await go(who, second), await go(who, newId())];

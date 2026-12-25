@@ -159,7 +159,7 @@ export default function AgencyPage() {
                 <div className="min-w-0"><p className="truncate font-medium">{p.name}</p><p className="truncate text-sm text-muted-foreground">{p.email} · <span className="capitalize">{p.role}</span></p></div>
                 {isOwner && p.userId !== me.user.id && (
                   <Button size="sm" variant="ghost" disabled={busy} aria-label={`Remove ${p.name}`} onClick={() => setAsk({
-                    title: `Remove ${p.name}?`, button: 'Remove', text: `They lose every workspace the agency let them into, and those you own where the agency invited them. They stay where a client invited them, and where they are the only owner, until someone else is made an owner there. Where they go, API keys and webhooks they set up stop working.`,
+                    title: `Remove ${p.name}?`, button: 'Remove', text: `They lose every workspace the agency let them into, those you own where the agency invited them, and any that is your own and not a client’s. They stay where a client invited them, and where they are the only owner, until someone else is made an owner there. Where they go, API keys and webhooks they set up stop working.`,
                     work: () => act('people', async () => { const { keptIn } = await api<AgencyPersonRemoved>(`/v1/agency/people/${p.userId}`, { method: 'DELETE' }); return `${p.name} is out of the agency.${keptIn.length ? ` They are still the only owner of ${keptIn.join(', ')}. Ask them to make someone else an owner there, under Team.` : ''}`; }),
                   })}>Remove</Button>
                 )}

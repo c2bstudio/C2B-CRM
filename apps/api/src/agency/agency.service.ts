@@ -62,7 +62,7 @@ export class AgencyService {
       return { agencyId: id, had: same, content: input.snapshotId && !same ? await this.content(tx, input.snapshotId) : null };
     });
     const hash = bodyHash(input);
-    if (had) return this.madeBefore(ctx, input.id, hash);
+    if (had) return this.madeBefore(ctx, agencyId, input.id, hash);
     try {
       await withTenant(this.db, { workspaceId: input.id, actorId: ctx.userId }, async (tx) => {
         await tx.insert(workspaces).values({ id: input.id, agencyId, name: input.name, slug: slugify(input.name, input.id), createHash: hash });
@@ -75,14 +75,14 @@ export class AgencyService {
         await this.auth.audit(tx, input.id, ctx.userId, 'workspace.created', meta, { type: 'workspace', id: input.id });
       });
     } catch (err) {
-      if (pgCode(err) === '23505') return this.madeBefore(ctx, input.id, hash); // sent twice at once
+      if (pgCode(err) === '23505') return this.madeBefore(ctx, agencyId, input.id, hash); // sent twice at once
       throw err;
     }
     return { id: input.id, created: true };
   }
 
-  private async madeBefore(ctx: AuthContext, id: string, hash: Buffer): Promise<{ id: string; created: boolean }> {
-    const [made] = await withTenant(this.db, { workspaceId: id, actorId: ctx.userId }, (tx) => tx.select({ hash: workspaces.createHash }).from(workspaces).where(eq(workspaces.id, id)));
+  private async madeBefore(ctx: AuthContext, agencyId: string, id: string, hash: Buffer): Promise<{ id: string; created: boolean }> {
+    const [made] = await withTenant(this.db, { workspaceId: id, actorId: ctx.userId }, (tx) => tx.select({ hash: workspaces.createHash }).from(workspaces).where(and(eq(workspaces.id, id), eq(workspaces.agencyId, agencyId))));
     if (!made?.hash || !hash.equals(made.hash)) throw refused('id_taken', 'This workspace was just made with another name or setup. Reload to see it.');
     return { id, created: false };
   }

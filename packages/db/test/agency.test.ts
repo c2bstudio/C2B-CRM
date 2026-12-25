@@ -142,7 +142,10 @@ describe('an agency', () => {
     await as(b.workspaceId, other, (tx) => tx.execute(sql`update webhooks set url = 'https://y.example.com/y', revision = revision + 1 where id = ${id}`));
     expect((await pg.query(`select created_by from webhooks where id = $1`, [id])).rows).toEqual([{ created_by: other }]);
     await pg.query(`update memberships set role = 'member' where workspace_id = $1 and user_id = $2`, [b.workspaceId, other]);
-    expect((await pg.query(`select active, created_by from webhooks where id = $1`, [id])).rows).toEqual([{ active: false, created_by: other }]);
+    expect((await pg.query(`select active, created_by from webhooks where id = $1`, [id])).rows).toEqual([{ active: false, created_by: null }]);
+    // Getting the role back does not make them answer for what nobody has looked at since.
+    await pg.query(`update memberships set role = 'admin' where workspace_id = $1 and user_id = $2`, [b.workspaceId, other]);
+    expect((await pg.query(`select active, created_by from webhooks where id = $1`, [id])).rows).toEqual([{ active: false, created_by: null }]);
   });
 
   it('lets nobody in where a client has given the agency less', async () => {
@@ -328,6 +331,8 @@ describe('an agency', () => {
     await pg.query(`update memberships set role = 'owner' where user_id = $1`, [stays]);
     await pg.query(`delete from memberships where user_id = $1`, [gone]);
     expect((await pg.query(`select invited_by from invitations where workspace_id = $1`, [b.workspaceId])).rows).toEqual([{ invited_by: stays }]);
+    // Nor one that an older version of the app was still saving.
+    await expect(pg.query(`insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, 'late@x.test', 'admin', 'late', $3, now() + interval '1 day')`, [newId(), b.workspaceId, lower])).rejects.toThrow('may no longer invite');
   });
 });
 
