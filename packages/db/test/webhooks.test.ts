@@ -264,6 +264,11 @@ describe('webhooks', () => {
     expect(await out(id, null)).toEqual([claim]);
     expect(await out(null, `{${claim}}`)).toEqual([claim]);
     expect([await out(null, null), await out(id, null, b), await out(null, `{${claim}}`, b)]).toEqual([[], [], []]);
+    // Stopped and turned on again before anyone asked: its last call is still out.
+    await pg.query('update webhooks set active = false where id = $1', [id]);
+    expect(await out(null, null)).toEqual([claim]);
+    await pg.query('update webhooks set active = true where id = $1', [id]);
+    expect([await out(null, null), await out(null, null, b)]).toEqual([[claim], []]);
     await drop(id);
   });
 

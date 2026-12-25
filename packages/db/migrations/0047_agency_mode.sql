@@ -58,8 +58,9 @@ create function invitation_by_agency() returns trigger
   as $$
 begin
   -- Held until this is saved, so that it ends with their right to invite, also when that is taken away right now.
+  -- An API from before this holds its old invitation first and would wait in a circle, so it gives way at once: taking the right away goes through.
   if new.invited_by is not null then
-    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.invited_by and m.role = any (array['owner', 'admin']) for share;
+    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.invited_by and m.role = any (array['owner', 'admin']) for share nowait;
     if not found then raise exception 'permission denied: may no longer invite' using errcode = 'insufficient_privilege'; end if;
   end if;
   new.by_agency := new.invited_by is null
@@ -356,6 +357,15 @@ begin
   return old;
 end $$;
 grant update (created_by) on webhooks to auth_definer;
+/** As before, and also the calls of one that was stopped or moved and is on again by now: an API from before this looks for them only after its change is saved. */
+create or replace function webhook_calls_out(p_webhook uuid, p_claims uuid[]) returns setof uuid
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select d.claim from webhook_deliveries d join webhooks h on h.workspace_id = d.workspace_id and h.id = d.webhook_id
+      where d.workspace_id = app_workspace_id() and d.claim is not null and d.next_at > now()
+        and case when p_claims is not null then d.claim = any (p_claims) when p_webhook is not null then h.id = p_webhook else not h.active or d.status <> 'pending' end
+  $$;
 /** Here and not in the API, so it also holds for one from before this that is still running. */
 create function webhook_answered_for() returns trigger
   language plpgsql
@@ -363,8 +373,8 @@ create function webhook_answered_for() returns trigger
   as $$
 begin
   if current_user = 'app_user' and app_actor_id() is not null then
-    -- Held until this is saved: someone who may no longer manage webhooks right now would leave one running.
-    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = app_actor_id() and m.role = any (array['owner', 'admin']) for share;
+    -- Held until this is saved: someone who may no longer manage webhooks right now would leave one running. At once or not at all, as for invitations.
+    perform from memberships m where m.workspace_id = new.workspace_id and m.user_id = app_actor_id() and m.role = any (array['owner', 'admin']) for share nowait;
     if not found then raise exception 'permission denied: may no longer manage webhooks' using errcode = 'insufficient_privilege'; end if;
     new.created_by := app_actor_id();
   end if;
