@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 import type { Validator } from '@c2b/schemas';
-import { ApiFailure } from './api';
+import { api, ApiFailure } from './api';
 
 export const errorMessage = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
 
@@ -42,6 +42,23 @@ export function useUnloadWarning(dirty: boolean) {
     window.addEventListener('beforeunload', warn);
     return () => window.removeEventListener('beforeunload', warn);
   }, [dirty]);
+}
+
+/**
+ * Moves the session to another workspace and starts over there. Asks about unsaved work first, as this page is of no
+ * use afterwards, and takes no more of it while it waits. Does nothing when the person stays.
+ */
+export async function moveSession(workspaceId: string) {
+  if (!window.dispatchEvent(new Event('beforeunload', { cancelable: true })) && !confirm('Leave without saving your changes?')) return;
+  document.body.inert = true;
+  try {
+    await api('/v1/auth/switch-workspace', { method: 'POST', body: { workspaceId } });
+  } catch (err) {
+    document.body.inert = false;
+    throw err;
+  }
+  window.addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), { capture: true, once: true });
+  window.location.assign('/'); // every page loads again for the other workspace
 }
 
 /** A field that follows the saved value until someone types in it. */

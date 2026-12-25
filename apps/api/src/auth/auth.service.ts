@@ -9,6 +9,7 @@ import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/sch
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { mfaStampOf, signChallenge } from '../mfa/totp.js';
+import { callsOut, callsOver } from '../public-api/calls-out.js';
 
 /** Idle sessions expire after 14 days; activity slides that window. */
 export const SESSION_TTL = '14 days';
@@ -47,7 +48,7 @@ export const pgConstraint = (err: unknown): string | undefined =>
 /** Both drivers (node-postgres, PGlite) return { rows } from execute(). */
 export const rows = <T>(result: unknown): T[] => (result as { rows: T[] }).rows;
 
-function slugify(name: string, id: string): string {
+export function slugify(name: string, id: string): string {
   const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40);
   return `${base || 'workspace'}-${id.slice(-6)}`;
 }
@@ -124,7 +125,7 @@ export class AuthService {
    * if the password changed since, no session is issued.
    */
   async completeSignIn(userId: string, passwordStamp: string, meta: RequestMeta, opts: SignInOptions = {}): Promise<IssuedSession> {
-    return withoutTenant(this.db, async (tx) => {
+    const { session, target, calls } = await withoutTenant(this.db, async (tx) => {
       // Row lock held until the session is issued: sign-in serializes with
       // 2FA setup, turn-on and turn-off (MfaService takes the same lock) and
       // with password changes (ProfileService), so the check below is current.
@@ -142,8 +143,7 @@ export class AuthService {
       const accepted = opts.inviteHash ? await this.acceptInvitation(tx, opts.inviteHash) : undefined;
       // Wait for any membership removal in progress, then pick the workspace
       // with a fresh read: a session is never created after its membership's
-      // removal has already cleared that workspace's sessions. Taken after the
-      // invitation (same order as /invitations/accept), so the two cannot deadlock.
+      // removal has already cleared that workspace's sessions.
       await tx.execute(sql`select member_lock(${userId})`);
       const target = accepted?.workspaceId ?? (await this.firstWorkspace(tx));
       if (!target) {
@@ -153,8 +153,11 @@ export class AuthService {
       if (accepted?.status === 'joined') await this.joinedAudit(tx, target, userId, accepted.role!, meta);
       await this.audit(tx, target, userId, 'auth.sign_in', meta);
       const session = await this.issueSession(tx, userId, target, meta);
-      return accepted ? { ...session, invite: accepted.status } : session;
+      return { target, calls: accepted?.status === 'already_member' ? await callsOut(tx) : [], session: accepted ? { ...session, invite: accepted.status } : session };
     }, { actorId: userId });
+    // The client may have invited them with less than the agency gave them, which stops their webhooks.
+    await callsOver(this.db, { workspaceId: target, userId }, calls);
+    return session;
   }
 
   /**
@@ -178,6 +181,9 @@ export class AuthService {
    * with the caller's transaction.
    */
   async acceptInvitation(tx: Tx, tokenHash: string): Promise<AcceptedInvite> {
+    // The person before the invitation, as when someone is put out, or each could wait for the other.
+    await tx.execute(sql`select id from users where id = app_actor_id() for no key update`);
+    await tx.execute(sql`select member_lock(app_actor_id())`);
     const [r] = rows<{ status: InviteOutcome; workspace_id: string | null; role: Role | null }>(
       await tx.execute(sql`select * from auth_accept_invitation(${tokenHash}, ${newId()})`),
     );
@@ -238,6 +244,7 @@ export class AuthService {
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
           operator: sql<boolean>`is_operator()`,
+          agency: sql<boolean>`my_agency() is not null`,
         })
         .from(users)
         .innerJoin(workspaces, sql`true`)
@@ -251,6 +258,7 @@ export class AuthService {
         workspace: row.workspace,
         role: auth.role,
         operator: row.operator,
+        agency: row.agency,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),

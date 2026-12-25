@@ -7,6 +7,7 @@ import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { callsOver } from './calls-out.js';
 
 const MAX_WEBHOOKS = 20;
 /** The most secrets that sign at once, however often a new one is made in a day. */
@@ -17,8 +18,10 @@ const notFound = (what = 'Webhook') => new NotFoundException({ error: { code: 'n
 const columns = {
   id: webhooks.id, url: webhooks.url, events: webhooks.events, active: webhooks.active, revision: webhooks.revision,
   gaveUpAt: webhooks.gaveUpAt, failingSince: webhooks.failingSince, createdAt: webhooks.createdAt,
+  // Also someone who is still here, but may no longer manage webhooks.
+  ownerless: sql<boolean>`not exists (select from memberships m where m.workspace_id = webhooks.workspace_id and m.user_id = webhooks.created_by and m.role in ('owner', 'admin'))`,
 };
-const toWebhook = (r: { id: string; url: string; events: string[]; active: boolean; revision: number; gaveUpAt: Date | null; failingSince: Date | null; createdAt: Date }): Webhook => ({
+const toWebhook = (r: { id: string; url: string; events: string[]; active: boolean; revision: number; gaveUpAt: Date | null; failingSince: Date | null; createdAt: Date; ownerless: boolean }): Webhook => ({
   ...r, events: r.events as WebhookEvent[], gaveUpAt: r.gaveUpAt?.toISOString() ?? null, failingSince: r.failingSince?.toISOString() ?? null, createdAt: r.createdAt.toISOString(),
 });
 
@@ -47,7 +50,7 @@ export class WebhooksService {
     this.mayHear(ctx, input.events);
     const hash = bodyHash(input);
     return this.inTenant(ctx, async (tx) => {
-      await this.holdKey(tx, ctx);
+      await this.hold(tx, ctx);
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('webhooks:' || app_workspace_id()::text, 0))`);
       const had = await tx.select({ id: webhooks.id }).from(webhooks).where(isNull(webhooks.deletedAt));
       if (had.length >= MAX_WEBHOOKS && !had.some((w) => w.id === input.id)) {
@@ -69,7 +72,7 @@ export class WebhooksService {
   async update(ctx: AuthContext, id: string, input: UpdateWebhookInput, meta: RequestMeta): Promise<IssuedWebhook> {
     assertCan(ctx.role, 'api.manage');
     const saved = await this.inTenant(ctx, async (tx) => {
-      await this.holdKey(tx, ctx);
+      await this.hold(tx, ctx);
       const [now] = await tx.select({ ...columns, version: webhooks.secretVersion, apiKeyId: webhooks.apiKeyId, oldest: sql<number | null>`case when ${webhooks.oldSecretUntil} > now() then ${webhooks.oldSecretVersion} end` }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt))).for('update');
       if (!now) throw notFound();
       // What it hears now counts too: a new address would send that to someone who may not read it.
@@ -87,7 +90,7 @@ export class WebhooksService {
         ...(input.events && { events: input.events }),
         // Turned on again it starts with a clean slate, and a day to prove itself.
         ...(input.active !== undefined && { active: input.active, gaveUpAt: null, failingSince: null }),
-        apiKeyId: ctx.keyId ?? null, // a person who saves it makes it theirs
+        apiKeyId: ctx.keyId ?? null, // who saves it answers for it, and it ends with them: the database notes the person
         // The secret the receiver still has signs too for a day, also when the answer with the new one was lost and another is made.
         ...(input.newSecret && { oldSecretVersion: Math.max(now.oldest ?? now.version, version - MAX_SECRETS + 1), oldSecretUntil: sql`now() + interval '1 day'` }),
         secretVersion: version, revision: now.revision + 1,
@@ -103,7 +106,7 @@ export class WebhooksService {
   async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'api.manage');
     await this.inTenant(ctx, async (tx) => {
-      await this.holdKey(tx, ctx);
+      await this.hold(tx, ctx);
       const [now] = await tx.select({ events: webhooks.events, apiKeyId: webhooks.apiKeyId }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt))).for('update');
       if (!now) throw notFound();
       // What a key may not change it may not end either.
@@ -115,21 +118,9 @@ export class WebhooksService {
     await this.callsOver(ctx, { id });
   }
 
-  /**
-   * Waits for the calls that went out before a change was saved, so nothing goes to the old address, or signed with
-   * only the old secret, once the person is told it is done. `stopped` is every webhook that is off, for a key or a member that took theirs along. Every call ends within ten seconds of asking where it goes, so after twelve none is left,
-   * even one whose worker died before it could say so. Asked through a function of its own: whoever just left, or
-   * gave up their own role, may not read the log any more.
-   */
-  async callsOver(ctx: AuthContext, of: { id: string } | 'stopped'): Promise<void> {
-    let out: string[] | null = null;
-    for (let i = 0; i < 24; i++) {
-      const still: { claim: string }[] = await this.inTenant(ctx, async (tx) => rows<{ claim: string }>(await tx.execute(
-        sql`select c.claim from webhook_calls_out(${of === 'stopped' ? null : of.id}::uuid, ${out && `{${out.join(',')}}`}::uuid[]) c(claim)`)));
-      if (!still.length) return;
-      out = still.map((d) => d.claim);
-      await new Promise((done) => setTimeout(done, 500));
-    }
+  /** See calls-out.ts. */
+  callsOver(ctx: AuthContext, of: { id: string } | string[]): Promise<void> {
+    return callsOver(this.db, ctx, of);
   }
 
   /** Puts a made-up event in the queue, to see whether the other side answers. */
@@ -181,14 +172,14 @@ export class WebhooksService {
     });
   }
 
-  /** Held until this is saved, so a webhook set up in the moment its key is revoked is found and turned off with it. */
-  private async holdKey(tx: Tx, ctx: AuthContext): Promise<void> {
-    if (!ctx.keyId) return;
+  /** Who answers for it is held until this is saved, so a webhook set up in the moment they leave, or their key is revoked, is found and turned off with it. */
+  private async hold(tx: Tx, ctx: AuthContext): Promise<void> {
     // The membership first, as when its person is removed.
     const [me] = await tx.select({ role: memberships.role }).from(memberships).where(eq(memberships.userId, ctx.userId)).for('share');
-    const [key] = await tx.select({ id: apiKeys.id }).from(apiKeys).where(and(eq(apiKeys.id, ctx.keyId), isNull(apiKeys.revokedAt))).for('share');
-    if (!key) throw new UnauthorizedException({ error: { code: 'invalid_api_key', message: 'This API key is not valid or was revoked' } });
-    assertCan(me!.role as AuthContext['role'], 'api.manage'); // they may have lost it while we waited
+    const [key] = ctx.keyId ? await tx.select({ id: apiKeys.id }).from(apiKeys).where(and(eq(apiKeys.id, ctx.keyId), isNull(apiKeys.revokedAt))).for('share') : [];
+    if (ctx.keyId && !key) throw new UnauthorizedException({ error: { code: 'invalid_api_key', message: 'This API key is not valid or was revoked' } });
+    if (!me) throw new UnauthorizedException({ error: { code: 'not_a_member', message: 'You are no longer in this workspace' } });
+    assertCan(me.role as AuthContext['role'], 'api.manage'); // they may have lost it while we waited
   }
 
   /** For a key: only what it set up itself. */

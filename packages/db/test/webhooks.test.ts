@@ -264,6 +264,11 @@ describe('webhooks', () => {
     expect(await out(id, null)).toEqual([claim]);
     expect(await out(null, `{${claim}}`)).toEqual([claim]);
     expect([await out(null, null), await out(id, null, b), await out(null, `{${claim}}`, b)]).toEqual([[], [], []]);
+    // Stopped and turned on again before anyone asked: its last call is still out.
+    await pg.query('update webhooks set active = false where id = $1', [id]);
+    expect(await out(null, null)).toEqual([claim]);
+    await pg.query('update webhooks set active = true where id = $1', [id]);
+    expect([await out(null, null), await out(null, null, b)]).toEqual([[claim], []]);
     await drop(id);
   });
 
@@ -336,10 +341,11 @@ describe('webhooks', () => {
 
     await role('viewer');
     await expect(hook(['lead.created'])).rejects.toThrow();
-    await as(a, (tx) => tx.update(webhooks).set({ active: false }).where(eq(webhooks.id, id)));
+    // It stopped with the right of the one who answers for it, and they cannot turn it on again.
+    await as(a, (tx) => tx.update(webhooks).set({ active: true }).where(eq(webhooks.id, id)));
     await as(a, (tx) => tx.update(webhookDeliveries).set({ attempts: 9 }).where(eq(webhookDeliveries.webhookId, id)));
     await role('owner');
-    expect(await as(a, (tx) => tx.select({ active: webhooks.active }).from(webhooks).where(eq(webhooks.id, id)))).toEqual([{ active: true }]);
+    expect(await as(a, (tx) => tx.select({ active: webhooks.active }).from(webhooks).where(eq(webhooks.id, id)))).toEqual([{ active: false }]);
     expect((await log(id)).map((d) => d.attempts)).toEqual([0]);
     await drop(id);
   });

@@ -36,8 +36,8 @@ export class ApiKeysController {
 
   @Delete(':id')
   async revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<ApiKey> {
-    const key = await this.keys.revoke(auth, id, requestMeta(req));
-    await this.webhooks.callsOver(auth, 'stopped');
+    const { key, calls } = await this.keys.revoke(auth, id, requestMeta(req));
+    await this.webhooks.callsOver(auth, calls);
     return key;
   }
 }

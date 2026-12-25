@@ -198,7 +198,7 @@ function Webhooks({ revoked }: { revoked: number }) {
       </CardHeader>
       <CardContent className="grid gap-4">
         <Button className="w-fit" onClick={() => { setIssued(null); setEditing('new'); }}><Plus /> Add a webhook</Button>
-        {issued && <Secret key={issued.secret} title="Signing secret" value={issued.secret} label="Signing secret">For {issued.url}. Your side uses it to check that a call came from us. Copy it now; it is not shown again.</Secret>}
+        {issued && <Secret key={issued.secret} title="Signing secret" value={issued.secret} label="Signing secret">For {issued.url}. Your side uses it to check that a call came from us, so put it in place there. Copy it now; it is not shown again.</Secret>}
         <ListState list={list} empty="No webhooks yet." />
         {!!list.items?.length && (
           <ul className="divide-y">
@@ -211,6 +211,7 @@ function Webhooks({ revoked }: { revoked: number }) {
                   </div>
                   <p className="text-xs text-muted-foreground">{w.events.map((e) => WEBHOOK_EVENTS[e].label).join(', ')}</p>
                   {w.gaveUpAt && <p className="text-xs text-destructive">Turned off on {new Date(w.gaveUpAt).toLocaleString()} after a day of failures. Fix your side, then turn it on again.</p>}
+                  {w.ownerless && <p className="text-xs text-destructive">Whoever set this up has left or may no longer manage it. Edit it and check where it goes: save it to answer for it, or delete it.</p>}
                 </div>
                 <div className="flex gap-1">
                   <Button variant="ghost" size="sm" aria-label={`Calls to ${w.url}`} onClick={() => setShowing(w)}>Calls</Button>
@@ -254,7 +255,7 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
     setWebhook(now);
     return 'Someone changed this webhook since you opened it. What you had not changed now shows their version. Look at it, then save again.';
   }
-  const change = (over: { newSecret?: true } = {}) => void updating.run({
+  const change = (over: { newSecret?: true; url?: string } = {}) => void updating.run({
     expectedRevision: webhook!.revision, ...(url !== webhook!.url && { url }), ...(events.join() !== webhook!.events.join() && { events }), ...(active !== webhook!.active && { active }), ...over,
   }, async (data) => {
     const saved = await api<IssuedWebhook>(`/v1/webhooks/${webhook!.id}`, { method: 'PATCH', body: data }).catch(async (err: unknown) => {
@@ -268,6 +269,7 @@ function WebhookDialog({ webhook: opened, onClose, onDone }: { webhook: Webhook 
     e.preventDefault();
     setFailed(null);
     if (webhook) {
+      if (webhook.ownerless) return change({ url }); // saving it as it is counts
       if (url === webhook.url && active === webhook.active && events.join() === webhook.events.join()) return onClose();
       return change();
     }

@@ -10,6 +10,7 @@ import { assertCan } from '../permissions.js';
 import { idReused } from '../paging.js';
 import { checkBadIntake, limitBadIntake, spendApiCall } from '../auth/rate-limit.js';
 import type { ApiAccess } from './api-scope.js';
+import { callsOut } from './calls-out.js';
 
 /** c2ba_ then 43 base64url characters (32 random bytes). */
 const SECRET = /^c2ba_[A-Za-z0-9_-]{43}$/;
@@ -84,12 +85,12 @@ export class ApiKeysService {
   }
 
   /** Stops the key at once. Revoking a revoked key changes nothing. */
-  async revoke(ctx: AuthContext, id: string, meta: RequestMeta): Promise<ApiKey> {
+  async revoke(ctx: AuthContext, id: string, meta: RequestMeta): Promise<{ key: ApiKey; calls: string[] }> {
     assertCan(ctx.role, 'api.manage');
     return this.inTenant(ctx, async (tx) => {
       const [done] = await tx.update(apiKeys).set({ revokedAt: sql`now()` }).where(and(eq(apiKeys.id, id), isNull(apiKeys.revokedAt))).returning({ id: apiKeys.id });
       if (done) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'api_key.revoked', meta, { type: 'api_key', id });
-      return this.one(tx, id);
+      return { key: await this.one(tx, id), calls: await callsOut(tx) };
     });
   }
 

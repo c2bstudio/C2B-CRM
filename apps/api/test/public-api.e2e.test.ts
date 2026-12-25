@@ -83,17 +83,24 @@ describe('API keys', () => {
 
     // Made less than an admin, its key does less too; gone, it does nothing.
     const webhooksKey = (await makeKey(['webhooks:read', 'webhooks:write', 'leads:read'], admin)).secret;
-    const [hers, ours] = [await makeHook({}, webhooksKey), await makeHook()];
+    const [hers, ours, byHand] = [await makeHook({}, webhooksKey), await makeHook(), await makeHook({}, admin)];
     expect((await call('GET', '/v1/webhooks', undefined, webhooksKey)).statusCode).toBe(200);
     expect((await call('PATCH', `/v1/members/${adminId}`, { role: 'viewer' }, owner)).statusCode).toBeLessThan(300);
     expect((await call('GET', '/v1/webhooks', undefined, webhooksKey)).statusCode).toBe(403);
-    // Nobody answers any more for what that key set up, so it stops too.
+    // Nobody answers any more for what that key set up, or they themselves, so it stops too.
     const on = Object.fromEntries(((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).map((w) => [w.id, w.active]));
-    expect([on[hers.id], on[ours.id]]).toEqual([false, true]);
-    for (const w of [hers, ours]) await call('DELETE', `/v1/webhooks/${w.id}`, undefined, owner);
+    expect([on[hers.id], on[byHand.id], on[ours.id]]).toEqual([false, false, true]);
+    for (const w of [hers, ours, byHand]) await call('DELETE', `/v1/webhooks/${w.id}`, undefined, owner);
     expect((await call('POST', '/v1/contacts', { name: 'No' }, secret)).statusCode).toBe(403);
     expect((await call('GET', '/v1/contacts', undefined, secret)).statusCode).toBe(200);
-    await pg.query(`delete from memberships where user_id = $1`, [adminId]);
+    // What they made signed in ends with them as well, unless someone else has saved it since.
+    expect((await call('PATCH', `/v1/members/${adminId}`, { role: 'admin' }, owner)).statusCode).toBeLessThan(300);
+    const [gone, taken] = [await makeHook({}, admin), await makeHook({}, admin)];
+    expect((await call('PATCH', `/v1/webhooks/${taken.id}`, { events: ['deal.won'], expectedRevision: 0 }, owner)).statusCode).toBe(200);
+    expect((await call('DELETE', `/v1/members/${adminId}`, undefined, owner)).statusCode).toBeLessThan(300);
+    const left = Object.fromEntries(((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).map((w) => [w.id, w.active]));
+    expect([left[gone.id], left[taken.id]]).toEqual([false, true]);
+    for (const w of [gone, taken]) await call('DELETE', `/v1/webhooks/${w.id}`, undefined, owner);
     expect((await call('GET', '/v1/contacts', undefined, secret)).statusCode).toBe(401);
     expect((await call('GET', '/v1/api-keys', undefined, owner)).json().find((k: { id: string }) => k.id === key.id).actsAs).toBeNull();
   });
@@ -135,6 +142,19 @@ describe('API keys', () => {
     expect((await call('DELETE', `/v1/api-keys/${key.key.id}`, undefined, owner)).statusCode).toBe(200);
     const on = Object.fromEntries(((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).map((w) => [w.id, w.active]));
     expect([on[mine.id], on[kept.id], on[theirs.id]]).toEqual([false, true, true]);
+    // One from before, that nobody answers for: saving it as it is makes it theirs.
+    await pg.query('update webhooks set created_by = null where id = $1', [theirs.id]);
+    const look = async () => ((await call('GET', '/v1/webhooks', undefined, owner)).json() as Webhook[]).find((w) => w.id === theirs.id);
+    expect(await look()).toMatchObject({ active: true, ownerless: true });
+    expect((await edit(theirs.id, { url: theirs.url }, owner)).json()).toMatchObject({ active: true, ownerless: false });
+    // Someone who may no longer manage webhooks does not answer for it either.
+    const { rows: [had] } = await pg.query<{ user_id: string; role: string }>('select m.user_id, m.role from memberships m join webhooks w on w.workspace_id = m.workspace_id and w.created_by = m.user_id where w.id = $1', [theirs.id]);
+    await pg.query(`insert into users (id, email, name) values ($1, 'lower@hook.test', 'Lower')`, [key.key.id]);
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) select $1, workspace_id, $1, 'member' from webhooks where id = $2`, [key.key.id, theirs.id]);
+    await pg.query('update webhooks set created_by = $1 where id = $2', [key.key.id, theirs.id]);
+    expect(await look()).toMatchObject({ ownerless: true });
+    await pg.query('update webhooks set created_by = $1 where id = $2', [had!.user_id, theirs.id]);
+    await pg.query('delete from memberships where id = $1', [key.key.id]);
     // A person may turn it on again.
     expect((await edit(mine.id, { expectedRevision: 1, active: true }, owner)).json()).toMatchObject({ active: true });
     for (const w of [mine, kept, theirs]) await call('DELETE', `/v1/webhooks/${w.id}`, undefined, owner);
