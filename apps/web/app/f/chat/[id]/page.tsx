@@ -22,6 +22,8 @@ export default function ChatPage() {
 function Chat({ id }: { id: string }) {
   const [chat, setChat] = useState<PublicChat | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Of a message; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [off, setOff] = useState(false);
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
@@ -65,7 +67,7 @@ function Chat({ id }: { id: string }) {
     if (!text || busy || !chat) return;
     if (tried.current.text !== text) tried.current = { text, id: uuidv7(), key: uuidv7() };
     setBusy(true);
-    setError(null);
+    setFailed(null);
     try {
       const receipt = await api<VisitorReceipt>(`${path}/messages`, {
         method: 'POST', headers: headers(),
@@ -77,7 +79,7 @@ function Chat({ id }: { id: string }) {
       await load();
     } catch (err) {
       if (err instanceof ApiFailure && err.code === 'chat_off') { setOff(true); setChat(null); }
-      else setError(errorMessage(err));
+      else setFailed(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -106,7 +108,7 @@ function Chat({ id }: { id: string }) {
       </header>
       <ChatMessages first={chat.greeting} them={chat.businessName} messages={chat.messages} />
       <form onSubmit={(e) => void send(e)} className="grid gap-3 border-t p-4">
-        {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+        {(failed ?? error) && <p role="alert" className="text-sm text-destructive">{failed ?? error}</p>}
         {askEmail && (
           <div className="grid grid-cols-2 gap-3">
             {!chat.started && <Field label="Your name" htmlFor="v-name"><Input id="v-name" autoComplete="name" maxLength={100} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} /></Field>}

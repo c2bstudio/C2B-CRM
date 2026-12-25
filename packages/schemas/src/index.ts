@@ -1246,14 +1246,19 @@ export interface TaskPage { items: Task[]; nextCursor: string | null }
 export interface TaskCounts { overdue: number; today: number }
 
 /** What a notice is about: a task that is due, a new lead, or a chat a visitor wrote in. */
-export type Notification = { id: string; createdAt: string; readAt: string | null } & (
+export type Notification = { id: string; createdAt: string; readAt: string | null; /** When it woke the phones. */ pushedAt: string | null } & (
   | { kind: 'task_due'; task: Task }
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'support_reply' });
-export interface NotificationList { unread: number; items: Notification[] }
+export interface NotificationList { unread: number; items: Notification[]; /** When this was looked up. */ asOf: string }
+/** `all` is said by a page that copes with kinds it does not know. One still open from before that gets the tasks only. */
+export const listNotificationsQuery = z.strictObject({ all: z.optional(z.literal('1')) });
+export type ListNotificationsQuery = z.infer<typeof listNotificationsQuery>;
 export const readNotificationsInput = z.strictObject({
   ids: z.array(z.uuid({ error: 'Invalid id' })).check(z.minLength(1), z.maxLength(100)),
+  /** The list's `asOf`: a chat with a message since then stays new. */
+  asOf: z.optional(z.iso.datetime()),
 });
 export type ReadNotificationsInput = z.infer<typeof readNotificationsInput>;
 

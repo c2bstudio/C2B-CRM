@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { ProductMetrics } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -16,8 +16,13 @@ const month = (d: string) => new Date(`${d}T00:00:00`).toLocaleDateString(undefi
 export default function ProductPage() {
   const [data, setData] = useState<ProductMetrics | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = useCallback(() => { setError(null); api<ProductMetrics>('/v1/product-metrics').then(setData, (err) => setError(errorMessage(err))); }, []);
-  useEffect(load, [load]);
+  const gen = useRef(0);
+  const load = useCallback(() => {
+    const g = ++gen.current;
+    setError(null);
+    api<ProductMetrics>('/v1/product-metrics').then((m) => { if (g === gen.current) setData(m); }, (err) => { if (g === gen.current) setError(errorMessage(err)); });
+  }, []);
+  useEffect(() => { load(); return () => { gen.current++; }; }, [load]);
   // This week has only begun: the last full one is the number to judge by.
   const week = data?.weeks[1];
   const recent = data?.months.slice(0, 3).reduce((sum, m) => ({ signedUp: sum.signedUp + m.signedUp, activated: sum.activated + m.activated }), { signedUp: 0, activated: 0 });

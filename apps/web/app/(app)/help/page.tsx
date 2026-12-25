@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { SupportChat } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -17,6 +17,8 @@ const hours = (n: number) => (n === 1 ? '1 hour' : n % 24 ? `${n} hours` : n ===
 export default function HelpPage() {
   const [chat, setChat] = useState<SupportChat | null | undefined>();
   const [error, setError] = useState<string | null>(null);
+  /** Of a message or rating; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [body, setBody] = useState('');
   const [busy, setBusy] = useState(false);
   useUnloadWarning(body.trim() !== '');
@@ -38,12 +40,12 @@ export default function HelpPage() {
   async function save(work: () => Promise<unknown>): Promise<void> {
     if (busy) return;
     setBusy(true);
-    setError(null);
+    setFailed(null);
     try {
       await work();
       await load();
     } catch (err) {
-      setError(errorMessage(err));
+      setFailed(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -60,13 +62,14 @@ export default function HelpPage() {
     });
   }
   const rate = (rating: 'good' | 'bad') => void save(() => api('/v1/support/rating', { method: 'POST', body: { rating } }));
-  const problem = error && <p role="alert" className="text-sm text-destructive">{error}</p>;
+  const problem = (failed ?? error) && <p role="alert" className="text-sm text-destructive">{failed ?? error}</p>;
+  const leave = (e: MouseEvent) => { if (body.trim() && !confirm('Leave without sending your message?')) e.preventDefault(); };
 
   return (
     <div className="grid grid-cols-1 gap-6">
       <header>
         <h1 className="text-2xl font-semibold">Help and feedback</h1>
-        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/changelog" className="underline underline-offset-4">what is new</Link> and <Link href="/developers" className="underline underline-offset-4">the API</Link>.</p>
+        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/changelog" onClick={leave} className="underline underline-offset-4">what is new</Link> and <Link href="/developers" onClick={leave} className="underline underline-offset-4">the API</Link>.</p>
       </header>
       {chat === undefined && (error
         ? <div className="flex flex-wrap items-center gap-3">{problem}<Button size="sm" variant="outline" onClick={() => { setError(null); void load(); }}>Try again</Button></div>
@@ -88,6 +91,7 @@ export default function HelpPage() {
           )}
           <form onSubmit={send} className="grid gap-3 border-t p-4">
             {problem}
+            {error && !failed && <div><Button type="button" size="sm" variant="outline" disabled={busy} onClick={() => void load()}>Try again</Button></div>}
             <ChatBox value={body} onChange={setBody} busy={busy} />
           </form>
         </section>

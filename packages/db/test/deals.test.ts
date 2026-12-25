@@ -97,7 +97,13 @@ describe('deals migration backfill', () => {
       await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) }, tempDir);
 
       const preDb = drizzle(pg, { schema }) as unknown as Db;
-      const legacy = await seedWorkspaceWithOwner(preDb, 'Legacy');
+      // In plain SQL: Drizzle names every column of today, and most came later.
+      const legacy = { workspaceId: newId(), ownerId: newId() };
+      const agencyId = newId();
+      await pg.query("insert into agencies (id, name) values ($1, 'Legacy')", [agencyId]);
+      await pg.query("insert into users (id, email, name) values ($1, 'owner@legacy.test', 'Owner')", [legacy.ownerId]);
+      await pg.query("insert into workspaces (id, agency_id, name, slug) values ($1, $2, 'Legacy', 'legacy')", [legacy.workspaceId, agencyId]);
+      await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'owner')", [newId(), legacy.workspaceId, legacy.ownerId]);
 
       await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
 

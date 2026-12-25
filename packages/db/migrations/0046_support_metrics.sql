@@ -16,6 +16,8 @@ alter table product_operator enable row level security;
 alter table product_operator force row level security;
 grant select on product_operator to auth_definer;
 create policy auth_definer_operator on product_operator for select to auth_definer using (true);
+-- Whoever runs the migrations sets it, also where that login is not a superuser and so held to row security.
+create policy product_operator_setup on product_operator to current_user using (true) with check (true);
 
 -- Who asked, when it came from inside the app. No foreign keys: they live in another workspace.
 alter table conversations
@@ -81,6 +83,20 @@ begin
   return next;
 end $$;
 
+/**
+ * What our customers ask for help stays in the inbox. A webhook for chat messages was set up for visitors of a website,
+ * and sends to whoever that person chose. The first message comes before the conversation says who asked, so its token is looked at too.
+ */
+create function support_stays_here() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from conversations c where c.workspace_id = new.workspace_id and c.id = (new.data ->> 'conversationId')::uuid
+      and (c.customer_workspace_id is not null or c.token_hash = support_token())) then return null; end if;
+  return new;
+end $$;
+
 /** False when there is no conversation to rate. */
 create function support_rate(p_rating text) returns uuid
   language sql volatile security definer
@@ -100,9 +116,11 @@ create function notify_support_reply() returns trigger
 begin
   insert into notifications (id, workspace_id, user_id, kind)
     select gen_random_uuid(), m.workspace_id, m.user_id, 'support_reply'
-    from conversations c join memberships m on m.workspace_id = c.customer_workspace_id and m.user_id = c.customer_user_id
+    from conversations c join product_operator o on o.workspace_id = c.workspace_id
+      join memberships m on m.workspace_id = c.customer_workspace_id and m.user_id = c.customer_user_id
     where c.workspace_id = new.workspace_id and c.id = new.conversation_id
-      and not exists (select from notifications n where n.workspace_id = m.workspace_id and n.user_id = m.user_id and n.kind = 'support_reply' and n.read_at is null);
+      and not exists (select from notifications n where n.workspace_id = m.workspace_id and n.user_id = m.user_id and n.kind = 'support_reply' and n.read_at is null)
+    for key share of m; -- waits: someone who tried to leave and could not still gets it
   return null;
 end $$;
 
@@ -164,8 +182,10 @@ alter function support_token() owner to auth_definer;
 alter function support_chat() owner to auth_definer;
 alter function support_send(uuid, uuid, text) owner to auth_definer;
 alter function support_rate(text) owner to auth_definer;
+alter function support_stays_here() owner to auth_definer;
 alter function notify_support_reply() owner to auth_definer;
 alter function product_metrics() owner to auth_definer;
+create trigger trg_webhook_deliveries_support before insert on webhook_deliveries for each row when (new.event = 'message.received') execute function support_stays_here();
 create trigger trg_messages_support_reply after insert on messages for each row when (new.direction = 'out') execute function notify_support_reply();
-revoke all on function is_operator(), support_token(), support_chat(), support_send(uuid, uuid, text), support_rate(text), notify_support_reply(), product_metrics() from public;
+revoke all on function is_operator(), support_token(), support_chat(), support_send(uuid, uuid, text), support_rate(text), support_stays_here(), notify_support_reply(), product_metrics() from public;
 grant execute on function is_operator(), support_chat(), support_send(uuid, uuid, text), support_rate(text), product_metrics() to app_user;

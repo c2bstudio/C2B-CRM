@@ -1,6 +1,7 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { newId } from '@c2b/db';
 import type { NotificationList } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -54,8 +55,31 @@ describe('push', () => {
 it('lists notices of leads and drops one whose lead was deleted', async () => {
   const { secret } = (await call('POST', '/v1/intake-keys', { name: 'Website' }, owner)).json();
   const { id } = (await call('POST', '/v1/intake/leads', { name: 'Asha' }, secret)).json();
-  const mine = async () => (await call('GET', '/v1/notifications', undefined, owner)).json() as NotificationList;
+  const mine = async () => (await call('GET', '/v1/notifications?all=1', undefined, owner)).json() as NotificationList;
   expect(await mine()).toMatchObject({ unread: 1, items: [{ kind: 'lead_new', readAt: null, lead: { id, name: 'Asha' } }] });
+  // A page from before there were other kinds than tasks.
+  expect((await call('GET', '/v1/notifications', undefined, owner)).json()).toMatchObject({ unread: 0, items: [] });
+  expect((await call('GET', '/v1/notifications?all=yes', undefined, owner)).statusCode).toBe(400);
   await call('DELETE', `/v1/leads/${id}`, undefined, owner);
-  expect(await mine()).toEqual({ unread: 0, items: [] });
+  expect(await mine()).toEqual({ unread: 0, items: [], asOf: expect.any(String) });
+});
+
+it('keeps a chat new when a message came after the list was shown', async () => {
+  const ws = (await pg.query<{ id: string }>(`select workspace_id as id from memberships m join users u on u.id = m.user_id where u.email = 'ravi@push.test'`)).rows[0]!.id;
+  const [widget, chat] = [newId(), newId()];
+  const write = () => pg.query(`insert into messages (id, workspace_id, conversation_id, direction, body) values ($1, $2, $3, 'in', 'Hello')`, [newId(), ws, chat]);
+  await pg.query('insert into chat_widgets (id, workspace_id) values ($1, $2)', [widget, ws]);
+  await pg.query(`insert into conversations (id, workspace_id, widget_id, channel, token_hash) values ($1, $2, $3, 'chat', sha256('push'))`, [chat, ws, widget]);
+  await write();
+  const list = async () => (await call('GET', '/v1/notifications?all=1', undefined, owner)).json() as NotificationList;
+  const shown = await list();
+  expect(shown).toMatchObject({ unread: 1, items: [{ kind: 'message_new' }] });
+  const read = (asOf: string) => call('POST', '/v1/notifications/read', { ids: shown.items.map((n) => n.id), asOf }, owner);
+  await write();
+  expect((await read(shown.asOf)).statusCode).toBe(204);
+  const now = await list();
+  expect(now.unread).toBe(1);
+  expect((await read('yesterday')).statusCode).toBe(400);
+  expect((await read(now.asOf)).statusCode).toBe(204);
+  expect((await list()).unread).toBe(0);
 });

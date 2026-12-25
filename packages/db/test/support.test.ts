@@ -3,7 +3,7 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { newId } from '../src/ids.js';
 import { withTenant, type Db } from '../src/tenant.js';
-import { seedWorkspaceWithOwner, testDb } from './helpers.js';
+import { ownedDb, seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0046: help inside the app reaches the workspace that runs the product, and only it sees the metrics.
 
@@ -23,6 +23,25 @@ beforeAll(async () => {
   us = await seedWorkspaceWithOwner(db, 'Operator');
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
+});
+
+it('is set up by the owner of the database, also one who is not a superuser, and old notices are not pushed', async () => {
+  const { pg: owned, up, asOwner } = await ownedDb('0045_');
+  try {
+    const [agency, ws, person, task] = [newId(), newId(), newId(), newId()];
+    await owned.query(`insert into agencies (id, name) values ($1, 'A')`, [agency]);
+    await owned.query(`insert into workspaces (id, agency_id, name, slug) values ($1, $2, 'W', 'w')`, [ws, agency]);
+    await owned.query(`insert into users (id, email, name) values ($1, 'p@old.test', 'P')`, [person]);
+    await owned.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'owner')`, [newId(), ws, person]);
+    await owned.query(`insert into tasks (id, workspace_id, title, create_hash) values ($1, $2, 'Call', sha256('x'))`, [task, ws]);
+    await owned.query(`insert into notifications (id, workspace_id, user_id, kind, task_id) values ($1, $2, $3, 'task_due', $4)`, [newId(), ws, person, task]);
+    await up();
+    expect((await owned.query(`select pushed_at = created_at as old from notifications`)).rows).toEqual([{ old: true }]);
+    await asOwner(() => owned.query(`insert into product_operator (workspace_id) values ($1)`, [ws]));
+    expect((await owned.query(`select workspace_id from product_operator`)).rows).toEqual([{ workspace_id: ws }]);
+  } finally {
+    await owned.close();
+  }
 });
 
 describe('help', () => {
@@ -53,6 +72,25 @@ describe('help', () => {
     expect((await chat(a))!.history!.messages.map((m) => m.body)).toEqual(['Hello', 'Anyone?']);
     expect((await chat(b))!.history!.messages.map((m) => m.body)).toEqual(['Mine']);
     expect(await ask(a, sql`select 1 from conversations`)).toEqual([]);
+    for (const [table, set, check] of [['conversations', 'customer_user_id = null', 'ck_conversations_customer'], ['conversations', "customer_workspace = ' '", 'customer_workspace_check'], ['conversations', "rating = 'fine'", 'rating_check'],
+      ['product_operator', 'reply_within_hours = 0', 'reply_within_hours_check'], ['product_operator', 'reply_within_hours = 169', 'reply_within_hours_check']]) {
+      await expect(pg.query(`update ${table} set ${set}`)).rejects.toThrow(check);
+    }
+  });
+
+  it('sends no question on to a webhook, only what website visitors write', async () => {
+    await pg.query(`insert into webhooks (id, workspace_id, url, events, create_hash) values ($1, $2, 'https://x.example.com/x', array['message.received'], sha256('x'))`, [newId(), us.workspaceId]);
+    const sent = async () => (await pg.query(`select 1 from webhook_deliveries`)).rows.length;
+    const c = await seedWorkspaceWithOwner(db, 'Gamma');
+    await write(c, 'Private');
+    await write(c, 'More');
+    expect(await sent()).toBe(0);
+    const [widget] = (await pg.query<{ id: string }>(`select id from chat_widgets`)).rows;
+    await pg.query(`select * from chat_send($1, sha256('visitor'), $2, $3, 'Hi', null, null)`, [widget!.id, newId(), newId()]);
+    expect(await sent()).toBe(1);
+    await pg.query(`delete from messages where conversation_id in (select id from conversations where customer_workspace_id is null)`);
+    await pg.query(`delete from conversations where customer_workspace_id is null`);
+    await pg.query(`update workspaces set deleted_at = now() where id = $1`, [c.workspaceId]); // not counted below
   });
 
   it('tells the asker once about answers, never about notes, and takes a rating only after one', async () => {

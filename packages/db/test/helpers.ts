@@ -1,8 +1,11 @@
+import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGlite } from '@electric-sql/pglite';
 import { citext } from '@electric-sql/pglite/contrib/citext';
 import { pg_trgm } from '@electric-sql/pglite/contrib/pg_trgm';
 import { drizzle } from 'drizzle-orm/pglite';
-import { migrate } from '../src/migrate.js';
+import { migrate, MIGRATIONS_DIR } from '../src/migrate.js';
 import * as schema from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, type Db } from '../src/tenant.js';
@@ -13,6 +16,29 @@ export async function testDb(): Promise<{ db: Db; pg: PGlite }> {
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
   return { db, pg };
+}
+
+/**
+ * A database as managed hosts give it: its owner is no superuser, so row security holds for them too. Has the
+ * migrations before `before`; `up` runs the rest. Queries outside `asOwner` are a superuser's.
+ */
+export async function ownedDb(before = '~') {
+  const pg = new PGlite({ extensions: { citext, pg_trgm } });
+  await pg.exec(`create role plain_owner createrole; alter schema public owner to plain_owner;
+    do $$ begin execute format('grant create on database %I to plain_owner', current_database()); end $$`);
+  const asOwner = async <T>(work: () => Promise<T>): Promise<T> => {
+    await pg.exec('set role plain_owner');
+    try { return await work(); } finally { await pg.exec('reset role'); }
+  };
+  const up = (dir?: string) => asOwner(() => migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) }, dir));
+  const dir = await mkdtemp(join(tmpdir(), 'c2b-owned-'));
+  try {
+    for (const f of await readdir(MIGRATIONS_DIR)) if (f.endsWith('.sql') && f < before) await copyFile(join(MIGRATIONS_DIR, f), join(dir, f));
+    await up(dir);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+  return { pg, up, asOwner };
 }
 
 /** Creates an owner, an agency and one workspace, the way sign-up does. */

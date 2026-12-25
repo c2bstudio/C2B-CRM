@@ -37,6 +37,16 @@ it('carries a question to our inbox with the workspace on it, and the answer bac
   expect([(await me(us)).operator, (await me(asker)).operator]).toEqual([true, false]);
   expect(await chat()).toMatchObject({ businessName: 'operator Studio', started: false, online: false, replyWithinHours: 24 });
 
+  // A first message with an id that is used elsewhere is refused, and leaves no empty conversation behind.
+  const used = newId();
+  const widget = (await pg.query<{ id: string; workspace_id: string }>('select id, workspace_id from chat_widgets')).rows[0]!;
+  await pg.query(`insert into conversations (id, workspace_id, channel, widget_id, token_hash) values ($1, $2, 'chat', $3, sha256('x'))`, [used, widget.workspace_id, widget.id]);
+  await pg.query(`insert into messages (id, workspace_id, conversation_id, direction, body) values ($1, $2, $1, 'in', 'Taken')`, [used, widget.workspace_id]);
+  expect((await write('Mine', used)).statusCode).toBe(409);
+  expect(await chat()).toMatchObject({ started: false });
+  await pg.query('delete from messages where id = $1', [used]);
+  await pg.query('delete from conversations where id = $1', [used]);
+
   const id = newId();
   for (let i = 0; i < 2; i++) expect((await write('How do I add a lead?', id)).statusCode).toBe(204);
   expect((await write('Something else', id)).statusCode).toBe(409);
@@ -46,7 +56,12 @@ it('carries a question to our inbox with the workspace on it, and the answer bac
 
   expect((await call('POST', `/v1/inbox/${items[0]!.id}/messages`, { id: newId(), kind: 'reply', body: 'Press Add' }, us)).statusCode).toBe(201);
   expect(await chat()).toMatchObject({ started: true, messages: [{ mine: true }, { mine: false, author: 'operator', body: 'Press Add' }] });
-  expect(((await call('GET', '/v1/notifications', undefined, asker)).json() as NotificationList)).toMatchObject({ unread: 1, items: [{ kind: 'support_reply' }] });
+  expect(((await call('GET', '/v1/notifications?all=1', undefined, asker)).json() as NotificationList)).toMatchObject({ unread: 1, items: [{ kind: 'support_reply' }] });
+  // Off again: refused, and not kept.
+  await pg.query('update chat_widgets set enabled = false');
+  expect((await call('POST', '/v1/support/rating', { rating: 'bad' }, asker)).statusCode).toBe(404);
+  expect((await pg.query('select 1 from conversations where rating is not null')).rows).toEqual([]);
+  await pg.query('update chat_widgets set enabled = true');
   expect((await call('POST', '/v1/support/rating', { rating: 'good' }, asker)).statusCode).toBe(204);
   expect(((await call('GET', '/v1/inbox', undefined, us)).json() as ConversationPage).items[0]!.rating).toBe('good');
 });

@@ -14,7 +14,8 @@ export class PushService {
   private readonly key = pushKey();
   constructor(@Inject(DB) private readonly db: Db) {}
 
-  setup(): PushSetup {
+  setup(ctx: AuthContext): PushSetup {
+    assertCan(ctx.role, 'tasks.read');
     return { publicKey: this.key?.publicKey ?? null };
   }
 

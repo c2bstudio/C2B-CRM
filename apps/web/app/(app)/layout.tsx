@@ -230,7 +230,8 @@ function useNotifications(workspaceId: string) {
   const list = state?.ws === workspaceId ? state.list : null;
   const load = useCallback(() => {
     const g = ++gen.current;
-    api<NotificationList>('/v1/notifications').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: next }); }, () => {}); // tried again in a minute
+    // A tab left open may get kinds that came after it: those it leaves out.
+    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: { ...next, items: next.items.filter(notice) } }); }, () => {}); // tried again in a minute
   }, [workspaceId]);
   useEffect(() => {
     load();
@@ -243,7 +244,7 @@ function useNotifications(workspaceId: string) {
   const markRead = () => {
     const ids = list?.items.filter((n) => !n.readAt).map((n) => n.id) ?? [];
     if (!ids.length) return;
-    api('/v1/notifications/read', { method: 'POST', body: { ids } }).then(load, () => {}); // still unread: opening it again retries
+    api('/v1/notifications/read', { method: 'POST', body: { ids, asOf: list!.asOf } }).then(load, () => {}); // still unread: opening it again retries
   };
   return { list, markRead };
 }

@@ -11,8 +11,8 @@ export class PushController {
   constructor(private readonly push: PushService) {}
 
   @Get()
-  setup(): PushSetup {
-    return this.push.setup();
+  setup(@Auth() auth: AuthContext): PushSetup {
+    return this.push.setup(auth);
   }
 
   @Post('subscriptions')

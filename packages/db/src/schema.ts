@@ -1008,6 +1008,7 @@ export const pushSubscriptions = pgTable('push_subscriptions', {
   foreignKey({ name: 'fk_push_subscriptions_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }).onDelete('cascade'),
   unique('uq_push_subscriptions_ws_id').on(t.workspaceId, t.id),
   unique('uq_push_subscriptions_endpoint').on(t.workspaceId, t.userId, t.endpoint),
+  index('idx_push_subscriptions_endpoint').on(t.endpoint),
   check('push_subscriptions_endpoint_check', sql`endpoint ~ '^https://[^\\s]+$' and char_length(endpoint) <= 1000`),
 ]);
 

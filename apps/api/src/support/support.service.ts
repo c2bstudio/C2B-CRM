@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Inject, Inj
 import type { Observable } from 'rxjs';
 import { newId, sql, withTenant, type Db, type Tx } from '@c2b/db';
 import type { ProductMetrics, RateSupportInput, SupportChat, SupportMessageInput, VisitorMessage } from '@c2b/schemas';
+import { assertCan } from '../permissions.js';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext } from '../auth/auth.service.js';
 import { limitChat, limitChatSend } from '../auth/rate-limit.js';
@@ -23,6 +24,7 @@ export class SupportService {
 
   /** Every role may ask for help. */
   async open(ctx: AuthContext): Promise<{ chat: SupportChat | null }> {
+    assertCan(ctx.role, 'support.use');
     const found = await this.find(ctx);
     if (!found) return { chat: null };
     return {
@@ -34,26 +36,35 @@ export class SupportService {
   }
 
   async write(ctx: AuthContext, input: SupportMessageInput, ip: string): Promise<void> {
+    assertCan(ctx.role, 'support.use');
     await limitChatSend(ip);
     await limitChat(`support:${ctx.workspaceId}:${ctx.userId}`);
     const body = clean(input.body);
     if (!body) throw new BadRequestException({ error: { code: 'invalid_input', message: 'body: Write a message' } });
-    const [saved] = await this.inTenant(ctx, async (tx) => rows<{ conversation_id: string; workspace_id: string; saved: boolean }>(await tx.execute(sql`
-      select * from support_send(${newId()}::uuid, ${input.id}::uuid, ${body})`)));
-    if (!saved) throw none();
-    if (!saved.saved) throw new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
+    const saved = await this.inTenant(ctx, async (tx) => {
+      const [row] = rows<{ conversation_id: string; workspace_id: string; saved: boolean }>(await tx.execute(sql`
+        select * from support_send(${newId()}::uuid, ${input.id}::uuid, ${body})`));
+      if (!row) throw none();
+      // Refused in here, so the conversation it opened goes too.
+      if (!row.saved) throw new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
+      return row;
+    });
     this.live.tell(team(saved.workspace_id), { id: saved.conversation_id });
     this.live.tell(visitor(saved.conversation_id));
   }
 
   async rate(ctx: AuthContext, { rating }: RateSupportInput): Promise<void> {
-    const found = await this.find(ctx);
-    const [rated] = await this.inTenant(ctx, async (tx) => rows<{ id: string | null }>(await tx.execute(sql`select support_rate(${rating}) as id`)));
-    if (!found || !rated?.id) throw none();
-    this.live.tell(team(found.workspaceId), { id: rated.id });
+    assertCan(ctx.role, 'support.use');
+    const rated = await this.inTenant(ctx, async (tx) => {
+      const [row] = rows<{ c: Found | null; id: string | null }>(await tx.execute(sql`select support_chat() as c, support_rate(${rating}) as id`));
+      if (!row?.c || !row.id) throw none(); // in here, so a rating given to a chat that is off is not kept
+      return { workspaceId: row.c.workspaceId, id: row.id };
+    });
+    this.live.tell(team(rated.workspaceId), { id: rated.id });
   }
 
   async events(ctx: AuthContext, token: string): Promise<Observable<MessageEvent>> {
+    assertCan(ctx.role, 'support.use');
     const found = await this.find(ctx);
     if (!found?.history) throw none();
     return this.live.stream(visitor(found.history.id), `user:${ctx.userId}`, 12, async () => {
@@ -62,6 +73,7 @@ export class SupportService {
   }
 
   async metrics(ctx: AuthContext): Promise<ProductMetrics> {
+    assertCan(ctx.role, 'product.metrics');
     const [row] = await this.inTenant(ctx, async (tx) => rows<{ m: ProductMetrics | null }>(await tx.execute(sql`select product_metrics() as m`)));
     if (!row?.m) throw new ForbiddenException({ error: { code: 'forbidden', message: 'Your role does not allow this' } });
     return row.m;

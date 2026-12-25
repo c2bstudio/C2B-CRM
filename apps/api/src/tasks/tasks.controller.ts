@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  createTaskInput, listTasksQuery, readNotificationsInput, updateTaskInput,
-  type CreateTaskInput, type ListTasksQuery, type NotificationList, type ReadNotificationsInput,
+  createTaskInput, listNotificationsQuery, listTasksQuery, readNotificationsInput, updateTaskInput,
+  type CreateTaskInput, type ListNotificationsQuery, type ListTasksQuery, type NotificationList, type ReadNotificationsInput,
   type Task, type TaskCounts, type TaskPage, type UpdateTaskInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
@@ -56,13 +56,13 @@ export class TasksController {
   }
 
   @Get('notifications')
-  notifications(@Auth() auth: AuthContext): Promise<NotificationList> {
-    return this.tasks.notifications(auth);
+  notifications(@Auth() auth: AuthContext, @Query(new ZodPipe(listNotificationsQuery)) query: ListNotificationsQuery): Promise<NotificationList> {
+    return this.tasks.notifications(auth, query.all !== undefined);
   }
 
   @Post('notifications/read')
   @HttpCode(204)
   markRead(@Auth() auth: AuthContext, @Body(new ZodPipe(readNotificationsInput)) body: ReadNotificationsInput): Promise<void> {
-    return this.tasks.markRead(auth, body.ids);
+    return this.tasks.markRead(auth, body);
   }
 }

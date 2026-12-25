@@ -1,7 +1,7 @@
 import { createPublicKey, verify } from 'node:crypto';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { chatWidgets, conversationReads, leads, notifications, pushSubscriptions } from '../src/schema.js';
+import { chatWidgets, conversationReads, leads, notifications, pushSubscriptions, tasks } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, type Db } from '../src/tenant.js';
 import { pushAuthorization, pushKey, sendPushes } from '../src/push.js';
@@ -60,9 +60,12 @@ describe('notices', () => {
     await say();
     await say();
     expect(await about()).toEqual([false]);
-    await as(member, (tx) => tx.insert(conversationReads).values({ workspaceId: a.workspaceId, conversationId: chat, userId: member, readAt: new Date() }));
+    await as(member, (tx) => tx.insert(conversationReads).values({ workspaceId: a.workspaceId, conversationId: chat, userId: member, readAt: sql`now()` }));
     expect(await about()).toEqual([true]);
     await say();
+    expect(await about()).toEqual([true, false]);
+    // Read up to an earlier message only: the newer one is still news.
+    await as(member, (tx) => tx.update(conversationReads).set({ readAt: sql`now() - interval '1 hour'` }).where(eq(conversationReads.conversationId, chat)));
     expect(await about()).toEqual([true, false]);
     expect((await mine(admin)).filter((n) => n.conversationId)).toEqual([]);
   });
@@ -91,9 +94,49 @@ describe('push', () => {
     await addLead(a.ownerId, { ownerId: member });
     await pg.query(`update notifications set created_at = now() - interval '2 hours' where pushed_at is null`);
     expect(await push()).toEqual([]);
+    expect((await pg.query(`select 1 from notifications where created_at < now() - interval '1 hour' and pushed_at is distinct from created_at`)).rows).toEqual([]);
+    // Deleted, or given to someone else, before its push went out.
     await addLead(a.ownerId, { ownerId: member });
+    await pg.query(`update leads set deleted_at = now() where id = (select lead_id from notifications where pushed_at is null and user_id = $1)`, [member]);
+    expect(await push()).toEqual([]);
+    await addLead(a.ownerId, { ownerId: member });
+    await pg.query(`update workspaces set deleted_at = now() where id = $1`, [a.workspaceId]);
+    expect(await push()).toEqual([]);
+    await pg.query(`update workspaces set deleted_at = null where id = $1`, [a.workspaceId]);
+    const task = newId();
+    await as(a.ownerId, (tx) => tx.insert(tasks).values({ id: task, workspaceId: a.workspaceId, title: 'Call', assigneeId: member, createHash: Buffer.alloc(32) }));
+    const due = () => pg.query(`insert into notifications (id, workspace_id, user_id, kind, task_id) values ($1, $2, $3, 'task_due', $4)`, [newId(), a.workspaceId, member, task]);
+    await due();
+    expect(await push()).toEqual([]);
+    await pg.query(`update tasks set reminded_at = now() where id = $1`, [task]);
+    await due();
+    expect(await push()).toHaveLength(2);
+    await addLead(a.ownerId, { ownerId: member });
+    // The same browser is on in another workspace too: a dead one goes everywhere.
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), b.workspaceId, member]);
+    await pg.query(`insert into push_subscriptions (id, workspace_id, user_id, endpoint) select gen_random_uuid(), $1, user_id, endpoint from push_subscriptions where user_id = $2`, [b.workspaceId, member]);
     expect(await push(410)).toHaveLength(2);
+    expect((await pg.query(`select 1 from push_subscriptions where user_id = $1`, [member])).rows).toEqual([]);
     expect(await as(member, (tx) => tx.select().from(pushSubscriptions))).toEqual([]);
+  });
+
+  it('one bad address or failed send does not cost the others theirs', async () => {
+    await device(member, 'https://[');
+    await device(member, 'https://fcm.googleapis.com/down');
+    await device(member, 'https://fcm.googleapis.com/refused');
+    await device(member, 'https://fcm.googleapis.com/up');
+    await addLead(a.ownerId, { ownerId: member });
+    const woke: string[] = [];
+    await expect(sendPushes(db, key, async (url) => {
+      if (url.endsWith('down')) return { status: null, error: 'connection' };
+      if (url.endsWith('refused')) return { status: 403, error: 'http' };
+      woke.push(url);
+      return { status: 201, error: null };
+    })).rejects.toThrow('2 of 4 pushes failed');
+    expect(woke).toEqual(['https://fcm.googleapis.com/up']);
+    expect((await as(member, (tx) => tx.select({ e: pushSubscriptions.endpoint }).from(pushSubscriptions))).map((d) => d.e).sort())
+      .toEqual(['https://fcm.googleapis.com/down', 'https://fcm.googleapis.com/refused', 'https://fcm.googleapis.com/up']);
+    await pg.query(`delete from push_subscriptions where user_id = $1`, [member]);
   });
 
   it('keeps devices to their person', async () => {

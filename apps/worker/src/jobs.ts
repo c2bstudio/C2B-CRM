@@ -13,11 +13,14 @@ const REMINDER_BATCH = 500;
 async function forMostOfAMinute(work: () => Promise<number>): Promise<number> {
   const until = Date.now() + 50_000;
   let done = 0;
+  let trouble: unknown;
   while (Date.now() < until) {
-    const n = await work();
+    // Trouble with one address or workspace does not hold up the others; the job still says so at the end.
+    const n = await work().catch((err: unknown) => { trouble ??= err ?? new Error('failed'); return 0; });
     done += n;
     if (!n) await new Promise((r) => setTimeout(r, 3000));
   }
+  if (trouble) throw trouble;
   return done;
 }
 

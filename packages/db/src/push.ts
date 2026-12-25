@@ -32,14 +32,22 @@ export function pushAuthorization(key: PushKey, endpoint: string, now = Date.now
   return `vapid t=${head}.${sign('sha256', Buffer.from(head), { key: key.privateKey, dsaEncoding: 'ieee-p1363' }).toString('base64url')}, k=${key.publicKey}`;
 }
 
-/** Wakes the devices of everyone with a new notice. Answers how many. */
+/** Wakes the devices of everyone with a new notice. Answers how many pushes were accepted. */
 export async function sendPushes(db: Db, key: PushKey, post: WebhookPost = postWebhook): Promise<number> {
-  const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from push_claim(200)`))) as unknown as { rows: { id: string; endpoint: string }[] };
-  for (let i = 0; i < rows.length; i += 20) {
-    await Promise.all(rows.slice(i, i + 20).map(async (s) => {
-      const { status } = await post(s.endpoint, { authorization: pushAuthorization(key, s.endpoint), ttl: '86400', urgency: 'high' }, '');
-      if (status === 404 || status === 410) await asJobRunner(db, (tx) => tx.execute(sql`select push_gone(${s.id}::uuid)`));
+  const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from push_claim(40)`))) as unknown as { rows: { id: string; endpoint: string }[] };
+  let [failed, gone] = [0, 0];
+  for (let i = 0; i < rows.length; i += 40) {
+    // Claimed already, so one that fails must not take the others with it.
+    const done = await Promise.allSettled(rows.slice(i, i + 40).map(async (s) => {
+      const status = URL.canParse(s.endpoint)
+        ? (await post(s.endpoint, { authorization: pushAuthorization(key, s.endpoint), ttl: '86400', urgency: 'high' }, '')).status : 410;
+      if (status === 404 || status === 410) {
+        gone++;
+        await asJobRunner(db, (tx) => tx.execute(sql`select push_gone(${s.id}::uuid)`));
+      } else if (status === null || status < 200 || status >= 300) throw new Error('not accepted');
     }));
+    failed += done.filter((d) => d.status === 'rejected').length;
   }
-  return rows.length;
+  if (failed) throw new Error(`${failed} of ${rows.length} pushes failed`);
+  return rows.length - gone;
 }
