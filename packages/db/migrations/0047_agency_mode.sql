@@ -32,6 +32,9 @@ create function client_keeps_who_it_raised() returns trigger
   set search_path = public, pg_temp
   as $$
 begin
+  -- Getting back what the agency gave them, after the client had lowered it, is not more: they go when the agency lets them go.
+  if old.from_agency and exists (select from workspaces w join agency_members a on a.agency_id = w.agency_id and a.user_id = new.user_id where w.id = new.workspace_id
+    and array_position(array['viewer', 'member', 'admin', 'owner'], new.role) <= array_position(array['viewer', 'member', 'admin', 'owner'], a.role)) then return new; end if;
   -- Someone the agency has let go, who is still an owner here, is not the client either.
   if not exists (select from workspaces w join agency_members a on a.agency_id = w.agency_id and a.user_id = app_actor_id() where w.id = new.workspace_id)
     and not exists (select from memberships m where m.workspace_id = new.workspace_id and m.user_id = app_actor_id() and m.from_agency) then
