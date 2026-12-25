@@ -102,19 +102,10 @@ it('lets people in and out of the agency’s workspaces', async () => {
   expect((await call('GET', '/v1/auth/me', undefined, staff)).statusCode).toBe(401);
 });
 
-it('hands a workspace over once the client owns it, and shows clients nothing of the agency', async () => {
-  const { id } = await open('Leaving');
-  const release = (ownerId: string, token = owner, keepIds: string[] = []) => call('POST', `/v1/agency/accounts/${id}/release`, { ownerId, keepIds }, token);
-  const owners = async () => (await agency()).accounts.find((a) => a.id === id)!.owners;
-  expect((await release((await me()).user.id)).json().error.code).toBe('no_owner');
-  for (const bad of [undefined, { ownerId: newId() }, { ownerId: newId(), keepIds: ['x'] }]) expect((await call('POST', `/v1/agency/accounts/${id}/release`, bad)).statusCode).toBe(400);
-  expect(await owners()).toEqual([]);
+it('shows clients nothing of the agency, and leaves their invitations to them', async () => {
+  const { id } = await open('Clinic');
   await go(id);
-  const hook = (await call('POST', '/v1/webhooks', { id: newId(), url: 'https://x.example.com/x', events: ['lead.created'] })).json() as IssuedWebhook;
   const client = await invite('client', 'admin');
-  const clientId = (await me(client)).user.id;
-  const [works, helps] = [await invite('works', 'member'), await invite('helps', 'admin')];
-  const worksId = (await me(works)).user.id;
   expect((await me(client)).agency).toBe(false);
   expect((await call('GET', '/v1/agency', undefined, client)).statusCode).toBe(403);
   expect((await call('POST', '/v1/agency/accounts', { id: newId(), name: 'Mine', snapshotId: null }, client)).statusCode).toBe(403);
@@ -122,50 +113,18 @@ it('hands a workspace over once the client owns it, and shows clients nothing of
   for (const [method, path, body] of [['POST', 'snapshots', { id: newId(), name: 'Mine' }], ['DELETE', `snapshots/${snapshot!.id}`], ['POST', `snapshots/${snapshot!.id}/push`, { workspaceIds: [id] }]] as const) {
     expect((await call(method, `/v1/agency/${path}`, body, client)).statusCode).toBe(403);
   }
-  expect((await call('PATCH', `/v1/members/${clientId}`, { role: 'owner' })).statusCode).toBeLessThan(300);
-  expect((await release(clientId)).json().error.code).toBe('open_now');
-  await go(home);
-  expect((await release(clientId, other)).statusCode).toBe(404);
-  expect(await owners()).toEqual([{ userId: clientId, name: 'client', email: 'client@agency.test' }]);
-  expect((await agency()).accounts.find((a) => a.id === id)!.invited.map((p) => p.name)).toEqual(['client', 'works', 'helps']);
   // Whom the client's own people invited is not invited over it by the agency: that would make them the agency's, with another role.
-  await go(id);
   const ask = (role: string, token = owner) => call('POST', '/v1/invitations', { email: 'Colleague@agency.test', role }, token);
   expect((await ask('viewer', client)).statusCode).toBe(201);
   const no = await ask('admin');
   expect([no.statusCode, no.json().error.code]).toEqual([409, 'already_invited']);
-  const open1 = (await pg.query<{ id: string; role: string; by_agency: boolean }>("select id, role, by_agency from invitations where email = 'colleague@agency.test'")).rows;
-  expect(open1).toMatchObject([{ role: 'viewer', by_agency: false }]);
+  const kept = (await pg.query<{ role: string; by_agency: boolean }>("select role, by_agency from invitations where email = 'colleague@agency.test'")).rows;
+  expect(kept).toMatchObject([{ role: 'viewer', by_agency: false }]);
   expect((await ask('member', client)).statusCode).toBe(201);
   await pg.query("update invitations set expires_at = now() - interval '1 minute' where email = 'colleague@agency.test'");
   expect((await ask('admin')).statusCode).toBe(201); // theirs had run out
   expect((await ask('viewer', client)).statusCode).toBe(201); // the client may
   await go(home);
-  // A client who gave the agency less has not left this to it.
-  const mine = async (role: string) => pg.query('update memberships set role = $1 where workspace_id = $2 and user_id = $3', [role, id, (await me()).user.id]);
-  await mine('admin');
-  expect((await release(clientId)).statusCode).toBe(403);
-  await mine('owner');
-  expect((await release(clientId, owner, [worksId])).statusCode).toBe(204);
-  // Whoever the agency invited stays only when it was said they are the client's.
-  expect([(await call('GET', '/v1/auth/me', undefined, works)).statusCode, (await call('GET', '/v1/auth/me', undefined, helps)).statusCode]).toEqual([200, 401]);
-  expect((await go(id)).statusCode).toBe(403);
-  expect((await me(client)).agency).toBe(true);
-  expect((await agency()).accounts.map((a) => a.name)).not.toContain('Leaving');
-  // The agency knows where its webhooks go and what they sign with: on again only with an address and a secret given since.
-  const [off] = (await call('GET', '/v1/webhooks', undefined, client)).json() as Webhook[];
-  expect(off).toMatchObject({ id: hook.id, active: false, handedOver: true });
-  const edit = (body: object) => call('PATCH', `/v1/webhooks/${hook.id}`, body, client);
-  for (const half of [{}, { newSecret: true }, { url: off!.url }, { url: off!.url, newSecret: true }]) {
-    const no = await edit({ active: true, expectedRevision: off!.revision, ...half });
-    expect([no.statusCode, no.json().error.code]).toEqual([409, 'handed_over']);
-  }
-  const ready = (await edit({ url: off!.url, newSecret: true, expectedRevision: off!.revision })).json() as IssuedWebhook;
-  expect(ready).toMatchObject({ active: false, handedOver: false });
-  expect(ready.secret).not.toBe(hook.secret);
-  expect((await pg.query('select old_secret_version from webhooks where id = $1', [hook.id])).rows).toEqual([{ old_secret_version: null }]);
-  expect((await edit({ active: true, expectedRevision: ready.revision })).json()).toMatchObject({ active: true });
-  expect((await call('GET', `/v1/webhooks/${hook.id}/deliveries`, undefined, client)).statusCode).toBe(200);
 });
 
 it('checks what is sent, and keeps other agencies out', async () => {
@@ -175,9 +134,17 @@ it('checks what is sent, and keeps other agencies out', async () => {
   const sent = [];
   for (const id of [plain.id, plain.id, plain.id.toUpperCase()]) sent.push((await call('POST', '/v1/agency/accounts', { ...plain, id })).statusCode);
   expect(sent).toEqual([201, 200, 200]);
+  // The same request twice at once is one workspace; with another name it is refused.
+  const same = newId();
+  const both = await Promise.all([0, 1].map(() => call('POST', '/v1/agency/accounts', { id: same, name: 'At once', snapshotId: snapshot!.id })));
+  expect(both.map((r) => r.statusCode).toSorted()).toEqual([200, 201]);
+  expect((await call('POST', '/v1/agency/accounts', { id: same, name: 'At twice', snapshotId: snapshot!.id })).json().error.code).toBe('id_taken');
+  // What it was asked for with counts, not what it is called by now.
+  await pg.query("update workspaces set name = 'Renamed' where id = $1", [same]);
+  expect((await call('POST', '/v1/agency/accounts', { id: same, name: 'At once', snapshotId: snapshot!.id })).statusCode).toBe(200);
+  expect((await pg.query("select diff from audit_logs where entity_id = $1 and action = 'workspace.created'", [same])).rows).toEqual([{ diff: null }]);
   expect((await call('POST', '/v1/agency/people', { userId: newId(), role: 'viewer' })).statusCode).toBe(400);
   expect((await call('POST', '/v1/agency/snapshots', { id: newId(), name: ' ' })).statusCode).toBe(400);
-  expect((await call('POST', '/v1/agency/accounts/x/release', { ownerId: newId(), keepIds: [] })).statusCode).toBe(404);
   expect((await call('DELETE', '/v1/agency/snapshots/x')).statusCode).toBe(404);
   expect((await call('POST', `/v1/agency/snapshots/${snapshot!.id}/push`, { workspaceIds: [] })).statusCode).toBe(400);
   expect((await call('POST', `/v1/agency/snapshots/${snapshot!.id}/push`, { workspaceIds: [(await me(other)).workspace.id] })).statusCode).toBe(404);

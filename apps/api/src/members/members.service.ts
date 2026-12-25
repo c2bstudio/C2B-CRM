@@ -141,16 +141,17 @@ export class MembersService {
       if (already.length) throw new ConflictException({ error: { code: 'already_member', message: 'This person is already a member' } });
       // One after another for one address, so that neither replaces the other unseen.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('invitation:' || app_workspace_id()::text || ${email.toLowerCase()}, 0))`);
-      const before = await tx.delete(invitations).where(and(eq(invitations.email, email), isNull(invitations.acceptedAt))).returning({ byAgency: invitations.byAgency, open: sql<boolean>`${invitations.expiresAt} > now()` });
+      await tx.delete(invitations).where(and(eq(invitations.email, email), isNull(invitations.acceptedAt)));
       const id = newId();
       const [created] = await tx
         .insert(invitations)
         .values({ id, workspaceId: ctx.workspaceId, email, role, tokenHash: sha256(token), invitedBy: ctx.userId, expiresAt })
-        .returning({ createdAt: invitations.createdAt, byAgency: invitations.byAgency });
-      // It decides their role, and whose they are when the workspace is handed over: the agency does not decide that for the client by the way.
-      if (created!.byAgency && before.some((i) => i.open && !i.byAgency)) {
-        throw new ConflictException({ error: { code: 'already_invited', message: 'Someone who is not in your agency has invited this person already. Cancel that invitation first if yours should count.' } });
-      }
+        .returning({ createdAt: invitations.createdAt })
+        .catch((err: unknown) => {
+          // The database keeps the agency from replacing one the client has open.
+          if (pgCode(err) !== 'C2B07') throw err;
+          throw new ConflictException({ error: { code: 'already_invited', message: 'Someone who is not in your agency has invited this person already. Cancel that invitation first if yours should count.' } });
+        });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.invited', meta, { type: 'invitation', id, diff: { role } });
       return {
         invitation: { id, email, role, invitedBy: null, expiresAt: expiresAt.toISOString(), createdAt: created!.createdAt.toISOString() },

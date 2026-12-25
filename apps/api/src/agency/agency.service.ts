@@ -1,10 +1,11 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { agencies, agencyMembers, and, asc, auditLogs, customFields, desc, eq, inArray, isNull, memberships, newId, pipelines, snapshots, sql, stages, tags, withTenant, workflows, workspaces, type Db, type Tx } from '@c2b/db';
+import { agencies, agencyMembers, and, asc, customFields, desc, eq, inArray, isNull, memberships, newId, pipelines, snapshots, sql, stages, tags, withTenant, workflows, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  allWorkflowSteps, type AddAgencyPersonInput, type Agency, type AgencyAccount, type CreateAccountInput, type CreateSnapshotInput, type ReleaseAccountInput, type SetupContent, type Snapshot, type SnapshotPushed, type SnapshotTaken,
+  allWorkflowSteps, type AddAgencyPersonInput, type Agency, type AgencyAccount, type CreateAccountInput, type CreateSnapshotInput, type SetupContent, type Snapshot, type SnapshotPushed, type SnapshotTaken,
   type WorkflowStepInput, type WorkflowTrigger,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
+import { bodyHash } from '../paging.js';
 import { AuthService, pgCode, pgConstraint, rows, slugify, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { SetupService } from '../setup/setup.service.js';
 
@@ -26,12 +27,13 @@ const howMany = (part: 'pipelines' | 'fields' | 'tags' | 'workflows') => sql<num
 const snapshotColumns = { id: snapshots.id, name: snapshots.name, createdAt: snapshots.createdAt, pipelines: howMany('pipelines'), fields: howMany('fields'), tags: howMany('tags'), workflows: howMany('workflows') };
 const toSnapshot = (s: Omit<Snapshot, 'createdAt'> & { createdAt: Date }): Snapshot => ({ ...s, createdAt: s.createdAt.toISOString() });
 
-interface AccountRow { id: string; name: string; created_at: string | Date; people: number; leads: number; last_active_at: string | Date | null; role: AgencyAccount['role']; owners: AgencyAccount['owners']; invited: AgencyAccount['invited'] }
+interface AccountRow { id: string; name: string; created_at: string | Date; people: number; leads: number; last_active_at: string | Date | null; role: AgencyAccount['role'] }
 
 /**
  * An agency and its clients' workspaces. The database functions of migration 0047
  * check who is asking; inside a client's workspace its own rules hold as ever.
  */
+// What someone may do here comes from their place in the agency (mine()), not from their role in the open workspace, so permissions.ts has no say.
 @Injectable()
 export class AgencyService {
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly setup: SetupService) {}
@@ -55,47 +57,34 @@ export class AgencyService {
     const { agencyId, content, had } = await this.inTenant(ctx, async (tx) => {
       const { id } = await this.mine(tx, ctx.userId);
       const accounts = await this.accounts(tx);
-      const same = accounts.find((a) => a.id === input.id);
-      if (same && same.name !== input.name) throw refused('id_taken', 'This id is already used');
+      const same = accounts.some((a) => a.id === input.id);
       if (!same && accounts.length >= MAX_ACCOUNTS) throw limit();
-      return { agencyId: id, had: Boolean(same), content: input.snapshotId && !same ? await this.content(tx, input.snapshotId) : null };
+      return { agencyId: id, had: same, content: input.snapshotId && !same ? await this.content(tx, input.snapshotId) : null };
     });
-    if (had) {
-      const [made] = await withTenant(this.db, { workspaceId: input.id, actorId: ctx.userId }, (tx) => tx.select({ diff: auditLogs.diff }).from(auditLogs)
-        .where(and(eq(auditLogs.entityId, input.id), eq(auditLogs.action, 'workspace.created'))).limit(1));
-      if (((made?.diff as { snapshotId?: string } | null)?.snapshotId ?? null) !== input.snapshotId) throw refused('id_taken', 'This workspace was just made with another setup. Reload to see it.');
-      return { id: input.id, created: false };
-    }
+    const hash = bodyHash(input);
+    if (had) return this.madeBefore(ctx, input.id, hash);
     try {
       await withTenant(this.db, { workspaceId: input.id, actorId: ctx.userId }, async (tx) => {
-        await tx.insert(workspaces).values({ id: input.id, agencyId, name: input.name, slug: slugify(input.name, input.id) });
+        await tx.insert(workspaces).values({ id: input.id, agencyId, name: input.name, slug: slugify(input.name, input.id), createHash: hash });
         await tx.insert(memberships).values({ id: newId(), workspaceId: input.id, userId: ctx.userId, role: 'owner' });
         await tx.execute(sql`select agency_fill_workspace()`);
         // Counted again under the agency's lock, this one included: another may have been made since.
         if ((await this.accounts(tx)).length > MAX_ACCOUNTS) throw limit();
         if (content?.pipelines.length) await tx.execute(sql`select agency_clear_pipelines()`);
         if (content) await this.setup.addMissing(tx, input.id, content);
-        await this.auth.audit(tx, input.id, ctx.userId, 'workspace.created', meta, { type: 'workspace', id: input.id, ...(input.snapshotId && { diff: { snapshotId: input.snapshotId } }) });
+        await this.auth.audit(tx, input.id, ctx.userId, 'workspace.created', meta, { type: 'workspace', id: input.id });
       });
     } catch (err) {
-      if (pgCode(err) === '23505') throw refused('id_taken', 'This workspace was just made. Reload to see it.');
+      if (pgCode(err) === '23505') return this.madeBefore(ctx, input.id, hash); // sent twice at once
       throw err;
     }
     return { id: input.id, created: true };
   }
 
-  /** Answers the calls of its webhooks that are still out. */
-  async release(ctx: AuthContext, workspaceId: string, { ownerId, keepIds }: ReleaseAccountInput, meta: RequestMeta): Promise<string[]> {
-    return this.inTenant(ctx, async (tx) => {
-      const [row] = rows<{ said: string; calls: string[] }>(await tx.execute(sql`select said, calls from agency_release(${workspaceId}::uuid, ${ownerId}::uuid, ${`{${keepIds.join()}}`}::uuid[])`));
-      if (row!.said === 'forbidden') throw forbidden('Only an owner of the agency can do this');
-      if (row!.said === 'not_found') throw notFound('Workspace');
-      if (row!.said === 'not_owner') throw forbidden('Only an owner of that workspace can hand it over. Ask the client to make you one again, under Team.');
-      if (row!.said === 'open_now') throw refused('open_now', 'You are in this workspace. Switch to another one first.');
-      if (row!.said === 'no_owner') throw refused('no_owner', 'Choose someone from the client who is an owner of the workspace. You make someone an owner under Team.');
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'agency.workspace_released', meta, { type: 'workspace', id: workspaceId });
-      return row!.calls;
-    });
+  private async madeBefore(ctx: AuthContext, id: string, hash: Buffer): Promise<{ id: string; created: boolean }> {
+    const [made] = await withTenant(this.db, { workspaceId: id, actorId: ctx.userId }, (tx) => tx.select({ hash: workspaces.createHash }).from(workspaces).where(eq(workspaces.id, id)));
+    if (!made?.hash || !hash.equals(made.hash)) throw refused('id_taken', 'This workspace was just made with another name or setup. Reload to see it.');
+    return { id, created: false };
   }
 
   async addPerson(ctx: AuthContext, input: AddAgencyPersonInput, meta: RequestMeta): Promise<void> {
@@ -208,7 +197,7 @@ export class AgencyService {
 
   private async accounts(tx: Tx): Promise<AgencyAccount[]> {
     return rows<AccountRow>(await tx.execute(sql`select * from agency_accounts()`)).map((a) => ({
-      id: a.id, name: a.name, people: a.people, leads: a.leads, role: a.role, owners: a.owners, invited: a.invited,
+      id: a.id, name: a.name, people: a.people, leads: a.leads, role: a.role,
       createdAt: new Date(a.created_at).toISOString(), lastActiveAt: a.last_active_at && new Date(a.last_active_at).toISOString(),
     }));
   }

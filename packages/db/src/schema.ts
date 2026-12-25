@@ -90,12 +90,14 @@ export const workspaces = pgTable('workspaces', {
   gstin: text('gstin'),
   address: jsonb('address').$type<Record<string, string>>().notNull().default({}),
   createdAt: created(),
+  createHash: bytea('create_hash'),
   revision: integer('revision').notNull().default(0),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
 }, (t) => [
   index('idx_workspaces_agency_live').on(t.agencyId, t.createdAt).where(sql`deleted_at is null`),
   check('workspaces_revision_check', sql`revision >= 0`),
+  check('workspaces_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('workspaces_legal_name_check', sql`char_length(legal_name) <= 200`),
   check('workspaces_website_check', sql`website ~ '^https?://[^\\s]+$' and char_length(website) <= 200`),
   check('workspaces_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
@@ -114,7 +116,7 @@ export const memberships = pgTable('memberships', {
   createdAt: created(),
   /** Let in by the agency, not by an invitation to this workspace. */
   fromAgency: boolean('from_agency').notNull().default(false),
-  /** Came by an invitation of the agency's: a hand-over asks whether they are the client's. */
+  /** Came by an invitation of the agency's. */
   invitedByAgency: boolean('invited_by_agency').notNull().default(false),
 }, (t) => [unique('uq_memberships_ws_user').on(t.workspaceId, t.userId)]);
 
@@ -365,10 +367,6 @@ export const intakeKeys = pgTable('intake_keys', {
   prefix: text('prefix').notNull(),
   keyHash: bytea('key_hash').notNull(),
   createdBy: uuid('created_by'),
-  /** Someone who is or was in the agency knows it: ends when the workspace is handed over. */
-  byAgency: boolean('by_agency').notNull().default(false),
-  /** Stays when they leave; created_by does not. */
-  madeBy: uuid('made_by'),
   createdAt: created(),
   lastUsedAt: ts('last_used_at'),
   revokedAt: ts('revoked_at'),
@@ -381,7 +379,6 @@ export const intakeKeys = pgTable('intake_keys', {
   check('intake_keys_key_hash_check', sql`octet_length(key_hash) = 32`),
   index('idx_intake_keys_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_intake_keys_ws_creator').on(t.workspaceId, t.createdBy),
-  index('idx_intake_keys_ws_maker').on(t.workspaceId, t.madeBy).where(sql`not by_agency`),
 ]);
 
 /**
@@ -1382,8 +1379,6 @@ export const webhooks = pgTable('webhooks', {
   /** The secrets from this one on sign too until then. */
   oldSecretVersion: integer('old_secret_version'),
   oldSecretUntil: ts('old_secret_until'),
-  /** From before a hand-over: off until it gets an address and a secret again. */
-  handedOver: boolean('handed_over').notNull().default(false),
   createdBy: uuid('created_by'),
   /** The key it ends with; null once a person saved it. */
   apiKeyId: uuid('api_key_id'),
@@ -1405,7 +1400,6 @@ export const webhooks = pgTable('webhooks', {
   check('webhooks_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('webhooks_revision_check', sql`revision >= 0`),
   check('ck_webhooks_gave_up', sql`gave_up_at is null or not active`),
-  check('ck_webhooks_handed_over', sql`not (active and handed_over)`),
   index('idx_webhooks_live').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_webhooks_created_by').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
   index('idx_webhooks_api_key').on(t.workspaceId, t.apiKeyId).where(sql`api_key_id is not null`),

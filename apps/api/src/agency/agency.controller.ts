@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  addAgencyPersonInput, createAccountInput, createSnapshotInput, pushSnapshotInput, releaseAccountInput,
-  type AddAgencyPersonInput, type Agency, type AgencyPersonRemoved, type CreateAccountInput, type CreateSnapshotInput, type PushSnapshotInput, type ReleaseAccountInput, type SnapshotPushed, type SnapshotTaken,
+  addAgencyPersonInput, createAccountInput, createSnapshotInput, pushSnapshotInput,
+  type AddAgencyPersonInput, type Agency, type AgencyPersonRemoved, type CreateAccountInput, type CreateSnapshotInput, type PushSnapshotInput, type SnapshotPushed, type SnapshotTaken,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -29,12 +29,6 @@ export class AgencyController {
     const { id, created } = await this.agency.createAccount(auth, body, requestMeta(req));
     res.status(created ? 201 : 200);
     return { id };
-  }
-
-  @Post('accounts/:id/release')
-  @HttpCode(204)
-  async release(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(releaseAccountInput)) body: ReleaseAccountInput, @Req() req: FastifyRequest): Promise<void> {
-    await this.webhooks.callsOver({ ...auth, workspaceId: id }, await this.agency.release(auth, id, body, requestMeta(req)));
   }
 
   @Post('people')

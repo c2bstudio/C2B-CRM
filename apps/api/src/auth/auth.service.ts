@@ -177,7 +177,7 @@ export class AuthService {
    * with the caller's transaction.
    */
   async acceptInvitation(tx: Tx, tokenHash: string): Promise<AcceptedInvite> {
-    // The person before the invitation, as a hand-over of the workspace does, or each could wait for the other.
+    // The person before the invitation, as when someone is put out, or each could wait for the other.
     await tx.execute(sql`select id from users where id = app_actor_id() for no key update`);
     await tx.execute(sql`select member_lock(app_actor_id())`);
     const [r] = rows<{ status: InviteOutcome; workspace_id: string | null; role: Role | null }>(
