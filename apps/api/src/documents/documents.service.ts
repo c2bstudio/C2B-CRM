@@ -144,13 +144,15 @@ export class DocumentsService {
       throw new ConflictException({ error: { code: 'check_address', address: to.email,
         message: `This ${what} was made out to ${doc.buyer?.name ?? 'nobody'}${then ? ` at ${then}` : ', without an email address'}. The contact's address is ${to.email} now. Send it there?` } });
     }
-    return this.email.queue(tx, ctx, {
+    const queued = await this.email.queue(tx, ctx, {
       kind: 'document', to: to.email, aboutId: link.id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
       content: {
         heading: doc.title, lines: [`Hi ${to.name},`, `Here is your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}. You can read, print or save it from the link below.`],
         button: { label: `Open the ${what}`, url }, note: `The link works until ${link.expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
       },
     });
+    if (!queued) throw new ConflictException({ error: { code: 'email_limit', message: 'Too many emails went out today. Make a link without emailing it, and send it yourself.' } });
+    return true;
   }
 
   /** Turning off a link that is already off changes nothing. */

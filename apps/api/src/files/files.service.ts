@@ -107,10 +107,17 @@ export class FilesService {
   }
 
   async update(ctx: AuthContext, id: string, input: UpdateFileInput, meta: RequestMeta): Promise<StoredFile> {
+    assertCan(ctx.role, 'contacts.write');
     return this.inTenant(ctx, async (tx) => {
+      // The project before the file, as moving it to another client does: that hides its files, and must not miss one shown at that moment.
+      await tx.execute(sql`select 1 from projects p where p.id = (select f.project_id from files f where f.id = ${id}) for share`);
       const f = await this.one(tx, ctx, id, 'write');
       const on = about(f);
       if (on.entity !== 'project') throw new BadRequestException({ error: { code: 'not_shareable', message: 'Only a file on a project can be shown to the client' } });
+      if (input.clientVisible) {
+        const [p] = rows<{ client: string | null }>(await tx.execute(sql`select contact_id as client from projects where id = ${on.id}`));
+        if (p!.client !== (input.clientId?.toLowerCase() ?? null)) throw new ConflictException({ error: { code: 'stale', message: 'This project has another client now. Reload to see who it is before you share.' } });
+      }
       if (f.clientVisible === input.clientVisible) return toFile(f);
       const [now] = await tx.update(files).set({ clientVisible: input.clientVisible }).where(eq(files.id, id)).returning();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, input.clientVisible ? 'project.file_shared' : 'project.file_hidden', meta, { type: 'project', id: on.id, diff: { fields: ['clientVisible'] } });

@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import {
-  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, sql, users, workspaces, withoutTenant, withTenant, type Db, type Tx,
+  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, plainName, sql, users, workspaces, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreatedInvitation, Invitation, InvitationPreview, Member, Role } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -168,10 +168,12 @@ export class MembersService {
 
   private async invitationText(tx: Tx, ctx: AuthContext, url: string) {
     const [who] = await tx.select({ person: users.name, workspace: workspaces.name }).from(users).innerJoin(workspaces, eq(workspaces.id, ctx.workspaceId)).where(eq(users.id, ctx.userId));
+    // It goes out in our name, to an address anyone may type: a name must not turn into a link.
+    const [person, workspace] = [plainName(who!.person), plainName(who!.workspace)];
     return {
-      subject: `${who!.person} invited you to ${who!.workspace}`,
+      subject: `${person} invited you to ${workspace}`,
       content: {
-        heading: `Join ${who!.workspace}`, lines: [`${who!.person} invited you to work together in ${who!.workspace} on C2B CRM.`],
+        heading: `Join ${workspace}`, lines: [`${person} invited you to work together in ${workspace} on C2B CRM.`],
         button: { label: 'Accept the invitation', url }, note: 'The link works once, for 7 days. If you did not expect this, you can ignore it.',
       },
     };

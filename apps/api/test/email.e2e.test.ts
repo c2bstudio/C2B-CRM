@@ -37,6 +37,16 @@ it('emails an invitation with the same link the inviter sees', async () => {
   expect(mail).toMatchObject({ to_email: 'new@mail.test', subject: 'Mira invited you to Mira Studio', content: { button: { url: res.inviteUrl } } });
 });
 
+it('writes ten emails a day at most to one address by hand; the link is still made', async () => {
+  const invite = async () => {
+    const res = (await call('POST', '/v1/invitations', { email: 'often@mail.test', role: 'member' })).json();
+    await call('DELETE', `/v1/invitations/${res.invitation.id}`);
+    return [res.emailed, typeof res.inviteUrl];
+  };
+  for (let i = 0; i < 10; i++) expect(await invite()).toEqual([true, 'string']);
+  expect(await invite()).toEqual([false, 'string']);
+});
+
 describe('a forgotten password', () => {
   const forgot = (email: string) => call('POST', '/v1/auth/forgot-password', { email }, '');
   const tokenOf = (m: Row) => m.content!.button!.url.split('#')[1]!;

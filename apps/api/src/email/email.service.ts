@@ -4,6 +4,7 @@ import { newId, readText, sql, unsubscribeToken, webhookKey, withoutTenant, type
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { rows, type AuthContext } from '../auth/auth.service.js';
+import { mayEmail } from '../auth/rate-limit.js';
 import { openSns } from './sns.js';
 
 export interface OutgoingEmail { kind: 'invitation' | 'portal_link' | 'document'; to: string; subject: string; content: EmailContent; aboutId: string }
@@ -24,9 +25,9 @@ export class EmailService {
     return this.config.EMAIL_FROM !== undefined;
   }
 
-  /** Queues it in the caller's transaction, so it goes out only if the rest was saved. False while email is not set up. */
+  /** Queues it in the caller's transaction, so it goes out only if the rest was saved. False while email is not set up, or when too many went out today. */
   async queue(tx: Tx, ctx: AuthContext, e: OutgoingEmail): Promise<boolean> {
-    if (!this.on) return false;
+    if (!this.on || !await mayEmail(ctx.userId, e.to)) return false;
     // Named columns only: the role may not write the rest, not even as defaults.
     await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, created_by)
       values (${newId()}, ${ctx.workspaceId}, ${e.kind}, ${e.to}, ${subjectOf(e.subject)}, ${JSON.stringify(e.content)}::jsonb, ${e.aboutId}, ${ctx.userId})`);

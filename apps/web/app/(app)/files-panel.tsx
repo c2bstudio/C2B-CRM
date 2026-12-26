@@ -23,11 +23,11 @@ export async function openFile(path: string): Promise<void> {
 }
 
 /** The files on a record. Shows nothing while the server has no place to keep files. */
-export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** Looks again when it changes. */ version?: string | null; /** The record is being saved: its files wait. */ waiting?: boolean; /** Told while files are being sent, shared or deleted. */ onSending?: (sending: boolean) => void }) {
+export function FilesPanel(props: { entity: FileEntity; recordId: string; canWrite: boolean; /** The client of a project, who sees what is shared; looks again when it changes. */ clientId?: string | null; /** The record is being saved: its files wait. */ waiting?: boolean; /** Told while files are being sent, shared or deleted. */ onSending?: (sending: boolean) => void }) {
   return useFeatures()?.files ? <Panel {...props} /> : null;
 }
 
-function Panel({ entity, recordId, canWrite, version, waiting = false, onSending }: Parameters<typeof FilesPanel>[0]) {
+function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, onSending }: Parameters<typeof FilesPanel>[0]) {
   const [files, setFiles] = useState<StoredFile[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -49,7 +49,7 @@ function Panel({ entity, recordId, canWrite, version, waiting = false, onSending
   useEffect(() => {
     void load();
     return () => { gen.current++; };
-  }, [load, version]);
+  }, [load, clientId]);
 
   // The check takes a few seconds; look again until every file has been through it.
   const checking = !!files?.some((f) => f.status === 'checking');
@@ -120,7 +120,7 @@ function Panel({ entity, recordId, canWrite, version, waiting = false, onSending
     await load();
   });
   const share = (f: StoredFile) => act(async () => {
-    await api(`/v1/files/${f.id}`, { method: 'PATCH', body: { clientVisible: !f.clientVisible } });
+    await api(`/v1/files/${f.id}`, { method: 'PATCH', body: f.clientVisible ? { clientVisible: false } : { clientVisible: true, clientId } });
     await load();
   });
   const locked = waiting || busy || sending !== null;

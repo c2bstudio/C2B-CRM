@@ -79,7 +79,7 @@ it('keeps each workspace and role to its own', async () => {
   expect((await call('DELETE', `/v1/files/${id}`, undefined, viewer)).statusCode).toBe(403);
   expect((await call('POST', '/v1/files', input(), other)).statusCode).toBe(404);
   expect((await call('GET', `/v1/files?entity=contact&id=${contact}`, undefined, other)).statusCode).toBe(404);
-  for (const [method, path, body] of [['GET', '/link'], ['POST', '/uploaded'], ['PATCH', '', { clientVisible: true }], ['DELETE', '']] as const) {
+  for (const [method, path, body] of [['GET', '/link'], ['POST', '/uploaded'], ['PATCH', '', { clientVisible: true, clientId: contact }], ['DELETE', '']] as const) {
     expect((await call(method, `/v1/files/${id}${path}`, body, other)).statusCode, method + path).toBe(404);
     expect((await call(method, `/v1/files/${id}${path}`, body, '')).statusCode).toBe(401);
   }
@@ -145,20 +145,24 @@ describe('in the client portal', () => {
     await ready(id);
     expect([await seen(), await open(client)]).toEqual([[], 404]);
     await pg.query(`update files set status = 'checking' where id = $1`, [id]);
-    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true }, viewer)).statusCode).toBe(403);
-    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true }, member)).json().clientVisible).toBe(true);
+    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true, clientId: contact }, viewer)).statusCode).toBe(403);
+    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true, clientId: contact }, member)).json().clientVisible).toBe(true);
     expect([await seen(), await open(client)]).toEqual([[], 404]); // not checked yet
     await ready(id);
     expect([await seen(), await open(client), await open(stranger)]).toEqual([['Design.pdf'], 200, 404]);
     await call('PATCH', `/v1/files/${id}`, { clientVisible: false });
     expect([await seen(), await open(client)]).toEqual([[], 404]);
-    expect((await call('PATCH', `/v1/files/${await add()}`, { clientVisible: true })).json().error.code).toBe('not_shareable');
+    expect((await call('PATCH', `/v1/files/${await add()}`, { clientVisible: true, clientId: contact })).json().error.code).toBe('not_shareable');
     // The project goes to the other client: what the first one was shown stays between them and the team.
-    await call('PATCH', `/v1/files/${id}`, { clientVisible: true });
+    await call('PATCH', `/v1/files/${id}`, { clientVisible: true, clientId: contact });
     const ravi = ((await call('GET', '/v1/contacts?q=Ravi')).json().items as { id: string }[])[0]!.id;
     expect((await call('PATCH', `/v1/projects/${project}`, { contactId: ravi })).statusCode).toBe(200);
     expect([await open(client), await open(stranger)]).toEqual([404, 404]);
-    await call('PATCH', `/v1/files/${id}`, { clientVisible: true });
+    // A page still open from before names the first client: not shown to the next one.
+    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true, clientId: contact })).json().error.code).toBe('stale');
+    expect((await call('PATCH', `/v1/files/${id}`, { clientVisible: true })).statusCode).toBe(400);
+    expect(await open(stranger)).toBe(404);
+    await call('PATCH', `/v1/files/${id}`, { clientVisible: true, clientId: ravi });
     expect([await open(client), await open(stranger)]).toEqual([404, 200]);
   });
 });

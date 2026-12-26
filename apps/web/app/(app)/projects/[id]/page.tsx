@@ -167,7 +167,7 @@ function ProjectView({ id }: { id: string }) {
 
       <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} onShown={setShown} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
-      <FilesPanel key={`files/${project.id}`} entity="project" recordId={project.id} canWrite={canWrite} version={project.contactId} />
+      <FilesPanel key={`files/${project.id}`} entity="project" recordId={project.id} canWrite={canWrite} clientId={project.contactId} />
     </div>
   );
 }
