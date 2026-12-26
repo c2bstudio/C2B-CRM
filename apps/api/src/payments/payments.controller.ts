@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards, type RawBodyRequest } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  addPaymentInput, addRefundInput, createPaymentLinkInput, listPaymentsQuery, removePaymentAccountQuery, removePaymentQuery, savePaymentAccountInput,
-  type AddPaymentInput, type AddRefundInput, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink, type PaymentPage, type RemovePaymentAccountQuery, type RemovePaymentQuery, type SavePaymentAccountInput,
+  addPaymentInput, addRefundInput, cancelPaymentLinkQuery, createPaymentLinkInput, listPaymentsQuery, removePaymentAccountQuery, removePaymentQuery, savePaymentAccountInput,
+  type AddPaymentInput, type AddRefundInput, type CancelPaymentLinkQuery, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink, type PaymentPage, type RemovePaymentAccountQuery, type RemovePaymentQuery, type SavePaymentAccountInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -76,8 +76,9 @@ export class PaymentsController {
   /** Names the link that was on the screen: someone may have made another one since. */
   @Delete('invoices/:id/payment-link/:linkId')
   @HttpCode(204)
-  cancelLink(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('linkId', uuid) linkId: string, @Req() req: FastifyRequest): Promise<void> {
-    return this.payments.cancelLink(auth, id, linkId, requestMeta(req));
+  cancelLink(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Param('linkId', uuid) linkId: string,
+    @Query(new ZodPipe(cancelPaymentLinkQuery)) query: CancelPaymentLinkQuery, @Req() req: FastifyRequest): Promise<void> {
+    return this.payments.cancelLink(auth, id, linkId, !!query.cancelledThere, requestMeta(req));
   }
 }
 

@@ -1631,6 +1631,9 @@ export type AddRefundInput = z.infer<typeof addRefundInput>;
 export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });
 export type RemovePaymentQuery = z.infer<typeof removePaymentQuery>;
 export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
+/** `cancelledThere`: the person cancelled it in Razorpay, for a link that we no longer have the keys to cancel. */
+export const cancelPaymentLinkQuery = z.strictObject({ cancelledThere: z.optional(z.literal('true')) });
+export type CancelPaymentLinkQuery = z.infer<typeof cancelPaymentLinkQuery>;
 export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
 export const savePaymentAccountInput = z.strictObject({
   keyId: z.string().check(z.trim(), z.regex(/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, 'A key id looks like rzp_live_ and then letters and digits')),
@@ -1647,7 +1650,7 @@ export const listPaymentsQuery = z.strictObject({ ...pageQuery, from: z.optional
 export type ListPaymentsQuery = z.infer<typeof listPaymentsQuery>;
 /** The webhook secret is for owners and admins only. */
 export interface PaymentAccount { id: string; keyId: string; mode: 'test' | 'live'; autoLink: boolean; refused: boolean; closing: boolean; revision: number; webhookSecret: string | null }
-export interface PaymentLink { id: string; amountPaise: number; currency: string; state: 'making' | 'open' | 'paid' | 'cancelling' | 'closed' | 'failed'; url: string | null; error: string | null; createdAt: string }
+export interface PaymentLink { id: string; amountPaise: number; currency: string; state: 'making' | 'open' | 'paid' | 'cancelling' | 'stuck' | 'closed' | 'failed'; url: string | null; error: string | null; createdAt: string }
 export interface Payment {
   id: string; invoiceId: string; invoiceTitle: string; invoiceNumber: string; amountPaise: number; refundedPaise: number; currency: string; method: PaymentMethod;
   /** How it was paid at Razorpay, and Razorpay's own id for it. */

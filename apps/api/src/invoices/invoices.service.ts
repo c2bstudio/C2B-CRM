@@ -235,11 +235,13 @@ export class InvoicesService {
         throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
       }
       if (from !== to && to === 'void') {
-        const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), inArray(paymentLinks.state, ['making', 'open', 'cancelling']))).orderBy(sql`${paymentLinks.state} = 'cancelling'`).limit(1);
+        const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), inArray(paymentLinks.state, ['making', 'open', 'cancelling', 'stuck']))).orderBy(sql`array_position(array['making', 'open', 'stuck', 'cancelling'], ${paymentLinks.state})`).limit(1);
         if (live) {
           throw new ConflictException({ error: { code: 'link_open', message: live.state === 'cancelling'
             ? 'Razorpay is still closing the payment link of this invoice. Void it once the link is closed, usually within a minute.'
-            : 'The client can still pay this invoice by its payment link. Cancel the link first, then void the invoice.' } });
+            : live.state === 'stuck'
+              ? 'We could not cancel the payment link of this invoice, so the client can still pay it. Cancel it in Razorpay, say so on this invoice, then void it.'
+              : 'The client can still pay this invoice by its payment link. Cancel the link first, then void the invoice.' } });
         }
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();

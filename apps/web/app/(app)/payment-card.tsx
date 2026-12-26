@@ -127,6 +127,12 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
         )}
         {state === 'cancelling' && <p role="status" className="text-sm text-muted-foreground">Cancelling the payment link…</p>}
         {state === 'closed' && invoice.status === 'sent' && owed > 0 && <p role="status" className="text-sm text-muted-foreground">The last payment link no longer works: it was cancelled or ran out. Make a new one if the client is to pay online.</p>}
+        {state === 'stuck' && (
+          <div className="grid gap-2">
+            <p role="alert" className="text-sm text-destructive">Payment link for {formatMoney(link!.amountPaise, link!.currency)}: {link!.error} Until then the client can still pay with it.</p>
+            {canWrite && <Button size="sm" variant="outline" className="w-fit" disabled={busy} onClick={() => { if (confirm('Did you cancel this link in Razorpay? We cannot check it.')) void act(() => api(`${base}/payment-link/${link!.id}?cancelledThere=true`, { method: 'DELETE' })); }}>I cancelled it in Razorpay</Button>}
+          </div>
+        )}
         {state === 'failed' && <p role="alert" className="text-sm text-destructive">Payment link: {link!.error}</p>}
         {(failed ?? error) && <div role="alert" className="grid gap-2 text-sm text-destructive">{failed ?? error}{!data && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
         {canWrite && data && invoice.status !== 'void' && owed > 0 && (

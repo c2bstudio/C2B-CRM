@@ -273,6 +273,31 @@ it('cancels a link that a worker made late, after it was given up', async () => 
   expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
 });
 
+it('voids nothing while a link we have no keys for can be paid, until someone cancelled it at Razorpay', async () => {
+  const invoice = await issue();
+  await run();
+  const { id } = await link(invoice);
+  const { rows: [had] } = await pg.query<{ key_secret: Uint8Array }>('select key_secret from payment_accounts');
+  await pg.query('update payment_accounts set closing = true');
+  await pg.query("update payment_links set state = 'cancelling', tries = 8, next_at = now() where id = $1", [id]);
+  trouble = 'keys';
+  await runPaymentLinks(db, key, go);
+  trouble = 'none';
+  await pg.query('update payment_accounts set closing = false, refused = false, key_secret = $1', [had!.key_secret]);
+  expect(await link(invoice)).toMatchObject({ state: 'stuck', error: expect.stringContaining('Cancel it in Razorpay') });
+  const voids = () => as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`))
+    .then(() => 'ok', (e: { cause?: { constraint?: string } }) => e.cause?.constraint);
+  const says = async (who: string, w = a, of = id) => ((await as(who, (tx) => tx.execute(sql`select payment_link_cancelled_there(${of}::uuid) as ok`), w)) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+  expect(await voids()).toBe('invoices_void_link');
+  expect([await says(viewer), await says(b.ownerId, b), await voids()]).toEqual([false, false, 'invoices_void_link']);
+  expect([await says(a.ownerId), await voids()]).toEqual([true, 'ok']);
+  // Nobody's word closes a link we can still cancel ourselves.
+  const other = await issue();
+  await run();
+  const open = await link(other);
+  expect([await says(a.ownerId, a, open.id), (await link(other)).state]).toEqual([false, 'open']);
+});
+
 it('leaves nothing to pay when the keys are forgotten while a worker stands still', async () => {
   for (const refuses of [true, false]) {
     const invoice = await issue();
