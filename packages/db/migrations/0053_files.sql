@@ -59,6 +59,7 @@ create table file_removals (
   workspace_id uuid not null references workspaces (id) on delete restrict,
   attempts     integer not null default 0 check (attempts >= 0),
   next_at      timestamptz not null default now(),
+  created_at   timestamptz not null default now(),
   constraint uq_file_removals_ws_id unique (workspace_id, file_id)
 );
 create index idx_file_removals_due on file_removals (next_at);
@@ -99,6 +100,17 @@ end $$;
 create trigger trg_files_erased after delete on files for each row execute function queue_file_removal();
 create trigger trg_files_deleted after update of deleted_at on files for each row
   when (old.deleted_at is null and new.deleted_at is not null) execute function queue_file_removal();
+
+/** An id whose bytes are still being removed is not given out again: the removal would take the new file's too. */
+create function file_id_free() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from file_removals r where r.file_id = new.id) then raise exception 'file id is being removed' using errcode = '23505'; end if;
+  return null;
+end $$;
+create trigger trg_files_id_free after insert on files for each row execute function file_id_free();
 
 /** A project gets another client: what was shown before is not for them until someone says so. */
 create function project_files_hide() returns trigger
@@ -154,7 +166,7 @@ begin
   end if;
   -- Deleted while it was being checked: the copy just made has to go too. After 'retry' as well: storage may have kept it and only its answer was lost.
   if p_result in ('ready', 'retry') and not exists (select from files f where f.id = p_id and f.deleted_at is null) then
-    insert into file_removals (file_id, workspace_id) values (p_id, p_workspace) on conflict (file_id) do update set next_at = now(), attempts = file_removals.attempts + 1;
+    insert into file_removals (file_id, workspace_id) values (p_id, p_workspace) on conflict (file_id) do update set next_at = now(), created_at = now(), attempts = file_removals.attempts + 1;
   end if;
 end $$;
 
@@ -168,11 +180,17 @@ create function file_removal_claim(p_limit integer) returns table (file_id uuid,
     update file_removals r set attempts = r.attempts + 1, next_at = now() + least(interval '1 day', interval '5 minutes' * power(2, least(r.attempts, 10)))
       from due where r.file_id = due.file_id returning r.file_id, r.workspace_id, r.attempts
   $$;
-/** Only the try it is the answer to: a copy made after that try began was queued again. */
+/**
+ * Only the try it is the answer to: a copy made after that try began was queued again. In the first hour it is looked at
+ * once more: a worker that was checking the file may still store its copy, and stop before it can say so.
+ */
 create function file_removed(p_id uuid, p_attempt integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
-  as $$ delete from file_removals where file_id = p_id and attempts = p_attempt $$;
+  as $$
+    update file_removals set next_at = created_at + interval '61 minutes' where file_id = p_id and attempts = p_attempt and created_at > now() - interval '1 hour';
+    delete from file_removals where file_id = p_id and attempts = p_attempt and created_at <= now() - interval '1 hour';
+  $$;
 
 /** Uploads begun and never finished; their links stopped working long ago. */
 create function file_sweep() returns integer
@@ -205,10 +223,11 @@ begin
   return n;
 end $$;
 
-revoke all on function queue_file_removal(), project_files_hide(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep(), file_purge() from public;
+revoke all on function queue_file_removal(), file_id_free(), project_files_hide(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep(), file_purge() from public;
 grant execute on function file_uploaded(uuid) to app_user;
 grant execute on function file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep(), file_purge() to job_runner;
 alter function queue_file_removal() owner to auth_definer;
+alter function file_id_free() owner to auth_definer;
 alter function project_files_hide() owner to auth_definer;
 alter function file_uploaded(uuid) owner to auth_definer;
 alter function file_claim(integer) owner to auth_definer;

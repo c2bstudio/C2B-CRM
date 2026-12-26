@@ -155,6 +155,13 @@ it('sends ten emails a day at most to an address someone typed, and still remind
   for (let n = 1; n <= 12; n++) expect((await call('POST', '/v1/public-bookings/move', { id, token, startsAt: times[n % 2] }, '')).statusCode).toBeLessThan(300);
   const { rows } = await pg.query<{ kind: string; n: number; waiting: number }>(`select kind, count(*)::int as n, count(*) filter (where status = 'pending')::int as waiting from emails where to_email = 'victim@client.test' group by kind order by kind`);
   expect(rows).toEqual([{ kind: 'booking', n: 10, waiting: 0 }, { kind: 'booking_reminder', n: 13, waiting: 1 }]);
+  // Thirty from all workspaces together, whoever they are.
+  const { token: theirs } = (await call('POST', '/v1/auth/sign-up', { name: 'Else', email: 'else@many.test', password: PASSWORD, workspaceName: 'Elsewhere' }, '')).json();
+  const elsewhere = (await call('GET', '/v1/auth/me', undefined, theirs)).json().workspace.id as string;
+  await pg.query(`update bookings set email = 'many@client.test' where id = $1`, [id]);
+  await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) select gen_random_uuid(), $1, 'booking', 'many@client.test', 'x', '{}' from generate_series(1, 29)`, [elsewhere]);
+  for (let n = 1; n <= 3; n++) expect((await call('POST', '/v1/public-bookings/move', { id, token, startsAt: times[n % 2 ? 1 : 0] }, '')).statusCode).toBeLessThan(300);
+  expect((await pg.query(`select 1 from emails where to_email = 'many@client.test' and kind = 'booking'`)).rows).toHaveLength(30);
 });
 
 it('stops optional email with the link at its foot', async () => {
@@ -218,7 +225,7 @@ describe('reports from SES', () => {
     await add('p3', 'angry@client.test');
     await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p1' }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'gone@client.test' }] } }));
     // The answer with Amazon's id was lost; ours comes back with the report.
-    const lost = newId();
+    const lost = 'e728c511-2cf2-9e68-7e03-68780eeb7fae'; // as a booking's email has: worked out, without a version
     await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) select $1, id, 'document', 'lost@client.test', 'x', '{}' from workspaces limit 1`, [lost]);
     expect((await post(note({}, { eventType: 'Bounce', mail: { messageId: 'never-saved', timestamp: new Date().toISOString(), tags: { email_id: [lost] } }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'lost@client.test' }] } }))).statusCode).toBe(204);
     await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p2' }, bounce: { bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'full@client.test' }] } }));

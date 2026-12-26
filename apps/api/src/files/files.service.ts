@@ -71,7 +71,8 @@ export class FilesService {
       const [had] = await tx.select().from(files).where(eq(files.id, input.id));
       if (had) {
         if (had.uploadedBy !== ctx.userId || had[key] !== input.recordId) throw this.taken();
-        if (had.deletedAt) throw gone();
+        // An upload that never came is cleared after a day (file_sweep): no new link just before that.
+        if (had.deletedAt || (had.status === 'uploading' && had.createdAt.getTime() < Date.now() - 23 * 3600_000)) throw gone();
         if (had.name !== input.name || had.sizeBytes !== input.size) throw this.taken();
         return { made: answer(had), created: false };
       }

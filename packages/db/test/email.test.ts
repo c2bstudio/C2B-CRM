@@ -249,6 +249,11 @@ it('stops everything after a bounce, and only optional email after an unsubscrib
   const after = await queue(a.ownerId, { to: 'no@client.test' });
   expect(await send()).toEqual([]);
   expect((await state(after)).status).toBe('suppressed');
+  // Their own way back into their account does not hang on what this workspace's mail met.
+  const reset = newId();
+  await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'password_reset', 'no@client.test', 'Reset', '{"heading":"Reset","lines":[]}')`, [reset, a.workspaceId]);
+  expect(await send()).toHaveLength(1);
+  expect((await state(reset)).status).toBe('sent');
   // One workspace's list is not another's.
   expect(rows(await as(b.ownerId, (tx) => tx.execute(sql`select id from email_suppressions`), b))).toEqual([]);
   const other = newId();
@@ -336,6 +341,18 @@ it('stops at ten a day to one address, and at a number a day for the workspace, 
   for (const who of [c.ownerId, mate]) await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), d.workspaceId, who]);
   const there = (who: string, kind: 'workflow' | 'hand', to: string) => as(who, (tx) => emailLimit(tx, kind, to), d);
   expect([await there(c.ownerId, 'workflow', 'v@client.test'), await there(c.ownerId, 'hand', 'w@client.test'), await there(mate, 'workflow', 'v@client.test'), await there(mate, 'hand', 'w@client.test')]).toEqual(['address', 'day', null, null]);
+  // Leaving does not start the count again, for the person or for the workspace.
+  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [d.workspaceId, mate]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), c.workspaceId, mate]);
+  await pg.query('update emails set created_by = null where workspace_id = $1', [c.workspaceId]); // what leaving does
+  expect([await there(c.ownerId, 'hand', 'w@client.test'), await there(c.ownerId, 'workflow', 'v@client.test'), await as(mate, (tx) => emailLimit(tx, 'hand', 'w@client.test'), c)]).toEqual(['day', 'address', 'day']);
+  // Many workspaces and people together: thirty.
+  for (let i = 0; i < 3; i++) {
+    const w = await seedWorkspaceWithOwner(db, `Many ${i}`);
+    expect(await limit('hand', 'all@client.test', w)).toBeNull();
+    await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) select gen_random_uuid(), $1, 'document', 'all@client.test', 'x', '{}', $2 from generate_series(1, 10)`, [w.workspaceId, w.ownerId]);
+  }
+  expect([await limit('hand', 'All@client.test', b), await limit('workflow', 'all@client.test', b)]).toEqual(['address', null]);
   await pg.query(`update emails set status = 'cancelled', content = null where status = 'pending'`);
 });
 
@@ -353,5 +370,5 @@ it('lets a workflow write ten a day to one address, and nobody who was deleted m
   for (let i = 0; i < 11; i++) await as(a.ownerId, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name: `Flood ${i}`, email: 'victim@client.test' }));
   await runWorkflows(db, 20_000);
   expect((await pg.query(`select 1 from emails where to_email = 'victim@client.test'`)).rows).toHaveLength(10);
-  expect((await pg.query(`select 1 from workflow_run_steps where detail = 'Sent nothing: this address got ten of these emails in a day'`)).rows).toHaveLength(1);
+  expect((await pg.query(`select 1 from workflow_run_steps where detail = 'Sent nothing: this address got all of these emails it may in a day'`)).rows).toHaveLength(1);
 });

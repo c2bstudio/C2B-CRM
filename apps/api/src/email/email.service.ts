@@ -58,7 +58,8 @@ export class EmailService {
     try { event = JSON.parse(m.Message); } catch { return; }
     const kind = event.eventType ?? event.notificationType;
     const provider = event.mail?.messageId;
-    const ours = z.uuid().safeParse(event.mail?.tags?.email_id?.[0]).data ?? null;
+    // Any uuid: the ids of booking emails are worked out, and carry no version.
+    const ours = z.guid().safeParse(event.mail?.tags?.email_id?.[0]).data ?? null;
     // A full mailbox passes; only a bounce for good stops us writing again.
     const people = kind === 'Bounce' && event.bounce?.bounceType === 'Permanent' ? event.bounce.bouncedRecipients : kind === 'Complaint' ? event.complaint?.complainedRecipients : null;
     if (!provider || !people) return;

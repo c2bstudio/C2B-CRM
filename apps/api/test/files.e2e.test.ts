@@ -91,6 +91,17 @@ it('keeps each workspace and role to its own', async () => {
   expect((await call('POST', '/v1/files', input({ id, recordId: theirs }), other)).json().error.code).toBe('id_taken');
 });
 
+it('gives no new link for an upload that is about to be cleared', async () => {
+  const body = input({ name: 'Slow.csv' });
+  await call('POST', '/v1/files', body);
+  await pg.query(`update files set created_at = now() - interval '22 hours' where id = $1`, [body.id]);
+  expect((await call('POST', '/v1/files', body)).statusCode).toBe(200);
+  await pg.query(`update files set created_at = now() - interval '23 hours 1 minute' where id = $1`, [body.id]);
+  expect((await call('POST', '/v1/files', body)).statusCode).toBe(410);
+  await pg.query('delete from files where id = $1', [body.id]);
+  expect((await call('POST', '/v1/files', body)).json().error.code).toBe('id_taken');
+});
+
 it('deletes for good, even against a late retry', async () => {
   const body = input({ name: 'Old.csv' });
   await call('POST', '/v1/files', body);

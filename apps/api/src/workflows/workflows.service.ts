@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, desc, eq, isNull, loadWorkflowRecord, newId, previewWorkflow, sql, withTenant, workflowPerson, workflowRuns, workflowRunSteps, workflows, workflowVersions,
+  and, desc, emailLimit, eq, isNull, loadWorkflowRecord, newId, previewWorkflow, sql, withTenant, workflowPerson, workflowRuns, workflowRunSteps, workflows, workflowVersions,
   type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -121,7 +121,9 @@ export class WorkflowsService {
       const workflow = await this.one(tx, id);
       const record = await loadWorkflowRecord(tx, WORKFLOW_TRIGGERS[workflow.trigger.kind], recordId);
       if (!record) throw notFound('Record');
-      return { recordName: record.name, steps: previewWorkflow(workflow.steps, record, await workflowPerson(tx, record)) };
+      const person = await workflowPerson(tx, record);
+      if (person?.email && !person.stopped) person.full = await emailLimit(tx, 'workflow', person.email);
+      return { recordName: record.name, steps: previewWorkflow(workflow.steps, record, person) };
     });
   }
 

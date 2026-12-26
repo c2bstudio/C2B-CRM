@@ -62,13 +62,17 @@ Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is se
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
 4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it.
 
-An address that bounces or complains gets nothing more from that workspace. The text of an email is wiped from the database once it is sent.
+An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own.
+
+All mail goes through one SES account, so a pause by Amazon stops password resets as well: set a CloudWatch alarm on the account's bounce and complaint rates.
+
+ The text of an email is wiped from the database once it is sent.
 
 ### Files
 
 Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.
 
-1. Make a private bucket (block all public access) with encryption at rest, and a key that may only read, write and delete objects in it (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`). `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`.
+1. Make a private bucket (block all public access) **without versioning**, with encryption at rest, and a key that may only read, write and delete objects in it (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`). `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`. A bucket with versioning keeps a copy of everything that is deleted; if it ever had it on, add a lifecycle rule that expires noncurrent versions after one day.
 2. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
 3. Add a lifecycle rule that deletes everything under `incoming/` after one day.
 4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.

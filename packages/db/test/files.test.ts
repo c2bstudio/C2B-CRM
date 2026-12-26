@@ -35,8 +35,8 @@ const go = (async (input: URL, init: RequestInit) => {
   return had ? new Response(new Uint8Array(had)) : new Response(null, { status: 404 });
 }) as unknown as typeof fetch;
 
-const insert = (who: string, over: { ws?: string; contact?: string | null; project?: string | null; by?: string; name?: string; visible?: boolean; type?: string; size?: number } = {}) => {
-  const id = newId();
+const insert = (who: string, over: { ws?: string; contact?: string | null; project?: string | null; by?: string; name?: string; visible?: boolean; type?: string; size?: number; id?: string } = {}) => {
+  const id = over.id ?? newId();
   const w = over.ws ?? a.workspaceId;
   return as(who, (tx) => tx.execute(sql`insert into files (id, workspace_id, contact_id, project_id, name, content_type, size_bytes, client_visible, uploaded_by)
     values (${id}, ${w}, ${over.contact === undefined ? (over.project ? null : contact) : over.contact}, ${over.project ?? null}, ${over.name ?? 'a.png'}, ${over.type ?? 'image/png'}, ${over.size ?? PNG.length}, ${over.visible ?? false}, ${over.by ?? who})`)).then(() => id);
@@ -223,6 +223,18 @@ it('keeps a removal that was queued while an earlier one was under way', async (
     await removeFiles(db, storage, slow);
     expect(bucket.size).toBe(left);
   }
+  // A worker that stopped before it could say so left its copy: looked at once more after an hour, and the id is not free until then.
+  bucket.set(copy, PNG);
+  expect(await removeFiles(db, storage, go)).toBe(0);
+  await pg.query('alter table files disable trigger trg_files_erased');
+  await pg.query('delete from files where id = $1', [id]);
+  await pg.query('alter table files enable trigger trg_files_erased');
+  await refused(insert(a.ownerId, { id }), /being removed/);
+  await pg.query(`update file_removals set next_at = now(), created_at = now() - interval '61 minutes'`);
+  expect([await removeFiles(db, storage, go), bucket.size]).toEqual([1, 0]);
+  expect(await insert(a.ownerId, { id })).toBe(id);
+  await pg.query(`delete from files where id = $1`, [id]);
+  await pg.query(`delete from file_removals`);
   expect((await pg.query('select 1 from file_removals')).rows).toEqual([]);
 });
 
@@ -273,7 +285,7 @@ it('takes a deleted file, and the files of an erased record, out of the bucket',
   expect(await removeFiles(db, storage, go)).toBe(2);
   down = false;
   expect([bucket.size, await removeFiles(db, storage, go)]).toEqual([2, 0]); // tried again later
-  await pg.query('update file_removals set next_at = now()');
+  await pg.query(`update file_removals set next_at = now(), created_at = now() - interval '61 minutes'`);
   expect(await removeFiles(db, storage, go)).toBe(2);
   expect(bucket.size).toBe(0);
   expect((await pg.query('select 1 from file_removals')).rows).toEqual([]);

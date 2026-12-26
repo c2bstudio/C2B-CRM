@@ -86,7 +86,7 @@ const span = (minutes: number) => {
 };
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
-export interface WorkflowPerson { id: string; name: string; email: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean }
+export interface WorkflowPerson { id: string; name: string; email: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean; /** No more email today (emailLimit). */ full?: 'address' | 'day' | null }
 /** Who an email about this record goes to: the lead or contact itself, or the contact it is for. */
 export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<WorkflowPerson | null> {
   const own = record.type === 'lead' || record.type === 'contact';
@@ -99,7 +99,8 @@ export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type'
 }
 /** Why nothing would be sent, or null. */
 const unsendable = (person: WorkflowPerson | null): string | null =>
-  !person?.email ? 'there is no email address' : person.stopped ? 'this address asked for no more email, or does not work' : null;
+  !person?.email ? 'there is no email address' : person.stopped ? 'this address asked for no more email, or does not work'
+    : person.full ? (person.full === 'address' ? 'this address got all of these emails it may in a day' : 'your workflows sent all the emails they may in a day') : null;
 /** {person} is who it goes to, {name} the record. */
 const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => plainName(k === 'name' ? record.name : person));
 
@@ -199,11 +200,10 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
     }
     case 'send_email': {
       const person = await workflowPerson(tx, record);
+      // Anyone can fill in a form with someone else's address, again and again.
+      if (person?.email && !person.stopped) person.full = await emailLimit(tx, 'workflow', person.email);
       const not = unsendable(person);
       if (not || !person?.email) return { detail: `Sent nothing: ${not}` };
-      // Anyone can fill in a form with someone else's address, again and again.
-      const full = await emailLimit(tx, 'workflow', person.email);
-      if (full) return { detail: `Sent nothing: ${full === 'address' ? 'this address got ten of these emails in a day' : 'your workflows sent all the emails they may in a day'}` };
       const subject = fill(step.subject, record, person.name).replace(/\s+/g, ' ').trim().slice(0, 200);
       const id = newId();
       // Named columns only: the role may not write the rest, not even as defaults.

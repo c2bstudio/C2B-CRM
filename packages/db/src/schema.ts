@@ -1637,6 +1637,8 @@ export const emails = pgTable('emails', {
   lastError: text('last_error'),
   sentAt: ts('sent_at'),
   createdBy: uuid('created_by'),
+  /** The same person, kept after they leave; a trigger fills it. */
+  sentBy: uuid('sent_by'),
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'emails_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
@@ -1656,7 +1658,7 @@ export const emails = pgTable('emails', {
   index('idx_emails_due').on(t.nextAt).where(sql`status = 'pending'`),
   index('idx_emails_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
   index('idx_emails_to').on(t.toEmail, t.createdAt),
-  index('idx_emails_creator_day').on(t.createdBy, t.createdAt).where(sql`created_by is not null`),
+  index('idx_emails_sender_day').on(t.sentBy, t.createdAt).where(sql`sent_by is not null`),
   index('idx_emails_about').on(t.workspaceId, t.aboutId, t.createdAt.desc()).where(sql`about_id is not null`),
   index('idx_emails_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
   uniqueIndex('uq_emails_provider').on(t.providerId).where(sql`provider_id is not null`),
@@ -1754,6 +1756,7 @@ export const fileRemovals = pgTable('file_removals', {
   workspaceId: uuid('workspace_id').notNull(),
   attempts: integer('attempts').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
+  createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'file_removals_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   unique('uq_file_removals_ws_id').on(t.workspaceId, t.fileId),

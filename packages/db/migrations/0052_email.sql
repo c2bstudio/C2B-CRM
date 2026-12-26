@@ -24,6 +24,8 @@ create table emails (
   last_error   text check (char_length(last_error) <= 60),
   sent_at      timestamptz,
   created_by   uuid,
+  -- The same person, kept after they leave the workspace: the daily limits count by it.
+  sent_by      uuid,
   created_at   timestamptz not null default now(),
   constraint uq_emails_ws_id unique (workspace_id, id),
   constraint ck_emails_sent check ((status = 'sent') = (sent_at is not null)),
@@ -34,9 +36,15 @@ create index idx_emails_due on emails (next_at) where status = 'pending';
 create index idx_emails_ws_created on emails (workspace_id, created_at desc, id desc);
 create index idx_emails_about on emails (workspace_id, about_id, created_at desc) where about_id is not null;
 create index idx_emails_to on emails (to_email, created_at);
-create index idx_emails_creator_day on emails (created_by, created_at) where created_by is not null;
+create index idx_emails_sender_day on emails (sent_by, created_at) where sent_by is not null;
 create index idx_emails_creator on emails (workspace_id, created_by) where created_by is not null;
 create unique index uq_emails_provider on emails (provider_id) where provider_id is not null;
+
+create function email_sender() returns trigger
+  language plpgsql
+  set search_path = public, pg_temp
+  as $$ begin new.sent_by := new.created_by; return new; end $$;
+create trigger trg_emails_sender before insert on emails for each row execute function email_sender();
 
 create table email_suppressions (
   id           uuid primary key,
@@ -125,8 +133,9 @@ create function email_claim(p_limit integer)
   as $$
 #variable_conflict use_column
 begin
+  -- A way back into someone's own account does not depend on what a workspace's mail to them met.
   update emails e set status = 'suppressed', content = null
-    where e.status = 'pending' and e.next_at <= now() and email_stopped(e.workspace_id, e.to_email, e.optional);
+    where e.status = 'pending' and e.next_at <= now() and e.kind <> 'password_reset' and email_stopped(e.workspace_id, e.to_email, e.optional);
   return query
     with waiting as materialized (
       select q.id, q.next_at, q.kind = any (array['password_reset', 'verify_email']) as first, row_number() over (partition by q.workspace_id order by q.next_at) as turn from emails q where q.status = 'pending' and q.next_at <= now()
@@ -199,8 +208,8 @@ create or replace function booking_open(p_id uuid) returns jsonb
 /**
  * Queues the email about a booking as it is now, to the address it was made
  * with, and its reminder. Once a revision: a request sent twice is one email.
- * Ten a day to one address: anyone can type someone else's and then move the
- * meeting to and fro.
+ * Ten a day to one address, and thirty from all workspaces together: anyone can
+ * type someone else's and then move the meeting to and fro.
  */
 create function booking_email(p_booking uuid, p_subject text, p_content jsonb, p_reminder_subject text, p_reminder jsonb) returns void
   language plpgsql volatile security definer
@@ -214,16 +223,17 @@ begin
   if not found then return; end if;
   if exists (select from emails e where e.id = md5(b.id::text || '.' || b.revision)::uuid) then return; end if;
   -- Counted one at a time, also when several meetings are booked with the address at once.
-  perform pg_advisory_xact_lock(hashtextextended('booking-email:' || b.workspace_id::text || ':' || lower(b.email::text), 0));
-  if (select count(*) from emails e where e.workspace_id = b.workspace_id and e.to_email = b.email and e.kind = 'booking' and e.created_at > now() - interval '1 day') < 10 then
+  perform pg_advisory_xact_lock(hashtextextended('booking-email:' || lower(b.email::text), 0));
+  if (select count(*) filter (where e.workspace_id = b.workspace_id) < 10 and count(*) < 30 from emails e
+    where e.to_email = b.email and e.kind = 'booking' and e.created_at > now() - interval '1 day') then
     insert into emails (id, workspace_id, kind, to_email, subject, content, about_id)
       values (md5(b.id::text || '.' || b.revision)::uuid, b.workspace_id, 'booking', b.email, p_subject, p_content, b.id);
   end if;
   -- A meeting within a day was confirmed just now; a reminder would say the same again.
   if p_reminder is not null and b.status = 'booked' and b.starts_at > now() + interval '25 hours'
     -- Ten a day as well, counted on the day they go out.
-    and (select count(*) from emails e where e.workspace_id = b.workspace_id and e.to_email = b.email and e.kind = 'booking_reminder' and e.status = 'pending'
-      and e.next_at > b.starts_at - interval '2 days' and e.next_at < b.starts_at) < 10 then
+    and (select count(*) filter (where e.workspace_id = b.workspace_id) < 10 and count(*) < 30 from emails e where e.to_email = b.email and e.kind = 'booking_reminder' and e.status = 'pending'
+      and e.next_at > b.starts_at - interval '2 days' and e.next_at < b.starts_at) then
     insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, next_at)
       values (md5(b.id::text || '.' || b.revision || '.reminder')::uuid, b.workspace_id, 'booking_reminder', b.email, p_reminder_subject, p_reminder, b.id, b.starts_at - interval '24 hours') on conflict (id) do nothing;
   end if;
@@ -285,9 +295,10 @@ begin
 end $$;
 
 /**
- * Why one more email may not go out today, or null when it may: ten a day to one address, 200 a day written by hand,
+ * Why one more email may not go out today, or null when it may: ten a day to one address (thirty from everyone together,
+ * so one stranger with a free workspace cannot use up what a business may send its own client), 200 a day written by hand,
  * 500 a day by workflows. All workspaces share one sender, and anyone may sign up or type an address into a form.
- * Counted for the workspace and for the person, who may have many; one at a time until the caller's transaction ends.
+ * Counted for the workspace and for the person, who may have many or have left one; one at a time until the caller's transaction ends.
  * Meetings count their own (booking_email).
  */
 create function email_limit(p_workflow boolean, p_to citext) returns text
@@ -300,11 +311,12 @@ declare
 begin
   perform pg_advisory_xact_lock(hashtextextended('emails:' || ws::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('emails-by:' || me::text, 0));
-  if (select count(*) from emails e where e.to_email = p_to and e.created_at > now() - interval '1 day' and (e.workspace_id = ws or e.created_by = me)
-      and e.created_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow) >= 10 then return 'address'; end if;
+  perform pg_advisory_xact_lock(hashtextextended('emails-to:' || lower(p_to::text), 0));
+  if (select count(*) filter (where e.workspace_id = ws or e.sent_by = me) >= 10 or count(*) >= 30 from emails e where e.to_email = p_to and e.created_at > now() - interval '1 day'
+      and e.sent_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow) then return 'address'; end if;
   if greatest(
-    (select count(*) from emails e where e.workspace_id = ws and e.created_at > now() - interval '1 day' and e.created_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow),
-    (select count(*) from emails e where e.created_by = me and e.created_at > now() - interval '1 day' and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow)
+    (select count(*) from emails e where e.workspace_id = ws and e.created_at > now() - interval '1 day' and e.sent_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow),
+    (select count(*) from emails e where e.sent_by = me and e.created_at > now() - interval '1 day' and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow)
   ) >= (case when p_workflow then 500 else 200 end) then return 'day'; end if;
   return null;
 end $$;
