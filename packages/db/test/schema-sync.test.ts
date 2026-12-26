@@ -68,3 +68,18 @@ it('declares every check in Drizzle with the same expression as the database', a
   }
   expect(different).toEqual([]);
 });
+
+it('has an index for every link between tables', async () => {
+  const { pg } = await testDb();
+  // The index begins with the link's columns, in any order; it may leave out rows where one of them is empty.
+  const { rows } = await pg.query<{ fk: string }>(`
+    select k.conrelid::regclass || '.' || k.conname as fk from pg_constraint k
+    where k.contype = 'f' and k.connamespace = 'public'::regnamespace and not exists (
+      select from pg_index i where i.indrelid = k.conrelid
+        and (i.indpred is null or pg_get_expr(i.indpred, i.indrelid) ~ '^\\(\\w+ IS NOT NULL\\)$')
+        and (select array_agg(x order by x) from unnest((string_to_array(i.indkey::text, ' ')::int2[])[1:cardinality(k.conkey)]) x)
+          = (select array_agg(x order by x) from unnest(k.conkey) x))
+    order by 1`);
+  // Only a payout's own entries: idx_partner_entries_payout finds them by the payout.
+  expect(rows.map((r) => r.fk)).toEqual(['partner_entries.fk_partner_entries_payout']);
+});

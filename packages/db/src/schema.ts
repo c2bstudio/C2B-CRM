@@ -130,6 +130,7 @@ export const memberships = pgTable('memberships', {
   role: text('role', { enum: ['owner', 'admin', 'member', 'viewer'] }).notNull(),
   permissions: jsonb('permissions').notNull().default({}),
   createdAt: created(),
+  updatedAt: updated(),
   /** Let in by the agency, not by an invitation to this workspace. */
   fromAgency: boolean('from_agency').notNull().default(false),
   /** Came by an invitation of the agency's: a hand-over asks whether they are the client's. */
@@ -147,7 +148,7 @@ export const invitations = pgTable('invitations', {
   expiresAt: ts('expires_at').notNull(),
   acceptedAt: ts('accepted_at'),
   createdAt: created(),
-}, (t) => [index('idx_invitations_inviter').on(t.invitedBy).where(sql`invited_by is not null`)]);
+}, (t) => [index('idx_invitations_workspace').on(t.workspaceId), index('idx_invitations_inviter').on(t.invitedBy).where(sql`invited_by is not null`)]);
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(),
