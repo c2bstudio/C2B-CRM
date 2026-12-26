@@ -1621,7 +1621,11 @@ export const addPaymentInput = z.strictObject({
   reference: nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(100, 'Keep it under 100 characters'))),
 });
 export type AddPaymentInput = z.infer<typeof addPaymentInput>;
-export const addRefundInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay });
+export const addRefundInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay,
+  /** Razorpay's id of the refund, for a payment made there. */
+  providerId: z.optional(z.string().check(z.trim(), z.regex(/^rfnd_[A-Za-z0-9]{6,40}$/, 'A refund id looks like rfnd_ and then letters and digits'))),
+});
 export type AddRefundInput = z.infer<typeof addRefundInput>;
 /** `refundedPaise` is what the screen showed as given back: a refund added since must be seen first. */
 export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });

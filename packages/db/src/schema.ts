@@ -1945,6 +1945,7 @@ export const paymentRefundsEarly = pgTable('payment_refunds_early', {
   paymentProviderId: text('payment_provider_id').notNull(),
   amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
   refundedAt: ts('refunded_at').notNull(),
+  verified: boolean('verified').notNull().default(false),
   createdAt: created(),
 }, (t) => [
   primaryKey({ name: 'uq_payment_refunds_early', columns: [t.accountId, t.providerId] }),

@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, credentialsKey, desc, eq, invoices, isNull, newId, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
+  and, credentialsKey, desc, eq, invoices, isNull, newId, openCredential, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
   sealCredential, sql, withTenant, withoutTenant, type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -201,23 +201,47 @@ export class PaymentsService {
   /** Writes down money given back by hand. Refunds made in Razorpay come in by themselves. */
   async refund(ctx: AuthContext, id: string, input: AddRefundInput, meta: RequestMeta): Promise<Payment> {
     assertCan(ctx.role, 'payments.write');
-    return this.inTenant(ctx, async (tx) => {
-      const [p] = await tx.select({ invoiceId: payments.invoiceId, refundByHand }).from(payments).where(and(eq(payments.id, id), isNull(payments.deletedAt)));
+    const providerId = input.providerId ?? null;
+    /** The same request again. */
+    const earlier = async (tx: Tx) => {
+      const [had] = await tx.select().from(paymentRefunds).where(eq(paymentRefunds.id, input.id));
+      if (had && (had.paymentId !== id || had.amountPaise !== input.amountPaise || had.refundedOn !== input.refundedOn || had.providerId !== providerId)) throw idTaken();
+      return Boolean(had);
+    };
+    const read = async (tx: Tx) => {
+      const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method, of: payments.providerId, refundByHand }).from(payments).where(and(eq(payments.id, id), isNull(payments.deletedAt)));
       if (!p) throw notFound('Payment');
+      return p;
+    };
+    const first = await this.inTenant(ctx, async (tx) => ({ p: await read(tx), done: (await earlier(tx)) ? await this.one(tx, id) : null, account: await this.readAccount(tx, ctx) }));
+    if (first.done) return first.done;
+    if ((first.p.method === 'razorpay') !== (providerId !== null)) {
+      throw new BadRequestException({ error: { code: 'invalid_input', message: providerId ? 'providerId: Only a payment made in Razorpay has a refund id' : 'providerId: Enter the refund id from Razorpay' } });
+    }
+    if (providerId && first.p.refundByHand && first.account) {
+      // The same Razorpay account may be connected again: then it knows better than what was typed.
+      const said = await this.ask(first.account.id, `refunds/${providerId}`);
+      const wrong = (message: string) => new BadRequestException({ error: { code: 'refund_differs', message } });
+      if (said) {
+        if (text(said.payment_id) !== first.p.of) throw wrong('In Razorpay this refund is of another payment. Check the refund id.');
+        if (said.status !== 'processed') throw wrong('Razorpay has not given this money back yet. Try again once it has.');
+        if (whole(said.amount) !== input.amountPaise) throw wrong('Razorpay says another amount was refunded. Check the amount and the refund id.');
+      } else if (await this.ask(first.account.id, `payments/${encodeURIComponent(first.p.of!)}`)) throw wrong('Razorpay does not know this refund. Check the refund id.');
+    }
+    return this.inTenant(ctx, async (tx) => {
+      const p = await read(tx);
       if (!p.refundByHand) throw refuse('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
       await this.lockInvoice(tx, p.invoiceId);
-      const [had] = await tx.select().from(paymentRefunds).where(eq(paymentRefunds.id, input.id));
-      if (had) {
-        if (had.paymentId !== id || had.amountPaise !== input.amountPaise || had.refundedOn !== input.refundedOn) throw idTaken();
-        return this.one(tx, id);
-      }
+      if (await earlier(tx)) return this.one(tx, id);
       // Read again: the lock may have waited for another refund, or for the payment being removed.
       const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
       if (!now) throw notFound('Payment');
       if (input.amountPaise > now.amountPaise - now.refundedPaise) throw refuse('more_than_paid', 'This is more than is left of the payment');
-      const made = await tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by)
-        values (${input.id}, ${ctx.workspaceId}, ${id}, ${input.amountPaise}, ${input.refundedOn}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
-      if (!made.rows.length) throw idTaken();
+      const known = () => refuse('refund_known', 'This refund is on the invoice already.');
+      if (providerId && (await tx.$count(paymentRefunds, eq(paymentRefunds.providerId, providerId)))) throw known();
+      const made = await tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
+        values (${input.id}, ${ctx.workspaceId}, ${id}, ${input.amountPaise}, ${providerId}, ${input.refundedOn}, ${ctx.userId}) on conflict do nothing returning id`) as unknown as { rows: unknown[] };
+      if (!made.rows.length) throw providerId && (await tx.$count(paymentRefunds, eq(paymentRefunds.providerId, providerId))) ? known() : idTaken();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_refunded', meta, { type: 'invoice', id: p.invoiceId });
       return this.one(tx, id);
     });
@@ -279,15 +303,38 @@ export class PaymentsService {
     const back = e.payload?.refund?.entity;
     // The account may have links that were not made here; those carry another reference.
     const linkId = typeof link?.reference_id === 'string' && UUID.test(link.reference_id) ? link.reference_id : null;
-    await withoutTenant(this.db, async (tx) => {
-      if ((e.event === 'payment_link.paid' || e.event === 'payment_link.partially_paid') && linkId && text(paid?.id)) {
-        await tx.execute(sql`select payment_received(${newId()}::uuid, ${accountId}::uuid, ${linkId}::uuid, ${text(link?.id)}, ${text(paid?.id)}, ${whole(paid?.amount)}, ${text(paid?.currency)}, ${text(paid?.method)}, ${at(paid?.created_at)}::timestamptz)`);
-      } else if ((e.event === 'payment_link.cancelled' || e.event === 'payment_link.expired') && linkId) {
-        await tx.execute(sql`select payment_link_closed(${accountId}::uuid, ${linkId}::uuid)`);
-      } else if (e.event === 'refund.processed' && text(back?.payment_id) && text(back?.id)) {
-        await tx.execute(sql`select payment_refunded(${accountId}::uuid, ${text(back?.payment_id)}, ${text(back?.id)}, ${whole(back?.amount)}, ${at(back?.created_at)}::timestamptz)`);
-      }
-    });
+    /** Null: it is about what an earlier connection made, so Razorpay has to be asked before it counts. */
+    const tell = async (call: SQL) => ((await withoutTenant(this.db, (tx) => tx.execute(sql`select ${call} as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
+    if ((e.event === 'payment_link.paid' || e.event === 'payment_link.partially_paid') && linkId && text(paid?.id)) {
+      const [plink, id] = [text(link?.id), text(paid?.id)!];
+      const received = (amount: unknown, method: unknown, when: unknown, sure: boolean) => tell(sql`payment_received(${newId()}::uuid, ${accountId}::uuid, ${linkId}::uuid, ${plink}, ${id}, ${whole(amount)},
+        ${text(paid?.currency)}, ${text(method)}, ${at(when)}::timestamptz, ${sure})`);
+      if ((await received(paid?.amount, paid?.method, paid?.created_at, false)) !== null || !plink) return;
+      const said = await this.ask(accountId, `payment_links/${encodeURIComponent(plink)}`);
+      const there = said?.reference_id === linkId && Array.isArray(said.payments) ? (said.payments as Record<string, unknown>[]).find((p) => p?.payment_id === id && p.status === 'captured') : undefined;
+      // Razorpay writes this amount as text in some answers.
+      if (there) await received(Number(there.amount), there.method, there.created_at, true);
+    } else if ((e.event === 'payment_link.cancelled' || e.event === 'payment_link.expired') && linkId) {
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select payment_link_closed(${accountId}::uuid, ${linkId}::uuid)`));
+    } else if (e.event === 'refund.processed' && text(back?.payment_id) && text(back?.id)) {
+      const id = text(back?.id)!;
+      const refunded = (r: { payment_id?: unknown; amount?: unknown; created_at?: unknown }, sure: boolean) =>
+        tell(sql`payment_refunded(${accountId}::uuid, ${text(r.payment_id)}, ${id}, ${whole(r.amount)}, ${at(r.created_at)}::timestamptz, ${sure})`);
+      if ((await refunded(back!, false)) !== null) return;
+      const said = await this.ask(accountId, `refunds/${encodeURIComponent(id)}`);
+      if (said && said.payment_id === back!.payment_id && said.status === 'processed') await refunded(said, true);
+    }
+  }
+
+  /** What Razorpay has at this address with the keys of now; null when that account does not have it. No answer is not a no: Razorpay calls again. */
+  private async ask(accountId: string, path: string): Promise<Record<string, unknown> | null> {
+    const { rows: [a] } = (await withoutTenant(this.db, (tx) => tx.execute(sql`select * from payment_account_keys(${accountId}::uuid)`))) as unknown as { rows: { workspace_id: string; key_id: string; key_secret: Uint8Array }[] };
+    if (!a || !this.key) return null;
+    const said = await razorpayCall(a.key_id, openCredential(this.key, a.workspace_id, a.key_secret), 'GET', path, undefined, this.fetcher).catch(() => null);
+    if (said?.status === 200) return said.body;
+    if (said && [400, 404].includes(said.status)) return null;
+    if (said?.status === 401) throw refuse('keys_refused', 'Razorpay refuses the keys saved here. Save working ones in Settings first.');
+    throw new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
   }
 
   private async readAccount(tx: Tx, ctx: AuthContext): Promise<PaymentAccount | null> {

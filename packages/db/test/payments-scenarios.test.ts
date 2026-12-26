@@ -11,9 +11,11 @@ import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 // order: what the invoice says was paid, its status and the link a client can still pay have to agree with Razorpay.
 
 const EVENTS = ['client pays online', 'Razorpay tells us', 'Razorpay refunds part', 'worker runs', 'worker gets no answer', 'worker is refused', 'cash for all', 'cash for part', 'cash is taken back',
-  'invoice is voided', 'link is given up', 'link is asked for', 'account is disconnected', 'account is connected again'] as const;
+  'invoice is voided', 'link is given up', 'link is asked for', 'account is disconnected', 'account is connected again',
+  'another account is connected', 'refunds are written down'] as const;
 type Event = (typeof EVENTS)[number];
 const TOTAL = 10_000;
+const [ONE, OTHER] = ['rzp_test_abcdef123', 'rzp_test_another99'];
 
 let db: Db;
 let pg: PGlite;
@@ -24,7 +26,8 @@ const account = newId();
 const client = newId();
 const as = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, { workspaceId: w.workspaceId, actorId: w.ownerId }, fn);
 
-interface AtRazorpay { id: string; reference_id: string; amount: number; short_url: string; status: string; payments: { payment_id: string; amount: string; method: string; status: string; created_at: number }[] | null }
+/** `of`: the Razorpay account it was made in. */
+interface AtRazorpay { of: string; id: string; reference_id: string; amount: number; short_url: string; status: string; payments: { payment_id: string; amount: string; method: string; status: string; created_at: number }[] | null }
 const links = new Map<string, AtRazorpay>();
 let trouble: 'none' | 'lost' | 'keys' = 'none';
 const razorpay = (async (input: string, init: RequestInit) => {
@@ -35,16 +38,17 @@ const razorpay = (async (input: string, init: RequestInit) => {
   };
   if (trouble === 'keys') return new Response(JSON.stringify({ error: { description: 'Authentication failed' } }), { status: 401 });
   const [, , , id, verb] = url.pathname.split('/');
+  const [of] = Buffer.from(new Headers(init.headers).get('authorization')!.slice(6), 'base64').toString().split(':') as [string];
   if (init.method === 'POST' && !id) {
     const { reference_id, amount } = JSON.parse(String(init.body)) as { reference_id: string; amount: number };
-    if (links.has(reference_id)) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
-    const made: AtRazorpay = { id: `plink_${reference_id}`, reference_id, amount, short_url: `https://rzp.io/i/${reference_id}`, status: 'created', payments: null };
+    if (links.get(reference_id)?.of === of) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
+    const made: AtRazorpay = { of, id: `plink_${reference_id}`, reference_id, amount, short_url: `https://rzp.io/i/${reference_id}`, status: 'created', payments: null };
     links.set(reference_id, made);
     return say(200, made);
   }
-  if (!id) return say(200, { payment_links: [...links.values()].filter((l) => l.reference_id === url.searchParams.get('reference_id')).map((l) => ({ ...l, payments: [] })) });
+  if (!id) return say(200, { payment_links: [...links.values()].filter((l) => l.of === of && l.reference_id === url.searchParams.get('reference_id')).map((l) => ({ ...l, payments: [] })) });
   const link = links.get(id.replace('plink_', ''));
-  if (!link) return say(400, { error: { description: 'The id provided does not exist' } });
+  if (link?.of !== of) return say(400, { error: { description: 'The id provided does not exist' } });
   if (verb === 'cancel') {
     if (link.status !== 'created') return say(400, { error: { description: 'cannot cancel or expire an already paid/partially paid link' } });
     link.status = 'cancelled';
@@ -59,14 +63,20 @@ const run = async (what: typeof trouble) => {
   return n;
 };
 /** The connection there is now: a signed call names it. */
-const present = async () => (await pg.query<{ id: string }>('select id from payment_accounts')).rows[0]!.id;
-const refund = async (payment: string, id: string) => { const by = await present(); return withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${by}::uuid, ${payment}, ${id}, 1000, now())`)); };
+const present = async () => (await pg.query<{ id: string; of: string; keys: boolean }>('select id, key_id as of, key_secret is not null as keys from payment_accounts')).rows[0]!;
+/** As the API does: what Razorpay signed, and when that is not enough, what it answers with the keys of now. True when it was believed. */
+const told = async (call: (sure: boolean) => ReturnType<typeof sql>, answers: boolean) => {
+  const ask = async (sure: boolean) => ((await withoutTenant(db, (tx) => tx.execute(sql`select ${call(sure)} as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
+  if ((await ask(false)) !== null) return true;
+  if (answers) await ask(true);
+  return answers;
+};
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
   w = await seedWorkspaceWithOwner(db, 'Payments');
   await as((tx) => tx.insert(contacts).values({ id: client, workspaceId: w.workspaceId, name: 'Asha', email: 'asha@client.test' }));
-  await as((tx) => tx.execute(sql`insert into payment_accounts (workspace_id, id, key_id, key_secret, auto_link) values (${w.workspaceId}, ${account}, 'rzp_test_abcdef123', ${sealCredential(key, w.workspaceId, 'shhh')}, true)`));
+  await as((tx) => tx.execute(sql`insert into payment_accounts (workspace_id, id, key_id, key_secret, auto_link) values (${w.workspaceId}, ${account}, ${ONE}, ${sealCredential(key, w.workspaceId, 'shhh')}, true)`));
 });
 
 const orders = (n: number): Event[][] => (n === 0 ? [[]] : orders(n - 1).flatMap((o) => (o.length < n - 1 ? [o] : [o, ...EVENTS.map((e) => [...o, e])])));
@@ -82,8 +92,9 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     links.clear();
     await pg.query(`update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')`);
     // Taken up again while disconnecting, it is another connection, as in the API.
-    const connect = () => pg.query(`update payment_accounts set id = case when closing then gen_random_uuid() else id end, closing = false, disconnected_at = null, refused = false, key_secret = $1`, [sealCredential(key, w.workspaceId, 'shhh')]);
-    await connect();
+    const connect = (keyId: string) => pg.query(`update payment_accounts set id = case when closing or key_id <> $2 then gen_random_uuid() else id end, key_id = $2, closing = false, disconnected_at = null, refused = false, key_secret = $1`,
+      [sealCredential(key, w.workspaceId, 'shhh'), keyId]);
+    await connect(ONE);
     const invoice = newId();
     const items = JSON.stringify([{ description: 'Work', qty: 1, unitPaise: TOTAL, taxRateBp: 0 }]);
     await as(async (tx) => {
@@ -97,7 +108,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     });
     const cash: { id: string; amount: number }[] = [];
     const known = new Set<string>(); // online payments we must know of by now
-    const refunds = new Set<string>();
+    const refunds = new Map<string, string>(); // those we must know of, with their payment
     let voided = false;
     let closing = false;
     const paidAtRazorpay = () => [...links.values()].flatMap((l) => (l.payments ?? []).map((p) => ({ link: l, id: p.payment_id })));
@@ -107,7 +118,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       for (const id of known) if (!is.online.includes(id)) say(at, `${id} is not noted`);
       const got = cash.reduce((sum, c) => sum + c.amount, 0) + is.online.length * TOTAL;
       if (is.invoice.paid !== got) say(at, `says ${is.invoice.paid} paid, it was ${got}`);
-      const back = [...refunds].filter((r) => is.online.includes(r)).length * 1000;
+      const back = [...refunds.values()].filter((p) => is.online.includes(p)).length * 1000;
       if (is.invoice.back !== back) say(at, `says ${is.invoice.back} refunded, it was ${back}`);
       const status = voided ? 'void' : got >= TOTAL ? 'paid' : 'sent';
       if (is.invoice.status !== status) say(at, `is ${is.invoice.status}, not ${status}`);
@@ -124,12 +135,28 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       } else if (e === 'Razorpay tells us') {
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
           const by = await present();
-          await withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${by}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now())`));
+          const mine = by.of === link.of; // another account signs nothing about this one, unless someone makes it up
+          await told((sure) => sql`payment_received(${newId()}::uuid, ${by.id}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now(), ${sure})`, by.keys && mine);
           // A link of an earlier connection, whose id at Razorpay we never heard, counts once the worker has looked.
-          if ((await pg.query('select from payment_links l where l.id = $1 and (l.provider_id = $2 or l.account_id = $3)', [link.reference_id, link.id, by])).rows.length) known.add(id);
+          if ((await pg.query('select from payment_links l where l.id = $1 and (l.account_id = $3 or (l.provider_id = $2 and $4))', [link.reference_id, link.id, by.id, by.keys && mine])).rows.length) known.add(id);
+          else if ((await now()).online.includes(id) && !known.has(id)) say(e, `${id} was believed from another account`);
         }
       } else if (e === 'Razorpay refunds part') {
-        for (const { id } of paidAtRazorpay()) { refunds.add(id); for (let twice = 0; twice < 2; twice++) await refund(id, `rfnd_${id}`); }
+        for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
+          const by = await present();
+          const same = (await pg.query('select from payment_links where id = $1 and account_id = $2', [link.reference_id, by.id])).rows.length > 0;
+          await told((sure) => sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now(), ${sure})`, by.keys && by.of === link.of);
+          if (same || (by.keys && by.of === link.of)) refunds.set(`rfnd_${id}`, id);
+        }
+      } else if (e === 'refunds are written down') {
+        // Two of the same amount, one of which Razorpay may tell as well. Only for what an earlier connection took.
+        for (const id of is.online) for (const r of [`rfnd_${id}`, `rfnd_2_${id}`]) {
+          const by = await present();
+          if ((await pg.query('select from payments p join payment_links l on l.id = p.link_id where p.provider_id = $1 and l.account_id = $2', [id, by.id])).rows.length) continue;
+          await as((tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
+            select ${newId()}, ${w.workspaceId}, p.id, 1000, ${r}, current_date, ${w.ownerId} from payments p where p.provider_id = ${id} on conflict (workspace_id, provider_id) do nothing`));
+          refunds.set(r, id);
+        }
       } else if (e === 'worker runs') await run('none');
       else if (e === 'worker gets no answer') await run('lost');
       else if (e === 'worker is refused') await run('keys');
@@ -148,7 +175,9 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
         if (is.invoice.status === 'sent' && !closing && !is.links.some((l) => l.state === 'making' || l.state === 'open'))
           await as((tx) => tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by) values (${newId()}, ${w.workspaceId}, ${invoice}, ${TOTAL - is.invoice.paid}, 'INR', ${w.ownerId})`));
       } else if (e === 'account is disconnected') { closing = true; await pg.query('update payment_accounts set closing = true'); }
-      else { closing = false; await connect(); }
+      else if (e === 'account is connected again') { closing = false; await connect((await present()).of); }
+      // The API takes other keys only when no link needs the old ones, or after disconnecting.
+      else if (closing || !is.links.some((l) => ['making', 'open', 'cancelling'].includes(l.state))) { closing = false; await connect((await present()).of === ONE ? OTHER : ONE); }
       await check(e);
     }
     // Once everything has had its turn, nothing is left that only one side knows.

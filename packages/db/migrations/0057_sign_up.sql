@@ -136,26 +136,29 @@ end $$;
 create trigger trg_emails_need_owner before insert on emails for each row execute function emails_need_owner();
 
 /** An owner has confirmed their address, or one who had became an owner: what visitors were to hear about their meetings goes out. */
-create function emails_let_go(p_workspace uuid) returns void
+create function emails_let_go(p_workspaces uuid[]) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   x record;
+  ready uuid[] := array(select w from unnest(p_workspaces) w where owner_confirmed(w));
+  locked text[] := '{}';
 begin
-  if not owner_confirmed(p_workspace) then return; end if;
-  -- The locks of booking_email, in one order: what goes out to an address is counted one at a time.
+  -- The locks of booking_email, in one order over all the workspaces: what goes out to an address is counted one at a time.
   for x in select distinct lower(e.to_email::text) as who from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
-      where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day' order by 1 loop
+      where e.workspace_id = any (ready) and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day' order by 1 loop
     perform pg_advisory_xact_lock(hashtextextended('booking-email:' || x.who, 0));
+    locked := locked || x.who;
   end loop;
-  -- One whose meeting is being changed right now is left to emails_catch_up.
-  for x in select e.id, e.kind, e.to_email, b.starts_at, b.ends_at from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
-      where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day'
+  -- One whose meeting is being changed right now, or whose address was not there to lock, is left to emails_catch_up.
+  for x in select e.id, e.workspace_id, e.kind, e.to_email, b.starts_at, b.ends_at from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
+      where e.workspace_id = any (ready) and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day'
+        and lower(e.to_email::text) = any (locked)
       order by e.id for update of e skip locked loop
     -- Nothing about a meeting that is over, no reminder within a day of the confirmation, and never more of them than booking_email allows.
     if x.ends_at <= now() or (x.kind = 'booking_reminder' and (x.starts_at <= now() + interval '25 hours'
-      or (select count(*) filter (where e.workspace_id = p_workspace) >= 10 or count(*) >= 30 from emails e where e.to_email = x.to_email and e.kind = 'booking_reminder' and e.status in ('pending', 'sent')
+      or (select count(*) filter (where e.workspace_id = x.workspace_id) >= 10 or count(*) >= 30 from emails e where e.to_email = x.to_email and e.kind = 'booking_reminder' and e.status in ('pending', 'sent')
         and e.next_at > x.starts_at - interval '2 days' and e.next_at < x.starts_at))) then
       update emails e set status = 'cancelled', content = null where e.id = x.id;
     else
@@ -168,8 +171,8 @@ create function emails_catch_up() returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    select emails_let_go(h.workspace_id) from (select distinct e.workspace_id from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
-      where e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day' order by 1) h
+    select emails_let_go(array(select distinct e.workspace_id from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
+      where e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day'))
   $$;
 create function emails_owner_confirmed() returns trigger
   language plpgsql volatile security definer
@@ -177,9 +180,9 @@ create function emails_owner_confirmed() returns trigger
   as $$
 begin
   if tg_table_name = 'memberships' then
-    perform emails_let_go(new.workspace_id);
+    perform emails_let_go(array[new.workspace_id]);
   else
-    perform emails_let_go(m.workspace_id) from memberships m where m.user_id = new.id and m.role = 'owner' order by m.workspace_id;
+    perform emails_let_go(array(select m.workspace_id from memberships m where m.user_id = new.id and m.role = 'owner'));
   end if;
   return null;
 end $$;
@@ -245,7 +248,7 @@ begin
   return gone;
 end $$;
 
-revoke all on function owner_confirmed(uuid), trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_catch_up(), emails_owner_confirmed(), trials_end() from public;
+revoke all on function owner_confirmed(uuid), trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid[]), emails_catch_up(), emails_owner_confirmed(), trials_end() from public;
 grant execute on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet) to app_user, auth_definer;
 grant execute on function trials_end(), emails_catch_up() to job_runner;
 alter function owner_confirmed(uuid) owner to auth_definer;
@@ -253,7 +256,7 @@ alter function trial_begin() owner to auth_definer;
 alter function verify_email_start(text, uuid, uuid, text, jsonb) owner to auth_definer;
 alter function verify_email(text, inet) owner to auth_definer;
 alter function emails_need_owner() owner to auth_definer;
-alter function emails_let_go(uuid) owner to auth_definer;
+alter function emails_let_go(uuid[]) owner to auth_definer;
 alter function emails_catch_up() owner to auth_definer;
 alter function emails_owner_confirmed() owner to auth_definer;
 alter function trials_end() owner to auth_definer;

@@ -18,6 +18,8 @@ let contactId = '';
 let account: PaymentAccount;
 let razorpaySays = 200;
 let linkSays = 200;
+/** What the connected Razorpay account has, by id; null leaves the plain answers above. */
+let atRazorpay: Record<string, object> | null = null;
 const PASSWORD = 'long enough pass';
 const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.55.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -39,7 +41,11 @@ const keys = (over: object = {}) => ({ keyId: 'rzp_test_abcdef123', keySecret: '
 
 beforeAll(async () => {
   ({ app, pg } = await testApp());
-  app.get(PaymentsService).fetcher = (async (url: string) => new Response('{}', { status: url.includes('/plink_') ? linkSays : razorpaySays })) as unknown as typeof fetch;
+  app.get(PaymentsService).fetcher = (async (url: string) => {
+    const [, kind, id] = /\/(refunds|payments|payment_links)\/(\w+)$/.exec(url) ?? [];
+    if (kind && atRazorpay && !(kind === 'payment_links' && !(id! in atRazorpay))) return id! in atRazorpay ? new Response(JSON.stringify(atRazorpay[id!]), { status: 200 }) : new Response('{}', { status: razorpaySays === 200 ? 400 : razorpaySays });
+    return new Response('{}', { status: url.includes('/plink_') ? linkSays : razorpaySays });
+  }) as unknown as typeof fetch;
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@pay.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token;
   owner = await signUp('mira');
   other = await signUp('other');
@@ -229,14 +235,51 @@ it('disconnects', async () => {
   const told = async () => (await pg.query("select amount_paise::int as n from payment_refunds where provider_id = 'rfnd_late'")).rows;
   expect((await razorpay(late)).statusCode).toBe(204);
   expect(await told()).toEqual([]);
-  expect((await razorpay(late, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
+  // The new one does only once Razorpay says the same: it may be another account.
+  const signed = () => razorpay(late, { id: now.id, secret: now.webhookSecret! });
+  atRazorpay = {};
+  expect((await signed()).statusCode).toBe(204);
+  for (const differs of [{ payment_id: 'pay_other', amount: 500, status: 'processed' }, { payment_id: 'pay_1', amount: 500, status: 'pending' }]) {
+    atRazorpay = { rfnd_late: differs };
+    expect((await signed()).statusCode).toBe(204);
+  }
+  atRazorpay = {};
+  razorpaySays = 503;
+  expect((await signed()).statusCode).toBe(502); // so Razorpay calls again
+  razorpaySays = 200;
+  expect(await told()).toEqual([]);
+  atRazorpay = { rfnd_late: { payment_id: 'pay_1', amount: 500, status: 'processed', created_at: 1_796_000_200 } };
+  for (let i = 0; i < 2; i++) expect((await signed()).statusCode).toBe(204);
   expect(await told()).toEqual([{ n: 500 }]);
   const all = (await call('GET', '/v1/payments?method=razorpay')).json().items as Payment[];
   const [old, present] = [all.find((p) => p.providerId === 'pay_1')!, all.find((p) => p.providerId === 'pay_new')!];
   expect([old.refundByHand, present.refundByHand]).toEqual([true, false]);
-  const back = () => ({ id: newId(), amountPaise: 300, refundedOn: '2026-12-01' });
+  const back = (over: object = {}) => ({ id: newId(), amountPaise: 300, refundedOn: '2026-12-01', providerId: 'rfnd_byhand1', ...over });
+  const write = (body: object) => call('POST', `/v1/payments/${old.id}/refunds`, body);
   expect(await code(call('POST', `/v1/payments/${present.id}/refunds`, back()))).toBe('409 from_razorpay');
-  expect((await call('POST', `/v1/payments/${old.id}/refunds`, back())).json()).toMatchObject({ refundedPaise: 3300 });
+  for (const bad of [{ providerId: undefined }, { providerId: 'x' }]) expect(await code(write(back(bad)))).toBe('400 invalid_input');
+  // The same Razorpay account: it knows the payment, so what is typed has to be what it has.
+  atRazorpay = { pay_1: { id: 'pay_1' } };
+  expect(await code(write(back()))).toBe('400 refund_differs');
+  for (const differs of [{ payment_id: 'pay_other', amount: 300, status: 'processed' }, { payment_id: 'pay_1', amount: 299, status: 'processed' }, { payment_id: 'pay_1', amount: 300, status: 'pending' }]) {
+    atRazorpay = { rfnd_byhand1: differs };
+    expect(await code(write(back()))).toBe('400 refund_differs');
+  }
+  atRazorpay = {};
+  razorpaySays = 401;
+  expect(await code(write(back()))).toBe('409 keys_refused');
+  razorpaySays = 200;
+  // Another account knows neither: the person's word, once for each refund.
+  const saved = back();
+  for (let i = 0; i < 2; i++) expect((await write(saved)).json()).toMatchObject({ refundedPaise: 3300 });
+  expect(await code(write({ ...saved, providerId: 'rfnd_byhand2' }))).toBe('409 id_taken');
+  expect(await code(write(back()))).toBe('409 refund_known');
+  // Told as well afterwards: still one.
+  atRazorpay = { rfnd_byhand1: { payment_id: 'pay_1', amount: 300, status: 'processed' } };
+  const again1 = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_byhand1', payment_id: 'pay_1', amount: 300 } } } };
+  expect((await razorpay(again1, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
+  expect((await pg.query("select 1 from payment_refunds where provider_id = 'rfnd_byhand1'")).rows).toHaveLength(1);
+  atRazorpay = null;
   expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=3300`))).toBe('409 from_razorpay');
 });
 

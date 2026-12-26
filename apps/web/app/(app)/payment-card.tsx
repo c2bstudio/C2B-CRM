@@ -210,9 +210,11 @@ function RefundDialog({ payment, onClose, onSaved }: Shown & { payment: Payment 
   const { error, busy, run } = useSave(addRefundInput);
   const [amount, setAmount] = useState(typed(payment.amountPaise - payment.refundedPaise));
   const [refundedOn, setDay] = useState(today());
+  const [providerId, setProviderId] = useState('');
+  const online = payment.method === 'razorpay';
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run({ id, amountPaise: parseMoney(amount) ?? NaN, refundedOn }, async (data: AddRefundInput) => {
+    void run({ id, amountPaise: parseMoney(amount) ?? NaN, refundedOn, ...(online && { providerId }) }, async (data: AddRefundInput) => {
       await api(`/v1/payments/${payment.id}/refunds`, { method: 'POST', body: data });
       guard.clean();
       onSaved();
@@ -221,12 +223,13 @@ function RefundDialog({ payment, onClose, onSaved }: Shown & { payment: Payment 
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Record a refund</DialogTitle><DialogDescription>{payment.method === 'razorpay' ? 'This was paid through an earlier Razorpay connection. Refund it in Razorpay first, then write it down here.' : 'This only writes it down: give the money back yourself.'}</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Record a refund</DialogTitle><DialogDescription>{online ? 'This was paid through an earlier Razorpay connection. Refund it in Razorpay first. If it does not show here by itself, write it down with its refund id.' : 'This only writes it down: give the money back yourself.'}</DialogDescription></DialogHeader>
         <form method="post" noValidate onSubmit={submit} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={`Amount (${payment.currency})`} htmlFor="refund-amount"><Input id="refund-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => { guard.touch(); setAmount(e.target.value); }} /></Field>
             <Field label="Day" htmlFor="refund-day"><Input id="refund-day" type="date" value={refundedOn} disabled={busy} onChange={(e) => { guard.touch(); setDay(e.target.value); }} /></Field>
           </div>
+          {online && <Field label="Refund id from Razorpay" htmlFor="refund-provider"><Input id="refund-provider" maxLength={45} placeholder="rfnd_…" value={providerId} disabled={busy} onChange={(e) => { guard.touch(); setProviderId(e.target.value); }} /></Field>}
           <Foot error={error} busy={busy} label="Save refund" onCancel={guard.close} />
         </form>
       </DialogContent>
