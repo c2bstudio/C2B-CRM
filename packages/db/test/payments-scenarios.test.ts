@@ -65,10 +65,10 @@ const run = async (what: typeof trouble) => {
 /** The connection there is now: a signed call names it. */
 const present = async () => (await pg.query<{ id: string; of: string; keys: boolean }>('select id, key_id as of, key_secret is not null as keys from payment_accounts')).rows[0]!;
 /** As the API does: what Razorpay signed, and when that is not enough, what it answers with the keys of now. True when it was believed. */
-const told = async (call: (sure: boolean) => ReturnType<typeof sql>, answers: boolean) => {
+const told = async (call: (sure: boolean) => ReturnType<typeof sql>, answers: boolean, first?: () => Promise<unknown>) => {
   const ask = async (sure: boolean) => ((await withoutTenant(db, (tx) => tx.execute(sql`select ${call(sure)} as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
   if ((await ask(false)) !== null) return true;
-  if (answers) await ask(true);
+  if (answers && (await ask(true)) === null && first) { await first(); await ask(true); }
   return answers;
 };
 
@@ -87,7 +87,16 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
   const depth = Number(process.env.SCENARIO_DEPTH ?? 2);
   const starts: [Event[], number][] = [[[], depth - 1], [['worker runs'], depth]];
   const [part, parts] = (process.env.SCENARIO_PART ?? '0/1').split('/').map(Number) as [number, number]; // to share a deep run
-  for (const [at, order] of starts.flatMap(([s, n]) => orders(n).map((o) => [...s, ...o])).entries()) {
+  // Deeper than the run goes: a refund with a slip in its id, written down through another account, then every way on to the true one.
+  const paid: Event[] = ['worker runs', 'client pays online', 'Razorpay tells us', 'account is disconnected', 'another account is connected', 'refunds are written down'];
+  const back: Event[] = ['account is disconnected', 'another account is connected'];
+  const long: Event[][] = [
+    [...paid, ...back, 'Razorpay refunds part'],
+    [...paid, 'Razorpay refunds part', ...back, 'Razorpay refunds part'],
+    [...paid, ...back, 'Razorpay refunds part', 'refunds are written down', 'Razorpay refunds part'],
+    [...paid, 'Razorpay refunds part', ...back, 'refunds are written down', 'worker runs', 'Razorpay refunds part'],
+  ];
+  for (const [at, order] of [...long, ...starts.flatMap(([s, n]) => orders(n).map((o) => [...s, ...o]))].entries()) {
     if (at % parts !== part) continue;
     links.clear();
     await pg.query(`update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')`);
@@ -111,13 +120,14 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     const refunds = new Map<string, string>(); // those we must know of, with their payment
     const given = new Set<string>(); // refunds Razorpay has
     /** As the API does before a refund counts: what was written down by hand is looked up. */
-    const lookUp = async (by: string, payment: string, refund: string) => withoutTenant(db, async (tx) => {
+    const lookUp = (by: string, payment: string, refund: string) => withoutTenant(db, async (tx) => {
       const { rows } = (await tx.execute(sql`select refund from payment_refunds_unsure(${by}::uuid, ${payment}, ${refund})`)) as unknown as { rows: { refund: string }[] };
       for (const r of rows.sort((x, y) => Number(given.has(x.refund)) - Number(given.has(y.refund)))) {
         await tx.execute(sql`select payment_refund_checked(${by}::uuid, ${r.refund}, ${given.has(r.refund) ? 1000 : null}::bigint)`);
-        if (!given.has(r.refund)) refunds.delete(r.refund);
       }
     });
+    /** Razorpay could be asked about this payment: only what it has counts from now on. */
+    const slipsGo = (payment: string) => { for (const [r, p] of refunds) if (p === payment && !given.has(r)) refunds.delete(r); };
     let voided = false;
     let closing = false;
     const paidAtRazorpay = () => [...links.values()].flatMap((l) => (l.payments ?? []).map((p) => ({ link: l, id: p.payment_id })));
@@ -157,7 +167,8 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
           given.add(`rfnd_${id}`);
           const refunded = (sure: boolean) => sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now(), ${sure})`;
           const answers = by.keys && by.of === link.of;
-          if (await told(refunded, answers) && answers) { await lookUp(by.id, id, `rfnd_${id}`); await told(refunded, answers); }
+          await told(refunded, answers, () => lookUp(by.id, id, `rfnd_${id}`));
+          if (answers) slipsGo(id);
           if (same || (by.keys && by.of === link.of)) refunds.set(`rfnd_${id}`, id);
         }
       } else if (e === 'refunds are written down') {
@@ -166,7 +177,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
           const by = await present();
           if ((await pg.query('select from payments p join payment_links l on l.id = p.link_id where p.provider_id = $1 and l.account_id = $2', [id, by.id])).rows.length) continue;
           // Where the account knows the payment, the API takes only what Razorpay has.
-          if (by.keys && links.get(id.replace('pay_', ''))?.of === by.of) { if (!given.has(r)) continue; await lookUp(by.id, id, r); }
+          if (by.keys && links.get(id.replace('pay_', ''))?.of === by.of) { if (!given.has(r)) continue; await lookUp(by.id, id, r); slipsGo(id); }
           await as((tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
             select ${newId()}, ${w.workspaceId}, p.id, 1000, ${r}, current_date, ${w.ownerId} from payments p where p.provider_id = ${id} on conflict (workspace_id, provider_id) do nothing`));
           refunds.set(r, id);
