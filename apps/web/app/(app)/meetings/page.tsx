@@ -59,6 +59,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
     try {
       const next = await api<Booking>(`/v1/bookings/${b.id}`, { method: 'PATCH', body: { status, expectedRevision: b.revision } });
       setItems((had) => had?.flatMap((x) => (x.id !== b.id ? [x] : when === 'upcoming' ? [] : [next])) ?? null);
+      if (b.overlaps) await load(null); // the other one may be the only one in that time now
     } catch (err) {
       setError(errorMessage(err));
     } finally {

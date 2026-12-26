@@ -1,6 +1,6 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, newId, notInArray, pushKey, pushSubscriptions, sql, withTenant, type Db, type Tx } from '@c2b/db';
-import type { PushSetup } from '@c2b/schemas';
+import type { PushSetup, RemovePushInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
@@ -30,8 +30,9 @@ export class PushService {
     });
   }
 
-  async remove(ctx: AuthContext, endpoint: string): Promise<void> {
+  async remove(ctx: AuthContext, { endpoint, userId }: RemovePushInput): Promise<void> {
     assertCan(ctx.role, 'tasks.read');
+    if (userId && userId.toLowerCase() !== ctx.userId) return;
     await this.inTenant(ctx, (tx) => tx.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, ctx.userId), eq(pushSubscriptions.endpoint, endpoint))));
   }
 

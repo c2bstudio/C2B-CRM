@@ -1295,6 +1295,9 @@ export const pushSubscriptionInput = z.strictObject({
   }, 'Not a push address')),
 });
 export type PushSubscriptionInput = z.infer<typeof pushSubscriptionInput>;
+/** userId: whose it was when this was asked. Someone else may have signed in on the same browser since; theirs stays. */
+export const removePushInput = z.strictObject({ endpoint: pushSubscriptionInput.shape.endpoint, userId: z.optional(z.uuid({ error: 'Invalid id' })) });
+export type RemovePushInput = z.infer<typeof removePushInput>;
 /** The key a browser subscribes with; null when push is not set up on this server. */
 export interface PushSetup { publicKey: string | null }
 

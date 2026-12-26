@@ -30,6 +30,10 @@ describe('push', () => {
     expect((await call('GET', '/v1/push', undefined, viewer)).json().publicKey).toMatch(/^[\w-]{87}$/);
     for (const token of [owner, viewer]) for (let i = 0; i < 2; i++) expect((await call('POST', '/v1/push/subscriptions', at('a'), token)).statusCode).toBe(204);
     expect(await count()).toBe(2);
+    // Asked for by someone who has signed out since: whoever is signed in now keeps theirs.
+    const { id: ownerId } = (await call('GET', '/v1/auth/me', undefined, owner)).json().user;
+    expect((await call('POST', '/v1/push/subscriptions/remove', { ...at('a'), userId: ownerId }, viewer)).statusCode).toBe(204);
+    expect(await count()).toBe(2);
     expect((await call('POST', '/v1/push/subscriptions/remove', at('a'), viewer)).statusCode).toBe(204);
     expect((await pg.query('select u.email from push_subscriptions s join users u on u.id = s.user_id')).rows).toEqual([{ email: 'ravi@push.test' }]);
     await Promise.all([20, 21, 22].map((i) => call('POST', '/v1/push/subscriptions', at(i), owner)));

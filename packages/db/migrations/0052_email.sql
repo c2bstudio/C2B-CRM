@@ -305,6 +305,20 @@ begin
   return true;
 end $$;
 
+/**
+ * Removing someone changes the booking pages they host or made. Those are locked before the times of the people who take
+ * over their meetings (bookings_of_leaver, which runs after this one by its name): a visitor's booking takes the page first too.
+ */
+create function lock_pages_of_leaver() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  perform from booking_pages p where p.workspace_id = old.workspace_id and (p.owner_id = old.user_id or p.created_by = old.user_id) order by p.id for no key update;
+  return old;
+end $$;
+create trigger trg_memberships_booking_pages before delete on memberships for each row execute function lock_pages_of_leaver();
+
 /** The list of emails goes back a year; spent links go at once. */
 create function email_sweep() returns integer
   language plpgsql volatile security definer
@@ -332,9 +346,10 @@ alter function auth_forgot_password(citext, text, uuid, uuid, text, jsonb) owner
 alter function auth_reset_open(text) owner to auth_definer;
 alter function auth_reset_password(text, text, inet) owner to auth_definer;
 alter function email_sweep() owner to auth_definer;
+alter function lock_pages_of_leaver() owner to auth_definer;
 revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text), email_unsubscribe(uuid),
   booking_email(uuid, text, jsonb, text, jsonb), booking_emails_follow(), workflows_on_missed(), auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text),
-  auth_reset_password(text, text, inet), email_sweep() from public;
+  auth_reset_password(text, text, inet), email_sweep(), lock_pages_of_leaver() from public;
 grant execute on function email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_sweep() to job_runner;
 grant execute on function email_feedback(text, citext, text), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
   auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text), auth_reset_password(text, text, inet) to app_user;
