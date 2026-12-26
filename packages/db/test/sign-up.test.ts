@@ -48,6 +48,10 @@ it('writes to nobody from a workspace without a confirmed owner', async () => {
     const text = `insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) values (gen_random_uuid(), '${w.workspaceId}', 'document', 'c@client.test', 'Hi', '{}'::jsonb, ${by ? `'${by}'` : 'null'}) returning status`;
     return pg.query<{ status: string }>(text).then((r) => r.rows[0]!.status, (e: { code?: string }) => e.code);
   };
+  // Signed up through the version before this one, which sends no link: not held to one, also after asking for it.
+  await start('6'.repeat(64), b);
+  expect(await queue(b.ownerId, b)).toBe('pending');
+  await pg.query('update users set must_confirm = true where id = $1', [b.ownerId]);
   expect(await queue(b.ownerId, b)).toBe('CP002');
   expect(await queue(null, b)).toBe('suppressed');
   expect(await queue(a.ownerId, a)).toBe('pending');
@@ -55,6 +59,7 @@ it('writes to nobody from a workspace without a confirmed owner', async () => {
 
 it('keeps what a visitor is told about their meeting until an owner has confirmed an address', async () => {
   const w = await seedWorkspaceWithOwner(db, 'Chitra');
+  await pg.query('update users set must_confirm = true where id = $1', [w.ownerId]);
   const [page, lead] = [newId(), newId()];
   await pg.query(`insert into booking_pages (id, workspace_id, owner_id, name, time_zone, hours) values ($1, $2, $3, 'Call', 'UTC', '[[],[],[],[],[],[],[]]')`, [page, w.workspaceId, w.ownerId]);
   await pg.query(`insert into leads (id, workspace_id, name) values ($1, $2, 'Vera')`, [lead, w.workspaceId]);
@@ -81,6 +86,26 @@ it('keeps what a visitor is told about their meeting until an owner has confirme
   // A reminder within the day would say what the confirmation says.
   expect(await mails(near)).toEqual(['booking pending now', 'booking_reminder cancelled']);
   expect(await mails(far)).toEqual(['booking pending now', 'booking_reminder pending 76']);
+
+  // Queued at the moment the owner confirmed, when neither saw the other: let go a minute later.
+  const hold = (id: string) => pg.query(`update emails set status = 'pending', content = '{}', next_at = (select starts_at + interval '1 day' from bookings where id = $1) where about_id = $1`, [id]);
+  await hold(far);
+  await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
+  expect(await mails(far)).toEqual(['booking pending now', 'booking_reminder pending 76']);
+  // Over while it waited, though it began less than an hour ago.
+  await pg.query("update bookings set starts_at = now() - interval '40 minutes', ends_at = now() - interval '10 minutes' where id = $1", [near]);
+  await hold(near);
+  await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
+  expect(await mails(near)).toEqual(['booking cancelled', 'booking_reminder cancelled']);
+  // No more reminders to one address for a day than were allowed without the wait.
+  const many: string[] = [];
+  for (let i = 0; i < 12; i++) many.push(await book(200 + i, 'many@visitor.test'));
+  await pg.query("update emails set status = 'sent', content = null, sent_at = now() where to_email = 'many@visitor.test' and kind = 'booking_reminder'");
+  const last = await book(500, 'many@visitor.test');
+  await pg.query("update bookings set starts_at = now() + interval '205 hours', ends_at = now() + interval '206 hours' where id = $1", [last]);
+  await hold(last);
+  await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
+  expect((await mails(last)).at(-1)).toBe('booking_reminder cancelled');
 });
 
 it('ends a trial once, when plans are enforced', async () => {
@@ -112,10 +137,18 @@ it('asks for a confirmed address from the first sign-up that can send a link', a
   const early = await seedWorkspaceWithOwner(own, 'Early');
   const mail = async (w: typeof a) => (await fresh.query<{ status: string }>(`insert into emails (id, workspace_id, kind, to_email, subject, content) values (gen_random_uuid(), $1, 'document', 'c@client.test', 'Hi', '{}') returning status`, [w.workspaceId])).rows[0]!.status;
   expect(await mail(early)).toBe('pending');
-  await fresh.query("update users set created_at = created_at - interval '5 minutes'");
-  const [first, same] = [await seedWorkspaceWithOwner(own, 'First'), await seedWorkspaceWithOwner(own, 'Same')];
-  await withTenant(own, { workspaceId: first.workspaceId, actorId: first.ownerId }, (tx) => tx.execute(sql`select verify_email_start(${'1'.repeat(64)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm', '{}'::jsonb)`));
-  expect([await mail(early), await mail(first), await mail(same)]).toEqual(['pending', 'suppressed', 'suppressed']);
+  // Signs up and gets the link in one go, as the API does it.
+  const first = { agencyId: newId(), workspaceId: newId(), ownerId: newId() };
+  await withTenant(own, { workspaceId: first.workspaceId, actorId: first.ownerId }, async (tx) => {
+    await tx.execute(sql`insert into agencies (id, name) values (${first.agencyId}, 'First')`);
+    await tx.execute(sql`insert into users (id, email, name) values (${first.ownerId}, 'first@new.test', 'First')`);
+    await tx.execute(sql`insert into agency_members (id, agency_id, user_id, role) values (${newId()}, ${first.agencyId}, ${first.ownerId}, 'owner')`);
+    await tx.execute(sql`insert into workspaces (id, agency_id, name, slug) values (${first.workspaceId}, ${first.agencyId}, 'First', 'first')`);
+    await tx.execute(sql`insert into memberships (id, workspace_id, user_id, role) values (${newId()}, ${first.workspaceId}, ${first.ownerId}, 'owner')`);
+    await tx.execute(sql`select verify_email_start(${'1'.repeat(64)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm', '{}'::jsonb)`);
+  });
+  const same = await seedWorkspaceWithOwner(own, 'Same');
+  expect([await mail(early), await mail(first), await mail(same)]).toEqual(['pending', 'suppressed', 'pending']);
 });
 
 it('gives up a link to confirm an address once it no longer works', async () => {

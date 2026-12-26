@@ -11,26 +11,19 @@ drop policy users_insert_self on users;
 create policy users_insert_self on users for insert to app_user
   with check (id = app_actor_id() and email_verified_at is null);
 
--- From when an address has to be confirmed: the first sign-up that asks for it. Until then the version before this one
--- may still be serving people, who would be held to a link it never sends.
-create table sign_up_state (
-  only_one boolean primary key default true check (only_one),
-  confirm_from timestamptz
-);
-insert into sign_up_state default values;
-alter table sign_up_state enable row level security;
-alter table sign_up_state force row level security;
-grant select, update on sign_up_state to auth_definer;
-create policy auth_definer_all on sign_up_state to auth_definer using (true) with check (true);
+-- Got a link to confirm their address when they signed up, so they are held to it. The version before this one sends
+-- none, and may still be serving people while this one starts.
+alter table users add column must_confirm boolean not null default false;
+grant update (must_confirm) on users to auth_definer;
 
 /** Whether a workspace has an owner who confirmed their address, or never had to. */
 create function owner_confirmed(p_workspace uuid) returns boolean
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select exists (select from memberships m join users u on u.id = m.user_id cross join sign_up_state s
+    select exists (select from memberships m join users u on u.id = m.user_id
       where m.workspace_id = p_workspace and m.role = 'owner' and u.deleted_at is null
-        and (u.email_verified_at is not null or s.confirm_from is null or u.created_at < s.confirm_from))
+        and (u.email_verified_at is not null or not u.must_confirm))
   $$;
 
 alter table agencies add column trial_done boolean not null default false,
@@ -81,12 +74,12 @@ begin
   select x.* into u from users x where x.id = app_actor_id() and x.deleted_at is null for no key update;
   if not found or app_role() is null then return 'done'; end if;
   if u.email_verified_at is not null then return 'done'; end if;
-  -- A minute back, for whoever signed up at the same moment.
-  update sign_up_state s set confirm_from = now() - interval '1 minute' where s.confirm_from is null;
   delete from email_verifications v where v.user_id = u.id and v.expires_at <= now();
   if (select count(*) from email_verifications v where v.user_id = u.id) >= 3 then return 'wait'; end if;
   insert into email_verifications (id, workspace_id, user_id, token_hash, expires_at) values (p_id, app_workspace_id(), u.id, p_token_hash, now() + interval '1 hour');
   insert into emails (id, workspace_id, kind, to_email, subject, content) values (p_email_id, app_workspace_id(), 'verify_email', u.email, p_subject, p_content);
+  -- Signing up right now, not someone from before who asks for a link.
+  update users x set must_confirm = true where x.id = u.id and x.created_at = now();
   return 'sent';
 end $$;
 
@@ -147,15 +140,37 @@ create function emails_let_go(p_workspace uuid) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
+declare
+  x record;
 begin
   if not owner_confirmed(p_workspace) then return; end if;
-  -- The confirmation goes out now; a reminder within a day would say the same again.
-  update emails e set status = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then 'cancelled' else e.status end,
-      content = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then null else e.content end,
-      next_at = case when e.kind = 'booking_reminder' then b.starts_at - interval '24 hours' else now() end
-    from bookings b where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder'])
-      and b.workspace_id = e.workspace_id and b.id = e.about_id and e.next_at = b.starts_at + interval '1 day';
+  -- The locks of booking_email, in one order: what goes out to an address is counted one at a time.
+  for x in select distinct lower(e.to_email::text) as who from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
+      where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day' order by 1 loop
+    perform pg_advisory_xact_lock(hashtextextended('booking-email:' || x.who, 0));
+  end loop;
+  -- One whose meeting is being changed right now is left to emails_catch_up.
+  for x in select e.id, e.kind, e.to_email, b.starts_at, b.ends_at from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
+      where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day'
+      order by e.id for update of e skip locked loop
+    -- Nothing about a meeting that is over, no reminder within a day of the confirmation, and never more of them than booking_email allows.
+    if x.ends_at <= now() or (x.kind = 'booking_reminder' and (x.starts_at <= now() + interval '25 hours'
+      or (select count(*) filter (where e.workspace_id = p_workspace) >= 10 or count(*) >= 30 from emails e where e.to_email = x.to_email and e.kind = 'booking_reminder' and e.status in ('pending', 'sent')
+        and e.next_at > x.starts_at - interval '2 days' and e.next_at < x.starts_at))) then
+      update emails e set status = 'cancelled', content = null where e.id = x.id;
+    else
+      update emails e set next_at = case when x.kind = 'booking_reminder' then x.starts_at - interval '24 hours' else now() end where e.id = x.id;
+    end if;
+  end loop;
 end $$;
+/** Lets go of what was queued at the very moment an owner confirmed: neither of the two saw the other. */
+create function emails_catch_up() returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    select emails_let_go(h.workspace_id) from (select distinct e.workspace_id from emails e join bookings b on b.workspace_id = e.workspace_id and b.id = e.about_id
+      where e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day' order by 1) h
+  $$;
 create function emails_owner_confirmed() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -202,7 +217,7 @@ create or replace function email_expire() returns void
         and (e.next_at < now() - interval '3 days' or (e.kind = 'password_reset' and e.created_at <= now() - interval '30 minutes')
           or (e.kind = 'verify_email' and e.created_at <= now() - interval '1 hour')
           or (e.kind = 'booking_reminder' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now()))
-          or (e.kind = 'booking' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now() - interval '1 hour'))
+          or (e.kind = 'booking' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.ends_at <= now()))
           or (e.kind = 'invitation' and e.about_id is not null
             and not exists (select from invitations i where i.workspace_id = e.workspace_id and i.id = e.about_id and i.accepted_at is null and i.expires_at > now()))
           or (e.kind = 'document' and exists (select from document_links l
@@ -230,14 +245,15 @@ begin
   return gone;
 end $$;
 
-revoke all on function owner_confirmed(uuid), trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_owner_confirmed(), trials_end() from public;
+revoke all on function owner_confirmed(uuid), trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_catch_up(), emails_owner_confirmed(), trials_end() from public;
 grant execute on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet) to app_user, auth_definer;
-grant execute on function trials_end() to job_runner;
+grant execute on function trials_end(), emails_catch_up() to job_runner;
 alter function owner_confirmed(uuid) owner to auth_definer;
 alter function trial_begin() owner to auth_definer;
 alter function verify_email_start(text, uuid, uuid, text, jsonb) owner to auth_definer;
 alter function verify_email(text, inet) owner to auth_definer;
 alter function emails_need_owner() owner to auth_definer;
 alter function emails_let_go(uuid) owner to auth_definer;
+alter function emails_catch_up() owner to auth_definer;
 alter function emails_owner_confirmed() owner to auth_definer;
 alter function trials_end() owner to auth_definer;

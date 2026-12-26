@@ -118,6 +118,7 @@ export const scheduledJobs: ScheduledJob[] = [
       const setup = emailSetup(webhookKey());
       // Turned off: what waits is still let go of when it is too old, with its text.
       if (!setup) await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
+      await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
       return setup ? `tried ${await forMostOfAMinute(() => sendEmails(db, setup))} emails` : 'email is not set up';
     },
   },

@@ -3,7 +3,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { newId } from '@c2b/db';
-import type { InvoicePayments, PaymentAccount, PaymentPage } from '@c2b/schemas';
+import type { InvoicePayments, Payment, PaymentAccount, PaymentPage } from '@c2b/schemas';
 import { PaymentsService } from '../src/payments/payments.service.js';
 import { testApp } from './helpers.js';
 
@@ -224,9 +224,20 @@ it('disconnects', async () => {
   expect((await razorpay(real, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
   expect((await razorpay(refund)).statusCode).toBe(204);
   expect((await call('GET', `/v1/invoices/${invoice}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 0 });
-  // The old one still reports on what it made.
-  expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_late', payment_id: 'pay_1', amount: 500, created_at: 1_796_000_200 } } } })).statusCode).toBe(204);
-  expect((await pg.query("select amount_paise::int as n from payment_refunds where provider_id = 'rfnd_late'")).rows).toEqual([{ n: 500 }]);
+  // Not on what it made itself either: the secret may be known to others. The new one does, or a person writes it down.
+  const late = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_late', payment_id: 'pay_1', amount: 500, created_at: 1_796_000_200 } } } };
+  const told = async () => (await pg.query("select amount_paise::int as n from payment_refunds where provider_id = 'rfnd_late'")).rows;
+  expect((await razorpay(late)).statusCode).toBe(204);
+  expect(await told()).toEqual([]);
+  expect((await razorpay(late, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
+  expect(await told()).toEqual([{ n: 500 }]);
+  const all = (await call('GET', '/v1/payments?method=razorpay')).json().items as Payment[];
+  const [old, present] = [all.find((p) => p.providerId === 'pay_1')!, all.find((p) => p.providerId === 'pay_new')!];
+  expect([old.refundByHand, present.refundByHand]).toEqual([true, false]);
+  const back = () => ({ id: newId(), amountPaise: 300, refundedOn: '2026-12-01' });
+  expect(await code(call('POST', `/v1/payments/${present.id}/refunds`, back()))).toBe('409 from_razorpay');
+  expect((await call('POST', `/v1/payments/${old.id}/refunds`, back())).json()).toMatchObject({ refundedPaise: 3300 });
+  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=3300`))).toBe('409 from_razorpay');
 });
 
 it('gives another Razorpay account another webhook address', async () => {

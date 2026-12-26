@@ -1648,6 +1648,8 @@ export interface Payment {
   id: string; invoiceId: string; invoiceTitle: string; invoiceNumber: string; amountPaise: number; refundedPaise: number; currency: string; method: PaymentMethod;
   /** How it was paid at Razorpay, and Razorpay's own id for it. */
   channel: string | null; providerId: string | null; paidOn: string; reference: string | null;
+  /** Written down by hand; false when Razorpay tells us of it. */
+  refundByHand: boolean;
 }
 export interface PaymentPage { items: Payment[]; nextCursor: string | null; totals: { currency: string; payments: number; amountPaise: number; refundedPaise: number }[] | null }
 export interface InvoicePayments { payments: Payment[]; link: PaymentLink | null; canLink: boolean }

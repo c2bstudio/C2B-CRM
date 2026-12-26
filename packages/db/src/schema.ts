@@ -49,6 +49,7 @@ export const users = pgTable('users', {
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
   emailVerifiedAt: ts('email_verified_at'),
+  mustConfirm: boolean('must_confirm').notNull().default(false),
 }, () => [
   check('users_job_title_check', sql`char_length(job_title) <= 100`),
   check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
@@ -1951,7 +1952,7 @@ export const paymentRefundsEarly = pgTable('payment_refunds_early', {
   check('payment_refunds_early_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
   check('payment_refunds_early_payment_provider_id_check', sql`char_length(payment_provider_id) >= 1 and char_length(payment_provider_id) <= 60`),
   check('payment_refunds_early_amount_paise_check', sql`amount_paise > 0`),
-  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.accountId, t.paymentProviderId),
+  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.paymentProviderId),
   index('idx_payment_refunds_early_created').on(t.createdAt),
 ]);
 
@@ -2007,12 +2008,6 @@ export const plans = pgTable('plans', {
   check('plans_portal_clients_check', sql`portal_clients >= 0`),
   check('plans_workspaces_check', sql`workspaces > 0`),
 ]);
-
-/** From when people have to confirm their address (migration 0057). */
-export const signUpState = pgTable('sign_up_state', {
-  onlyOne: boolean('only_one').primaryKey().default(true),
-  confirmFrom: ts('confirm_from'),
-}, () => [check('sign_up_state_only_one_check', sql`only_one`)]);
 
 export const billingState = pgTable('billing_state', {
   onlyOne: boolean('only_one').primaryKey().default(true),
@@ -2183,5 +2178,5 @@ export const tables = {
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
-  plans, signUpState, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
+  plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
 };

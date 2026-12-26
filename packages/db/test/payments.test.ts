@@ -319,6 +319,37 @@ it('cancels the links of a connection that was replaced, and takes no word on th
   await run();
   expect([(await link(unpaid)).state, kept.get(l1.id)!.status, (await invoiceNow(paid)).status, await keys()]).toEqual(['closed', 'cancelled', 'paid', 0]);
   expect(await told(l1.id, 'pay_forged', 10_000)).toBe(false);
+
+  // Nor call money given back. The connection there is now tells of a refund, as it is the same Razorpay account.
+  const back = (of: string, refund: string, amount: number) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${of}::uuid, 'pay_true', ${refund}, ${amount}, now())`));
+  await back(account, 'rfnd_forged', 10_000);
+  await back(account, 'rfnd_forged_early', 10_000);
+  expect([(await invoiceNow(paid)).back, (await pg.query('select 1 from payment_refunds_early')).rows.length]).toEqual([0, 0]);
+  await back(next, 'rfnd_true', 1000);
+  expect((await invoiceNow(paid)).back).toBe(1000);
+  // Written down by hand first, then told as well: one refund.
+  const payment = (await pg.query<{ id: string }>("select id from payments where provider_id = 'pay_true'")).rows[0]!.id;
+  await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${payment}, 2000, current_date, ${a.ownerId})`));
+  for (let i = 0; i < 2; i++) await back(next, 'rfnd_by_hand', 2000);
+  expect((await invoiceNow(paid)).back).toBe(3000);
+  await pg.query('update payment_accounts set id = $1', [account]);
+  expect(await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${payment}, 1, current_date, ${a.ownerId})`)).then(() => 'ok', (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');
+});
+
+it('takes no word of an old connection on a link that nobody could cancel, only of the present one', async () => {
+  const invoice = await issue();
+  await run();
+  const l = await link(invoice);
+  const at = kept.get(l.id)!.id;
+  await pg.query("update payment_links set state = 'failed', error = 'Razorpay refused the keys' where id = $1", [l.id]);
+  const next = newId();
+  await pg.query('update payment_accounts set id = $1', [next]);
+  const say = (of: string, provider: string) => withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${of}::uuid, ${l.id}::uuid, ${provider}, 'pay_failed', 10000, 'INR', 'upi', now())`));
+  await say(account, at);
+  await say(next, 'plink_of_another_account');
+  expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 0, back: 0 });
+  await say(next, at);
+  expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 0 });
   await pg.query('update payment_accounts set id = $1', [account]);
 });
 

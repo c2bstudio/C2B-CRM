@@ -102,10 +102,10 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
                   <p className="text-xs break-words text-muted-foreground">{[day(p.paidOn), paidBy(p), p.reference ?? p.providerId].filter(Boolean).join(' · ')}</p>
                   {p.refundedPaise > 0 && <p className="text-xs text-muted-foreground">{formatMoney(p.refundedPaise, p.currency)} refunded</p>}
                 </div>
-                {canWrite && p.method !== 'razorpay' && (
+                {canWrite && p.refundByHand && (
                   <div className="flex shrink-0">
                     {p.refundedPaise < p.amountPaise && <Button size="icon" variant="ghost" disabled={busy} aria-label={`Record a refund of ${formatMoney(p.amountPaise, p.currency)}`} title="Record a refund" onClick={() => setOpen(p)}><Undo2 /></Button>}
-                    <Button size="icon" variant="ghost" disabled={busy} aria-label={`Remove the payment of ${formatMoney(p.amountPaise, p.currency)}`} title="Remove" onClick={() => remove(p)}><Trash2 /></Button>
+                    {p.method !== 'razorpay' && <Button size="icon" variant="ghost" disabled={busy} aria-label={`Remove the payment of ${formatMoney(p.amountPaise, p.currency)}`} title="Remove" onClick={() => remove(p)}><Trash2 /></Button>}
                   </div>
                 )}
               </li>
@@ -221,7 +221,7 @@ function RefundDialog({ payment, onClose, onSaved }: Shown & { payment: Payment 
   return (
     <Dialog open onOpenChange={(o) => { if (!o && !busy) guard.close(); }}>
       <DialogContent>
-        <DialogHeader><DialogTitle>Record a refund</DialogTitle><DialogDescription>This only writes it down: give the money back yourself.</DialogDescription></DialogHeader>
+        <DialogHeader><DialogTitle>Record a refund</DialogTitle><DialogDescription>{payment.method === 'razorpay' ? 'This was paid through an earlier Razorpay connection. Refund it in Razorpay first, then write it down here.' : 'This only writes it down: give the money back yourself.'}</DialogDescription></DialogHeader>
         <form method="post" noValidate onSubmit={submit} className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label={`Amount (${payment.currency})`} htmlFor="refund-amount"><Input id="refund-amount" inputMode="decimal" value={amount} disabled={busy} onChange={(e) => { guard.touch(); setAmount(e.target.value); }} /></Field>

@@ -58,9 +58,9 @@ const run = async (what: typeof trouble) => {
   trouble = 'none';
   return n;
 };
-/** The connection that made a link: a signed call names it. */
-const madeBy = async (link: string) => (await pg.query<{ id: string }>('select account_id as id from payment_links where id = $1', [link])).rows[0]!.id;
-const refund = async (link: string, payment: string, id: string) => { const by = await madeBy(link); return withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${by}::uuid, ${payment}, ${id}, 1000, now())`)); };
+/** The connection there is now: a signed call names it. */
+const present = async () => (await pg.query<{ id: string }>('select id from payment_accounts')).rows[0]!.id;
+const refund = async (payment: string, id: string) => { const by = await present(); return withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${by}::uuid, ${payment}, ${id}, 1000, now())`)); };
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -123,13 +123,13 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
         if (open) Object.assign(open, { status: 'paid', payments: [{ payment_id: `pay_${open.reference_id}`, amount: String(open.amount), method: 'upi', status: 'captured', created_at: Math.floor(Date.now() / 1000) }] });
       } else if (e === 'Razorpay tells us') {
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
-          const by = await madeBy(link.reference_id);
+          const by = await present();
           await withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${by}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now())`));
-          // Word of an old connection's link counts once Razorpay has confirmed it to us.
-          if ((await pg.query('select from payment_links l join payment_accounts a on a.id = l.account_id where l.id = $1', [link.reference_id])).rows.length) known.add(id);
+          // A link of an earlier connection, whose id at Razorpay we never heard, counts once the worker has looked.
+          if ((await pg.query('select from payment_links l where l.id = $1 and (l.provider_id = $2 or l.account_id = $3)', [link.reference_id, link.id, by])).rows.length) known.add(id);
         }
       } else if (e === 'Razorpay refunds part') {
-        for (const { link, id } of paidAtRazorpay()) { refunds.add(id); for (let twice = 0; twice < 2; twice++) await refund(link.reference_id, id, `rfnd_${id}`); }
+        for (const { id } of paidAtRazorpay()) { refunds.add(id); for (let twice = 0; twice < 2; twice++) await refund(id, `rfnd_${id}`); }
       } else if (e === 'worker runs') await run('none');
       else if (e === 'worker gets no answer') await run('lost');
       else if (e === 'worker is refused') await run('keys');

@@ -22,9 +22,12 @@ const accountColumns = {
 };
 const linkColumns = { id: paymentLinks.id, amountPaise: paymentLinks.amountPaise, currency: paymentLinks.currency, state: paymentLinks.state, url: paymentLinks.url, error: paymentLinks.error, createdAt: paymentLinks.createdAt };
 const refunded = sql<number>`coalesce((select sum(r.amount_paise) from payment_refunds r where r.workspace_id = "payments"."workspace_id" and r.payment_id = "payments"."id"), 0)`.mapWith(Number);
+/** Razorpay tells us of refunds itself, except of what was paid through a connection that another took the place of. */
+const refundByHand = sql<boolean>`("payments"."method" <> 'razorpay' or exists (select from payment_links l where l.workspace_id = "payments"."workspace_id" and l.id = "payments"."link_id"
+  and not exists (select from payment_accounts a where a.workspace_id = l.workspace_id and a.id = l.account_id)))`;
 const columns = {
   id: payments.id, invoiceId: payments.invoiceId, invoiceTitle: invoices.title, fy: invoices.fy, seq: invoices.seq, amountPaise: payments.amountPaise, currency: payments.currency,
-  method: payments.method, channel: payments.channel, providerId: payments.providerId, paidOn: payments.paidOn, reference: payments.reference, refundedPaise: refunded,
+  method: payments.method, channel: payments.channel, providerId: payments.providerId, paidOn: payments.paidOn, reference: payments.reference, refundedPaise: refunded, refundByHand,
 };
 type LinkRow = Omit<PaymentLink, 'createdAt'> & { createdAt: Date };
 const toLink = (l: LinkRow): PaymentLink => ({ ...l, createdAt: l.createdAt.toISOString() });
@@ -199,9 +202,9 @@ export class PaymentsService {
   async refund(ctx: AuthContext, id: string, input: AddRefundInput, meta: RequestMeta): Promise<Payment> {
     assertCan(ctx.role, 'payments.write');
     return this.inTenant(ctx, async (tx) => {
-      const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method }).from(payments).where(and(eq(payments.id, id), isNull(payments.deletedAt)));
+      const [p] = await tx.select({ invoiceId: payments.invoiceId, refundByHand }).from(payments).where(and(eq(payments.id, id), isNull(payments.deletedAt)));
       if (!p) throw notFound('Payment');
-      if (p.method === 'razorpay') throw refuse('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
+      if (!p.refundByHand) throw refuse('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
       await this.lockInvoice(tx, p.invoiceId);
       const [had] = await tx.select().from(paymentRefunds).where(eq(paymentRefunds.id, input.id));
       if (had) {
