@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
-import { plainName } from './email.js';
+import { emailLimit, plainName } from './email.js';
 import { newId } from './ids.js';
 import { auditLogs, contactTags, leadTags, tasks } from './schema.js';
 import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
@@ -86,23 +86,28 @@ const span = (minutes: number) => {
 };
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
+export interface WorkflowPerson { id: string; name: string; email: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean }
 /** Who an email about this record goes to: the lead or contact itself, or the contact it is for. */
-export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<{ name: string; email: string | null } | null> {
+export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<WorkflowPerson | null> {
   const own = record.type === 'lead' || record.type === 'contact';
   const table = sql.identifier(WORKFLOW_RECORDS[record.type].table);
-  const [p] = rows<{ name: string; email: string | null }>(await tx.execute(own
-    ? sql`select r.name, r.email::text as email from ${table} r where r.id = ${record.id} and r.deleted_at is null`
-    : sql`select c.name, c.email::text as email from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
+  const stopped = (r: string) => sql`exists (select 1 from email_suppressions s where s.email = ${sql.identifier(r)}.email) as stopped`;
+  const [p] = rows<WorkflowPerson>(await tx.execute(own
+    ? sql`select r.id, r.name, r.email::text as email, ${stopped('r')} from ${table} r where r.id = ${record.id} and r.deleted_at is null`
+    : sql`select c.id, c.name, c.email::text as email, ${stopped('c')} from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
   return p ?? null;
 }
+/** Why nothing would be sent, or null. */
+const unsendable = (person: WorkflowPerson | null): string | null =>
+  !person?.email ? 'there is no email address' : person.stopped ? 'this address asked for no more email, or does not work' : null;
 /** {person} is who it goes to, {name} the record. */
 const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => plainName(k === 'name' ? record.name : person));
 
 /** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
-export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord, person: { name: string; email: string | null } | null = null): WorkflowPreview[] =>
+export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord, person: WorkflowPerson | null = null): WorkflowPreview[] =>
   preview(steps, { ...record, fields: { ...record.fields } }, person);
 /** `record` is a copy that takes on each new status, as later conditions would find it. */
-function preview(steps: WorkflowStep[], record: WorkflowRecord, person: { name: string; email: string | null } | null): WorkflowPreview[] {
+function preview(steps: WorkflowStep[], record: WorkflowRecord, person: WorkflowPerson | null): WorkflowPreview[] {
   return steps.flatMap((s): WorkflowPreview[] => {
     const line = (detail: string) => ({ stepId: s.id, kind: s.kind, detail });
     switch (s.kind) {
@@ -119,7 +124,10 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord, person: { name: 
         return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
-      case 'send_email': return [line(person?.email ? `Would email “${fill(s.subject, record, person.name)}”` : 'Would send nothing: there is no email address')];
+      case 'send_email': {
+        const not = unsendable(person);
+        return [line(not ? `Would send nothing: ${not}` : `Would email “${fill(s.subject, record, person!.name)}”`)];
+      }
       case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });
@@ -191,16 +199,18 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
     }
     case 'send_email': {
       const person = await workflowPerson(tx, record);
-      if (!person?.email) return { detail: 'Sent nothing: there is no email address' };
-      const [stop] = rows(await tx.execute(sql`select 1 from email_suppressions where email = ${person.email}::citext limit 1`));
-      if (stop) return { detail: 'Sent nothing: this address asked for no more email, or does not work' };
+      const not = unsendable(person);
+      if (not || !person?.email) return { detail: `Sent nothing: ${not}` };
+      // Anyone can fill in a form with someone else's address, again and again.
+      const full = await emailLimit(tx, 'workflow', person.email);
+      if (full) return { detail: `Sent nothing: ${full === 'address' ? 'this address got ten of these emails in a day' : 'your workflows sent all the emails they may in a day'}` };
       const subject = fill(step.subject, record, person.name).replace(/\s+/g, ' ').trim().slice(0, 200);
       const id = newId();
       // Named columns only: the role may not write the rest, not even as defaults.
-      await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, optional, created_by) values (${id}, ${workspaceId}, 'workflow', ${person.email}, ${subject},
-        ${JSON.stringify({ heading: subject, lines: fill(step.body, record, person.name).split(/\n{2,}/) })}::jsonb, ${record.id}, true, ${claim.actor_id})`);
+      await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, person_id, optional, created_by) values (${id}, ${workspaceId}, 'workflow', ${person.email}, ${subject},
+        ${JSON.stringify({ heading: subject, lines: fill(step.body, record, person.name).split(/\n{2,}/) })}::jsonb, ${record.id}, ${person.id}, true, ${claim.actor_id})`);
       await log('email.queued', record.type, record.id);
-      return { detail: `Sent the email “${subject}”` };
+      return { detail: `Queued the email “${subject}”` };
     }
     case 'tell_webhooks': {
       // Named and counted as in the other webhooks: a proposal, and money in paise.

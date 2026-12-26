@@ -3,7 +3,7 @@ import { BadRequestException, ConflictException, Inject, Injectable, NotFoundExc
 import { hash, verify } from '@node-rs/argon2';
 import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  invoiceNumber, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
+  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -102,7 +102,7 @@ export class PortalService {
         where m.project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by m.project_id, m.position, m.id limit 2000`)) : [];
       const shared = list.length ? rows<{ id: string; projectId: string; name: string; size: string | number; at: string | Date }>(await tx.execute(sql`
         select id, project_id as "projectId", name, size_bytes as size, created_at as at from files
-        where project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by created_at desc, id desc limit 1000`)) : [];
+        where project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by created_at desc, id desc limit ${LIST * MAX_RECORD_FILES}`)) : [];
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
         select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, app_portal_who(), sent_at) as version from quotes
         order by sent_at desc, id desc limit ${LIST}`));

@@ -278,3 +278,21 @@ it('forgets uploads that never finished', async () => {
   await asJobRunner(db, (tx) => tx.execute(sql`select file_sweep()`));
   expect(await state(id)).toBeUndefined();
 });
+
+it('lets go of the files of a record a month after it was deleted, and hides what was shared from a project’s first client', async () => {
+  const [who, job] = [newId(), newId()];
+  await as(a.ownerId, async (tx) => {
+    await tx.insert(contacts).values({ id: who, workspaceId: a.workspaceId, name: 'Passing' });
+    await tx.insert(projects).values({ id: job, workspaceId: a.workspaceId, name: 'No client yet' });
+  });
+  const [theirs, shared] = [await insert(a.ownerId, { contact: who }), await insert(a.ownerId, { project: job, visible: true })];
+  const gone = async (id: string) => (await pg.query<{ gone: boolean }>('select deleted_at is not null as gone from files where id = $1', [id])).rows[0]!.gone;
+  const purge = () => asJobRunner(db, async (tx) => rows<{ n: number }>(await tx.execute(sql`select file_purge() as n`))[0]!.n);
+  await pg.query(`update contacts set deleted_at = now() - interval '29 days' where id = $1`, [who]);
+  expect([await purge(), await gone(theirs)]).toEqual([0, false]);
+  await pg.query(`update contacts set deleted_at = now() - interval '31 days' where id = $1`, [who]);
+  expect([await purge(), await gone(theirs), await gone(shared)]).toEqual([1, true, false]);
+  expect((await pg.query('select 1 from file_removals where file_id = $1', [theirs])).rows).toHaveLength(1);
+  await pg.query('update projects set contact_id = $1 where id = $2', [contact, job]);
+  expect((await pg.query('select client_visible from files where id = $1', [shared])).rows).toEqual([{ client_visible: false }]);
+});

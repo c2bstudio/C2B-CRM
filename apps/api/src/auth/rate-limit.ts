@@ -118,21 +118,6 @@ export const limitEmailLinks = (ip: string) => guard(() => perIpEmailLinks.consu
 const perIpEmailFeedback = new RateLimiterMemory({ keyPrefix: 'email_feedback_ip', points: 600, duration: 60 });
 export const limitEmailFeedback = (ip: string) => guard(() => perIpEmailFeedback.consume(ip));
 
-/** Emails people have us send by hand, a day: anyone may sign up and type any address, so one address and one person each have a limit. */
-const perSentAddress = new RateLimiterMemory({ keyPrefix: 'email_to', points: 10, duration: 24 * 60 * 60 });
-const perSender = new RateLimiterMemory({ keyPrefix: 'email_by', points: 200, duration: 24 * 60 * 60 });
-/** False when one is used up; what the email is about is still made, with a link to send by hand. */
-export async function mayEmail(userId: string, to: string): Promise<boolean> {
-  try {
-    await perSender.consume(userId);
-    await perSentAddress.consume(to.toLowerCase());
-    return true;
-  } catch (err) {
-    if (err instanceof RateLimiterRes) return false;
-    throw err;
-  }
-}
-
 const perUserUploads = new RateLimiterMemory({ keyPrefix: 'file_upload', points: 200, duration: 15 * 60 });
 export const limitFileUploads = (userId: string) => guard(() => perUserUploads.consume(userId));
 

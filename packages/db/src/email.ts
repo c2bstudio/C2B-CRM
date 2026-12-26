@@ -2,7 +2,13 @@ import { createHmac } from 'node:crypto';
 import { sql } from 'drizzle-orm';
 import { readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
-import { asJobRunner, type Db } from './tenant.js';
+import { asJobRunner, type Db, type Tx } from './tenant.js';
+
+/** Why one more email may not go out today, or null when it may (migration 0052). */
+export async function emailLimit(tx: Tx, kind: 'workflow' | 'hand', to: string): Promise<'address' | 'day' | null> {
+  const { rows: [r] } = (await tx.execute(sql`select email_limit(${kind === 'workflow'}, ${to}::citext) as why`)) as unknown as { rows: { why: 'address' | 'day' | null }[] };
+  return r!.why;
+}
 
 /** What an email says. The look is the same for all of them, so only the words are kept. */
 export interface EmailContent {
@@ -97,6 +103,8 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
     Destination: { ToAddresses: [e.to_email] },
     ...(e.reply_to && !OURS.has(e.kind) && { ReplyToAddresses: [e.reply_to] }),
     ...(setup.configurationSet && { ConfigurationSetName: setup.configurationSet }),
+    // Comes back in reports of bounces, also when the answer with SES's own id was lost.
+    EmailTags: [{ Name: 'email_id', Value: e.id }],
     Content: { Simple: {
       Subject: { Data: e.subject, Charset: 'UTF-8' }, Body: { Html: { Data: html, Charset: 'UTF-8' }, Text: { Data: text, Charset: 'UTF-8' } },
       ...(unsubscribe && { Headers: [

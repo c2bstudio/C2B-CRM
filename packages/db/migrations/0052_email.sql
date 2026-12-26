@@ -13,6 +13,8 @@ create table emails (
   content      jsonb check (jsonb_typeof(content) = 'object'),
   -- What it is about: a booking, invitation, contact, document link or workflow run.
   about_id     uuid,
+  -- The lead or contact it goes to, when it is about something else of theirs (a deal, a project).
+  person_id    uuid,
   -- Someone may stop these: they carry a link to do so.
   optional     boolean not null default false,
   status       text not null default 'pending' check (status = any (array['pending', 'sent', 'failed', 'suppressed', 'cancelled'])),
@@ -31,7 +33,8 @@ create table emails (
 create index idx_emails_due on emails (next_at) where status = 'pending';
 create index idx_emails_ws_created on emails (workspace_id, created_at desc, id desc);
 create index idx_emails_about on emails (workspace_id, about_id, created_at desc) where about_id is not null;
-create index idx_emails_booking_to on emails (workspace_id, to_email, created_at) where kind = 'booking';
+create index idx_emails_to on emails (to_email, created_at);
+create index idx_emails_creator_day on emails (created_by, created_at) where created_by is not null;
 create index idx_emails_creator on emails (workspace_id, created_by) where created_by is not null;
 create unique index uq_emails_provider on emails (provider_id) where provider_id is not null;
 
@@ -59,7 +62,7 @@ create index idx_password_resets_user on password_resets (user_id);
 create index idx_password_resets_ws on password_resets (workspace_id);
 
 grant select (id, workspace_id, kind, to_email, subject, about_id, optional, status, attempts, next_at, last_error, sent_at, created_by, created_at) on emails to app_user;
-grant insert (id, workspace_id, kind, to_email, subject, content, about_id, optional, next_at, created_by) on emails to app_user;
+grant insert (id, workspace_id, kind, to_email, subject, content, about_id, person_id, optional, next_at, created_by) on emails to app_user;
 grant select on email_suppressions to app_user;
 alter table emails enable row level security;
 alter table emails force row level security;
@@ -109,12 +112,12 @@ create function email_expire() returns void
           or (e.kind = 'portal_link' and e.about_id is not null
             and (not exists (select from portal_users u where u.workspace_id = e.workspace_id and u.contact_id = e.about_id and u.email = e.to_email and u.disabled_at is null and u.link_expires_at > now())
               or exists (select from emails n where n.workspace_id = e.workspace_id and n.about_id = e.about_id and n.kind = 'portal_link' and n.created_at > e.created_at)))
-          or (e.kind = 'workflow' and (exists (select from leads l where l.workspace_id = e.workspace_id and l.id = e.about_id and l.deleted_at is not null)
-            or exists (select from contacts c where c.workspace_id = e.workspace_id and c.id = e.about_id and c.deleted_at is not null)))
+          or (e.kind = 'workflow' and (exists (select from leads l where l.workspace_id = e.workspace_id and l.id in (e.about_id, e.person_id) and l.deleted_at is not null)
+            or exists (select from contacts c where c.workspace_id = e.workspace_id and c.id in (e.about_id, e.person_id) and c.deleted_at is not null)))
           or exists (select from workspaces w where w.id = e.workspace_id and w.deleted_at is not null))
   $$;
 
-/** Takes emails that are due and holds them for two minutes, so a worker that stops half way leaves them for the next. */
+/** Takes emails that are due and holds them for two minutes, so a worker that stops half way leaves them for the next. A forgotten password goes first, then each workspace in turn: one with much to send does not hold up the others. */
 create function email_claim(p_limit integer)
   returns table (id uuid, workspace_id uuid, kind text, to_email text, subject text, content jsonb, optional boolean, attempt integer, business text, reply_to text)
   language plpgsql volatile security definer
@@ -125,8 +128,11 @@ begin
   update emails e set status = 'suppressed', content = null
     where e.status = 'pending' and e.next_at <= now() and email_stopped(e.workspace_id, e.to_email, e.optional);
   return query
-    with due as (
-      select x.id from emails x where x.status = 'pending' and x.next_at <= now() order by x.next_at limit least(p_limit, 100) for update skip locked
+    with waiting as materialized (
+      select q.id, q.next_at, q.kind = any (array['password_reset', 'verify_email']) as first, row_number() over (partition by q.workspace_id order by q.next_at) as turn from emails q where q.status = 'pending' and q.next_at <= now()
+    ), due as (
+      select x.id from emails x join waiting q on q.id = x.id where x.status = 'pending' and x.next_at <= now()
+        order by q.first desc, q.turn, q.next_at limit least(p_limit, 100) for update of x skip locked
     )
     update emails e set attempts = e.attempts + 1, next_at = now() + interval '2 minutes'
       from due, workspaces w where e.id = due.id and w.id = e.workspace_id
@@ -150,17 +156,17 @@ begin
     where e.id = p_id and e.status = 'pending' and e.attempts = p_attempt;
 end $$;
 
-/** The provider says an address bounced or its owner complained. Only an address we wrote to in that email counts. */
-create function email_feedback(p_provider text, p_email citext, p_reason text) returns boolean
+/** The provider says an address bounced or its owner complained. Only an address we wrote to in that email counts. p_id is our own id, which goes out with each email: its answer, with the provider's id, may have been lost. */
+create function email_feedback(p_provider text, p_email citext, p_reason text, p_id uuid default null) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 begin
   if p_reason not in ('bounce', 'complaint') then return false; end if;
   insert into email_suppressions (id, workspace_id, email, reason)
-    select gen_random_uuid(), e.workspace_id, e.to_email, p_reason from emails e where e.provider_id = p_provider and e.to_email = p_email
+    select gen_random_uuid(), e.workspace_id, e.to_email, p_reason from emails e where (e.provider_id = p_provider or e.id = p_id) and e.to_email = p_email
     on conflict do nothing;
-  return exists (select from emails e where e.provider_id = p_provider and e.to_email = p_email);
+  return exists (select from emails e where (e.provider_id = p_provider or e.id = p_id) and e.to_email = p_email);
 end $$;
 
 /** The person follows the link at the foot of an email. The API has checked the link's signature. */
@@ -214,7 +220,10 @@ begin
       values (md5(b.id::text || '.' || b.revision)::uuid, b.workspace_id, 'booking', b.email, p_subject, p_content, b.id);
   end if;
   -- A meeting within a day was confirmed just now; a reminder would say the same again.
-  if p_reminder is not null and b.status = 'booked' and b.starts_at > now() + interval '25 hours' then
+  if p_reminder is not null and b.status = 'booked' and b.starts_at > now() + interval '25 hours'
+    -- Ten a day as well, counted on the day they go out.
+    and (select count(*) from emails e where e.workspace_id = b.workspace_id and e.to_email = b.email and e.kind = 'booking_reminder' and e.status = 'pending'
+      and e.next_at > b.starts_at - interval '2 days' and e.next_at < b.starts_at) < 10 then
     insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, next_at)
       values (md5(b.id::text || '.' || b.revision || '.reminder')::uuid, b.workspace_id, 'booking_reminder', b.email, p_reminder_subject, p_reminder, b.id, b.starts_at - interval '24 hours') on conflict (id) do nothing;
   end if;
@@ -275,6 +284,44 @@ begin
   insert into emails (id, workspace_id, kind, to_email, subject, content) values (p_id, workspace, 'password_reset', p_email, p_subject, p_content);
 end $$;
 
+/**
+ * Why one more email may not go out today, or null when it may: ten a day to one address, 200 a day written by hand,
+ * 500 a day by workflows. All workspaces share one sender, and anyone may sign up or type an address into a form.
+ * Counted for the workspace and for the person, who may have many; one at a time until the caller's transaction ends.
+ * Meetings count their own (booking_email).
+ */
+create function email_limit(p_workflow boolean, p_to citext) returns text
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  ws uuid := app_workspace_id();
+  me uuid := app_actor_id();
+begin
+  perform pg_advisory_xact_lock(hashtextextended('emails:' || ws::text, 0));
+  perform pg_advisory_xact_lock(hashtextextended('emails-by:' || me::text, 0));
+  if (select count(*) from emails e where e.to_email = p_to and e.created_at > now() - interval '1 day' and (e.workspace_id = ws or e.created_by = me)
+      and e.created_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow) >= 10 then return 'address'; end if;
+  if greatest(
+    (select count(*) from emails e where e.workspace_id = ws and e.created_at > now() - interval '1 day' and e.created_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow),
+    (select count(*) from emails e where e.created_by = me and e.created_at > now() - interval '1 day' and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow)
+  ) >= (case when p_workflow then 500 else 200 end) then return 'day'; end if;
+  return null;
+end $$;
+
+/** A client's link was replaced, used or turned off: an email that still waits with the old one would only disappoint. */
+create function portal_link_mail_follow() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update emails e set status = 'cancelled', content = null
+    where e.workspace_id = new.workspace_id and e.about_id = new.contact_id and e.kind = 'portal_link' and e.status = 'pending';
+  return null;
+end $$;
+create trigger trg_portal_users_mail after update of link_hash on portal_users for each row
+  when (new.link_hash is distinct from old.link_hash) execute function portal_link_mail_follow();
+
 /** Whether a reset link still works, before the slow password hash. */
 create function auth_reset_open(p_token_hash text) returns boolean
   language sql stable security definer
@@ -299,6 +346,7 @@ begin
   if not found then return false; end if;
   update users u set password_hash = p_password_hash where u.id = person;
   delete from password_resets r where r.user_id = person;
+  update emails e set status = 'cancelled', content = null where e.kind = 'password_reset' and e.status = 'pending' and e.to_email = (select u.email from users u where u.id = person);
   delete from sessions s where s.user_id = person;
   insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id, ip)
     values (gen_random_uuid(), workspace, 'user', person, 'password.reset', 'user', person, p_ip);
@@ -337,7 +385,9 @@ alter function email_stopped(uuid, citext, boolean) owner to auth_definer;
 alter function email_expire() owner to auth_definer;
 alter function email_claim(integer) owner to auth_definer;
 alter function email_finish(uuid, integer, text, text, boolean) owner to auth_definer;
-alter function email_feedback(text, citext, text) owner to auth_definer;
+alter function email_limit(boolean, citext) owner to auth_definer;
+alter function portal_link_mail_follow() owner to auth_definer;
+alter function email_feedback(text, citext, text, uuid) owner to auth_definer;
 alter function email_unsubscribe(uuid) owner to auth_definer;
 alter function booking_email(uuid, text, jsonb, text, jsonb) owner to auth_definer;
 alter function booking_emails_follow() owner to auth_definer;
@@ -347,9 +397,9 @@ alter function auth_reset_open(text) owner to auth_definer;
 alter function auth_reset_password(text, text, inet) owner to auth_definer;
 alter function email_sweep() owner to auth_definer;
 alter function lock_pages_of_leaver() owner to auth_definer;
-revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text), email_unsubscribe(uuid),
+revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), email_limit(boolean, citext), portal_link_mail_follow(),
   booking_email(uuid, text, jsonb, text, jsonb), booking_emails_follow(), workflows_on_missed(), auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text),
   auth_reset_password(text, text, inet), email_sweep(), lock_pages_of_leaver() from public;
 grant execute on function email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_sweep() to job_runner;
-grant execute on function email_feedback(text, citext, text), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
+grant execute on function email_limit(boolean, citext), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
   auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text), auth_reset_password(text, text, inet) to app_user;

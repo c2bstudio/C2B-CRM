@@ -1,10 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
+import { z } from 'zod';
 import { ForbiddenException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { newId, readText, sql, unsubscribeToken, webhookKey, withoutTenant, type Db, type EmailContent, type Tx } from '@c2b/db';
+import { emailLimit, newId, readText, sql, unsubscribeToken, webhookKey, withoutTenant, type Db, type EmailContent, type Tx } from '@c2b/db';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { rows, type AuthContext } from '../auth/auth.service.js';
-import { mayEmail } from '../auth/rate-limit.js';
 import { openSns } from './sns.js';
 
 export interface OutgoingEmail { kind: 'invitation' | 'portal_link' | 'document'; to: string; subject: string; content: EmailContent; aboutId: string }
@@ -27,7 +27,7 @@ export class EmailService {
 
   /** Queues it in the caller's transaction, so it goes out only if the rest was saved. False while email is not set up, or when too many went out today. */
   async queue(tx: Tx, ctx: AuthContext, e: OutgoingEmail): Promise<boolean> {
-    if (!this.on || !await mayEmail(ctx.userId, e.to)) return false;
+    if (!this.on || await emailLimit(tx, 'hand', e.to)) return false;
     // Named columns only: the role may not write the rest, not even as defaults.
     await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, created_by)
       values (${newId()}, ${ctx.workspaceId}, ${e.kind}, ${e.to}, ${subjectOf(e.subject)}, ${JSON.stringify(e.content)}::jsonb, ${e.aboutId}, ${ctx.userId})`);
@@ -54,10 +54,11 @@ export class EmailService {
       await this.fetchText(m.SubscribeURL!);
       return;
     }
-    let event: { eventType?: string; notificationType?: string; mail?: { messageId?: string; timestamp?: string }; bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] }; complaint?: { complainedRecipients?: { emailAddress?: string }[] } };
+    let event: { eventType?: string; notificationType?: string; mail?: { messageId?: string; timestamp?: string; tags?: { email_id?: string[] } }; bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] }; complaint?: { complainedRecipients?: { emailAddress?: string }[] } };
     try { event = JSON.parse(m.Message); } catch { return; }
     const kind = event.eventType ?? event.notificationType;
     const provider = event.mail?.messageId;
+    const ours = z.uuid().safeParse(event.mail?.tags?.email_id?.[0]).data ?? null;
     // A full mailbox passes; only a bounce for good stops us writing again.
     const people = kind === 'Bounce' && event.bounce?.bounceType === 'Permanent' ? event.bounce.bouncedRecipients : kind === 'Complaint' ? event.complaint?.complainedRecipients : null;
     if (!provider || !people) return;
@@ -67,7 +68,7 @@ export class EmailService {
         // "Name <address>" in some reports.
         const address = emailAddress?.match(/<([^<>]+)>\s*$/)?.[1] ?? emailAddress;
         if (!address) continue;
-        const [r] = rows<{ known: boolean }>(await tx.execute(sql`select email_feedback(${provider}, ${address}::citext, ${kind === 'Bounce' ? 'bounce' : 'complaint'}) as known`));
+        const [r] = rows<{ known: boolean }>(await tx.execute(sql`select email_feedback(${provider}, ${address}::citext, ${kind === 'Bounce' ? 'bounce' : 'complaint'}, ${ours}::uuid) as known`));
         all &&= r!.known;
       }
       return all;

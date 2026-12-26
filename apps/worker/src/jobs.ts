@@ -126,7 +126,15 @@ export const scheduledJobs: ScheduledJob[] = [
         taken += n;
         if (!n) break;
       }
-      return `dropped ${res.rows[0]?.removed ?? 0} unfinished uploads, took ${taken} files out of the bucket`;
+      return `dropped ${res.rows[0]?.removed ?? 0} unfinished uploads, tried to take ${taken} files out of the bucket`;
+    },
+  },
+  {
+    name: 'files.purge',
+    cron: '23 4 * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select file_purge() as gone`))) as unknown as { rows: { gone: number }[] };
+      return `let go of ${res.rows[0]?.gone ?? 0} files of records deleted a month ago`;
     },
   },
   {

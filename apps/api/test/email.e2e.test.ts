@@ -217,9 +217,13 @@ describe('reports from SES', () => {
     await add('p2', 'full@client.test');
     await add('p3', 'angry@client.test');
     await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p1' }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'gone@client.test' }] } }));
+    // The answer with Amazon's id was lost; ours comes back with the report.
+    const lost = newId();
+    await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) select $1, id, 'document', 'lost@client.test', 'x', '{}' from workspaces limit 1`, [lost]);
+    expect((await post(note({}, { eventType: 'Bounce', mail: { messageId: 'never-saved', timestamp: new Date().toISOString(), tags: { email_id: [lost] } }, bounce: { bounceType: 'Permanent', bouncedRecipients: [{ emailAddress: 'lost@client.test' }] } }))).statusCode).toBe(204);
     await post(note({}, { eventType: 'Bounce', mail: { messageId: 'p2' }, bounce: { bounceType: 'Transient', bouncedRecipients: [{ emailAddress: 'full@client.test' }] } }));
     await post(note({}, { eventType: 'Complaint', mail: { messageId: 'p3' }, complaint: { complainedRecipients: [{ emailAddress: 'Angry <angry@client.test>' }] } }));
-    expect((await pg.query(`select email::text, reason from email_suppressions where reason <> 'unsubscribe' order by email`)).rows).toEqual([{ email: 'angry@client.test', reason: 'complaint' }, { email: 'gone@client.test', reason: 'bounce' }]);
+    expect((await pg.query(`select email::text, reason from email_suppressions where reason <> 'unsubscribe' order by email`)).rows).toEqual([{ email: 'angry@client.test', reason: 'complaint' }, { email: 'gone@client.test', reason: 'bounce' }, { email: 'lost@client.test', reason: 'bounce' }]);
   });
 
   it('are asked for again while the email they are about is not saved yet', async () => {

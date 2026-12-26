@@ -124,8 +124,8 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
     await load();
   });
   const locked = waiting || busy || sending !== null;
-  // An upload cut off half way: only the one in progress is worth showing.
-  const shown = files?.filter((f) => f.status !== 'uploading') ?? null;
+  // While something is being sent, its own line says so.
+  const shown = files?.filter((f) => f.status !== 'uploading' || !sending) ?? null;
 
   return (
     <Card>
@@ -149,16 +149,17 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
                 <div className="min-w-0 flex-1 basis-40">
                   <p className="text-sm font-medium break-words">{f.name}</p>
                   {f.status === 'blocked' ? <p className="flex items-center gap-1 text-xs text-destructive"><ShieldAlert aria-hidden className="size-3.5 shrink-0" /> {BLOCKED[f.blockedFor!]}</p>
+                    : f.status === 'uploading' ? <p className="text-xs text-muted-foreground">It has not arrived. If nobody is sending it now, delete it and add it again.</p>
                     : f.status === 'checking' ? <p className="flex items-center gap-1 text-xs text-muted-foreground"><Loader2 aria-hidden className="size-3.5 shrink-0 animate-spin" /> Checking for viruses…</p>
                       : <p className="text-xs text-muted-foreground">{[fileSize(f.size), new Date(f.createdAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }), f.clientVisible && 'the client sees it'].filter(Boolean).join(' · ')}</p>}
                 </div>
                 <div className="flex shrink-0 gap-1">
-                  {canWrite && entity === 'project' && f.status === 'ready' && (
+                  {canWrite && entity === 'project' && f.status === 'ready' && (f.clientVisible || clientId) && (
                     <Button type="button" variant="ghost" size="sm" disabled={locked} aria-label={f.clientVisible ? `Hide ${f.name} from the client` : `Show ${f.name} to the client`} onClick={() => void share(f)}>
                       {f.clientVisible ? <><EyeOff /> Hide</> : <><Eye /> Share</>}
                     </Button>
                   )}
-                  {f.status === 'ready' && <Button type="button" variant="ghost" size="icon" disabled={busy} aria-label={`Download ${f.name}`} onClick={() => void act(() => openFile(`/v1/files/${f.id}/link`))}><Download /></Button>}
+                  {f.status === 'ready' && <Button type="button" variant="ghost" size="icon" disabled={locked} aria-label={`Download ${f.name}`} onClick={() => void act(() => openFile(`/v1/files/${f.id}/link`))}><Download /></Button>}
                   {canWrite && <Button type="button" variant="ghost" size="icon" disabled={locked} aria-label={`Delete ${f.name}`} onClick={() => void remove(f)}><Trash2 /></Button>}
                 </div>
               </li>

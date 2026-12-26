@@ -77,12 +77,9 @@ export class FilesService {
       }
       await this.liveRecord(tx, input.entity, input.recordId);
       const [used] = rows<{ bytes: string | number; here: string | number }>(await tx.execute(sql`select coalesce(sum(size_bytes), 0) as bytes,
-        count(*) filter (where ${sql.identifier(`${input.entity}_id`)} = ${input.recordId}) as here from files f where workspace_id = ${ctx.workspaceId} and deleted_at is null
-          -- Nobody can delete the files of a deleted record, so they take no space.
-          and coalesce((select r.deleted_at from contacts r where r.id = f.contact_id), (select r.deleted_at from companies r where r.id = f.company_id), (select r.deleted_at from leads r where r.id = f.lead_id),
-            (select r.deleted_at from projects r where r.id = f.project_id), (select r.deleted_at from expenses r where r.id = f.expense_id)) is null`));
+        count(*) filter (where ${sql.identifier(`${input.entity}_id`)} = ${input.recordId}) as here from files f where workspace_id = ${ctx.workspaceId} and deleted_at is null`));
       if (Number(used!.here) >= MAX_RECORD_FILES) throw new BadRequestException({ error: { code: 'too_many_files', message: `One record can hold ${MAX_RECORD_FILES} files. Delete some first.` } });
-      if (Number(used!.bytes) + input.size > WORKSPACE_BYTES) throw new BadRequestException({ error: { code: 'storage_full', message: 'Your workspace has used all its space for files. Delete some first.' } });
+      if (Number(used!.bytes) + input.size > WORKSPACE_BYTES) throw new BadRequestException({ error: { code: 'storage_full', message: 'Your workspace has used all its space for files. Delete some first. Files of a deleted record make room 30 days after it was deleted.' } });
       try {
         // Named columns only: the role may not write the rest, not even as defaults.
         await tx.transaction((sp) => sp.execute(sql`insert into files (id, workspace_id, ${sql.identifier(`${input.entity}_id`)}, name, content_type, size_bytes, uploaded_by)
@@ -116,7 +113,7 @@ export class FilesService {
       if (on.entity !== 'project') throw new BadRequestException({ error: { code: 'not_shareable', message: 'Only a file on a project can be shown to the client' } });
       if (input.clientVisible) {
         const [p] = rows<{ client: string | null }>(await tx.execute(sql`select contact_id as client from projects where id = ${on.id}`));
-        if (p!.client !== (input.clientId?.toLowerCase() ?? null)) throw new ConflictException({ error: { code: 'stale', message: 'This project has another client now. Reload to see who it is before you share.' } });
+        if (p!.client !== input.clientId.toLowerCase()) throw new ConflictException({ error: { code: 'stale', message: 'This project has another client now. Reload to see who it is before you share.' } });
       }
       if (f.clientVisible === input.clientVisible) return toFile(f);
       const [now] = await tx.update(files).set({ clientVisible: input.clientVisible }).where(eq(files.id, id)).returning();

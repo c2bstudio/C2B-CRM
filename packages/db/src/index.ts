@@ -9,7 +9,7 @@ export {
   isPublicAddress, postWebhook, sendWebhooks, signWebhook, webhookKey, webhookSecret,
   type WebhookPost, type WebhookResult,
 } from './webhooks.js';
-export { emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
+export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,

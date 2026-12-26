@@ -83,6 +83,9 @@ it('keeps each workspace and role to its own', async () => {
     expect((await call(method, `/v1/files/${id}${path}`, body, other)).statusCode, method + path).toBe(404);
     expect((await call(method, `/v1/files/${id}${path}`, body, '')).statusCode).toBe(401);
   }
+  // Ids that are none answer as unknown ones do; a list needs a kind of record and an id.
+  for (const [method, path, body] of [['GET', '/link'], ['POST', '/uploaded'], ['PATCH', '', { clientVisible: false }], ['DELETE', '']] as const) expect((await call(method, `/v1/files/nonsense${path}`, body)).statusCode, method + path).toBe(404);
+  for (const q of ['entity=other&id=' + contact, 'entity=contact&id=nonsense', 'entity=contact', '']) expect((await call('GET', `/v1/files?${q}`)).statusCode, q).toBe(400);
   expect((await call('POST', '/v1/files', input({ id }), other)).statusCode).toBe(404);
   const theirs = (await call('POST', '/v1/contacts', { id: newId(), name: 'Bo' }, other)).json().id;
   expect((await call('POST', '/v1/files', input({ id, recordId: theirs }), other)).json().error.code).toBe('id_taken');
@@ -109,8 +112,11 @@ it('stops at the space a workspace has, also with two uploads at once', async ()
   expect(both.map((r) => r.statusCode).sort()).toEqual([201, 400]);
   await make(6);
   expect((await call('POST', '/v1/files', input({ size: 26214400 }))).json().error.code).toBe('storage_full');
-  // The files of a deleted record cannot be deleted, so they do not count.
+  // Deleting the record makes no room at once, or space could be filled again and again; a month later it does.
   await pg.query('update projects set deleted_at = now() where id = $1', [project]);
+  expect((await call('POST', '/v1/files', input({ size: 26214400 }))).json().error.code).toBe('storage_full');
+  await pg.query("update projects set deleted_at = now() - interval '31 days' where id = $1", [project]);
+  await pg.query('select file_purge()');
   expect((await call('POST', '/v1/files', input({ size: 26214400 }))).statusCode).toBe(201);
   await pg.query('update projects set deleted_at = null where id = $1', [project]);
   await pg.query('delete from files where project_id = $1', [project]);

@@ -2317,9 +2317,9 @@ export const createFileInput = z.strictObject({
 export type CreateFileInput = z.infer<typeof createFileInput>;
 export const filesQuery = z.strictObject({ entity: z.enum(FILE_ENTITIES), id: idParam });
 export type FilesQuery = z.infer<typeof filesQuery>;
-/** Showing names the client on the screen (null: the project had none), so a file never goes to one who took over since. */
+/** Showing names the client on the screen, so a file never goes to one who took over since. */
 export const updateFileInput = z.discriminatedUnion('clientVisible', [
-  z.strictObject({ clientVisible: z.literal(true), clientId: z.nullable(z.uuid({ error: 'Invalid id' })) }),
+  z.strictObject({ clientVisible: z.literal(true), clientId: z.uuid({ error: 'Invalid id' }) }),
   z.strictObject({ clientVisible: z.literal(false) }),
 ]);
 export type UpdateFileInput = z.infer<typeof updateFileInput>;

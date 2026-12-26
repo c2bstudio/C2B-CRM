@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { signAws } from '../src/aws.js';
-import { emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
+import { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { runWorkflows } from '../src/workflow-engine.js';
@@ -29,7 +29,7 @@ const queue = async (who = a.ownerId, over: { kind?: string; to?: string; subjec
   return id;
 };
 const state = async (id: string) => (await pg.query<{ status: string; attempts: number; content: unknown; last_error: string | null; provider_id: string | null }>('select status, attempts, content, last_error, provider_id from emails where id = $1', [id])).rows[0]!;
-interface Sent { FromEmailAddress: string; ReplyToAddresses?: string[]; Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Html: { Data: string }; Text: { Data: string } }; Headers?: { Name: string; Value: string }[] } } }
+interface Sent { FromEmailAddress: string; EmailTags: { Name: string; Value: string }[]; ReplyToAddresses?: string[]; Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Html: { Data: string }; Text: { Data: string } }; Headers?: { Name: string; Value: string }[] } } }
 async function send(status = 200, answer: () => string = () => JSON.stringify({ MessageId: newId() }), type?: string) {
   const sent: Sent[] = [];
   const post: EmailPost = async (url, headers, body) => {
@@ -186,6 +186,31 @@ describe('the queue', () => {
     expect(await state(fresh)).toMatchObject({ status: 'sent' });
   });
 
+  it('sends a forgotten password first, then takes the workspaces in turn', async () => {
+    const mine = [await queue(), await queue(), await queue()];
+    const [theirs, reset] = [newId(), newId()];
+    await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'document', 'c@client.test', 'x', '{"heading":"x","lines":[]}')`, [theirs, b.workspaceId]);
+    await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'password_reset', 'me@client.test', 'Reset', '{"heading":"x","lines":[]}')`, [reset, a.workspaceId]);
+    const claim = (n: number) => asJobRunner(db, async (tx) => rows<{ id: string }>(await tx.execute(sql`select id from email_claim(${n}::int)`)).map((r) => r.id));
+    expect(await claim(1)).toEqual([reset]);
+    expect((await claim(2)).sort()).toEqual([mine[0]!, theirs].sort());
+    await pg.query(`update emails set status = 'cancelled', content = null where status = 'pending'`);
+  });
+
+  it('keeps every rule of its rows', async () => {
+    const put = (set: string) => pg.query(`with x as (insert into emails (id, workspace_id, kind, to_email, subject, content) values (gen_random_uuid(), '${a.workspaceId}', 'document', 'r@client.test', 'x', '{}') returning id) select id from x`)
+      .then(({ rows: [r] }) => pg.query(`update emails set ${set} where id = '${(r as { id: string }).id}'`));
+    for (const [set, rule] of [["status = 'sent', content = null", 'ck_emails_sent'], ['sent_at = now()', 'ck_emails_sent'], ['content = null', 'ck_emails_content'], ["status = 'failed'", 'ck_emails_content'],
+      ["kind = 'other'", 'emails_kind_check'], ["status = 'other', content = null", 'emails_status_check'], ["content = '[]'", 'emails_content_check'], ['attempts = -1', 'emails_attempts_check'],
+      ["provider_id = repeat('x', 201)", 'emails_provider_id_check'], ["last_error = repeat('x', 61)", 'emails_last_error_check']] as const) await refused(put(set), new RegExp(rule));
+    await pg.query(`update emails set status = 'cancelled', content = null where to_email = 'r@client.test'`);
+    const link = (hash: string, until: string) => pg.query(`insert into password_resets (id, workspace_id, user_id, token_hash, expires_at) values (gen_random_uuid(), $1, $2, $3, now() + $4::interval)`, [a.workspaceId, a.ownerId, hash, until]);
+    await refused(link('short', '10 minutes'), /password_resets_token_hash_check/);
+    await refused(link('a'.repeat(64), '61 minutes'), /ck_password_resets_expiry/);
+    await refused(link('a'.repeat(64), '-1 minute'), /ck_password_resets_expiry/);
+    await refused(pg.query(`insert into email_suppressions (id, workspace_id, email, reason) values (gen_random_uuid(), $1, 'r@client.test', 'other')`, [a.workspaceId]), /email_suppressions_reason_check/);
+  });
+
   it('keeps a name a visitor typed from turning into a link', () => {
     expect(plainName('Win at https://evil.example/x')).toBe('Win at https: evil. example/x');
     expect(plainName('Dr. A.R. Rao, v1.2')).toBe('Dr. A.R. Rao, v1.2');
@@ -212,6 +237,15 @@ it('stops everything after a bounce, and only optional email after an unsubscrib
   expect(await feedback('made-up', 'no@client.test')).toBe(false);
   expect(await feedback(provider!, 'no@client.test', 'unsubscribe')).toBe(false);
   expect(await feedback(provider!, 'no@client.test')).toBe(true);
+  // SES took it and its answer was lost: the report finds it by our own id, which went along.
+  const lost = await queue(a.ownerId, { to: 'lost@client.test' });
+  const [went] = await send(200, () => { throw new Error('cut off'); });
+  expect(went!.EmailTags).toEqual([{ Name: 'email_id', Value: lost }]);
+  const byId = (to: string) => withoutTenant(db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select email_feedback('never-saved', ${to}::citext, 'bounce', ${lost}::uuid) as ok`))[0]!.ok);
+  expect([await byId('stranger@client.test'), await byId('lost@client.test')]).toEqual([false, true]);
+  await pg.query('update emails set next_at = now() where id = $1', [lost]);
+  expect(await send()).toEqual([]);
+  expect((await state(lost)).status).toBe('suppressed');
   const after = await queue(a.ownerId, { to: 'no@client.test' });
   expect(await send()).toEqual([]);
   expect((await state(after)).status).toBe('suppressed');
@@ -247,6 +281,7 @@ describe('a forgotten password', () => {
     expect(await reset(h('9'))).toBe(false);
     expect(await reset(h('2'))).toBe(true);
     expect([await reset(h('2')), await reset(h('1'))]).toEqual([false, false]);
+    expect((await pg.query(`select 1 from emails where kind = 'password_reset' and status = 'pending' and to_email = 'member@alpha.test'`)).rows).toEqual([]); // the other links are spent too
     const { rows: [u] } = await pg.query('select password_hash, (select count(*)::int from sessions where user_id = u.id) as sessions from users u where id = $1', [member]);
     expect(u).toEqual({ password_hash: 'new-hash', sessions: 0 });
   });
@@ -273,9 +308,50 @@ it('is a step of a workflow, to the lead or the contact behind a record', async 
     await as(a.ownerId, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name, email }));
   }
   await runWorkflows(db, 5000);
-  expect(await said()).toEqual(['Sent nothing: there is no email address', 'Sent nothing: this address asked for no more email, or does not work', 'Sent the email “Hi Asha”']);
+  expect(await said()).toEqual(['Sent nothing: there is no email address', 'Sent nothing: this address asked for no more email, or does not work'].concat('Queued the email “Hi Asha”').sort());
   await pg.query(`update emails set next_at = now() + interval '1 day' where kind <> 'workflow' and status = 'pending'`);
   const [mail] = await send();
   expect(mail!.Content.Simple.Body.Text.Data).toContain('About Asha\n\nBye');
   expect(mail!.Content.Simple.Subject.Data).toBe('Hi Asha');
+});
+
+it('stops at ten a day to one address, and at a number a day for the workspace, by hand and by workflow apart', async () => {
+  const c = await seedWorkspaceWithOwner(db, 'Gamma');
+  const limit = (kind: 'workflow' | 'hand', to: string, w = c) => as(w.ownerId, (tx) => emailLimit(tx, kind, to), w);
+  const fill = (kind: string, n: number, to: string, age = '1 hour') => pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by, created_at)
+    select gen_random_uuid(), $1, $2, replace($3, '#', n::text), 'x', '{}', $4, now() - $5::interval from generate_series(1, $6::int) n`, [c.workspaceId, kind, to, c.ownerId, age, n]);
+  await fill('workflow', 9, 'v@client.test');
+  await fill('workflow', 5, 'v@client.test', '25 hours');
+  expect(await limit('workflow', 'v@client.test')).toBeNull();
+  await fill('workflow', 1, 'V@client.test');
+  expect([await limit('workflow', 'v@client.test'), await limit('workflow', 'w@client.test'), await limit('hand', 'v@client.test'), await limit('workflow', 'v@client.test', b)]).toEqual(['address', null, null, null]);
+  await fill('workflow', 500 - 10, 'n#@client.test');
+  await fill('document', 200 - 1, 'n#@client.test');
+  expect([await limit('workflow', 'w@client.test'), await limit('hand', 'w@client.test')]).toEqual(['day', null]);
+  await fill('invitation', 1, 'x@client.test');
+  expect([await limit('hand', 'w@client.test'), await limit('hand', 'w@client.test', b)]).toEqual(['day', null]);
+  // Someone with a second workspace starts no new count there; a teammate of that one does.
+  const [d, mate] = [await seedWorkspaceWithOwner(db, 'Delta'), newId()];
+  await pg.query(`insert into users (id, email, name) values ($1, 'mate@delta.test', 'Mate')`, [mate]);
+  for (const who of [c.ownerId, mate]) await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), d.workspaceId, who]);
+  const there = (who: string, kind: 'workflow' | 'hand', to: string) => as(who, (tx) => emailLimit(tx, kind, to), d);
+  expect([await there(c.ownerId, 'workflow', 'v@client.test'), await there(c.ownerId, 'hand', 'w@client.test'), await there(mate, 'workflow', 'v@client.test'), await there(mate, 'hand', 'w@client.test')]).toEqual(['address', 'day', null, null]);
+  await pg.query(`update emails set status = 'cancelled', content = null where status = 'pending'`);
+});
+
+it('lets a workflow write ten a day to one address, and nobody who was deleted meanwhile', async () => {
+  const who = newId();
+  await pg.query(`insert into contacts (id, workspace_id, name, email) values ($1, $2, 'Gone', 'gone@client.test')`, [who, a.workspaceId]);
+  const project = newId();
+  const waiting = newId();
+  await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, person_id, optional) values ($1, $2, 'workflow', 'gone@client.test', 'x', '{}', $3, $4, true)`, [waiting, a.workspaceId, project, who]);
+  await pg.query('select email_expire()');
+  expect((await state(waiting)).status).toBe('pending');
+  await pg.query('update contacts set deleted_at = now() where id = $1', [who]);
+  await pg.query('select email_expire()');
+  expect((await state(waiting)).status).toBe('cancelled');
+  for (let i = 0; i < 11; i++) await as(a.ownerId, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name: `Flood ${i}`, email: 'victim@client.test' }));
+  await runWorkflows(db, 20_000);
+  expect((await pg.query(`select 1 from emails where to_email = 'victim@client.test'`)).rows).toHaveLength(10);
+  expect((await pg.query(`select 1 from workflow_run_steps where detail = 'Sent nothing: this address got ten of these emails in a day'`)).rows).toHaveLength(1);
 });

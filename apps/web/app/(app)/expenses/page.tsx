@@ -144,9 +144,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
               {items.map((e) => (
                 <TableRow key={e.id} className="relative">
                   <TableCell className="w-full max-w-0">
-                    {canWrite
-                      ? <button type="button" className="block max-w-full truncate font-medium after:absolute after:inset-0 hover:underline" onClick={() => setOpen(e)}>{e.description}</button>
-                      : <span className="block truncate font-medium">{e.description}</span>}
+                    <button type="button" className="block max-w-full truncate font-medium after:absolute after:inset-0 hover:underline" onClick={() => setOpen(e)}>{e.description}</button>
                     <span className="block truncate text-xs text-muted-foreground">{[day(e.spentOn), e.vendor].filter(Boolean).join(' · ')}</span>
                   </TableCell>
                   <TableCell className="hidden whitespace-nowrap sm:table-cell">{CATEGORY[e.category]}</TableCell>
@@ -162,7 +160,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
         )}
         {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={more} onClick={() => void loadMore()}>{more ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
-      {open && <ExpenseDialog key={open === 'new' ? 'new' : open.id} expense={open === 'new' ? null : open} onClose={() => setOpen(null)} onChanged={() => { setOpen(null); void load(); }} />}
+      {open && <ExpenseDialog key={open === 'new' ? 'new' : open.id} canWrite={canWrite} expense={open === 'new' ? null : open} onClose={() => setOpen(null)} onChanged={() => { setOpen(null); void load(); }} />}
     </div>
   );
 }
@@ -170,7 +168,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
 const today = () => { const d = new Date(); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 10); };
 const typed = (paise: number) => (paise / 100).toFixed(2);
 
-function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | null; onClose: () => void; onChanged: () => void }) {
+function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: Expense | null; /** Without it the dialog only shows. */ canWrite: boolean; onClose: () => void; onChanged: () => void }) {
   const guard = useDirtyGuard(onClose);
   const [createId] = useState(uuidv7); // the same on every try, so a retry never makes a second one
   const create = useSave(createExpenseInput);
@@ -232,11 +230,11 @@ function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | 
     <Dialog open onOpenChange={(o) => { if (!o && !locked) guard.close(); }}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto">
         <DialogHeader>
-          <DialogTitle>{e ? 'Edit expense' : 'Add expense'}</DialogTitle>
-          <DialogDescription>Enter what you paid in full, then how much of it was GST.</DialogDescription>
+          <DialogTitle>{!canWrite ? 'Expense' : e ? 'Edit expense' : 'Add expense'}</DialogTitle>
+          <DialogDescription>{canWrite ? 'Enter what you paid in full, then how much of it was GST.' : 'You can look at it and open its receipts.'}</DialogDescription>
         </DialogHeader>
         <form onSubmit={submit} noValidate className="grid gap-4">
-          <fieldset disabled={locked} className="grid min-w-0 gap-4">
+          <fieldset disabled={locked || !canWrite} className="grid min-w-0 gap-4">
             <Field label="What it was for" htmlFor="e-what"><Input id="e-what" autoComplete="off" maxLength={200} value={v.description} onChange={(x) => set({ description: x.target.value })} /></Field>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Date" htmlFor="e-date"><Input id="e-date" type="date" value={v.spentOn} onChange={(x) => set({ spentOn: x.target.value })} /></Field>
@@ -262,13 +260,13 @@ function ExpenseDialog({ expense: e, onClose, onChanged }: { expense: Expense | 
             </Field>
             <Field label="Notes (optional)" htmlFor="e-notes"><Textarea id="e-notes" maxLength={5000} value={v.notes} onChange={(x) => set({ notes: x.target.value })} /></Field>
           </fieldset>
-          {e && <FilesPanel entity="expense" recordId={e.id} canWrite waiting={busy || deleting} onSending={setSending} />}
+          {e && <FilesPanel entity="expense" recordId={e.id} canWrite={canWrite} waiting={busy || deleting} onSending={setSending} />}
           {(error ?? note) && <p role="alert" className="text-sm text-destructive">{error ?? note}</p>}
           <div className="flex flex-wrap justify-between gap-2">
-            {e ? <Button type="button" variant="ghost" disabled={locked} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button> : <span />}
+            {e && canWrite ? <Button type="button" variant="ghost" disabled={locked} onClick={() => void remove()}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button> : <span />}
             <div className="flex gap-2">
-              <Button type="button" variant="ghost" disabled={locked} onClick={guard.close}>Cancel</Button>
-              <Button type="submit" disabled={locked}>{busy ? 'Saving…' : 'Save'}</Button>
+              <Button type="button" variant="ghost" disabled={locked} onClick={guard.close}>{canWrite ? 'Cancel' : 'Close'}</Button>
+              {canWrite && <Button type="submit" disabled={locked}>{busy ? 'Saving…' : 'Save'}</Button>}
             </div>
           </div>
         </form>

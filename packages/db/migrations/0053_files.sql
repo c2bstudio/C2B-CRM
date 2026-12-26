@@ -83,6 +83,8 @@ create policy files_update on files for update to app_user
 create policy files_portal on files for select to portal_user
   using (workspace_id = (select app_workspace_id()) and client_visible and status = 'ready' and deleted_at is null
     and exists (select from projects p where p.workspace_id = files.workspace_id and p.id = files.project_id));
+grant select on expenses to auth_definer;
+create policy auth_definer_files on expenses for select to auth_definer using (true);
 create policy auth_definer_files on files for all to auth_definer using (true) with check (true);
 create policy auth_definer_file_removals on file_removals for all to auth_definer using (true) with check (true);
 
@@ -98,7 +100,7 @@ create trigger trg_files_erased after delete on files for each row execute funct
 create trigger trg_files_deleted after update of deleted_at on files for each row
   when (old.deleted_at is null and new.deleted_at is not null) execute function queue_file_removal();
 
-/** A project goes from one client to another: what was shown to the first is not for the next. */
+/** A project gets another client: what was shown before is not for them until someone says so. */
 create function project_files_hide() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -108,7 +110,7 @@ begin
   return null;
 end $$;
 create trigger trg_projects_files after update of contact_id on projects for each row
-  when (old.contact_id is not null and new.contact_id is distinct from old.contact_id) execute function project_files_hide();
+  when (new.contact_id is distinct from old.contact_id) execute function project_files_hide();
 
 /** The browser says the upload is done; the worker looks next. Saying it again changes nothing. */
 create function file_uploaded(p_id uuid) returns boolean
@@ -185,9 +187,27 @@ begin
   return n;
 end $$;
 
-revoke all on function queue_file_removal(), project_files_hide(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep() from public;
+/** The files of a record deleted a month ago, which nobody can open any more. Until then they still count as space in use. */
+create function file_purge() returns integer
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  n integer;
+begin
+  update files f set name = null, client_visible = false, deleted_at = now() where f.deleted_at is null and f.id in (
+    select x.id from files x join contacts r on r.workspace_id = x.workspace_id and r.id = x.contact_id and r.deleted_at < now() - interval '30 days'
+    union all select x.id from files x join companies r on r.workspace_id = x.workspace_id and r.id = x.company_id and r.deleted_at < now() - interval '30 days'
+    union all select x.id from files x join leads r on r.workspace_id = x.workspace_id and r.id = x.lead_id and r.deleted_at < now() - interval '30 days'
+    union all select x.id from files x join projects r on r.workspace_id = x.workspace_id and r.id = x.project_id and r.deleted_at < now() - interval '30 days'
+    union all select x.id from files x join expenses r on r.workspace_id = x.workspace_id and r.id = x.expense_id and r.deleted_at < now() - interval '30 days');
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+revoke all on function queue_file_removal(), project_files_hide(), file_uploaded(uuid), file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep(), file_purge() from public;
 grant execute on function file_uploaded(uuid) to app_user;
-grant execute on function file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep() to job_runner;
+grant execute on function file_claim(integer), file_checked(uuid, uuid, integer, text), file_removal_claim(integer), file_removed(uuid, integer), file_sweep(), file_purge() to job_runner;
 alter function queue_file_removal() owner to auth_definer;
 alter function project_files_hide() owner to auth_definer;
 alter function file_uploaded(uuid) owner to auth_definer;
@@ -196,3 +216,4 @@ alter function file_checked(uuid, uuid, integer, text) owner to auth_definer;
 alter function file_removal_claim(integer) owner to auth_definer;
 alter function file_removed(uuid, integer) owner to auth_definer;
 alter function file_sweep() owner to auth_definer;
+alter function file_purge() owner to auth_definer;

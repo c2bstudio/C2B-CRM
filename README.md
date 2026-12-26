@@ -71,10 +71,10 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 1. Make a private bucket (block all public access) with encryption at rest, and a key that may only read, write and delete objects in it (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`). `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`.
 2. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
 3. Add a lifecycle rule that deletes everything under `incoming/` after one day.
-4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`. In production the worker opens no file without it.
+4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.
 5. Deploy the web app again: its security policy names the bucket's address.
 
-The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`. Download links work for one minute. Deleting a record for good, or a file, takes it out of the bucket within minutes.
+The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
 ### Logs and tracing
 
