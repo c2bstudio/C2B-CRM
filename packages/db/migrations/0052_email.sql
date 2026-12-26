@@ -133,9 +133,9 @@ create function email_claim(p_limit integer)
   as $$
 #variable_conflict use_column
 begin
-  -- A way back into someone's own account does not depend on what a workspace's mail to them met.
+  -- Mail about someone's own account (some of it from later migrations) does not depend on what a workspace's mail to them met.
   update emails e set status = 'suppressed', content = null
-    where e.status = 'pending' and e.next_at <= now() and e.kind <> 'password_reset' and email_stopped(e.workspace_id, e.to_email, e.optional);
+    where e.status = 'pending' and e.next_at <= now() and e.kind <> all (array['password_reset', 'verify_email', 'billing']) and email_stopped(e.workspace_id, e.to_email, e.optional);
   return query
     with waiting as materialized (
       select q.id, q.next_at, q.kind = any (array['password_reset', 'verify_email']) as first, row_number() over (partition by q.workspace_id order by q.next_at) as turn from emails q where q.status = 'pending' and q.next_at <= now()
