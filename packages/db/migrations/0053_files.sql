@@ -55,7 +55,7 @@ create index idx_files_live on files (workspace_id) include (size_bytes) where d
 create index idx_files_due on files (next_at) where status = 'checking' and deleted_at is null;
 create index idx_files_unfinished on files (created_at) where status = 'uploading';
 
-/** Bucket names still to be removed. No role but the worker's functions sees it. */
+/** Bucket names to be removed, and those that were: a name is never used for a second file. No role but the worker's functions sees it. */
 create table file_removals (
   file_id      uuid primary key,
   workspace_id uuid not null references workspaces (id) on delete restrict,
@@ -63,10 +63,13 @@ create table file_removals (
   copies       integer not null default 0 check (copies >= 0),
   attempts     integer not null default 0 check (attempts >= 0),
   next_at      timestamptz not null default now(),
+  -- When the last try began, and when nothing was left to do.
+  began_at     timestamptz,
+  done_at      timestamptz,
   created_at   timestamptz not null default now(),
   constraint uq_file_removals_ws_id unique (workspace_id, file_id)
 );
-create index idx_file_removals_due on file_removals (next_at);
+create index idx_file_removals_due on file_removals (next_at) where done_at is null;
 
 grant select, insert (id, workspace_id, contact_id, company_id, lead_id, project_id, expense_id, name, content_type, size_bytes, client_visible, uploaded_by),
   update (name, client_visible, deleted_at) on files to app_user;
@@ -105,13 +108,13 @@ create trigger trg_files_erased after delete on files for each row execute funct
 create trigger trg_files_deleted after update of deleted_at on files for each row
   when (old.deleted_at is null and new.deleted_at is not null) execute function queue_file_removal();
 
-/** An id whose bytes are still being removed is not given out again: the removal would take the new file's too. */
+/** The id of a file that is gone is never given out again: however late a removal reaches the bucket, it finds no other file there. */
 create function file_id_free() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 begin
-  if exists (select from file_removals r where r.file_id = new.id) then raise exception 'file id is being removed' using errcode = '23505'; end if;
+  if exists (select from file_removals r where r.file_id = new.id) then raise exception 'file id was used before' using errcode = '23505'; end if;
   return null;
 end $$;
 create trigger trg_files_id_free after insert on files for each row execute function file_id_free();
@@ -176,7 +179,7 @@ begin
   -- Deleted while it was being checked: the copy just made has to go too. After 'retry' as well: storage may have kept it and only its answer was lost.
   if p_result in ('ready', 'retry') and not exists (select from files f where f.id = p_id and f.deleted_at is null) then
     insert into file_removals (file_id, workspace_id, copies) values (p_id, p_workspace, p_attempt)
-      on conflict (file_id) do update set next_at = now(), created_at = now(), attempts = file_removals.attempts + 1, copies = greatest(file_removals.copies, excluded.copies);
+      on conflict (file_id) do update set next_at = now(), created_at = now(), done_at = null, attempts = file_removals.attempts + 1, copies = greatest(file_removals.copies, excluded.copies);
   end if;
   return counted;
 end $$;
@@ -186,21 +189,22 @@ create function file_removal_claim(p_limit integer) returns table (file_id uuid,
   set search_path = public, pg_temp
   as $$
     with due as (
-      select x.file_id from file_removals x where x.next_at <= now() order by x.next_at limit least(p_limit, 100) for update skip locked
+      select x.file_id from file_removals x where x.done_at is null and x.next_at <= now() order by x.next_at limit least(p_limit, 100) for update skip locked
     )
-    update file_removals r set attempts = r.attempts + 1, next_at = now() + least(interval '1 day', interval '5 minutes' * power(2, least(r.attempts, 10)))
+    update file_removals r set attempts = r.attempts + 1, began_at = now(), next_at = now() + least(interval '1 day', interval '5 minutes' * power(2, least(r.attempts, 10)))
       from due where r.file_id = due.file_id returning r.file_id, r.workspace_id, r.copies, r.attempts
   $$;
 /**
- * Only the try it is the answer to: a copy made after that try began was queued again. In the first hour it is looked at
- * once more: a worker that was checking the file may still store its copy, and stop before it can say so.
+ * Only the try it is the answer to: a copy made after that try began was queued again. One that began in the first hour
+ * is not the last: a worker that was checking the file may still store its copy, and stop before it can say so. When it
+ * began counts, not when it answers, as a worker can stand still in between.
  */
 create function file_removed(p_id uuid, p_attempt integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update file_removals set next_at = created_at + interval '61 minutes' where file_id = p_id and attempts = p_attempt and created_at > now() - interval '1 hour';
-    delete from file_removals where file_id = p_id and attempts = p_attempt and created_at <= now() - interval '1 hour';
+    update file_removals r set done_at = case when r.began_at > r.created_at + interval '1 hour' then now() end, next_at = r.created_at + interval '61 minutes'
+      where r.file_id = p_id and r.attempts = p_attempt and r.done_at is null;
   $$;
 
 /** Uploads begun and never finished; their links stopped working long ago. */

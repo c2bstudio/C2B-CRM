@@ -1750,20 +1750,22 @@ export const files = pgTable('files', {
   index('idx_files_unfinished').on(t.createdAt).where(sql`status = 'uploading'`),
 ]);
 
-/** Deleted files still to be taken out of the bucket (migration 0053). */
+/** Deleted files to be taken out of the bucket, and those that were (migration 0053). */
 export const fileRemovals = pgTable('file_removals', {
   fileId: uuid('file_id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   copies: integer('copies').notNull().default(0),
   attempts: integer('attempts').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
+  beganAt: ts('began_at'),
+  doneAt: ts('done_at'),
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'file_removals_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   unique('uq_file_removals_ws_id').on(t.workspaceId, t.fileId),
   check('file_removals_copies_check', sql`copies >= 0`),
   check('file_removals_attempts_check', sql`attempts >= 0`),
-  index('idx_file_removals_due').on(t.nextAt),
+  index('idx_file_removals_due').on(t.nextAt).where(sql`done_at is null`),
 ]);
 
 /** How printed proposals and invoices look, and what they always say (migration 0054). */

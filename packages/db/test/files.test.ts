@@ -270,19 +270,42 @@ it('keeps a removal that was queued while an earlier one was under way', async (
     await removeFiles(db, storage, slow);
     expect(bucket.size).toBe(left);
   }
-  // A worker that stopped before it could say so left its copy: looked at once more after an hour, and the id is not free until then.
+  // A worker that stopped before it could say so left its copy: looked at once more after an hour.
   bucket.set(copy, PNG);
   expect(await removeFiles(db, storage, go)).toBe(0);
   await pg.query('alter table files disable trigger trg_files_erased');
   await pg.query('delete from files where id = $1', [id]);
   await pg.query('alter table files enable trigger trg_files_erased');
-  await refused(insert(a.ownerId, { id }), /being removed/);
   await pg.query(`update file_removals set next_at = now(), created_at = now() - interval '61 minutes'`);
   expect([await removeFiles(db, storage, go), bucket.size]).toEqual([1, 0]);
-  expect(await insert(a.ownerId, { id })).toBe(id);
-  await pg.query(`delete from files where id = $1`, [id]);
-  await pg.query(`delete from file_removals`);
-  expect((await pg.query('select 1 from file_removals')).rows).toEqual([]);
+  await pg.query('update file_removals set next_at = now()');
+  expect(await removeFiles(db, storage, go)).toBe(0); // done
+  // However late a removal arrives, no other file has this name.
+  await refused(insert(a.ownerId, { id }), /used before/);
+});
+
+it('looks once more when a removal began in the first hour, however late it answers', async () => {
+  bucket.clear();
+  await pg.query('delete from file_removals');
+  const id = await upload(PNG);
+  await pg.query('update files set attempts = 1 where id = $1', [id]);
+  await pg.query('update files set deleted_at = now(), name = null where id = $1', [id]);
+  const copy = `files/${a.workspaceId}/${id}-1`;
+  // The worker stands still for over an hour after its look, and meanwhile the check stores its copy without saying so.
+  let still = true;
+  await removeFiles(db, storage, (async (url: URL, init: Parameters<typeof go>[1]) => {
+    const res = await go(url, init);
+    if (still && url.pathname.endsWith(copy)) {
+      still = false;
+      bucket.set(copy, PNG);
+      await pg.query(`update file_removals set created_at = created_at - interval '90 minutes', began_at = began_at - interval '90 minutes'`);
+    }
+    return res;
+  }) as typeof fetch);
+  expect(bucket.size).toBe(1);
+  expect([await removeFiles(db, storage, go), bucket.size]).toEqual([1, 0]);
+  await pg.query('update file_removals set next_at = now()');
+  expect(await removeFiles(db, storage, go)).toBe(0);
 });
 
 it('speaks with ClamAV', async () => {
@@ -335,7 +358,7 @@ it('takes a deleted file, and the files of an erased record, out of the bucket',
   await pg.query(`update file_removals set next_at = now(), created_at = now() - interval '61 minutes'`);
   expect(await removeFiles(db, storage, go)).toBe(2);
   expect(bucket.size).toBe(0);
-  expect((await pg.query('select 1 from file_removals')).rows).toEqual([]);
+  expect((await pg.query('select 1 from file_removals where done_at is null')).rows).toEqual([]);
 });
 
 it('forgets uploads that never finished', async () => {
