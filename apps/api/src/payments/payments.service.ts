@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, credentialsKey, desc, eq, invoices, isNull, newId, openCredential, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
+  and, credentialsKey, desc, eq, invoices, isNotNull, isNull, newId, openCredential, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
   sealCredential, sql, withTenant, withoutTenant, type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -332,6 +332,18 @@ export class PaymentsService {
       // Another one was written down meanwhile: Razorpay calls again.
       if (r!.ok === null) throw noAnswer();
     }
+  }
+
+  /** Has Razorpay confirm the refunds of an invoice that were written down by hand, when the account they were made in is connected. */
+  async confirmRefunds(ctx: AuthContext, invoiceId: string): Promise<void> {
+    const { account, of } = await this.inTenant(ctx, async (tx) => ({
+      account: await this.readAccount(tx, ctx),
+      of: await tx.selectDistinct({ id: payments.providerId }).from(payments).innerJoin(paymentRefunds, and(eq(paymentRefunds.workspaceId, payments.workspaceId), eq(paymentRefunds.paymentId, payments.id)))
+        .where(and(eq(payments.invoiceId, invoiceId), isNotNull(paymentRefunds.providerId), eq(paymentRefunds.verified, false))),
+    }));
+    if (!account) return;
+    // Another Razorpay account knows neither the payment nor its refund, which says nothing about them.
+    for (const p of of) if (await this.ask(account.id, `payments/${encodeURIComponent(p.id!)}`)) await this.checkRefunds(account.id, p.id!, '');
   }
 
   /**

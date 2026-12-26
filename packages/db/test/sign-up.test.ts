@@ -97,6 +97,21 @@ it('keeps what a visitor is told about their meeting until an owner has confirme
   await hold(near);
   await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
   expect(await mails(near)).toEqual(['booking cancelled', 'booking_reminder cancelled']);
+  // No more confirmations at once than in a day without the wait. The rest wait for their turn.
+  const later: string[] = [];
+  for (let i = 0; i < 12; i++) {
+    later.push(await book(300 + i, 'late@visitor.test'));
+    await pg.query("update emails set created_at = now() - interval '2 days' where to_email = 'late@visitor.test'");
+  }
+  await pg.query("update emails set status = 'sent', content = null, sent_at = now() where to_email = 'late@visitor.test' and kind = 'booking' and about_id = any ($1)", [later.slice(0, 7)]);
+  for (const id of later.slice(7)) await hold(id);
+  const waiting = async () => (await Promise.all(later.slice(7).map(async (id) => (await mails(id))[0]))).filter((m) => m !== 'booking pending now').length;
+  await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
+  expect(await waiting()).toBe(2);
+  await pg.query("update emails set status = 'sent', content = null, sent_at = now() where to_email = 'late@visitor.test' and kind = 'booking' and next_at <= now() and status = 'pending'");
+  await pg.query("update emails set sent_at = now() - interval '25 hours' where to_email = 'late@visitor.test' and status = 'sent'");
+  await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
+  expect((await pg.query("select 1 from emails where to_email = 'late@visitor.test' and kind = 'booking' and status = 'pending' and next_at > now()")).rows).toEqual([]);
   // No more reminders to one address for a day than were allowed without the wait.
   const many: string[] = [];
   for (let i = 0; i < 12; i++) many.push(await book(200 + i, 'many@visitor.test'));

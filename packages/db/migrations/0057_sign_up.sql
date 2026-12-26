@@ -156,6 +156,11 @@ begin
       where e.workspace_id = any (ready) and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder']) and e.next_at = b.starts_at + interval '1 day'
         and lower(e.to_email::text) = any (locked)
       order by e.id for update of e skip locked loop
+    -- Several held for days would all arrive at once: past what booking_email allows in a day, the rest wait for emails_catch_up.
+    if x.kind = 'booking' and x.ends_at > now() and (select count(*) filter (where e.workspace_id = x.workspace_id) >= 10 or count(*) >= 30 from emails e where e.to_email = x.to_email and e.kind = 'booking'
+        and ((e.status = 'sent' and e.sent_at > now() - interval '1 day') or (e.status = 'pending' and e.next_at < now() + interval '1 day' and e.id <> x.id))) then
+      continue;
+    end if;
     -- Nothing about a meeting that is over, no reminder within a day of the confirmation, and never more of them than booking_email allows.
     if x.ends_at <= now() or (x.kind = 'booking_reminder' and (x.starts_at <= now() + interval '25 hours'
       or (select count(*) filter (where e.workspace_id = x.workspace_id) >= 10 or count(*) >= 30 from emails e where e.to_email = x.to_email and e.kind = 'booking_reminder' and e.status in ('pending', 'sent')

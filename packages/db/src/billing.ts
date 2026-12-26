@@ -147,21 +147,22 @@ export async function gatewayPlanId(run: Run, keys: BillingKeys, plan: string, p
 }
 
 /** What we ask for a new plan or subscription is ours alone, so a refusal is a fault in our setup: nobody can buy a larger plan until it is mended. */
-export async function noteSale(run: Run, keyId: string, status: number): Promise<boolean> {
+export async function noteSale(run: Run, keyId: string, status: number, began: number): Promise<boolean> {
   const refused = status >= 400 && status < 500 && status !== 429;
-  if (status === 200 || refused) await run((tx) => tx.execute(sql`select billing_sells(${keyId}, ${status === 200})`));
+  if (status === 200 || refused) await run((tx) => tx.execute(sql`select billing_sells(${keyId}, ${status === 200}, ${`${Date.now() - began} milliseconds`}::interval)`));
   return !refused;
 }
 
 /** Opens a subscription as a customer would and cancels it. Nobody sees its page, so nobody is charged. False when Razorpay would not sell. */
 async function trySelling(run: Run, keys: BillingKeys, due: { plan: string; amount: string | number }, go: typeof fetch): Promise<boolean> {
+  const began = Date.now();
   const plan = await gatewayPlanId(run, keys, due.plan, 'monthly', Number(due.amount), go);
-  if (!('id' in plan)) return noteSale(run, keys.keyId, plan.status);
+  if (!('id' in plan)) return noteSale(run, keys.keyId, plan.status, began);
   const said = await razorpayCall(keys.keyId, keys.secret, 'POST', 'subscriptions', { plan_id: plan.id, total_count: 12, notes: { purpose: 'Daily check that plans can be bought' }, expire_by: Math.floor(Date.now() / 1000) + 86_400 }, go);
   const id = gatewayId(said.body.id);
   // Should this be lost, it runs out in a day.
   if (id) await razorpayCall(keys.keyId, keys.secret, 'POST', `subscriptions/${id}/cancel`, { cancel_at_cycle_end: false }, go).catch(() => null);
-  return noteSale(run, keys.keyId, said.status === 200 && !id ? 502 : said.status);
+  return noteSale(run, keys.keyId, said.status === 200 && !id ? 502 : said.status, began);
 }
 
 /** Looks again at whatever an event may have been lost for. Also what turns the plan limits on, once billing is set up. */

@@ -362,6 +362,24 @@ it('disconnects', async () => {
   expect((await pg.query("select 1 from payment_refunds where provider_id like 'rfnd_slipped%'")).rows).toEqual([]);
   atRazorpay = null;
   expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5150`))).toBe('409 from_razorpay');
+  // Voiding rests on refunds Razorpay has confirmed: it is asked first, and what it does not know is no reason to void.
+  const inv = old.invoiceId;
+  const left = 10_000 - (await refunded());
+  const voids = async () => call('PATCH', `/v1/invoices/${inv}`, { status: 'void', expectedRevision: (await call('GET', `/v1/invoices/${inv}`)).json().revision });
+  atRazorpay = {};
+  expect((await write(back({ providerId: 'rfnd_therest1', amountPaise: left }))).statusCode).toBe(200);
+  expect(await code(voids())).toBe('409 refund_unconfirmed');
+  const there1: Record<string, object> = Object.fromEntries((await pg.query<{ id: string; amount: number }>('select provider_id as id, amount_paise::int as amount from payment_refunds r where payment_id = $1', [old.id])).rows
+    .map((r) => [r.id, { id: r.id, payment_id: 'pay_1', amount: r.amount, status: 'processed' }]));
+  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1, rfnd_therest1: { ...there1.rfnd_therest1, status: 'pending' } };
+  expect(await code(voids())).toBe('409 refund_unconfirmed');
+  atRazorpay = {};
+  razorpaySays = 503;
+  expect((await voids()).statusCode).toBe(502);
+  razorpaySays = 200;
+  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1 };
+  expect((await voids()).json()).toMatchObject({ status: 'void', refundedPaise: 10_000 });
+  atRazorpay = null;
 });
 
 it('gives another Razorpay account another webhook address', async () => {

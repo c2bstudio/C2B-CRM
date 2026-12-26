@@ -1,11 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, invoices, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, desc, eq, ilike, invoices, isNotNull, isNull, newId, or, paymentRefunds, payments, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals,
   type CreateInvoiceInput, type Invoice, type InvoiceItem, type InvoicePage, type InvoiceStatus, type ListInvoicesQuery, type UpdateInvoiceInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { PaymentsService } from '../payments/payments.service.js';
 import { assertCan } from '../permissions.js';
 import { contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
 
@@ -54,6 +55,7 @@ export class InvoicesService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auth: AuthService,
+    private readonly payments: PaymentsService,
   ) {}
 
   async list(ctx: AuthContext, query: ListInvoicesQuery): Promise<InvoicePage> {
@@ -195,6 +197,7 @@ export class InvoicesService {
     assertCan(ctx.role, 'contacts.write');
     const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateInvoiceInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
+    if (changes.status === 'void') await this.payments.confirmRefunds(ctx, id);
     return this.inTenant(ctx, async (tx) => {
       const [current] = await tx.select(columns).from(invoices)
         .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
@@ -223,6 +226,10 @@ export class InvoicesService {
       }
       if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
         throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
+      }
+      if (from !== to && to === 'void' && (await tx.select({ id: paymentRefunds.id }).from(paymentRefunds).innerJoin(payments, and(eq(payments.workspaceId, paymentRefunds.workspaceId), eq(payments.id, paymentRefunds.paymentId)))
+        .where(and(eq(payments.invoiceId, id), isNotNull(paymentRefunds.providerId), eq(paymentRefunds.verified, false))).limit(1)).length) {
+        throw new ConflictException({ error: { code: 'refund_unconfirmed', message: 'Razorpay has not confirmed a refund that was written down here. Connect the Razorpay account it was made in, and void the invoice once the money has gone back.' } });
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
       if (changes.contactId) await lockContact(tx, changes.contactId);

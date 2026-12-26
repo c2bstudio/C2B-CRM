@@ -306,12 +306,13 @@ create function billing_enforce(p_on boolean) returns void
   $$;
 
 /** Whether Razorpay sold a plan with these keys just now, to a customer or to try it. While no larger plan can be bought, nobody is held to theirs. A late answer to other keys says nothing about the ones of now. */
-create function billing_sells(p_key text, p_ok boolean) returns void
+/** p_took: how long the answer took. One that was asked for before a refusal came does not undo that refusal. */
+create function billing_sells(p_key text, p_ok boolean, p_took interval) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then now() + interval '1 day' end
-      where app_actor_id() is null and b.key_id = p_key
+      where app_actor_id() is null and b.key_id = p_key and not (p_ok and coalesce(b.refused_at >= now() - p_took, false))
   $$;
 
 -- Telling the agency ---------------------------------------------------------

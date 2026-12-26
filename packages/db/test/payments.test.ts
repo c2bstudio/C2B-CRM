@@ -385,16 +385,22 @@ it('cancels the links of a connection that was replaced, and takes no word on th
   expect(await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${payment}, 1, current_date, ${a.ownerId})`)).then(() => 'ok', (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');
 });
 
-it('puts a refund right on an invoice that was voided for it', async () => {
+it('voids nothing for a refund Razorpay may still deny, and puts one right on an invoice that was voided before', async () => {
   const invoice = await issue();
   await run();
   const { id } = await link(invoice);
+  const voids = () => as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now(), paid_at = null where id = ${invoice}`))
+    .then(() => 'ok', (e: { cause?: { constraint?: string } }) => e.cause?.constraint);
   expect(await told(id, 'pay_voided', 10_000)).toBe(true);
   const next = newId();
   await pg.query('update payment_accounts set id = $1', [next]);
   await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
     select ${newId()}, ${a.workspaceId}, p.id, 10000, 'rfnd_wrong', current_date, ${a.ownerId} from payments p where p.provider_id = 'pay_voided'`));
-  await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now(), paid_at = null where id = ${invoice}`));
+  expect(await voids()).toBe('invoices_void_unconfirmed');
+  await pg.query("update payment_refunds set verified = true where provider_id = 'rfnd_wrong'");
+  expect(await voids()).toBe('ok');
+  // As when it was written down only after the invoice was voided.
+  await pg.query("update payment_refunds set verified = false where provider_id = 'rfnd_wrong'");
   await withoutTenant(db, (tx) => tx.execute(sql`select payment_refunds_checked(${next}::uuid, (select jsonb_agg(jsonb_build_object('id', x.id)) from payment_refunds_unsure(${next}::uuid, 'pay_voided', '') x))`));
   expect(await invoiceNow(invoice)).toEqual({ status: 'void', paid: 10_000, back: 0 });
   expect((await pg.query("select 1 from audit_logs where action = 'invoice.refund_corrected' and entity_id = $1", [invoice])).rows).toHaveLength(1);

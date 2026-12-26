@@ -372,6 +372,14 @@ it('limits nobody while Razorpay will not sell a plan', async () => {
   await runBilling(db, KEYS, razorpay);
   expect(await enforced()).toBe(true);
   // Nobody tried again: after a day it is given another chance.
+  // An answer from before the refusal, stored after it, does not undo it.
+  await pg.query("update billing_state set refused_at = now() - interval '5 seconds', enforced_until = null");
+  const key = (await pg.query<{ key_id: string }>('select key_id from billing_state')).rows[0]!.key_id;
+  const late = (took: number) => pg.query('select billing_sells($1, true, make_interval(secs => $2))', [key, took]);
+  await late(9);
+  expect(await enforced()).toBe(false);
+  await late(2);
+  expect(await enforced()).toBe(true);
   await pg.query("update billing_state set refused_at = now() - interval '25 hours', enforced_until = null");
   await runBilling(db, KEYS, razorpay);
   expect(await enforced()).toBe(true);

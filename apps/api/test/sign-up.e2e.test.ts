@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, afterEach, beforeAll, expect, it, vi } from 'vitest';
 import { newId, type EmailContent } from '@c2b/db';
 import type { PublicForm } from '@c2b/schemas';
+import { AuthService } from '../src/auth/auth.service.js';
 import { isDisposable } from '../src/auth/disposable.js';
 import { testApp } from './helpers.js';
 
@@ -46,6 +47,31 @@ it('takes a person from sign-up to a confirmed address and an invitation', async
   expect((await call('POST', '/v1/auth/verify-email/send', undefined, token)).json()).toEqual({ status: 'done' });
   expect((await call('GET', '/v1/billing/plan', undefined, token)).json()).toMatchObject({ plan: 'growth', trialEndsAt: expect.any(String) });
   expect((await invite()).statusCode).toBe(201);
+});
+
+it('holds nobody to confirming while the web app has no page for it', async () => {
+  const auth = app.get(AuthService);
+  const had = auth.fetcher;
+  const looked: string[] = [];
+  const web = async (say: () => Response) => {
+    Object.assign(auth, { webConfirms: false });
+    auth.fetcher = (async (url: string) => { looked.push(url); return say(); }) as unknown as typeof fetch;
+    const before = (await links()).length;
+    const token = (await signUp()).json().token as string;
+    const invited = await call('POST', '/v1/invitations', { email: 'mate@studio.test', role: 'member' }, token);
+    return [(await links()).length - before, invited.statusCode, (await call('GET', '/v1/billing/plan', undefined, token)).json().plan];
+  };
+  expect(await web(() => new Response(null, { status: 404 }))).toEqual([0, 201, 'growth']);
+  expect(looked).toEqual(['http://localhost:3000/verify-email']);
+  // Only a plain "not found" lifts it.
+  expect(await web(() => new Response(null, { status: 503 }))).toEqual([1, 403, 'free']);
+  expect(await web(() => { throw new TypeError('fetch failed'); })).toEqual([1, 403, 'free']);
+  expect(await web(() => new Response(null))).toEqual([1, 403, 'free']);
+  // Once seen, it is not looked for again.
+  auth.fetcher = async () => new Response(null, { status: 404 });
+  const token = (await signUp()).json().token as string;
+  expect((await call('GET', '/v1/auth/me', undefined, token)).json().confirmEmail).toBe(true);
+  auth.fetcher = had;
 });
 
 it('turns away temporary mailboxes and bots', async () => {

@@ -62,6 +62,10 @@ export class AuthService {
     @Inject(CONFIG) private readonly config: Config,
   ) {}
 
+  /** Tests answer for the web app. */
+  fetcher: typeof fetch = (...args) => fetch(...args);
+  private webConfirms = false;
+
   /** Creates the agency, its first workspace, the owner and a session in one transaction. */
   async signUp(input: SignUpInput, meta: RequestMeta): Promise<IssuedSession> {
     if (isDisposable(input.email)) throw new BadRequestException({ error: { code: 'disposable_email', message: 'Temporary mailboxes do not work here. Use the address you read every day.' } });
@@ -69,7 +73,7 @@ export class AuthService {
     const userId = newId();
     const agencyId = newId();
     const workspaceId = newId();
-    const passwordHash = await hash(input.password, ARGON);
+    const [passwordHash, confirms] = await Promise.all([hash(input.password, ARGON), this.canConfirm()]);
     try {
       return await withTenant(this.db, { workspaceId, actorId: userId }, async (tx) => {
         await tx.insert(agencies).values({ id: agencyId, name: input.workspaceName });
@@ -83,8 +87,8 @@ export class AuthService {
         });
         await tx.insert(memberships).values({ id: newId(), workspaceId, userId, role: 'owner' });
         await this.audit(tx, workspaceId, userId, 'auth.sign_up', meta);
-        // The trial starts once the address is confirmed; without email there is nothing to confirm it with.
-        if (this.config.EMAIL_FROM) await this.queueVerification(tx);
+        // The trial starts once the address is confirmed; without email, or a page for its link, there is nothing to confirm it with.
+        if (confirms) await this.queueVerification(tx);
         else await tx.execute(sql`select trial_begin()`);
         return this.issueSession(tx, userId, workspaceId, meta);
       });
@@ -232,6 +236,18 @@ export class AuthService {
       note: 'The link works once, for 30 minutes. If it was not you, ignore this email: your password stays as it is.',
     };
     await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_forgot_password(${email}::citext, ${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Choose a new password', ${JSON.stringify(content)}::jsonb)`));
+  }
+
+  /**
+   * Whether a link to confirm an address can be opened. The API is deployed before the web app, and nobody is held to a page that is not there yet.
+   * Only a plain "not found" says so; without an answer the page counts as there.
+   */
+  private async canConfirm(): Promise<boolean> {
+    if (!this.config.EMAIL_FROM) return false;
+    if (this.webConfirms) return true;
+    const said = await this.fetcher(`${this.config.WEB_ORIGIN}/verify-email`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(2000) }).catch(() => null);
+    this.webConfirms = said?.status === 200;
+    return said?.status !== 404;
   }
 
   sendVerification(ctx: AuthContext): Promise<VerifyEmailSent> {

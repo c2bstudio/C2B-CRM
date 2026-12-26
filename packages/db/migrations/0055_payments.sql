@@ -278,6 +278,12 @@ begin
     raise exception 'An invoice cannot move from % to %', old.status, new.status
       using errcode = 'C2B02', constraint = 'invoices_status_step';
   end if;
+  -- Void is for good, so it rests on nothing that Razorpay may still deny.
+  if new.status = 'void' and old.status <> 'void' and exists (select from payments p join payment_refunds r on r.workspace_id = p.workspace_id and r.payment_id = p.id
+      where p.workspace_id = new.workspace_id and p.invoice_id = new.id and r.provider_id is not null and not r.verified) then
+    raise exception 'A refund of this invoice is not confirmed by Razorpay yet'
+      using errcode = 'C2B02', constraint = 'invoices_void_unconfirmed';
+  end if;
   if old.status = 'draft' and new.status = 'sent' then
     select extract(year from (now() at time zone w.timezone) - interval '3 months')::int
       into current_fy from workspaces w where w.id = new.workspace_id;
