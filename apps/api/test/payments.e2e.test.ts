@@ -140,14 +140,18 @@ it('voids nothing while the client can still pay by a link', async () => {
   const first = (await voids()).json().error;
   expect([first.code, first.message]).toEqual(['link_open', expect.stringContaining('Cancel the link first')]);
   await call('DELETE', `/v1/invoices/${id}/payment-link/${link}`);
+  // Nor is there a second one to pay meanwhile.
+  const another = () => call('POST', `/v1/invoices/${id}/payment-link`, { id: newId(), amountPaise: 10_000 });
+  expect(await code(another())).toBe('409 link_closing');
   const second = (await voids()).json().error;
   expect([second.code, second.message]).toEqual(['link_open', expect.stringContaining('still closing')]);
   // Razorpay did not cancel it: pressing the button again changes nothing about that.
-  await pg.query("update payment_links set state = 'stuck', error = 'Connect it again.', stuck_at = now() where id = $1", [link]);
+  await pg.query("update payment_links set state = 'stuck', error = 'Connect it again.' where id = $1", [link]);
   await call('DELETE', `/v1/invoices/${id}/payment-link/${link}`);
   expect((await voids()).json().error.message).toContain('did not let us cancel');
+  expect(await code(another())).toBe('409 link_stuck');
   expect((await call('GET', `/v1/invoices/${id}/payments`)).json().link).toMatchObject({ id: link, state: 'stuck', error: 'Connect it again.' });
-  await pg.query("update payment_links set state = 'closed', error = null, stuck_at = null where id = $1", [link]);
+  await pg.query("update payment_links set state = 'closed', error = null where id = $1", [link]);
   expect((await voids()).json()).toMatchObject({ status: 'void' });
 });
 
@@ -191,6 +195,8 @@ it('makes and cancels a link on request', async () => {
   expect((await of(id)).link!.state).toBe('cancelling');
   // A page that still shows the first link leaves the next one alone.
   const second = { id: newId(), amountPaise: 7000 };
+  expect(await code(call('POST', `/v1/invoices/${id}/payment-link`, second))).toBe('409 link_closing');
+  await pg.query("update payment_links set state = 'closed' where id = $1", [ask.id]);
   expect((await call('POST', `/v1/invoices/${id}/payment-link`, second)).statusCode).toBe(201);
   expect((await cancel(ask.id)).statusCode).toBe(204);
   expect((await of(id)).link).toMatchObject({ id: second.id, state: 'making' });

@@ -10,11 +10,13 @@ import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 // One invoice with its payment link, after anything the client, the team, Razorpay and the worker can do, in any
 // order: what the invoice says was paid, its status and the link a client can still pay have to agree with Razorpay.
 
-const EVENTS = ['client pays online', 'Razorpay tells us', 'Razorpay refunds part', 'worker runs', 'worker gets no answer', 'worker is refused', 'cash for all', 'cash for part', 'cash is taken back',
+const EVENTS = ['client pays online', 'Razorpay tells us', 'Razorpay refunds part', 'worker runs', 'worker gets no answer', 'worker is refused', 'worker is refused for good', 'cash for all', 'cash for part', 'cash is taken back',
   'invoice is voided', 'link is given up', 'link is asked for', 'account is disconnected', 'account is connected again',
   'another account is connected', 'refunds are written down'] as const;
 type Event = (typeof EVENTS)[number];
 const TOTAL = 10_000;
+/** Not known to be over at Razorpay. */
+const LEFT = ['making', 'open', 'cancelling', 'stuck'];
 const [ONE, OTHER] = ['rzp_test_abcdef123', 'rzp_test_another99'];
 
 let db: Db;
@@ -78,9 +80,10 @@ const orders = (n: number): Event[][] => (n === 0 ? [[]] : orders(n - 1).flatMap
 
 it('agrees with Razorpay on what was paid and what can still be paid, whatever happens in whatever order', async () => {
   const wrong: string[] = [];
-  // From a link nobody has made yet, and from one the client has in hand.
+  // From a link nobody has made yet, from one the client has in hand, and from one that could not be cancelled.
   const depth = Number(process.env.SCENARIO_DEPTH ?? 2);
-  const starts: [Event[], number][] = [[[], depth - 1], [['worker runs'], depth]];
+  const starts: [Event[], number][] = [[[], depth - 1], [['worker runs'], depth],
+    [['worker runs', 'link is given up', 'account is disconnected', 'worker is refused for good'], depth]];
   const [part, parts] = (process.env.SCENARIO_PART ?? '0/1').split('/').map(Number) as [number, number]; // to share a deep run
   // Deeper than the run goes: a refund with a slip in its id, written down through another account, then every way on to the true one.
   const paid: Event[] = ['worker runs', 'client pays online', 'Razorpay tells us', 'account is disconnected', 'another account is connected', 'refunds are written down'];
@@ -94,7 +97,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
   for (const [at, order] of [...long, ...starts.flatMap(([s, n]) => orders(n).map((o) => [...s, ...o]))].entries()) {
     if (at % parts !== part) continue;
     links.clear();
-    await pg.query(`update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')`);
+    await pg.query(`update payment_links set state = 'closed', error = null, key_id = null, key_secret = null where state in ('making', 'open', 'cancelling', 'stuck')`);
     // Taken up again while disconnecting, it is another connection, as in the API.
     const connect = (keyId: string) => pg.query(`update payment_accounts set id = case when closing or key_id <> $2 then gen_random_uuid() else id end, key_id = $2, closing = false, disconnected_at = null, refused = false, key_secret = $1`,
       [sealCredential(key, w.workspaceId, 'shhh'), keyId]);
@@ -136,6 +139,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       if (is.invoice.status !== status) say(at, `is ${is.invoice.status}, not ${status}`);
       const live = is.links.filter((l) => l.state === 'making' || l.state === 'open');
       if (live.length > 1) say(at, 'has two links');
+      if ([...links.values()].filter((l) => l.status === 'created').length > 1) say(at, 'can be paid twice at Razorpay');
       if (live.some((l) => status !== 'sent' || l.amount > TOTAL - got)) say(at, 'asks for more than is owed');
       return is;
     };
@@ -176,6 +180,7 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       } else if (e === 'worker runs') await run('none');
       else if (e === 'worker gets no answer') await run('lost');
       else if (e === 'worker is refused') await run('keys');
+      else if (e === 'worker is refused for good') { await pg.query('update payment_links set tries = 8'); await run('keys'); }
       else if (e === 'cash for all' || e === 'cash for part') {
         const amount = e === 'cash for all' ? TOTAL : 2500;
         const id = newId();
@@ -187,14 +192,19 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       } else if (e === 'invoice is voided') {
         if (is.invoice.status === 'sent') {
           const done = await as((tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`)).then(() => true, () => false);
-          // Never while the client can still pay.
-          if (done !== !is.links.some((l) => ['making', 'open', 'cancelling'].includes(l.state))) say(e, done ? 'is voided with a link that can be paid' : 'cannot be voided');
+          // Never while the client can still pay at Razorpay, or did so without our knowing.
+          if (done && [...links.values()].some((l) => l.status === 'created')) say(e, 'is voided with a link that can be paid');
+          if (done && paidAtRazorpay().some((p) => !is.online.includes(p.id))) say(e, 'is voided though it was paid');
+          if (!done && !is.links.some((l) => LEFT.includes(l.state))) say(e, 'cannot be voided');
           voided ||= done;
         }
       } else if (e === 'link is given up') await as((tx) => tx.execute(sql`update payment_links set state = 'cancelling', tries = 0 where invoice_id = ${invoice} and state in ('making', 'open')`));
       else if (e === 'link is asked for') {
-        if (is.invoice.status === 'sent' && !closing && !is.links.some((l) => l.state === 'making' || l.state === 'open'))
-          await as((tx) => tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by) values (${newId()}, ${w.workspaceId}, ${invoice}, ${TOTAL - is.invoice.paid}, 'INR', ${w.ownerId})`));
+        if (is.invoice.status === 'sent' && !closing)
+        {
+          const made = await as((tx) => tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by) values (${newId()}, ${w.workspaceId}, ${invoice}, ${TOTAL - is.invoice.paid}, 'INR', ${w.ownerId})`)).then(() => true, () => false);
+          if (made === is.links.some((l) => LEFT.includes(l.state))) say(e, made ? 'has a second link to pay' : 'gets no link');
+        }
       } else if (e === 'account is disconnected') { closing = true; await pg.query('update payment_accounts set closing = true'); }
       else if (e === 'account is connected again') { closing = false; await connect((await present()).of); }
       // The API takes other keys only when no link needs the old ones, or after disconnecting.
@@ -203,11 +213,16 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     }
     // Once everything has had its turn, nothing is left that only one side knows.
     for (let i = 0; i < 6; i++) if ((await run('none')) === 0) break;
-    for (const { id } of paidAtRazorpay()) known.add(id);
+    // What an account holds that we have no keys for stays unknown, and is not called over.
+    const by = await present();
+    const reach = (l: AtRazorpay) => by.keys && by.of === l.of;
+    for (const { link, id } of paidAtRazorpay()) if (reach(link)) known.add(id);
     const end = await check('the end');
     for (const l of end.links) {
       if (l.state === 'making' || l.state === 'cancelling') say('the end', `a link is still ${l.state}`);
-      const there = links.get(l.id)?.status;
+      const at = links.get(l.id);
+      if (l.state === 'stuck' && !(at && reach(at))) continue;
+      const there = at?.status;
       if ((l.state === 'open') !== (there === 'created')) say('the end', `a link is ${l.state} here and ${there} at Razorpay`);
     }
     if (closing && end.links.some((l) => l.state === 'open')) say('the end', 'can be paid through a disconnected account');

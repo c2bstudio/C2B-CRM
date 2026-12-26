@@ -263,8 +263,8 @@ it('lets a plan whose first payment failed take the place of nothing', async () 
   const second = subs.at(-1)!;
   await paysFor(first);
   second.status = 'pending';
-  await tell(about(second, 'subscription.pending'));
-  await tell(about(first, 'subscription.charged'));
+  expect((await tell(about(second, 'subscription.pending'))).statusCode).toBe(204);
+  expect((await tell(about(first, 'subscription.charged'))).statusCode).toBe(204);
   expect([first.status, await planNow()]).toEqual(['active', 'starter']);
   // It goes through on the next try.
   await paysFor(second);

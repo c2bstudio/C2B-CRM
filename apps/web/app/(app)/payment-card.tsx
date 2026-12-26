@@ -133,7 +133,7 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
         {canWrite && data && invoice.status !== 'void' && owed > 0 && (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={busy} onClick={() => setOpen('payment')}><Plus /> Record a payment</Button>
-            {data.canLink && !live && invoice.status === 'sent' && <Button size="sm" variant="outline" disabled={busy || waiting} onClick={() => setOpen('link')}><Link2 /> Payment link</Button>}
+            {data.canLink && !live && state !== 'stuck' && invoice.status === 'sent' && <Button size="sm" variant="outline" disabled={busy || waiting} onClick={() => setOpen('link')}><Link2 /> Payment link</Button>}
           </div>
         )}
         {data && !data.canLink && !live && invoice.status === 'sent' && canWrite && <p className="text-xs text-muted-foreground">To take payments online, connect Razorpay in <Link href="/settings/payments" className="underline underline-offset-4">Settings</Link>.</p>}

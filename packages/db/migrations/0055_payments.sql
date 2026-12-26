@@ -42,7 +42,7 @@ create table payment_links (
   account_id   uuid not null,
   amount_paise bigint not null check (amount_paise >= 100),
   currency     char(3) not null check (currency ~ '^[A-Z]{3}$'),
-  -- stuck: Razorpay did not confirm that it is cancelled, so a client may still pay it. Tried again when an account is connected, and over once no link of then can live any more.
+  -- stuck: Razorpay did not confirm that it is cancelled, so a client may still pay it. Tried again when an account is connected, and over only by Razorpay's answer: it may also have been paid without our knowing.
   state        text not null default 'making' check (state = any (array['making', 'open', 'paid', 'cancelling', 'stuck', 'closed', 'failed'])),
   provider_id  text check (char_length(provider_id) >= 1 and char_length(provider_id) <= 60),
   url          text check (url ~ '^https://' and char_length(url) <= 500),
@@ -54,7 +54,6 @@ create table payment_links (
   lease        integer not null default 0 check (lease >= 0),
   -- Workers Razorpay plainly told that it made nothing. Fewer than took it before: one may have made it without an answer.
   answered     integer not null default 0 check (answered >= 0),
-  stuck_at     timestamptz,
   -- Failed tries in a row.
   tries        integer not null default 0 check (tries >= 0),
   next_at      timestamptz not null default now(),
@@ -65,7 +64,6 @@ create table payment_links (
   constraint uq_payment_links_provider unique (workspace_id, provider_id),
   constraint ck_payment_links_open check (state <> 'open' or (provider_id is not null and url is not null)),
   constraint ck_payment_links_failed check ((state = any (array['failed', 'stuck'])) = (error is not null)),
-  constraint ck_payment_links_stuck check ((state = 'stuck') = (stuck_at is not null)),
   constraint ck_payment_links_keys check ((key_id is null) = (key_secret is null) and (key_id is null or state = 'cancelling')),
   constraint fk_payment_links_invoice foreign key (workspace_id, invoice_id) references invoices (workspace_id, id) on delete restrict,
   constraint fk_payment_links_creator foreign key (workspace_id, created_by) references memberships (workspace_id, user_id) on delete set null (created_by)
@@ -76,7 +74,6 @@ create index idx_payment_links_invoice on payment_links (workspace_id, invoice_i
 create index idx_payment_links_account on payment_links (account_id);
 create index idx_payment_links_creator on payment_links (workspace_id, created_by) where created_by is not null;
 create index idx_payment_links_due on payment_links (next_at) where state = any (array['making', 'open', 'cancelling']);
-create index idx_payment_links_stuck on payment_links (stuck_at) where state = 'stuck';
 
 /** Only for an account that stays connected: it is held until the link is saved, so nobody disconnects it or changes its keys in between. */
 create function payment_links_need_account() returns trigger
@@ -88,6 +85,10 @@ begin
     where a.workspace_id = new.workspace_id and not a.closing for share of a;
   if not found then
     raise exception 'Razorpay is not connected' using errcode = 'C2B02', constraint = 'payment_links_account';
+  end if;
+  -- A client with both could pay twice. One being made or open is refused by uq_payment_links_live; whoever adds or cancels one holds the invoice.
+  if exists (select from payment_links l where l.workspace_id = new.workspace_id and l.invoice_id = new.invoice_id and l.state = any (array['cancelling', 'stuck'])) then
+    raise exception 'The last payment link of this invoice is not closed yet' using errcode = 'C2B02', constraint = 'payment_links_last_open';
   end if;
   return new;
 end $$;
@@ -113,7 +114,7 @@ create function payment_links_unstick() returns trigger
   set search_path = public, pg_temp
   as $$
 begin
-  update payment_links l set state = 'cancelling', error = null, stuck_at = null, tries = 0, next_at = now() where l.workspace_id = new.workspace_id and l.state = 'stuck';
+  update payment_links l set state = 'cancelling', error = null, tries = 0, next_at = now() where l.workspace_id = new.workspace_id and l.state = 'stuck';
   return null;
 end $$;
 create trigger trg_payment_accounts_unstick after update of key_secret on payment_accounts for each row
@@ -436,14 +437,13 @@ create function payment_link_claim(p_limit integer) returns table (id uuid, acco
       left join contacts c on c.workspace_id = i.workspace_id and c.id = i.contact_id and c.deleted_at is null
   $$;
 
-/** Leaves a link that Razorpay did not cancel. We let one live for 175 days, and no worker asks for it later than a minute after it was taken. */
+/** Leaves a link that Razorpay did not cancel. */
 create function payment_link_stuck(p_id uuid) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update payment_links x set state = 'stuck', key_id = null, key_secret = null, stuck_at = now(),
-        error = 'Razorpay did not let us cancel this link, so the client may still be able to pay it. Connect the Razorpay account it was made in again, and we cancel it. Otherwise it runs out by '
-          || to_char(now() + interval '176 days', 'FMDD FMMonth YYYY') || '.'
+    update payment_links x set state = 'stuck', key_id = null, key_secret = null,
+        error = 'Razorpay did not let us cancel this link, so the client may still be able to pay it. Connect the Razorpay account it was made in again, and we cancel it.'
       where x.id = p_id and x.state = any (array['making', 'open', 'cancelling'])
   $$;
 
@@ -467,7 +467,7 @@ begin
   -- Made by a worker that stood still, after another one found nothing to cancel: a client could pay it, so it is cancelled.
   -- It takes its keys along: the workspace may have none any more, and the cancelling is tried until Razorpay confirms it.
   if p_result = 'made' and l.lease <> p_lease and l.state = any (array['closed', 'failed', 'stuck']) and l.provider_id is null then
-    update payment_links x set state = 'cancelling', error = null, stuck_at = null, provider_id = p_provider, url = p_url, tries = 0, next_at = now(), key_id = p_key, key_secret = p_secret
+    update payment_links x set state = 'cancelling', error = null, provider_id = p_provider, url = p_url, tries = 0, next_at = now(), key_id = p_key, key_secret = p_secret
       where x.id = p_id;
     return;
   end if;
@@ -699,7 +699,6 @@ begin
   update payment_accounts a set closing = true from workspaces w where w.id = a.workspace_id and w.deleted_at is not null and not a.closing;
   update payment_links l set state = 'cancelling', tries = 0, next_at = case when l.state = 'open' then now() else l.next_at end
     from payment_accounts a where a.workspace_id = l.workspace_id and a.closing and l.state = any (array['making', 'open']);
-  update payment_links l set state = 'closed', error = null, stuck_at = null where l.state = 'stuck' and l.stuck_at < now() - interval '176 days';
   delete from payment_refunds_early e where e.created_at < now() - interval '30 days';
   update payment_accounts a set key_secret = null, disconnected_at = now(), refused = false, revision = a.revision + 1 where a.closing and a.disconnected_at is null
     -- Also while one has keys of its own: should Razorpay refuse those, these can still cancel it.

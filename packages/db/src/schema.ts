@@ -1864,7 +1864,6 @@ export const paymentLinks = pgTable('payment_links', {
   keySecret: bytea('key_secret'),
   lease: integer('lease').notNull().default(0),
   answered: integer('answered').notNull().default(0),
-  stuckAt: ts('stuck_at'),
   tries: integer('tries').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
   createdBy: uuid('created_by'),
@@ -1890,13 +1889,11 @@ export const paymentLinks = pgTable('payment_links', {
   check('payment_links_tries_check', sql`tries >= 0`),
   check('ck_payment_links_open', sql`state <> 'open' or (provider_id is not null and url is not null)`),
   check('ck_payment_links_failed', sql`(state = any (array['failed', 'stuck'])) = (error is not null)`),
-  check('ck_payment_links_stuck', sql`(state = 'stuck') = (stuck_at is not null)`),
   check('ck_payment_links_keys', sql`(key_id is null) = (key_secret is null) and (key_id is null or state = 'cancelling')`),
   uniqueIndex('uq_payment_links_live').on(t.workspaceId, t.invoiceId).where(sql`state = any (array['making', 'open'])`),
   index('idx_payment_links_invoice').on(t.workspaceId, t.invoiceId, t.createdAt.desc()),
   index('idx_payment_links_account').on(t.accountId),
   index('idx_payment_links_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
-  index('idx_payment_links_stuck').on(t.stuckAt).where(sql`state = 'stuck'`),
   index('idx_payment_links_due').on(t.nextAt).where(sql`state = any (array['making', 'open', 'cancelling'])`),
 ]);
 

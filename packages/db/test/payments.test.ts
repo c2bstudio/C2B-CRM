@@ -270,7 +270,7 @@ it('cancels a link that a worker made late, after it was given up', async () => 
   expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
 });
 
-it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, until it does or the link has run out', async () => {
+it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, until it does', async () => {
   const invoice = await issue();
   await run();
   const { id } = await link(invoice);
@@ -286,7 +286,7 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   trouble = 'keys';
   expect(await again()).toBe('stuck');
   trouble = 'none';
-  expect((await link(invoice)).error).toMatch(/Connect the Razorpay account it was made in again.* runs out by \d+ \w+ \d{4}\./);
+  expect((await link(invoice)).error).toContain('Connect the Razorpay account it was made in again');
   expect(await voids()).toBe('invoices_void_link');
   await runPaymentLinks(db, key, go); // forgets the keys
 
@@ -296,7 +296,7 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   await connect(newId());
   expect([await again(), await voids()]).toEqual(['stuck', 'invoices_void_link']);
   // Nor does it make one there, where only our own reference was known.
-  await pg.query("update payment_links set provider_id = null, state = 'cancelling', stuck_at = null, error = null where id = $1", [id]);
+  await pg.query("update payment_links set provider_id = null, state = 'cancelling', error = null where id = $1", [id]);
   calls = [];
   expect(await again()).toBe('stuck');
   expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
@@ -309,16 +309,15 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   await connect(had!.id);
   expect([await again(), real.status, await voids()]).toEqual(['closed', 'cancelled', 'ok']);
 
-  // Without any account it is over once no link of then can live any more.
-  const old = await issue();
+  // Paid at Razorpay while it was stuck: noted, whoever tells us.
+  const paid = await issue();
   await run();
-  const left = (days: number) => pg.query("update payment_links set state = 'stuck', error = 'x', stuck_at = now() - make_interval(days => $2) where invoice_id = $1", [old, days]);
-  await left(175);
-  await runPaymentLinks(db, key, go);
-  expect((await link(old)).state).toBe('stuck');
-  await left(177);
-  await runPaymentLinks(db, key, go);
-  expect((await link(old)).state).toBe('closed');
+  const l = await link(paid);
+  await pg.query("update payment_links set state = 'stuck', error = 'x' where id = $1", [l.id]);
+  await expect(as(a.ownerId, (tx) => tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by) values (${newId()}, ${a.workspaceId}, ${paid}, 100, 'INR', ${a.ownerId})`)))
+    .rejects.toMatchObject({ cause: { constraint: 'payment_links_last_open' } });
+  expect(await told(l.id, 'pay_stuck', 10_000)).toBe(true);
+  expect([(await link(paid)).state, await invoiceNow(paid)]).toEqual(['paid', { status: 'paid', paid: 10_000, back: 0 }]);
 });
 
 it('gives up a refused link at once only when nobody asked for it before', async () => {

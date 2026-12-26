@@ -269,7 +269,11 @@ export class PaymentsService {
       if (!account || account.closing) throw refuse('not_connected', 'Connect Razorpay in Settings first');
       if (i.status !== 'sent') throw refuse('not_owed', 'Only an issued invoice that is not paid yet can have a payment link');
       if (input.amountPaise > i.totalPaise - i.paidPaise) throw refuse('more_than_owed', 'This is more than is still owed on the invoice');
-      const [live] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open'])`));
+      const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open', 'cancelling', 'stuck'])`))
+        .orderBy(sql`array_position(array['making', 'open', 'stuck', 'cancelling'], ${paymentLinks.state})`).limit(1);
+      // With two that work a client could pay twice.
+      if (live?.state === 'cancelling') throw refuse('link_closing', 'Razorpay is still closing the last payment link. Make a new one once that is done, usually within a minute.');
+      if (live?.state === 'stuck') throw refuse('link_stuck', 'Razorpay did not let us cancel the last payment link, so the client may still pay it. Connect the Razorpay account it was made in again first.');
       if (live) throw refuse('link_exists', 'This invoice already has a payment link. Cancel it first.');
       const made = await tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by)
         values (${input.id}, ${ctx.workspaceId}, ${invoiceId}, ${input.amountPaise}, ${i.currency}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
@@ -403,7 +407,7 @@ export class PaymentsService {
   private async latestLink(tx: Tx, invoiceId: string): Promise<PaymentLink | null> {
     const [l] = await tx.select(linkColumns).from(paymentLinks).where(eq(paymentLinks.invoiceId, invoiceId))
       // One that works first, then one Razorpay did not cancel, however old.
-      .orderBy(sql`${paymentLinks.state} in ('making', 'open') desc, ${paymentLinks.state} = 'stuck' desc`, desc(paymentLinks.createdAt), desc(paymentLinks.id)).limit(1);
+      .orderBy(sql`${paymentLinks.state} in ('making', 'open') desc, ${paymentLinks.state} = 'stuck' desc, ${paymentLinks.state} = 'cancelling' desc`, desc(paymentLinks.createdAt), desc(paymentLinks.id)).limit(1);
     return l ? toLink(l) : null;
   }
 
