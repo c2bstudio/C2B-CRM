@@ -57,16 +57,16 @@ Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. 
 
 Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is set, and everything else works without it: links are then copied by hand.
 
-1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access.
-2. Give an IAM user only `ses:SendEmail` on that identity; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
+1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access. Do the same in a second region, Singapore (`ap-southeast-1`) unless `ACCOUNT_EMAIL_REGION` names another: password resets go through it, because SES counts each region's sending limit apart, so nothing workspaces send can use up theirs.
+2. Give an IAM user only `ses:SendEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
 4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it.
 
 An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own.
 
-All mail goes through one SES account, so a pause by Amazon stops password resets as well: set a CloudWatch alarm on the account's bounce and complaint rates.
+Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
 
- The text of an email is wiped from the database once it is sent.
+ The text of an email is wiped from the database once it is sent. Its subject and address stay for a year.
 
 ### Files
 

@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { signAws } from '../src/aws.js';
-import { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
+import { emailLimit, emailSetup, plainName, renderEmail, sendEmail, sendEmails, unsubscribeToken, type EmailPost } from '../src/email.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { runWorkflows } from '../src/workflow-engine.js';
@@ -114,6 +114,25 @@ it('is off without a sender and refuses half a setup', () => {
   expect(emailSetup(key, {})).toBeNull();
   expect(() => emailSetup(key, { ...env, API_ORIGIN: '' })).toThrow(/API_ORIGIN/);
   expect(() => emailSetup(key, { ...env, EMAIL_FROM: 'A <a@b.test>' })).toThrow(/EMAIL_FROM/);
+  const live = { ...env, NODE_ENV: 'production', AWS_REGION: 'ap-southeast-1' };
+  for (const region of [undefined, 'ap-southeast-1', 'nowhere.example.com/']) expect(() => emailSetup(key, { ...live, ACCOUNT_EMAIL_REGION: region })).toThrow(/ACCOUNT_EMAIL_REGION/);
+  expect(emailSetup(key, { ...live, ACCOUNT_EMAIL_REGION: 'ap-south-1' })).toMatchObject({ region: 'ap-southeast-1', accountRegion: 'ap-south-1' });
+});
+
+it('sends account mail through a region of its own, which nothing else can use up', async () => {
+  const two = emailSetup(key, { ...env, ACCOUNT_EMAIL_REGION: 'ap-southeast-1', SES_CONFIGURATION_SET: 'reports' })!;
+  const went = async (kind: string) => {
+    let said = '';
+    await sendEmail(two, { id: newId(), workspace_id: a.workspaceId, kind, to_email: 'c@client.test', subject: 'x', content: { heading: 'x', lines: [] }, optional: false, attempt: 1, business: 'Alpha', reply_to: null } as Parameters<typeof sendEmail>[1],
+      async (url, headers, body) => {
+        const signedFor = /\/(ap-[a-z]+-\d)\/ses\//.exec(headers.authorization ?? headers.Authorization ?? '')?.[1];
+        said = `${new URL(url).host.split('.')[1]} ${signedFor} ${(JSON.parse(body) as { ConfigurationSetName?: string }).ConfigurationSetName}`;
+        return { status: 200, body: '{"MessageId":"m"}' };
+      });
+    return said;
+  };
+  for (const kind of ['password_reset', 'verify_email', 'billing']) expect(await went(kind), kind).toBe('ap-southeast-1 ap-southeast-1 undefined');
+  for (const kind of ['workflow', 'document', 'invitation', 'booking']) expect(await went(kind), kind).toBe('ap-south-1 ap-south-1 reports');
 });
 
 it('writes safe HTML and the same words as text', () => {

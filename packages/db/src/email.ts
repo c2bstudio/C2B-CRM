@@ -22,6 +22,8 @@ export interface EmailContent {
 
 export interface EmailSetup {
   from: string; region: string; key: AwsKey;
+  /** Mail about someone's own account goes through this one. SES counts each region's limits apart, so what workspaces send cannot use up the room for a password reset. */
+  accountRegion: string;
   /** SES reports bounces and complaints through this configuration set. */
   configurationSet: string | null;
   webOrigin: string; apiOrigin: string; linkKey: Buffer;
@@ -38,7 +40,11 @@ export function emailSetup(linkKey: Buffer, env: NodeJS.ProcessEnv = process.env
   const apiOrigin = get('API_ORIGIN');
   if (!id || !secret || !webOrigin || !apiOrigin) throw new Error('Invalid environment: EMAIL_FROM needs AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, WEB_ORIGIN and API_ORIGIN');
   if (!/^[^@\s<>"]+@[^@\s<>"]+\.[^@\s<>"]+$/.test(from)) throw new Error('Invalid environment: EMAIL_FROM must be one email address');
-  return { from, region: get('AWS_REGION') ?? 'ap-south-1', key: { id, secret }, configurationSet: get('SES_CONFIGURATION_SET'), webOrigin, apiOrigin, linkKey };
+  const region = get('AWS_REGION') ?? 'ap-south-1';
+  const accountRegion = get('ACCOUNT_EMAIL_REGION') ?? region;
+  if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(accountRegion)) throw new Error('Invalid environment: ACCOUNT_EMAIL_REGION must be an AWS region, such as ap-southeast-1');
+  if (env.NODE_ENV === 'production' && accountRegion === region) throw new Error('Invalid environment: EMAIL_FROM needs ACCOUNT_EMAIL_REGION, another AWS region than AWS_REGION, so that password resets have a sending limit of their own');
+  return { from, region, accountRegion, key: { id, secret }, configurationSet: get('SES_CONFIGURATION_SET'), webOrigin, apiOrigin, linkKey };
 }
 
 /** Proves an unsubscribe link came from us; worked out each time, so none is stored. */
@@ -91,18 +97,22 @@ interface Due { id: string; workspace_id: string; kind: string; to_email: string
 
 /** Our own account mail is from us; everything else reads as from the business, and answers go to it. */
 const OURS = new Set(['invitation', 'password_reset']);
+/** What someone needs to get into their own account. Some of these come with later migrations. */
+const ACCOUNT = new Set(['password_reset', 'verify_email', 'billing']);
 
 export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = postAws): Promise<EmailResult> {
   const unsubscribe = e.optional ? `${e.id}.${unsubscribeToken(setup.linkKey, e.id)}` : null;
   const { html, text } = renderEmail(OURS.has(e.kind) ? 'C2B CRM' : e.business, e.content, unsubscribe && `${setup.webOrigin}/unsubscribe#${unsubscribe}`);
   // An encoded word, so a name in any script or with odd marks is safe in the header.
   const name = headerName(OURS.has(e.kind) ? 'C2B CRM' : e.business);
-  const url = `https://email.${setup.region}.amazonaws.com/v2/email/outbound-emails`;
+  const region = ACCOUNT.has(e.kind) ? setup.accountRegion : setup.region;
+  const url = `https://email.${region}.amazonaws.com/v2/email/outbound-emails`;
   const body = JSON.stringify({
     FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${setup.from}>`,
     Destination: { ToAddresses: [e.to_email] },
     ...(e.reply_to && !OURS.has(e.kind) && { ReplyToAddresses: [e.reply_to] }),
-    ...(setup.configurationSet && { ConfigurationSetName: setup.configurationSet }),
+    // A configuration set belongs to one region.
+    ...(setup.configurationSet && region === setup.region && { ConfigurationSetName: setup.configurationSet }),
     // Comes back in reports of bounces, also when the answer with SES's own id was lost.
     EmailTags: [{ Name: 'email_id', Value: e.id }],
     Content: { Simple: {
@@ -113,7 +123,7 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
     } },
   });
   try {
-    const res = await post(url, signAws(setup.key, setup.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
+    const res = await post(url, signAws(setup.key, region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
     if (res.status === 200) return { id: String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '') || null, error: null, final: false };
     // These two are this email (a bad address); a paused account or a limit answers 400 as well, and passes.
     // So does a sender not verified yet, which is our setup and not this email.
