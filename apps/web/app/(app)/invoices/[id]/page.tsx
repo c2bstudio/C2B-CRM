@@ -50,6 +50,9 @@ const VOID = MOVES.sent[1]!;
 /** Payments cover a paid invoice, so it cannot be owed again; once all of that went back, it can be voided. */
 const movesOf = (i: Invoice): Move[] => (i.status !== 'paid' || !i.paidPaise ? MOVES[i.status] : i.paidPaise === i.refundedPaise ? [VOID] : i.paidPaise < i.totalPaise ? MOVES.paid : []);
 
+const CHANGED_NOT_LOADED = 'This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.';
+const PAID_NOT_LOADED = 'The payments of this invoice changed, and the latest copy did not load. Load it before making changes.';
+
 function InvoiceView({ id }: { id: string }) {
   const { me } = useSession();
   const router = useRouter();
@@ -70,6 +73,8 @@ function InvoiceView({ id }: { id: string }) {
   /** The payments changed while something here was not saved: the latest is loaded after that. */
   const [behind, setBehind] = useState(false);
   const refreshingNow = useRef(false);
+  /** Bumped by every load of the invoice: an older answer, or an older failure, changes nothing. */
+  const loads = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   /**
@@ -165,15 +170,16 @@ function InvoiceView({ id }: { id: string }) {
     refreshingNow.current = true;
     setRefreshing(true);
     setStale(true);
+    const n = ++loads.current;
     try {
       const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
-      if (!here.current) return;
+      if (!here.current || n !== loads.current) return;
       setNotesVersion((n) => n + 1);
       stored(latest);
       setStale(false);
       setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
     } catch {
-      if (here.current) setError('This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.');
+      if (here.current && n === loads.current) setError(CHANGED_NOT_LOADED);
     } finally {
       refreshingNow.current = false;
       if (here.current) setRefreshing(false);
@@ -184,16 +190,20 @@ function InvoiceView({ id }: { id: string }) {
   async function reload() {
     if (unsaved.current) return setBehind(true);
     setBehind(false);
+    const n = ++loads.current;
     try {
       const latest = await api<Invoice>(`/v1/invoices/${id}`);
-      if (!here.current || latest.revision < shownRevision.current) return;
+      if (!here.current || n !== loads.current || latest.revision < shownRevision.current) return;
       if (unsaved.current) return setBehind(true); // typed while this loaded
-      setNotesVersion((n) => n + 1);
+      setNotesVersion((v) => v + 1);
       stored(latest);
+      setStale(false);
+      // What went wrong with a save stays on the screen.
+      setError((e) => (e === CHANGED_NOT_LOADED || e === PAID_NOT_LOADED ? null : e));
     } catch {
-      if (!here.current) return;
+      if (!here.current || n !== loads.current) return;
       setStale(true);
-      setError('The payments of this invoice changed, and the latest copy did not load. Load it before making changes.');
+      setError(PAID_NOT_LOADED);
     }
   }
   const clean = !dirty && !notesDirty && !saving && !moving;

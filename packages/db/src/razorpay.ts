@@ -126,9 +126,7 @@ export async function runPaymentLinks(db: Db, key: Buffer, go: typeof fetch = fe
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from payment_link_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(due.map(async (d) => {
     const r = await work(db, d, key, go).catch((): Result => ({ result: 'retry' }));
-    const { rows: [said] } = (await asJobRunner(db, (tx) => tx.execute(sql`select payment_link_done(${d.id}::uuid, ${d.lease}, ${d.key_secret}, ${r.result}, ${r.provider ?? null}, ${r.url ?? null}, ${r.error ?? null}) as ok`))) as unknown as { rows: { ok: boolean }[] };
-    // Given up meanwhile, and nobody else has these keys any more.
-    if (said?.ok === false && r.provider) await razorpayCall(d.key_id, openCredential(key, d.workspace_id, d.key_secret), 'POST', `payment_links/${encodeURIComponent(r.provider)}/cancel`, undefined, go);
+    await asJobRunner(db, (tx) => tx.execute(sql`select payment_link_done(${d.id}::uuid, ${d.lease}, ${d.key_id}, ${d.key_secret}, ${r.result}, ${r.provider ?? null}, ${r.url ?? null}, ${r.error ?? null})`));
   }));
   return due.length;
 }

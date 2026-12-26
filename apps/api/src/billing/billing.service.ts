@@ -5,7 +5,7 @@ import {
 } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals, type BillingChargePage, type BillingListQuery, type BillingOverview, type BillingPeriod, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
-  type SubscribeInput, type Subscription, type TopUpInput, type SaveWalletLimitsInput,
+  type RefreshBillingInput, type SubscribeInput, type Subscription, type TopUpInput, type SaveWalletLimitsInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
@@ -59,14 +59,14 @@ export class BillingService {
     return this.inTenant(ctx, async (tx) => rowsOf<{ p: PlanStatus }>(await tx.execute(sql`select plan_now() as p`))[0]!.p);
   }
 
-  async overview(ctx: AuthContext): Promise<BillingOverview> {
+  /** topUpId: the one whose payment the person is waiting for. */
+  async overview(ctx: AuthContext, topUpId?: string): Promise<BillingOverview> {
     return this.asOwner(ctx, async (tx, agencyId) => {
       const live = await this.live(tx, agencyId);
       const [w] = await tx.select({ balancePaise: wallets.balancePaise, capPaise: wallets.capPaise, lowPaise: wallets.lowPaise }).from(wallets).where(eq(wallets.agencyId, agencyId));
       const [spent] = rowsOf<{ n: string }>(await tx.execute(sql`select -coalesce(sum(delta_paise), 0) as n from credit_ledger where agency_id = ${agencyId} and reason <> all (array['top_up', 'refund'])
         and created_at >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata'`));
-      const [top] = await tx.select({ id: walletTopUps.id, paidAt: walletTopUps.paidAt }).from(walletTopUps)
-        .where(and(eq(walletTopUps.agencyId, agencyId), eq(walletTopUps.createdBy, ctx.userId))).orderBy(desc(walletTopUps.createdAt), desc(walletTopUps.id)).limit(1);
+      const [top] = topUpId ? await tx.select({ id: walletTopUps.id, paidAt: walletTopUps.paidAt }).from(walletTopUps).where(and(eq(walletTopUps.agencyId, agencyId), eq(walletTopUps.id, topUpId))) : [];
       const counts = live.find((s) => s.status !== 'made');
       const waiting = live.find((s) => s.status === 'made' && s.payUrl);
       return {
@@ -164,11 +164,11 @@ export class BillingService {
   }
 
   /** Coming back from Razorpay's page: looks right away instead of waiting to be told. */
-  async refresh(ctx: AuthContext): Promise<BillingOverview> {
+  async refresh(ctx: AuthContext, { topUpId }: RefreshBillingInput): Promise<BillingOverview> {
     if (this.keys) {
       const { live, tops } = await this.asOwner(ctx, async (tx, agencyId) => ({
         live: await this.live(tx, agencyId),
-        tops: rowsOf<{ id: string; gateway_id: string }>(await tx.execute(sql`select id, gateway_id from wallet_top_ups where agency_id = ${agencyId} and paid_at is null and closed_at is null and gateway_id is not null order by created_at desc limit 5`)),
+        tops: rowsOf<{ id: string; gateway_id: string }>(await tx.execute(sql`select id, gateway_id from wallet_top_ups where agency_id = ${agencyId} and paid_at is null and closed_at is null and gateway_id is not null order by (id = ${topUpId ?? null}::uuid) desc nulls last, created_at desc limit 5`)),
       }));
       const keys = this.keys;
       await Promise.all([
@@ -176,7 +176,7 @@ export class BillingService {
         ...tops.map((t) => syncTopUp(this.run, keys, t.id, t.gateway_id, this.fetcher)),
       ]).catch(() => { throw noAnswer(); });
     }
-    return this.overview(ctx);
+    return this.overview(ctx, topUpId);
   }
 
   async topUp(ctx: AuthContext, input: TopUpInput, meta: RequestMeta): Promise<{ payUrl: string }> {
@@ -312,10 +312,10 @@ export class BillingService {
     return this.run(async (tx) => rowsOf<{ id: string }>(await tx.execute(sql`select gateway_plan_made(${keys.keyId}, ${plan}, ${period}, ${amount}, ${id}) as id`))[0]!.id);
   }
 
-  /** Without those that are over: the running one first, then newest first, so pages never paid on cannot push it out. */
+  /** Without those that are over: the running one first, then one only kept until it ends, then pages never paid on, newest first. */
   private live(tx: Tx, agencyId: string): Promise<SubRow[]> {
     return tx.select(subColumns).from(subscriptions).where(and(eq(subscriptions.agencyId, agencyId), ne(subscriptions.status, 'ended'), inArray(subscriptions.gateway, ['razorpay'])))
-      .orderBy(sql`(${subscriptions.status} = 'made')`, desc(subscriptions.createdAt), desc(subscriptions.id)).limit(20);
+      .orderBy(sql`(${subscriptions.status} = 'made')`, subscriptions.kept, sql`${subscriptions.startedAt} desc nulls last`, desc(subscriptions.createdAt), desc(subscriptions.id)).limit(20);
   }
 
   private note(ctx: AuthContext, what: string, id: string, meta: RequestMeta, type = 'subscription') {

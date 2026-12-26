@@ -74,8 +74,14 @@ const charge = (s: Sub) => {
   s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
   bills.push({ subscription_id: s.id, payment_id: `pay_o${++made}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), billing_end: s.current_end, status: 'paid' });
 };
+const monthly = (x: Sub) => { const p = plansThere.find((y) => y.id === x.plan_id)!; return p.item.amount / (p.period === 'yearly' ? 10 : 1); };
 const periodOver = (s: Sub) => { for (const b of bills) if (b.subscription_id === s.id) b.billing_end = Math.floor(Date.now() / 1000) - 1; };
 const looks = async () => { await pg.query(`update subscriptions set checked_at = now() - interval '2 days'`); await runBilling(db, KEYS, razorpay); };
+/** Ten seconds go by, so what is paid first and last can be told apart. */
+const laterOn = async () => {
+  for (const b of bills) b.paid_at -= 10;
+  await pg.query(`update subscriptions set created_at = created_at - interval '10 seconds', started_at = started_at - interval '10 seconds' where status <> 'ended'`);
+};
 const overview = async () => (await call('GET', '/v1/billing')).json() as BillingOverview;
 
 beforeAll(async () => {
@@ -91,6 +97,7 @@ const orders = (n: number): Event[][] => (n === 0 ? [[]] : orders(n - 1).flatMap
 
 it('gives what is paid for, once, whatever is chosen and told in whatever order', async () => {
   const wrong: string[] = [];
+  let raced = 0;
   const depth = Number(process.env.SCENARIO_DEPTH ?? 2);
   const [part, parts] = (process.env.SCENARIO_PART ?? '0/1').split('/').map(Number) as [number, number]; // to share a deep run
   const onGrowth: Event[] = ['chooses Growth', 'pays the newest page'];
@@ -113,6 +120,15 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
         if (![200, 201, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`);
         const page = res.json().payUrl as string | null | undefined;
         if (page && !pages().some((s) => s.short_url === page)) say(e, 'sends to a page that cannot be paid');
+      } else if (e === 'pays as it is dropped') {
+        const { waiting } = await overview();
+        if (waiting) {
+          racing = true;
+          const res = await call('DELETE', `/v1/billing/subscription?id=${waiting.id}&status=made`);
+          racing = false;
+          if (![204, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`);
+          if (res.statusCode === 204) raced++;
+        }
       } else if (e.startsWith('pays')) {
         const s = e === 'pays the oldest page' ? pages()[0] : pages().at(-1);
         if (s) { charge(s); if (e !== 'pays, news is lost' && (await tell(s)) !== 204) say(e, 'the news is refused'); }
@@ -120,11 +136,6 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
         const { subscription, waiting } = await overview();
         const s = subscription ?? waiting;
         if (s) { const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
-      } else if (e === 'pays as it is dropped') {
-        const { waiting } = await overview();
-        racing = true;
-        if (waiting) { const res = await call('DELETE', `/v1/billing/subscription?id=${waiting.id}&status=made`); if (![204, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
-        racing = false;
       } else if (e === 'period ends') {
         for (const s of subs) if (s.status === 'cancelled') periodOver(s);
         for (const s of live()) {
@@ -136,19 +147,23 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
       } else if (e === 'payment fails') { for (const s of live()) { periodOver(s); s.status = 'pending'; await tell(s); } }
       else if (e === 'Razorpay gives up') { for (const s of live()) if (s.status === 'pending') s.status = 'halted'; }
       else await looks();
+      await laterOn();
     }
     for (let i = 0; i < 3; i++) await looks();
     const run = live();
     if (run.length > 1) say('the end', `pays for ${run.length} plans`);
     const is = await overview();
-    // Cancelled as it was paid: theirs until it ends, unless they paid for a newer one.
+    // Cancelled while it was paid for: theirs until it ends, also beside another one.
     const ahead = (x: Sub) => bills.some((b) => b.subscription_id === x.id && b.billing_end * 1000 > Date.now());
-    const kept = subs.filter((x, i) => x.status === 'cancelled' && ahead(x) && !subs.slice(i + 1).some((n) => bills.some((b) => b.subscription_id === n.id)));
+    const kept = subs.filter((x) => x.status === 'cancelled' && ahead(x));
+    // Of those paid for, the last one goes on, unless its owner stopped it: a page from before it cannot be paid any more.
+    const since = (x: Sub) => Math.min(...bills.filter((b) => b.subscription_id === x.id).map((b) => b.paid_at));
+    if (run[0] && kept.some((x) => since(x) > since(run[0]!) && monthly(x) >= monthly(run[0]!))) say('the end', 'goes on with a plan that another one replaced');
     if (kept.length) {
-      const best = Math.max(...[...kept, ...run].map((x) => { const p = plansThere.find((y) => y.id === x.plan_id)!; return p.item.amount / (p.period === 'yearly' ? 10 : 1); }));
+      const best = Math.max(...[...kept, ...run].map(monthly));
       const { rows: [now] } = await pg.query<{ monthly: number }>('select p.monthly_paise::int as monthly from agencies a join plans p on p.key = a.plan');
       if (now!.monthly !== best) say('the end', `has a plan of ${now!.monthly}, paid for ${best}`);
-      if (is.subscription?.ends !== true) say('the end', 'does not show that the plan ends');
+      if (!run.length && is.subscription?.ends !== true) say('the end', 'does not show that the plan ends');
       continue;
     }
     const [s] = run;
@@ -165,5 +180,6 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     const { rows: noted } = await pg.query<{ id: string }>('select payment_id as id from billing_charges where payment_id = any ($1) order by 1', [bills.map((b) => b.payment_id)]);
     if (noted.length !== bills.length) say('the end', `${bills.length} payments, ${noted.length} invoices`);
   }
+  expect(raced).toBeGreaterThan(0); // the case that is easiest to skip without noticing
   expect(wrong).toEqual([]);
 }, 600_000);

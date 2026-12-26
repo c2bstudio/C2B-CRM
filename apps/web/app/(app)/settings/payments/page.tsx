@@ -43,7 +43,7 @@ function PaymentSettings({ canManage }: { canManage: boolean }) {
   }, []);
   useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
   async function disconnect() {
-    if (!confirm('Disconnect Razorpay? Open payment links are cancelled, and new invoices get none.')) return;
+    if (!confirm('Disconnect Razorpay? Open payment links are cancelled, and new invoices get none. When you connect again, the webhook in Razorpay needs the new address and secret shown here.')) return;
     setBusy(true);
     try { await api(`/v1/payment-account?expectedRevision=${account!.revision}`, { method: 'DELETE' }); await load(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
@@ -112,7 +112,7 @@ function WebhookCard({ account }: { account: PaymentAccount }) {
     <Card>
       <CardHeader>
         <CardTitle className="text-base">Hear about payments right away</CardTitle>
-        <CardDescription>In Razorpay: Account and settings, then Webhooks. Add one with this address and secret, and tick payment_link.paid, payment_link.cancelled, payment_link.expired and refund.processed. Without it, a payment can take up to 12 hours to show, and refunds do not show.</CardDescription>
+        <CardDescription>In Razorpay: Account and settings, then Webhooks. Add one with this address and secret, and tick payment_link.paid, payment_link.cancelled, payment_link.expired and refund.processed. Both change when another Razorpay account is connected, or this one is connected again. Without it, a payment can take up to 12 hours to show, and refunds do not show.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">
         <CopyField id="rzp-hook-url" label="Address" value={`${API_URL}/v1/webhooks/razorpay/${account.id}`} />

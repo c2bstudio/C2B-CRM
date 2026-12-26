@@ -273,16 +273,30 @@ it('leaves nothing to pay when the keys are forgotten while a worker stands stil
     await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
     const sealed = (await pg.query<{ key_secret: Uint8Array }>('select key_secret from payment_accounts')).rows[0]!.key_secret;
     let still = true;
+    let forgotten: unknown;
     await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
       if (still && init.method === 'POST') {
         still = false;
         await pg.query('update payment_accounts set closing = true');
         for (let i = 0; i < 3; i++) { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); }
-        expect((await pg.query('select key_secret from payment_accounts')).rows).toEqual([{ key_secret: null }]);
+        forgotten = (await pg.query('select key_secret from payment_accounts')).rows; // looked at below: the worker takes what is thrown in here for a call that failed
         if (!refuses) kept.delete(id); // even if Razorpay took the same reference again
       }
       return go(input, init);
     }) as unknown as typeof fetch);
+    expect(forgotten).toEqual([{ key_secret: null }]);
+    if (!refuses) {
+      // Cancelled with the keys it was made with, however often Razorpay does not answer.
+      const again = async () => { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); };
+      const keys = async () => (await pg.query<{ kept: boolean }>('select key_secret is not null as kept from payment_links where id = $1', [id])).rows[0]!.kept;
+      trouble = 'down';
+      await again();
+      await again();
+      expect([(await link(invoice)).state, kept.get(id)!.status, await keys()]).toEqual(['cancelling', 'created', true]);
+      trouble = 'none';
+      await again();
+      expect(await keys()).toBe(false);
+    }
     expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
     await pg.query('update payment_accounts set key_secret = $1, closing = false, disconnected_at = null', [sealed]);
   }

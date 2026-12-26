@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, UseGuards, type RawBodyRequest } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import {
-  billingListQuery, cancelSubscriptionQuery, subscribeInput, saveWalletLimitsInput, topUpInput, type BillingChargePage, type BillingListQuery, type BillingOverview, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
-  type SubscribeInput, type TopUpInput, type SaveWalletLimitsInput,
+  billingListQuery, cancelSubscriptionQuery, refreshBillingInput, subscribeInput, saveWalletLimitsInput, topUpInput, type BillingChargePage, type BillingListQuery, type BillingOverview, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
+  type RefreshBillingInput, type SubscribeInput, type TopUpInput, type SaveWalletLimitsInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -54,9 +54,9 @@ export class BillingController {
 
   @Post('refresh')
   @HttpCode(200)
-  async refresh(@Auth() auth: AuthContext): Promise<BillingOverview> {
+  async refresh(@Auth() auth: AuthContext, @Body(new ZodPipe(refreshBillingInput)) body: RefreshBillingInput): Promise<BillingOverview> {
     await limitBilling(auth.userId);
-    return this.billing.refresh(auth);
+    return this.billing.refresh(auth, body);
   }
 
   @Post('top-ups')

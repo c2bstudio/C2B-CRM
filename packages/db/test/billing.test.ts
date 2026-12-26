@@ -43,7 +43,7 @@ beforeAll(async () => {
 });
 beforeEach(async () => {
   await pg.exec('delete from emails; delete from contacts; delete from credit_ledger; delete from wallets');
-  await pg.exec(`update subscriptions set status = 'ended', gateway_id = coalesce(gateway_id, 'gone_' || right(id::text, 8)); update agencies set plan = 'free', trial_plan = null, trial_ends_at = null; update billing_state set enforced = true`);
+  await pg.exec(`update subscriptions set status = 'ended', gateway_id = coalesce(gateway_id, 'gone_' || right(id::text, 8)); update agencies set plan = 'free', trial_plan = null, trial_ends_at = null; update billing_state set enforced_until = now() + interval '1 hour'`);
 });
 
 it('counts limits only once billing is on', async () => {
@@ -52,6 +52,9 @@ it('counts limits only once billing is on', async () => {
   await job(sql`select billing_enforce(true)`);
   expect(await refused(contact(1), /The Free plan has room for 500 contacts\. Upgrade to add more\./)).toBe('CP001');
   await contact(1, b);
+  // The worker has not proven for a day that a larger plan can be bought.
+  await pg.query("update billing_state set enforced_until = enforced_until - interval '1 day'");
+  await contact(1);
 });
 
 it('fits an import exactly, and refuses all of one that does not', async () => {
@@ -109,7 +112,7 @@ it('lets nobody give themselves a plan or money', async () => {
   await refused(as(a.ownerId, sql`update agencies set trial_ends_at = now() + interval '9 years'`), /permission denied/);
   await refused(as(a.ownerId, sql`insert into agencies (id, name, plan) values (${newId()}, 'Free lunch', 'agency')`), /row-level security/);
   await as(a.ownerId, sql`update agencies set name = 'Alpha Two'`);
-  for (const q of [sql`insert into wallets (agency_id, balance_paise) values (${agency}, 5)`, sql`update billing_state set enforced = false`, sql`update plans set contacts = 9`, sql`select billing_enforce(false)`]) {
+  for (const q of [sql`insert into wallets (agency_id, balance_paise) values (${agency}, 5)`, sql`update billing_state set enforced_until = null`, sql`update plans set contacts = 9`, sql`select billing_enforce(false)`]) {
     await refused(as(a.ownerId, q), /permission denied/);
   }
   expect(await start('growth', member)).toBeNull();
@@ -157,6 +160,25 @@ it('follows a subscription through its life, whatever order the news comes in', 
   expect(await planNow()).toBe('free');
 });
 
+it('lets the plan paid last take the place of the others, whichever was begun first', async () => {
+  const replaced = async (id: string) => (await job(sql`select id from subscription_replaced(${id}::uuid)`)).map((r) => r.id);
+  const [first, second, third] = [(await start('pro'))!, (await start('starter'))!, (await start('growth'))!] as const;
+  for (const id of [first, second, third]) await told(id, 'made');
+  const paidAgo = (id: string, seconds: number) => pg.query(`update subscriptions set status = 'active', started_at = now() - make_interval(secs => $2) where id = $1`, [id, seconds]);
+  await pg.query(`update subscriptions set created_at = now() - interval '1 minute' where id = any ($1)`, [[first, second]]);
+  // The cheaper one is paid, then the page begun before it: the latter counts. A page opened after that is a new choice.
+  await paidAgo(second, 30);
+  expect(await replaced(second)).toEqual([first]);
+  await paidAgo(first, 20);
+  expect([await replaced(second), await replaced(first)]).toEqual([[], [second]]);
+  // One that is only kept until it ends takes no larger one with it, and needs no cancelling itself.
+  await pg.query('update subscriptions set kept = true, ends = true, started_at = now() - interval \'10 seconds\' where id = $1', [second]);
+  expect([await replaced(second), await replaced(first)]).toEqual([[], []]);
+  await pg.query('update subscriptions set kept = true, ends = true, started_at = now() - interval \'5 seconds\' where id = $1', [first]);
+  await pg.query('update subscriptions set kept = false where id = $1', [second]);
+  expect(await replaced(first)).toEqual([second]);
+});
+
 it('drops an answer that is older than the one stored', async () => {
   const id = (await start())!;
   const [{ t }] = (await job(sql`select now()::text as t`)) as [{ t: string }];
@@ -202,10 +224,10 @@ it('fills the wallet once, spends no more than there is, and gives back', async 
   await paid(t, 'pay_w1', 50_000);
   expect(await balance()).toBe(50_000);
   // Someone who may only look spends nothing.
-  await pg.query('update billing_state set enforced = false');
+  await pg.query('update billing_state set enforced_until = null');
   const [viewer] = (await pg.query<{ id: string }>(`insert into users (id, email, name) values ($1, 'look@bill.test', 'Look') returning id`, [newId()])).rows;
   await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer!.id]);
-  await pg.query('update billing_state set enforced = true');
+  await pg.query(`update billing_state set enforced_until = now() + interval '1 hour'`);
   expect((await as(viewer!.id, sql`select wallet_spend(${a.workspaceId}::uuid, 'sms', 1, 100, 'look') as r`))[0]!.r).toBe('empty');
   // Two at once for more than half each: one goes through.
   expect((await Promise.all([spend(30_000, 'm1'), spend(30_000, 'm2')])).sort()).toEqual(['empty', 'ok']);

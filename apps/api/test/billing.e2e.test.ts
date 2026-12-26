@@ -129,7 +129,7 @@ it('shows the plans to anyone, and money only to owners of the account', async (
   expect(found.map((p) => [p.key, p.monthlyPaise])).toEqual([['free', 0], ['starter', 49_900], ['growth', 124_900], ['pro', 249_900], ['agency', 499_900]]);
   expect((await call('GET', '/v1/features', undefined, '')).json().billing).toBe(true);
   expect(await planNow(member)).toBe('free');
-  for (const [m, u, b] of [['GET', ''], ['GET', '/ledger'], ['GET', '/charges'], ['POST', '/refresh'], ['DELETE', `/subscription?id=${newId()}&status=active`], ['POST', '/top-ups', { id: newId(), amountPaise: 10_000 }], ['PUT', '/wallet', { capPaise: null, lowPaise: 0, was: { capPaise: null, lowPaise: 0 } }], ['POST', '/subscription', { id: newId(), plan: 'pro', period: 'monthly', seen: null }]] as ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][]) {
+  for (const [m, u, b] of [['GET', ''], ['GET', '/ledger'], ['GET', '/charges'], ['POST', '/refresh', {}], ['DELETE', `/subscription?id=${newId()}&status=active`], ['POST', '/top-ups', { id: newId(), amountPaise: 10_000 }], ['PUT', '/wallet', { capPaise: null, lowPaise: 0, was: { capPaise: null, lowPaise: 0 } }], ['POST', '/subscription', { id: newId(), plan: 'pro', period: 'monthly', seen: null }]] as ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][]) {
     expect(await code(call(m, `/v1/billing${u}`, b, member)), `${m} ${u}`).toBe('403 forbidden');
     expect(await code(call(m, `/v1/billing${u}`, b, '')), `${m} ${u}`).toBe('401 unauthorized');
   }
@@ -217,9 +217,14 @@ it('subscribes, changes plan and cancels', async () => {
   subs[1]!.status = 'cancelled';
   periodOver(subs[1]!);
   // Nobody told us: looking is enough.
-  await call('POST', '/v1/billing/refresh');
-  expect(await planNow()).toBe('free');
+  await call('POST', '/v1/billing/refresh', {});
   expect(await code(cancel(seen))).toBe('404 not_found');
+  // The smaller one it had taken the place of was paid for longer, so that is theirs until then.
+  expect((await overview()).subscription).toMatchObject({ id, plan: 'starter', ends: true });
+  expect(await planNow()).toBe('starter');
+  periodOver(subs[0]!);
+  await call('POST', '/v1/billing/refresh', {});
+  expect(await planNow()).toBe('free');
   expect(await planNow(other)).toBe('free');
 });
 
@@ -257,7 +262,7 @@ it('keeps what was paid in the moment the plan was dropped, until it ends or is 
   expect(await planNow()).toBe('free');
   expect((await overview()).subscription).toBeNull();
 
-  // Once its time is over it ends without a refund too, and one that took its place ends it at once.
+  // Once its time is over it ends without a refund too. One that is paid after it goes first, and does not cut it short.
   await pick('starter');
   await cancel((await overview()).waiting);
   expect(await planNow()).toBe('starter');
@@ -267,14 +272,17 @@ it('keeps what was paid in the moment the plan was dropped, until it ends or is 
   await paysFor(subs.at(-1)!);
   await tell(about(kept, 'subscription.cancelled'));
   expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: false });
-  const { rows } = await pg.query('select status from subscriptions where id = $1', [kept.notes.subscription_id]);
-  expect(rows).toEqual([{ status: 'ended' }]);
+  const { rows } = await pg.query('select status, kept from subscriptions where id = $1', [kept.notes.subscription_id]);
+  expect(rows).toEqual([{ status: 'active', kept: true }]);
   const now = subs.at(-1)!;
   now.status = 'cancelled';
   await tell(about(now, 'subscription.cancelled'));
   expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: true });
   periodOver(now);
   await tell(about(now, 'subscription.cancelled'));
+  expect(await planNow()).toBe('starter');
+  periodOver(kept);
+  await tell(about(kept, 'subscription.cancelled'));
   expect(await planNow()).toBe('free');
 });
 
@@ -285,6 +293,9 @@ it('limits nobody by keys that do not work, and changes nothing while Razorpay i
   answersKeys = 503;
   await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('503');
   expect(await enforced()).toBe(true);
+  // A day without an answer, or without a worker: nobody can buy a larger plan, so nobody is held to theirs.
+  await pg.query("update billing_state set enforced_until = enforced_until - interval '1 day'");
+  expect(await enforced()).toBe(false);
   answersKeys = 401;
   await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('BILLING_RAZORPAY_KEY_ID');
   expect(await enforced()).toBe(false);
@@ -399,13 +410,16 @@ it('takes money back that was refunded before the payment was known here', async
 it('finds the payment of a top-up however late, and stops looking once its link ran out', async () => {
   const looks = async () => { await pg.query("update wallet_top_ups set created_at = created_at - interval '10 days', checked_at = now() - interval '2 days'"); await runBilling(db, KEYS, razorpay); };
   const start = async () => { const id = newId(); expect((await call('POST', '/v1/billing/top-ups', { id, amountPaise: 20_000 }, other)).statusCode).toBe(200); return links.find((l) => l.reference_id === id)!; };
-  const last = async () => ((await call('GET', '/v1/billing', undefined, other)).json() as BillingOverview).topUp;
+  const said = async (topUpId?: string, as = other) => ((await call('POST', '/v1/billing/refresh', { topUpId }, as)).json() as BillingOverview).topUp;
   const late = await start();
-  expect(await last()).toEqual({ id: late.reference_id, paid: false });
+  expect(await said(late.reference_id)).toEqual({ id: late.reference_id, paid: false });
+  // Asked about by name, however many were begun since; never one of another account.
+  for (let i = 0; i < 6; i++) await start();
   await looks();
   late.payments = [{ payment_id: 'pay_slow', amount: 20_000, status: 'captured', created_at: Math.floor(Date.now() / 1000) }];
-  await looks();
-  expect(await last()).toEqual({ id: late.reference_id, paid: true });
+  expect(await said(late.reference_id)).toEqual({ id: late.reference_id, paid: true });
+  expect([await said(), await said(late.reference_id, owner)]).toEqual([null, null]);
+  expect((await call('POST', '/v1/billing/refresh', { topUpId: 'x' }, other)).statusCode).toBe(400);
   const never = await start();
   Object.assign(never, { status: 'expired' });
   await looks();

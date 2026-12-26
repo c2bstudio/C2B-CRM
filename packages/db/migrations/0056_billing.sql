@@ -24,10 +24,11 @@ insert into plans values
   ('pro',     3, 249900, 2499000, 25, 100000, null, null,  1),
   ('agency',  4, 499900, 4999000, 25, 100000, null, null, 10);
 
--- Limits start to count once billing is set up on the server: the worker says so.
+-- Limits count once billing is set up on the server: the worker proves it every few minutes. That proof runs out by
+-- itself, so nobody is held to a limit for long while the worker stands still, Razorpay is away or its keys are gone.
 create table billing_state (
   only_one boolean primary key default true check (only_one),
-  enforced boolean not null default false
+  enforced_until timestamptz
 );
 insert into billing_state default values;
 
@@ -53,6 +54,10 @@ create table subscriptions (
   pay_url     text check (pay_url ~ '^https://' and char_length(pay_url) <= 1000),
   current_end timestamptz,
   ends        boolean not null default false,
+  -- When it was first paid. Of two that were paid the later one is what the customer chose last, whichever was begun first.
+  started_at  timestamptz,
+  -- Cancelled at the payment company, and paid for until current_end.
+  kept        boolean not null default false,
   -- What it changes to when this period is over.
   next_plan   text references plans (key),
   next_period text check (next_period = any (array['monthly', 'yearly'])),
@@ -65,6 +70,7 @@ create table subscriptions (
   constraint uq_subscriptions_gateway unique (gateway, gateway_id),
   constraint uq_subscriptions_agency_id unique (agency_id, id),
   constraint ck_subscriptions_next check ((next_plan is null) = (next_period is null)),
+  constraint ck_subscriptions_started check (status = any (array['made', 'ended']) or started_at is not null),
   constraint ck_subscriptions_known check (status = 'made' or gateway_id is not null)
 );
 create index idx_subscriptions_agency on subscriptions (agency_id, created_at desc);
@@ -191,6 +197,12 @@ create function plan_of(p_agency uuid) returns text
     from agencies a where a.id = p_agency
   $$;
 
+/** Do plan limits count now? */
+create function limits_on() returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select coalesce((select b.enforced_until > now() from billing_state b), false) $$;
+
 /** Is there room for what was just added? Waits for others adding the same, so two cannot take the last place. */
 create function plan_check(p_workspace uuid, p_kind text) returns void
   language plpgsql volatile security definer
@@ -202,7 +214,7 @@ declare
   allowed integer;
   used integer;
 begin
-  if not (select b.enforced from billing_state b) then return; end if;
+  if not limits_on() then return; end if;
   select w.agency_id into agency from workspaces w where w.id = p_workspace;
   select x.* into p from plans x where x.key = plan_of(agency);
   allowed := case p_kind when 'contacts' then p.contacts when 'people' then p.seats when 'workflows' then p.workflows when 'client logins' then p.portal_clients else p.workspaces end;
@@ -257,7 +269,7 @@ create function plan_now() returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select jsonb_build_object('plan', p.key, 'enforced', b.enforced, 'trialEndsAt', case when a.trial_ends_at > now() and p.key = a.trial_plan and p.key <> a.plan then a.trial_ends_at end,
+    select jsonb_build_object('plan', p.key, 'enforced', limits_on(), 'trialEndsAt', case when a.trial_ends_at > now() and p.key = a.trial_plan and p.key <> a.plan then a.trial_ends_at end,
       'limits', jsonb_build_object('people', p.seats, 'contacts', p.contacts, 'workflows', p.workflows, 'clientLogins', p.portal_clients, 'workspaces', p.workspaces),
       'used', jsonb_build_object(
         'people', (select count(*) from memberships m where m.workspace_id = w.id),
@@ -265,15 +277,15 @@ create function plan_now() returns jsonb
         'workflows', (select count(*) from workflows f where f.workspace_id = w.id and f.live_version is not null and f.deleted_at is null),
         'clientLogins', (select count(*) from portal_users u where u.workspace_id = w.id and u.disabled_at is null),
         'workspaces', (select count(*) from workspaces x where x.agency_id = w.agency_id and x.deleted_at is null)))
-    from workspaces w join agencies a on a.id = w.agency_id join plans p on p.key = plan_of(a.id), billing_state b
+    from workspaces w join agencies a on a.id = w.agency_id join plans p on p.key = plan_of(a.id)
     where w.id = app_workspace_id() and app_role() is not null
   $$;
 
-/** Turns limits on or off for the whole server. */
+/** Turns limits on for a day, or off, for the whole server. */
 create function billing_enforce(p_on boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
-  as $$ update billing_state set enforced = p_on where enforced <> p_on $$;
+  as $$ update billing_state set enforced_until = case when p_on then now() + interval '1 day' end $$;
 
 -- Telling the agency ---------------------------------------------------------
 
@@ -305,8 +317,8 @@ create function plan_fit(p_agency uuid) returns void
       from (select x.id, row_number() over (partition by x.workspace_id order by x.created_at, x.id) as n
         from workflows x join workspaces w on w.id = x.workspace_id
         where w.agency_id = p_agency and x.live_version is not null and x.deleted_at is null) o,
-        plans p, billing_state b
-      where o.id = f.id and b.enforced and p.key = plan_of(p_agency) and p.workflows is not null and o.n > p.workflows
+        plans p
+      where o.id = f.id and limits_on() and p.key = plan_of(p_agency) and p.workflows is not null and o.n > p.workflows
   $$;
 
 /** Starts a subscription; its id comes from the caller, so a retry finds the first one. Agency owners only. */
@@ -328,10 +340,11 @@ end $$;
  * Stores what the payment company says about a subscription, whole. The agency's
  * plan follows from what it holds: the best one that is running, or free.
  * p_seen is when it was asked: an answer older than the one stored is dropped.
- * p_kept: cancelled there, but paid for until p_end, so it runs until then unless a newer one took its place.
+ * p_kept: cancelled there, but paid for until p_end, so it runs until then, also beside another one.
+ * p_started: when it was first paid.
  * False when the subscription is unknown or got another gateway id meanwhile.
  */
-create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text, p_seen timestamptz default now(), p_kept boolean default false) returns boolean
+create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text, p_seen timestamptz default now(), p_kept boolean default false, p_started timestamptz default null) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -348,9 +361,9 @@ begin
   if s.gateway_id <> p_gateway_id then return false; end if;
   -- Once over, it stays over.
   if s.status = 'ended' or (s.gateway_id is not null and p_seen < s.synced_at) then return true; end if;
-  if p_kept and exists (select from subscriptions x where x.agency_id = s.agency_id and x.id <> s.id and x.status = any (array['active', 'past_due']) and x.created_at > s.created_at) then p_status := 'ended'; end if;
   update subscriptions x set gateway_id = p_gateway_id, status = p_status, plan = coalesce(p_plan, x.plan), period = coalesce(p_period, x.period),
-      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen, checked_at = now(), ends = x.ends or p_kept,
+      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen, checked_at = now(), ends = x.ends or p_kept, kept = p_kept,
+      started_at = coalesce(x.started_at, p_started, case when p_status = any (array['active', 'past_due']) then p_seen end),
       -- A change that was waiting is over once any change has happened.
       next_plan = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_plan end,
       next_period = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_period end
@@ -405,13 +418,21 @@ create function top_up_closed(p_id uuid) returns void
   set search_path = public, pg_temp
   as $$ update wallet_top_ups t set closed_at = now() where t.id = p_id and t.paid_at is null and t.closed_at is null and t.created_at < now() - interval '8 days' and app_actor_id() is null $$;
 
-/** Which of an agency's subscriptions a newer one has replaced: these must be cancelled. One whose latest payment failed was paid before that, so it counts. */
-create function subscription_replaced(p_id uuid) returns table (id uuid, gateway text, gateway_id text)
+/**
+ * Which of an agency's subscriptions this one has replaced: these must be cancelled. Those paid before it, and
+ * those begun before it was paid and never paid themselves. One whose latest payment failed was paid before that,
+ * so it counts. One that is only kept until it ends takes the place of a smaller or equal one, never of a larger.
+ */
+create function subscription_replaced(p_id uuid) returns table (id uuid, gateway text, gateway_id text, status text)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select o.id, o.gateway, o.gateway_id from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id and o.created_at < n.created_at
-    where app_actor_id() is null and n.id = p_id and n.status = any (array['active', 'past_due']) and o.status <> 'ended' and o.gateway_id is not null
+    select o.id, o.gateway, o.gateway_id, o.status from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id
+      join plans pn on pn.key = n.plan join plans po on po.key = o.plan
+    where app_actor_id() is null and n.id = p_id and n.status = any (array['active', 'past_due']) and o.status <> 'ended' and not o.kept and o.gateway_id is not null
+      -- Razorpay's times are whole seconds.
+      and case when o.started_at is null then o.created_at < n.started_at + interval '1 second'
+        else (o.started_at, o.created_at, o.id) < (n.started_at, n.created_at, n.id) and (not n.kept or pn.position >= po.position) end
   $$;
 
 -- Money ------------------------------------------------------------------------
@@ -611,7 +632,7 @@ declare
   jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim', 'wallet_return'];
   shared text[] := array['subscription_told', 'subscription_replaced', 'top_up_closed', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
   app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made'];
-  own  text[] := array['plan_of', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
+  own  text[] := array['plan_of', 'limits_on', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (jobs || shared || app || own) loop
     execute format('revoke all on function %s from public', f);

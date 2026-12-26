@@ -11,7 +11,7 @@ import type { Config } from './config.js';
  */
 export async function botCheck(config: Config, token: string | undefined, ip: string | undefined, ifDown: 'allow' | 'refuse'): Promise<void> {
   if (!config.TURNSTILE_SECRET_KEY) return;
-  const failed = () => new BadRequestException({ error: { code: 'bot_check', message: 'We could not tell that you are a person. Wait for the check to finish, then try again.' } });
+  const failed = () => new BadRequestException({ error: { code: 'bot_check', message: 'We could not tell that you are a person. Wait for the check to finish, or reload the page if you see none, then try again.' } });
   if (!token && ifDown === 'refuse') throw failed();
   let ok: boolean;
   try {

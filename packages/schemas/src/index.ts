@@ -2412,7 +2412,7 @@ export interface Subscription {
   nextPlan: PlanKey | null; nextPeriod: BillingPeriod | null;
 }
 export interface Wallet { balancePaise: number; capPaise: number | null; lowPaise: number; spentPaise: number }
-/** `subscription` is the one that counts; `waiting` was started and not paid yet; `topUp` is the last one this person started. */
+/** `subscription` is the one that counts; `waiting` was started and not paid yet; `topUp` is the one that was asked about. */
 export interface BillingOverview { subscription: Subscription | null; waiting: Subscription | null; wallet: Wallet; topUp: { id: string; paid: boolean } | null; testMode: boolean }
 export interface LedgerLine {
   id: string; reason: 'top_up' | 'whatsapp' | 'sms' | 'email' | 'ai' | 'returned' | 'refund'; quantity: number; deltaPaise: number; balanceAfterPaise: number; workspace: string | null; createdAt: string;
@@ -2438,6 +2438,9 @@ export const cancelSubscriptionQuery = z.strictObject({
   status: z.enum(['made', 'active', 'past_due'], 'Unknown status'),
 });
 export type CancelSubscriptionQuery = z.infer<typeof cancelSubscriptionQuery>;
+/** Names the top-up someone is waiting for, so its answer is not taken from another one. */
+export const refreshBillingInput = z.strictObject({ topUpId: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })) });
+export type RefreshBillingInput = z.infer<typeof refreshBillingInput>;
 export const topUpInput = z.strictObject({
   id: z.uuid({ version: 'v7', error: 'Invalid id' }),
   amountPaise: paise.check(z.minimum(10_000, 'Top up at least \u20B9100'), z.maximum(10_000_000, 'Top up at most \u20B91,00,000 at a time')),

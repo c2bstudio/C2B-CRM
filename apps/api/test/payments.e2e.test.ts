@@ -1,11 +1,14 @@
 import { createHmac } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { afterAll, beforeAll, expect, it } from 'vitest';
+import { afterAll, beforeAll, expect, it, vi } from 'vitest';
 import { newId } from '@c2b/db';
 import type { InvoicePayments, PaymentAccount, PaymentPage } from '@c2b/schemas';
 import { PaymentsService } from '../src/payments/payments.service.js';
 import { testApp } from './helpers.js';
+
+// Keys are changed more often here than one person may; the limits have tests of their own.
+vi.mock('../src/auth/rate-limit.js', async (real) => ({ ...(await real<object>()), limitPaymentKeys: async () => {} }));
 
 let app: NestFastifyApplication;
 let pg: PGlite;
@@ -200,6 +203,37 @@ it('disconnects', async () => {
   // The worker is done: nothing is connected, and the same place takes keys again.
   await pg.query('update payment_accounts set key_secret = null, disconnected_at = now()');
   expect((await call('GET', '/v1/payment-account')).json()).toEqual({ account: null });
-  expect((await call('PUT', '/v1/payment-account', keys())).json()).toMatchObject({ id: account.id, closing: false, refused: false });
+  const now = (await call('PUT', '/v1/payment-account', keys({ autoLink: false }))).json() as PaymentAccount;
+  expect(now).toMatchObject({ closing: false, refused: false });
   expect(await code(call('PUT', '/v1/payment-account', keys()))).toBe('409 stale');
+  // Another connection, another address and secret: what is signed with the old ones says nothing about new links.
+  expect([now.id === account.id, now.webhookSecret === account.webhookSecret]).toEqual([false, false]);
+  const [invoice, link] = [await issue(), newId()];
+  expect((await call('POST', `/v1/invoices/${invoice}/payment-link`, { id: link, amountPaise: 10_000 })).statusCode).toBe(201);
+  const refund = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_forged', payment_id: 'pay_new', amount: 9000, created_at: 1_796_000_100 } } } };
+  for (const forged of [paidEvent(link, 'pay_new', 10_000), { event: 'payment_link.cancelled', payload: { payment_link: { entity: { id: 'plink_1', reference_id: link } } } }, refund]) expect((await razorpay(forged)).statusCode).toBe(204);
+  expect((await of(invoice)).link!.state).toBe('making');
+  const real = paidEvent(link, 'pay_new', 10_000);
+  real.payload.payment_link.entity.id = 'plink_new';
+  expect((await razorpay(real, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
+  expect((await razorpay(refund)).statusCode).toBe(204);
+  expect((await call('GET', `/v1/invoices/${invoice}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 0 });
+  // The old one still reports on what it made.
+  expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_late', payment_id: 'pay_1', amount: 500, created_at: 1_796_000_200 } } } })).statusCode).toBe(204);
+  expect((await pg.query("select amount_paise::int as n from payment_refunds where provider_id = 'rfnd_late'")).rows).toEqual([{ n: 500 }]);
+});
+
+it('gives another Razorpay account another webhook address', async () => {
+  const had = (await call('GET', '/v1/payment-account')).json().account as PaymentAccount;
+  await pg.query("update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')");
+  // One made with the present connection, which the new keys do not see.
+  await pg.query("update payment_links set provider_id = 'plink_seen' where account_id = $1", [had.id]);
+  linkSays = 503;
+  expect(await code(call('PUT', '/v1/payment-account', keys({ keyId: 'rzp_test_another99', expectedRevision: had.revision })))).toBe('502 razorpay_unreachable');
+  linkSays = 400;
+  const res = await call('PUT', '/v1/payment-account', keys({ keyId: 'rzp_test_another99', expectedRevision: had.revision }));
+  linkSays = 200;
+  expect(res.statusCode, res.body).toBe(200);
+  const other = res.json() as PaymentAccount;
+  expect(other.id).not.toBe(had.id);
 });

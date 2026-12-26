@@ -117,7 +117,7 @@ declare
   a record;
   n integer := 0;
 begin
-  if not (select b.enforced from billing_state b) then return 0; end if;
+  if not limits_on() then return 0; end if;
   for a in select x.id, x.plan from agencies x where x.trial_plan is not null and not x.trial_done and x.trial_ends_at <= now() order by x.trial_ends_at limit 100 for update skip locked loop
     update agencies x set trial_done = true where x.id = a.id;
     perform plan_fit(a.id); -- to the plan they pay for as well: the trial's was larger

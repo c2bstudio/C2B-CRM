@@ -1831,7 +1831,7 @@ export const paymentAccounts = pgTable('payment_accounts', {
   autoLink: boolean('auto_link').notNull().default(true),
   refused: boolean('refused').notNull().default(false),
   closing: boolean('closing').notNull().default(false),
-  /** The keys are gone; the row keeps late payments and refunds with their workspace. */
+  /** The keys are gone; the next connection takes this row with a new id. */
   disconnectedAt: ts('disconnected_at'),
   revision: integer('revision').notNull().default(1),
   createdAt: created(),
@@ -1850,12 +1850,17 @@ export const paymentLinks = pgTable('payment_links', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   invoiceId: uuid('invoice_id').notNull(),
+  /** The connection that made it; a trigger fills it in. */
+  accountId: uuid('account_id').notNull(),
   amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
   currency: char('currency', { length: 3 }).notNull(),
   state: text('state', { enum: ['making', 'open', 'paid', 'cancelling', 'closed', 'failed'] }).notNull().default('making'),
   providerId: text('provider_id'),
   url: text('url'),
   error: text('error'),
+  /** Not for requests: the keys it still has to be cancelled with. */
+  keyId: text('key_id'),
+  keySecret: bytea('key_secret'),
   lease: integer('lease').notNull().default(0),
   tries: integer('tries').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
@@ -1875,12 +1880,16 @@ export const paymentLinks = pgTable('payment_links', {
   check('payment_links_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
   check('payment_links_url_check', sql`url ~ '^https://' and char_length(url) <= 500`),
   check('payment_links_error_check', sql`char_length(error) <= 300`),
+  check('payment_links_key_id_check', sql`key_id ~ '^rzp_(test|live)_[A-Za-z0-9]{6,40}$'`),
+  check('payment_links_key_secret_check', sql`octet_length(key_secret) >= 29 and octet_length(key_secret) <= 300`),
   check('payment_links_lease_check', sql`lease >= 0`),
   check('payment_links_tries_check', sql`tries >= 0`),
   check('ck_payment_links_open', sql`state <> 'open' or (provider_id is not null and url is not null)`),
   check('ck_payment_links_failed', sql`(state = 'failed') = (error is not null)`),
+  check('ck_payment_links_keys', sql`(key_id is null) = (key_secret is null) and (key_id is null or state = 'cancelling')`),
   uniqueIndex('uq_payment_links_live').on(t.workspaceId, t.invoiceId).where(sql`state = any (array['making', 'open'])`),
   index('idx_payment_links_invoice').on(t.workspaceId, t.invoiceId, t.createdAt.desc()),
+  index('idx_payment_links_account').on(t.accountId),
   index('idx_payment_links_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
   index('idx_payment_links_due').on(t.nextAt).where(sql`state = any (array['making', 'open', 'cancelling'])`),
 ]);
@@ -1930,18 +1939,19 @@ export const payments = pgTable('payments', {
 /** Refunds told before their payment; only database functions use them. */
 export const paymentRefundsEarly = pgTable('payment_refunds_early', {
   workspaceId: uuid('workspace_id').notNull(),
+  accountId: uuid('account_id').notNull(),
   providerId: text('provider_id').notNull(),
   paymentProviderId: text('payment_provider_id').notNull(),
   amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
   refundedAt: ts('refunded_at').notNull(),
   createdAt: created(),
 }, (t) => [
-  primaryKey({ name: 'uq_payment_refunds_early', columns: [t.workspaceId, t.providerId] }),
+  primaryKey({ name: 'uq_payment_refunds_early', columns: [t.accountId, t.providerId] }),
   foreignKey({ name: 'payment_refunds_early_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   check('payment_refunds_early_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
   check('payment_refunds_early_payment_provider_id_check', sql`char_length(payment_provider_id) >= 1 and char_length(payment_provider_id) <= 60`),
   check('payment_refunds_early_amount_paise_check', sql`amount_paise > 0`),
-  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.paymentProviderId),
+  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.accountId, t.paymentProviderId),
   index('idx_payment_refunds_early_created').on(t.createdAt),
 ]);
 
@@ -2000,7 +2010,7 @@ export const plans = pgTable('plans', {
 
 export const billingState = pgTable('billing_state', {
   onlyOne: boolean('only_one').primaryKey().default(true),
-  enforced: boolean('enforced').notNull().default(false),
+  enforcedUntil: ts('enforced_until'),
 }, () => [check('billing_state_only_one_check', sql`only_one`)]);
 
 export const subscriptions = pgTable('subscriptions', {
@@ -2014,6 +2024,8 @@ export const subscriptions = pgTable('subscriptions', {
   payUrl: text('pay_url'),
   currentEnd: ts('current_end'),
   ends: boolean('ends').notNull().default(false),
+  startedAt: ts('started_at'),
+  kept: boolean('kept').notNull().default(false),
   nextPlan: text('next_plan', { enum: PLAN_KEYS }),
   nextPeriod: text('next_period', { enum: PERIODS }),
   syncedAt: ts('synced_at').notNull().defaultNow(),
@@ -2039,6 +2051,7 @@ export const subscriptions = pgTable('subscriptions', {
   check('subscriptions_pay_url_check', payUrlCheck),
   check('subscriptions_next_period_check', sql`next_period = any (array['monthly', 'yearly'])`),
   check('ck_subscriptions_next', sql`(next_plan is null) = (next_period is null)`),
+  check('ck_subscriptions_started', sql`status = any (array['made', 'ended']) or started_at is not null`),
   check('ck_subscriptions_known', sql`status = 'made' or gateway_id is not null`),
 ]);
 

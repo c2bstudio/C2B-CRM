@@ -70,7 +70,7 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
   const kept = status === 'ended' ? await paidUntil(keys, go, paid) : null;
   const known = await run(async (tx) => {
     const plan = first<{ plan: string; period: string }>(await tx.execute(sql`select * from gateway_plan_is(${keys.keyId}, ${String(s.plan_id)})`));
-    const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${kept ? 'active' : status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${kept ?? time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}, ${seen}::timestamptz, ${kept !== null}) as ok`))?.ok;
+    const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${kept ? 'active' : status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${kept ?? time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}, ${seen}::timestamptz, ${kept !== null}, ${time(paid[0]?.paid_at)}::timestamptz) as ok`))?.ok;
     if (!ok) return false;
     for (const i of paid) {
       await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`);
@@ -80,10 +80,15 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
   if (!known) return false;
   // Money given back may have been told before the payment was stored here.
   for (const i of paid.filter((x) => (x.paid_at ?? 0) * 1000 > Date.now() - 3 * 86_400_000)) await syncRefund(run, keys, i.payment_id!, go);
-  if (status !== 'active' && status !== 'past_due') return true;
-  // The customer has moved to this one: nobody pays for two.
-  const old = (await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string }[] };
-  for (const o of old.rows) {
+  if (!kept && status !== 'active' && status !== 'past_due') return true;
+  // The customer has moved to this one: nobody pays for two, and pages from before cannot be paid any more.
+  const replaced = async () => ((await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string; status: Status }[] }).rows;
+  for (const o of await replaced()) {
+    if (o.status === 'made') {
+      // Paid too, with the news still on its way: then it is the later choice.
+      await syncSubscription(run, keys, o.id, o.gateway_id, go);
+      if (!(await replaced()).some((r) => r.id === o.id)) continue;
+    }
     const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `subscriptions/${encodeURIComponent(o.gateway_id)}/cancel`, { cancel_at_cycle_end: false }, go);
     // 400: it is over already, which the read then shows.
     if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);
@@ -133,7 +138,7 @@ export async function runBilling(db: Db, keys: BillingKeys | null, go: typeof fe
   const run: Run = (fn) => asJobRunner(db, fn);
   const enforce = (on: boolean) => run((tx) => tx.execute(sql`select billing_enforce(${on})`));
   if (!keys) { await enforce(false); return 0; }
-  // Limits hold only while a larger plan can be bought. No answer from Razorpay leaves them as they are.
+  // Limits hold only while a larger plan can be bought. Without an answer from Razorpay the last proof still counts for a day.
   const { status: said } = await razorpayCall(keys.keyId, keys.secret, 'GET', 'plans?count=1', undefined, go);
   if (said === 200 || said === 401) await enforce(said === 200);
   if (said !== 200) throw new BillingTrouble(said === 401 ? 'Razorpay does not accept BILLING_RAZORPAY_KEY_ID and BILLING_RAZORPAY_KEY_SECRET, so plan limits are off' : `Razorpay answered ${said}`);

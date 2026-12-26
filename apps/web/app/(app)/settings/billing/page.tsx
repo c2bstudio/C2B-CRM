@@ -42,10 +42,13 @@ function Billing() {
   /** Razorpay was asked, and what is on the screen is its answer. */
   const [looked, setLooked] = useState(false);
 
+  /** The top-up someone went to pay for. */
+  const topUpId = useRef<string>(undefined);
+
   const load = useCallback(async (fresh = false) => {
     const g = ++gen.current;
     try {
-      const own = await (fresh ? api<BillingOverview>('/v1/billing/refresh', { method: 'POST' }) : api<BillingOverview>('/v1/billing'))
+      const own = await (fresh ? api<BillingOverview>('/v1/billing/refresh', { method: 'POST', body: { topUpId: topUpId.current } }) : api<BillingOverview>('/v1/billing'))
         .catch((err: unknown) => { if (err instanceof ApiFailure && err.status === 403) return null; throw err; });
       const [now, all] = await Promise.all([api<PlanStatus>('/v1/billing/plan'), api<Plan[]>('/v1/plans')]);
       if (g !== gen.current) return;
@@ -88,7 +91,7 @@ function Billing() {
       {status && <UsageCard status={status} mine={mine ?? null} looked={looked} locked={writing} hold={hold} onChanged={load} />}
       {mine === null && <p className="text-sm text-muted-foreground">Only an owner of the account can change the plan.</p>}
       {mine && plans && status && features?.billing && <PlanPicker plans={plans} mine={mine} current={mine.subscription?.plan ?? 'free'} locked={writing} hold={hold} onChanged={load} />}
-      {mine && features?.billing && <WalletCard wallet={mine.wallet} topUp={mine.topUp} looked={looked} onLook={() => load(true)} onPaying={() => { setPaying(true); setLooked(false); }} locked={writing} hold={hold} onChanged={(o) => { gen.current++; setMine(o); }} />}
+      {mine && features?.billing && <WalletCard wallet={mine.wallet} topUp={mine.topUp} looked={looked} onLook={() => load(true)} onPaying={(id) => { topUpId.current = id; setPaying(true); setLooked(false); }} locked={writing} hold={hold} onChanged={(o) => { gen.current++; setMine(o); }} />}
       {mine && <Ledger key={`ledger-${version}`} />}
       {mine && <Charges key={`charges-${version}`} />}
     </div>
@@ -226,7 +229,7 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
   );
 }
 
-function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onChanged }: { wallet: Wallet; topUp: BillingOverview['topUp']; looked: boolean; locked: boolean; hold: Hold; onLook: () => Promise<void>; onPaying: () => void; onChanged: (o: BillingOverview) => void }) {
+function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onChanged }: { wallet: Wallet; topUp: BillingOverview['topUp']; looked: boolean; locked: boolean; hold: Hold; onLook: () => Promise<void>; onPaying: (id: string) => void; onChanged: (o: BillingOverview) => void }) {
   const top = useSave(topUpInput);
   const limits = useSave(saveWalletLimitsInput);
   const [amount, setAmount] = useState('500');
@@ -244,7 +247,7 @@ function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onC
     void hold(() => top.run({ id: link.id, amountPaise: parseMoney(amount) ?? NaN }, async (data: TopUpInput) => {
       const { payUrl } = await api<{ payUrl: string }>('/v1/billing/top-ups', { method: 'POST', body: data });
       setLink({ id: data.id, url: payUrl });
-      onPaying();
+      onPaying(data.id);
     }));
   }
   function save(e: FormEvent) {
