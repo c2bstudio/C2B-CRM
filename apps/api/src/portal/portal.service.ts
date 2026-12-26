@@ -133,7 +133,7 @@ export class PortalService {
 
   /** A file the team shared; row-level security decides whether it is theirs to open. */
   async file(ctx: PortalContext, id: string): Promise<FileLink> {
-    const [f] = await this.asClient(ctx, async (tx) => rows<{ id: string; name: string; contentType: string }>(await tx.execute(sql`select id, name, content_type as "contentType" from files where id = ${id}::uuid`)));
+    const [f] = await this.asClient(ctx, async (tx) => rows<{ id: string; attempts: number; name: string; contentType: string }>(await tx.execute(sql`select id, attempts, name, content_type as "contentType" from files where id = ${id}::uuid`)));
     if (!f) throw notFound('File');
     return this.files.open(ctx.workspaceId, f);
   }

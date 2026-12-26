@@ -17,7 +17,7 @@ const storage: StorageSetup = { endpoint: 'https://s3.test', region: 'auto', buc
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.53.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const input = (over: object = {}) => ({ id: newId(), entity: 'contact', recordId: contact, name: 'Brief.pdf', size: 1000, ...over });
-const ready = (id: string) => pg.query(`update files set status = 'ready' where id = $1`, [id]);
+const ready = (id: string) => pg.query(`update files set status = 'ready', attempts = 2 where id = $1`, [id]);
 const add = async (over: object = {}, token = owner) => {
   const res = await call('POST', '/v1/files', input(over), token);
   expect(res.statusCode, res.body).toBe(201);
@@ -59,7 +59,7 @@ it('gives a place to send a file, once', async () => {
   expect((await call('POST', '/v1/files', body, member)).json().upload).toBeNull();
   await ready(body.id);
   const { url } = (await call('GET', `/v1/files/${body.id}/link`, undefined, viewer)).json();
-  expect(url).toMatch(/\/crm-files\/files\/.*X-Amz-Expires=60/);
+  expect(url).toMatch(/\/crm-files\/files\/[0-9a-f-]+\/[0-9a-f-]{36}-2\?.*X-Amz-Expires=60/);
   expect(url).not.toContain('shh');
   const timeline = (await call('GET', `/v1/timeline?entity=contact&id=${contact}`)).json() as TimelinePage;
   expect(timeline.items.some((t) => t.kind === 'change' && t.action === 'contact.file_added')).toBe(true);
@@ -167,6 +167,7 @@ describe('in the client portal', () => {
     expect([await seen(), await open(client)]).toEqual([[], 404]); // not checked yet
     await ready(id);
     expect([await seen(), await open(client), await open(stranger)]).toEqual([['Design.pdf'], 200, 404]);
+    expect((await visit(`/v1/portal/files/${id}/link`, client)).json().url).toContain(`/${id}-2?`);
     await call('PATCH', `/v1/files/${id}`, { clientVisible: false });
     expect([await seen(), await open(client)]).toEqual([[], 404]);
     expect((await call('PATCH', `/v1/files/${await add()}`, { clientVisible: true, clientId: contact })).json().error.code).toBe('not_shareable');

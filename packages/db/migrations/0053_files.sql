@@ -3,7 +3,9 @@
 -- The browser uploads straight to the bucket's incoming/ part with a link that
 -- works for minutes. The worker reads it there, checks its size, type and for
 -- viruses, and only then copies it to files/, the one place it is opened from:
--- a second upload with the same link changes nothing anyone can open.
+-- a second upload with the same link changes nothing anyone can open. Each try
+-- (attempts) stores its own copy, and the one that made the file ready is opened:
+-- a slow try that lost its turn cannot put other bytes in its place.
 --
 -- What must leave the bucket is queued by trigger, so erasing a record erases
 -- its files too, whoever or whatever deletes the row.
@@ -57,6 +59,8 @@ create index idx_files_unfinished on files (created_at) where status = 'uploadin
 create table file_removals (
   file_id      uuid primary key,
   workspace_id uuid not null references workspaces (id) on delete restrict,
+  -- How many tries may each have left a copy.
+  copies       integer not null default 0 check (copies >= 0),
   attempts     integer not null default 0 check (attempts >= 0),
   next_at      timestamptz not null default now(),
   created_at   timestamptz not null default now(),
@@ -66,7 +70,7 @@ create index idx_file_removals_due on file_removals (next_at);
 
 grant select, insert (id, workspace_id, contact_id, company_id, lead_id, project_id, expense_id, name, content_type, size_bytes, client_visible, uploaded_by),
   update (name, client_visible, deleted_at) on files to app_user;
-grant select (id, workspace_id, project_id, name, content_type, size_bytes, status, client_visible, deleted_at, created_at) on files to portal_user;
+grant select (id, workspace_id, project_id, name, content_type, size_bytes, status, attempts, client_visible, deleted_at, created_at) on files to portal_user;
 grant select, insert, update, delete on files, file_removals to auth_definer;
 alter table files enable row level security;
 alter table files force row level security;
@@ -94,7 +98,7 @@ create function queue_file_removal() returns trigger
   set search_path = public, pg_temp
   as $$
 begin
-  insert into file_removals (file_id, workspace_id) values (old.id, old.workspace_id) on conflict (file_id) do nothing;
+  insert into file_removals (file_id, workspace_id, copies) values (old.id, old.workspace_id, old.attempts) on conflict (file_id) do nothing;
   return null;
 end $$;
 create trigger trg_files_erased after delete on files for each row execute function queue_file_removal();
@@ -136,25 +140,28 @@ begin
   return found;
 end $$;
 
-/** Takes files to check and holds them for five minutes, so a worker that stops half way leaves them for the next. */
+/** Takes files to check and holds them for five minutes, so a worker that stops half way leaves them for the next. One that stopped eight workers is blocked. */
 create function file_claim(p_limit integer) returns table (id uuid, workspace_id uuid, content_type text, size_bytes bigint, attempt integer)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with due as (
-      select x.id from files x where x.status = 'checking' and x.deleted_at is null and x.next_at <= now() order by x.next_at limit least(p_limit, 20) for update skip locked
+    with given_up as (
+      update files f set status = 'blocked', blocked_for = 'unchecked' where f.status = 'checking' and f.deleted_at is null and f.next_at <= now() and f.attempts >= 8
+    ), due as (
+      select x.id from files x where x.status = 'checking' and x.deleted_at is null and x.next_at <= now() and x.attempts < 8 order by x.next_at limit least(p_limit, 20) for update skip locked
     )
     update files f set attempts = f.attempts + 1, next_at = now() + interval '5 minutes'
       from due where f.id = due.id returning f.id, f.workspace_id, f.content_type, f.size_bytes, f.attempts
   $$;
 
-/** Notes what a check found: ready, a reason to block, or retry. After eight tries over a day the file is blocked as unchecked. */
-create function file_checked(p_id uuid, p_workspace uuid, p_attempt integer, p_result text) returns void
+/** Notes what a check found: ready, a reason to block, or retry. After eight tries over a day the file is blocked as unchecked. False when another try has taken over, or the file is gone. */
+create function file_checked(p_id uuid, p_workspace uuid, p_attempt integer, p_result text) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   waits interval[] := array['1 minute', '2 minutes', '10 minutes', '30 minutes', '2 hours', '6 hours', '12 hours'];
+  counted boolean;
 begin
   if p_result = 'retry' then
     update files f set status = case when f.attempts > cardinality(waits) then 'blocked' else 'checking' end,
@@ -164,13 +171,16 @@ begin
     update files f set status = case when p_result = 'ready' then 'ready' else 'blocked' end, blocked_for = nullif(p_result, 'ready')
       where f.id = p_id and f.status = 'checking' and f.attempts = p_attempt and f.deleted_at is null;
   end if;
+  counted := found;
   -- Deleted while it was being checked: the copy just made has to go too. After 'retry' as well: storage may have kept it and only its answer was lost.
   if p_result in ('ready', 'retry') and not exists (select from files f where f.id = p_id and f.deleted_at is null) then
-    insert into file_removals (file_id, workspace_id) values (p_id, p_workspace) on conflict (file_id) do update set next_at = now(), created_at = now(), attempts = file_removals.attempts + 1;
+    insert into file_removals (file_id, workspace_id, copies) values (p_id, p_workspace, p_attempt)
+      on conflict (file_id) do update set next_at = now(), created_at = now(), attempts = file_removals.attempts + 1, copies = greatest(file_removals.copies, excluded.copies);
   end if;
+  return counted;
 end $$;
 
-create function file_removal_claim(p_limit integer) returns table (file_id uuid, workspace_id uuid, attempt integer)
+create function file_removal_claim(p_limit integer) returns table (file_id uuid, workspace_id uuid, copies integer, attempt integer)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -178,7 +188,7 @@ create function file_removal_claim(p_limit integer) returns table (file_id uuid,
       select x.file_id from file_removals x where x.next_at <= now() order by x.next_at limit least(p_limit, 100) for update skip locked
     )
     update file_removals r set attempts = r.attempts + 1, next_at = now() + least(interval '1 day', interval '5 minutes' * power(2, least(r.attempts, 10)))
-      from due where r.file_id = due.file_id returning r.file_id, r.workspace_id, r.attempts
+      from due where r.file_id = due.file_id returning r.file_id, r.workspace_id, r.copies, r.attempts
   $$;
 /**
  * Only the try it is the answer to: a copy made after that try began was queued again. In the first hour it is looked at

@@ -1,6 +1,6 @@
 import { createServer } from 'node:net';
 import { sql } from 'drizzle-orm';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { presignAws } from '../src/aws.js';
 import { newId } from '../src/ids.js';
 import { contacts, projects } from '../src/schema.js';
@@ -77,8 +77,8 @@ it('limits an upload link to one size and type, and always downloads', () => {
   const up = new URL(uploadLink(storage, a.workspaceId, contact, 'image/png', 12));
   expect(up.pathname).toBe(`/crm-files/incoming/${a.workspaceId}/${contact}`);
   expect([up.searchParams.get('X-Amz-SignedHeaders'), up.searchParams.get('X-Amz-Expires')]).toEqual(['content-length;content-type;host', '900']);
-  const open = new URL(downloadLink(storage, a.workspaceId, contact, 'ரசீது "1".pdf', 'application/pdf'));
-  expect(open.pathname).toBe(`/crm-files/files/${a.workspaceId}/${contact}`);
+  const open = new URL(downloadLink(storage, a.workspaceId, contact, 3, 'ரசீது "1".pdf', 'application/pdf'));
+  expect(open.pathname).toBe(`/crm-files/files/${a.workspaceId}/${contact}-3`);
   expect(open.searchParams.get('response-content-disposition')).toBe(`attachment; filename="_____ _1_.pdf"; filename*=UTF-8''${encodeURIComponent('ரசீது "1".pdf')}`);
   expect(open.searchParams.get('X-Amz-Expires')).toBe('60');
 });
@@ -121,6 +121,7 @@ describe('the table', () => {
     for (const [set, rule] of [['deleted_at = now()', 'ck_files_name'], ['name = null', 'ck_files_name'], ["status = 'blocked'", 'ck_files_blocked'], ["blocked_for = 'virus'", 'ck_files_blocked'], ["status = 'other'", 'files_status_check'],
       ["status = 'blocked', blocked_for = 'other'", 'files_blocked_for_check'], ['attempts = -1', 'files_attempts_check']] as const) await refused(pg.query(`update files set ${set} where id = $1`, [one]), new RegExp(rule));
     await refused(pg.query('insert into file_removals (file_id, workspace_id, attempts) values (gen_random_uuid(), $1, -1)', [a.workspaceId]), /file_removals_attempts_check/);
+    await refused(pg.query('insert into file_removals (file_id, workspace_id, copies) values (gen_random_uuid(), $1, -1)', [a.workspaceId]), /file_removals_copies_check/);
     await pg.query('delete from files where id = $1', [one]);
     await refused(as(a.ownerId, (tx) => tx.execute(sql`update files set status = 'ready'`)), /permission denied/);
     await refused(as(a.ownerId, (tx) => tx.execute(sql`select * from file_removals`)), /permission denied/);
@@ -145,11 +146,46 @@ describe('checking', () => {
     expect((await Promise.all([ok, fake, short, sick, never].map(state))).map((s) => [s!.status, s!.blocked_for])).toEqual([['ready', null], ['blocked', 'type'], ['blocked', 'size'], ['blocked', 'virus'], ['blocked', 'missing']]);
     expect(seen).toHaveLength(2);
     // Only the good one is where files are opened from, and incoming/ is empty.
-    expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${ok}`]);
+    expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${ok}-1`]);
     // A later upload with the same link changes nothing that opens.
     bucket.set(`incoming/${a.workspaceId}/${ok}`, Buffer.from('MZ swapped'));
     expect(await checkFiles(db, storage, scan, go)).toBe(0);
-    expect(bucket.get(`files/${a.workspaceId}/${ok}`)).toEqual(PNG);
+    expect(bucket.get(`files/${a.workspaceId}/${ok}-1`)).toEqual(PNG);
+  });
+
+  it('opens the copy of the try that passed, also when a slow one with other bytes comes last', async () => {
+    bucket.clear();
+    const id = await upload(PNG);
+    const other = Buffer.concat([PNG.subarray(0, 8), Buffer.from('tser')]);
+    const again = async (work: () => Promise<unknown>) => { await pg.query('update files set next_at = now() where id = $1', [id]); await work(); };
+    // While the second try still reads the upload, the first one gives up its turn without taking it away.
+    await checkFiles(db, storage, async () => { await again(() => asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(1)`))); return null; }, go);
+    expect([...bucket.keys()]).toEqual([`incoming/${a.workspaceId}/${id}`]);
+    // The third try reads one thing; the link is used again, and the fourth passes with another before the third stores its copy.
+    await again(() => checkFiles(db, storage, async () => {
+      bucket.set(`incoming/${a.workspaceId}/${id}`, other);
+      await again(() => checkFiles(db, storage, clean, go));
+      return null;
+    }, go));
+    expect(await state(id)).toMatchObject({ status: 'ready', attempts: 4 });
+    expect([...bucket]).toEqual([[`files/${a.workspaceId}/${id}-4`, other]]);
+  });
+
+  it('stores nothing after its turn, and blocks a file that stopped eight workers', async () => {
+    bucket.clear();
+    const id = await upload(PNG);
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const stored: string[] = [];
+    try {
+      await checkFiles(db, storage, async () => { vi.setSystemTime(Date.now() + 5 * 60_000 + 1); return null; },
+        (async (url: URL, init: Parameters<typeof go>[1]) => { if (init!.method === 'PUT') stored.push(url.pathname); return go(url, init); }) as typeof fetch);
+    } finally {
+      vi.useRealTimers();
+    }
+    expect([stored, (await state(id))!.status]).toEqual([[], 'checking']);
+    await pg.query('update files set attempts = 8, next_at = now() where id = $1', [id]);
+    expect(await checkFiles(db, storage, clean, go)).toBe(0);
+    expect(await state(id)).toEqual({ status: 'blocked', blocked_for: 'unchecked', attempts: 8 });
   });
 
   it('waits when storage or the scanner is down, and gives up closed, not open', async () => {
@@ -197,7 +233,10 @@ it('refuses a packed upload unread, and removes a copy made after the file was d
     await removeFiles(db, storage, go);
     return null;
   }, go);
-  expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${id}`]);
+  expect(bucket.size).toBe(0); // the try takes back its own copy
+  // Should it stop before that, the removal knows how many copies there may be.
+  for (const n of [1, 2]) bucket.set(`files/${a.workspaceId}/${id}-${n}`, PNG);
+  await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${id}::uuid, ${a.workspaceId}::uuid, 2, 'ready')`));
   await removeFiles(db, storage, go);
   expect(bucket.size).toBe(0);
 });
@@ -206,8 +245,9 @@ it('keeps a removal that was queued while an earlier one was under way', async (
   bucket.clear();
   await pg.query('delete from file_removals');
   const id = await upload(PNG);
+  await pg.query('update files set attempts = 1 where id = $1', [id]); // a worker had it
   await pg.query('update files set deleted_at = now(), name = null where id = $1', [id]);
-  const copy = `files/${a.workspaceId}/${id}`;
+  const copy = `files/${a.workspaceId}/${id}-1`;
   let late = 'ready';
   // The copy arrives after storage deleted the file and before we hear of it.
   const slow = (async (url: URL, init: Parameters<typeof go>[1]) => {

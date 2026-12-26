@@ -61,6 +61,7 @@ env:
     AWS_REGION: "<%= ENV.fetch("AWS_REGION", "ap-south-1") %>"
     ACCOUNT_EMAIL_REGION: "<%= ENV.fetch("ACCOUNT_EMAIL_REGION", "ap-southeast-1") %>"
     SES_CONFIGURATION_SET: "<%= ENV.fetch("SES_CONFIGURATION_SET", "") %>"
+    ACCOUNT_SES_CONFIGURATION_SET: "<%= ENV.fetch("ACCOUNT_SES_CONFIGURATION_SET", "") %>"
     SES_TOPIC_ARN: "<%= ENV.fetch("SES_TOPIC_ARN", "") %>"
     # Files are off while S3_BUCKET is empty.
     S3_ENDPOINT: "<%= ENV.fetch("S3_ENDPOINT", "") %>"

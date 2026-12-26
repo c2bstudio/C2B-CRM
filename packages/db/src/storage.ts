@@ -31,8 +31,9 @@ export function scannerSetup(env: NodeJS.ProcessEnv = process.env): ScannerSetup
   throw new Error('Invalid environment: S3_BUCKET needs CLAMAV_HOST');
 }
 
-type Part = 'incoming' | 'files';
-const objectUrl = (s: StorageSetup, part: Part, workspaceId: string, fileId: string) => new URL(`${s.endpoint}/${s.bucket}/${part}/${workspaceId}/${fileId}`);
+const incomingUrl = (s: StorageSetup, workspaceId: string, fileId: string) => new URL(`${s.endpoint}/${s.bucket}/incoming/${workspaceId}/${fileId}`);
+/** Each check stores a copy of its own; files.attempts of a ready file says which one is opened. */
+const copyUrl = (s: StorageSetup, workspaceId: string, fileId: string, attempt: number) => new URL(`${s.endpoint}/${s.bucket}/files/${workspaceId}/${fileId}-${attempt}`);
 
 /** The kinds of file taken. The bytes must agree: what a browser calls a file proves nothing. */
 const starts = (b: Buffer, ...bytes: number[]) => bytes.every((x, i) => b[i] === x);
@@ -61,11 +62,11 @@ export const FILE_KINDS: Record<string, (b: Buffer) => boolean> = {
 
 /** Lets the browser put one file, of exactly this size and type, in the incoming part. */
 export const uploadLink = (s: StorageSetup, workspaceId: string, fileId: string, contentType: string, size: number, at?: Date): string =>
-  presignAws(s.key, s.region, 's3', 'PUT', objectUrl(s, 'incoming', workspaceId, fileId), 900, { 'content-length': String(size), 'content-type': contentType }, at);
+  presignAws(s.key, s.region, 's3', 'PUT', incomingUrl(s, workspaceId, fileId), 900, { 'content-length': String(size), 'content-type': contentType }, at);
 
 /** Opens a checked file for one minute. Always a download: nothing from a client runs on the bucket's address. */
-export function downloadLink(s: StorageSetup, workspaceId: string, fileId: string, name: string, contentType: string, at?: Date): string {
-  const url = objectUrl(s, 'files', workspaceId, fileId);
+export function downloadLink(s: StorageSetup, workspaceId: string, fileId: string, attempt: number, name: string, contentType: string, at?: Date): string {
+  const url = copyUrl(s, workspaceId, fileId, attempt);
   const plain = name.replace(/[^\x20-\x7e]|["\\%]/g, '_');
   url.searchParams.set('response-content-disposition', `attachment; filename="${plain}"; filename*=UTF-8''${encodeURIComponent(name).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`);
   url.searchParams.set('response-content-type', contentType);
@@ -100,8 +101,8 @@ export const clamScan = ({ host, port }: ScannerSetup): VirusScan => (body) => n
   socket.write(Buffer.alloc(4));
 });
 
-async function call(s: StorageSetup, go: StorageFetch, method: 'GET' | 'PUT' | 'DELETE', url: URL, body?: Buffer, contentType?: string): Promise<Response> {
-  const headers = signAws(s.key, s.region, 's3', method, url, contentType ? { 'content-type': contentType } : {}, body ?? '');
+async function call(s: StorageSetup, go: StorageFetch, method: 'GET' | 'PUT' | 'DELETE', url: URL, body?: Buffer, contentType?: string, at?: Date): Promise<Response> {
+  const headers = signAws(s.key, s.region, 's3', method, url, contentType ? { 'content-type': contentType } : {}, body ?? '', at);
   return go(url, { method, headers, ...(body && { body: new Uint8Array(body) }), signal: AbortSignal.timeout(60_000), redirect: 'error' });
 }
 
@@ -109,9 +110,8 @@ type Checked = 'ready' | 'virus' | 'type' | 'size' | 'missing' | 'retry';
 interface Due { id: string; workspace_id: string; content_type: string; size_bytes: string | number; attempt: number }
 
 /** Reads an upload once, checks those bytes, and stores the same bytes where they can be opened. */
-async function check(s: StorageSetup, f: Due, scan: VirusScan | null, go: StorageFetch): Promise<Checked> {
-  const from = objectUrl(s, 'incoming', f.workspace_id, f.id);
-  const res = await call(s, go, 'GET', from);
+async function check(s: StorageSetup, f: Due, began: number, scan: VirusScan | null, go: StorageFetch): Promise<Checked> {
+  const res = await call(s, go, 'GET', incomingUrl(s, f.workspace_id, f.id));
   if (res.status === 404) return 'missing';
   if (!res.ok) return 'retry';
   // Nothing signs this header, and a packed file could unpack to far more than its size.
@@ -123,28 +123,36 @@ async function check(s: StorageSetup, f: Due, scan: VirusScan | null, go: Storag
   if (body?.length !== size) return 'size';
   if (!FILE_KINDS[f.content_type]?.(body)) return 'type';
   if (scan && (await scan(body))) return 'virus';
-  const put = await call(s, go, 'PUT', objectUrl(s, 'files', f.workspace_id, f.id), body, f.content_type);
+  // Not after its turn: storage refuses a signature older than 15 minutes, so no copy turns up after a removal has looked for the last time.
+  const at = new Date();
+  if (at.getTime() - began > 5 * 60_000) return 'retry';
+  const put = await call(s, go, 'PUT', copyUrl(s, f.workspace_id, f.id, f.attempt), body, f.content_type, at);
   return put.ok ? 'ready' : 'retry';
 }
 
 /** Checks one upload: big files do not add up in memory, and a slow one is done well before another worker may take it. Answers how many. */
 export async function checkFiles(db: Db, s: StorageSetup, scan: VirusScan | null, go: StorageFetch = fetch): Promise<number> {
+  const began = Date.now();
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(1)`))) as unknown as { rows: Due[] };
   for (const f of due) {
-    const result = await check(s, f, scan, go).catch((): Checked => 'retry');
-    await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${f.id}::uuid, ${f.workspace_id}::uuid, ${f.attempt}, ${result})`));
-    // A blocked or copied upload is not needed any more; if this fails, the bucket's own rule clears incoming/ after a day.
-    if (result !== 'retry') await call(s, go, 'DELETE', objectUrl(s, 'incoming', f.workspace_id, f.id)).then((r) => r.body?.cancel(), () => {});
+    const result = await check(s, f, began, scan, go).catch((): Checked => 'retry');
+    const { rows: [r] } = (await asJobRunner(db, (tx) => tx.execute(sql`select file_checked(${f.id}::uuid, ${f.workspace_id}::uuid, ${f.attempt}, ${result}) as counted`))) as unknown as { rows: { counted: boolean }[] };
+    const drop = (url: URL) => call(s, go, 'DELETE', url).then((x) => x.body?.cancel(), () => {});
+    // A blocked or copied upload is not needed any more, unless another try has taken over and still reads it; if this fails, the bucket's own rule clears incoming/ after a day.
+    if (r!.counted && result !== 'retry') await drop(incomingUrl(s, f.workspace_id, f.id));
+    // A copy nobody will open. If this fails, it goes with the file.
+    if (result === 'retry' || (result === 'ready' && !r!.counted)) await drop(copyUrl(s, f.workspace_id, f.id, f.attempt));
   }
   return due.length;
 }
 
 /** Takes deleted files out of the bucket. Answers how many it tried. */
 export async function removeFiles(db: Db, s: StorageSetup, go: StorageFetch = fetch): Promise<number> {
-  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_removal_claim(20)`))) as unknown as { rows: { file_id: string; workspace_id: string; attempt: number }[] };
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_removal_claim(20)`))) as unknown as { rows: { file_id: string; workspace_id: string; copies: number; attempt: number }[] };
   await Promise.all(due.map(async (f) => {
     try {
-      const answers = await Promise.all((['incoming', 'files'] as const).map((part) => call(s, go, 'DELETE', objectUrl(s, part, f.workspace_id, f.file_id))));
+      const urls = [incomingUrl(s, f.workspace_id, f.file_id), ...Array.from({ length: f.copies }, (_, i) => copyUrl(s, f.workspace_id, f.file_id, i + 1))];
+      const answers = await Promise.all(urls.map((url) => call(s, go, 'DELETE', url)));
       if (answers.every((r) => r.ok || r.status === 404)) await asJobRunner(db, (tx) => tx.execute(sql`select file_removed(${f.file_id}::uuid, ${f.attempt})`));
     } catch { /* it stays queued and is tried again later */ }
   }));

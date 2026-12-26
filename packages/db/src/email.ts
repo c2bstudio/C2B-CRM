@@ -26,6 +26,8 @@ export interface EmailSetup {
   accountRegion: string;
   /** SES reports bounces and complaints through this configuration set. */
   configurationSet: string | null;
+  /** The same for the account region: a configuration set belongs to one region. */
+  accountConfigurationSet: string | null;
   webOrigin: string; apiOrigin: string; linkKey: Buffer;
 }
 
@@ -44,7 +46,7 @@ export function emailSetup(linkKey: Buffer, env: NodeJS.ProcessEnv = process.env
   const accountRegion = get('ACCOUNT_EMAIL_REGION') ?? region;
   if (!/^[a-z]{2}(-[a-z]+)+-\d$/.test(accountRegion)) throw new Error('Invalid environment: ACCOUNT_EMAIL_REGION must be an AWS region, such as ap-southeast-1');
   if (env.NODE_ENV === 'production' && accountRegion === region) throw new Error('Invalid environment: EMAIL_FROM needs ACCOUNT_EMAIL_REGION, another AWS region than AWS_REGION, so that password resets have a sending limit of their own');
-  return { from, region, accountRegion, key: { id, secret }, configurationSet: get('SES_CONFIGURATION_SET'), webOrigin, apiOrigin, linkKey };
+  return { from, region, accountRegion, key: { id, secret }, configurationSet: get('SES_CONFIGURATION_SET'), accountConfigurationSet: get('ACCOUNT_SES_CONFIGURATION_SET'), webOrigin, apiOrigin, linkKey };
 }
 
 /** Proves an unsubscribe link came from us; worked out each time, so none is stored. */
@@ -106,13 +108,13 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
   // An encoded word, so a name in any script or with odd marks is safe in the header.
   const name = headerName(OURS.has(e.kind) ? 'C2B CRM' : e.business);
   const region = ACCOUNT.has(e.kind) ? setup.accountRegion : setup.region;
+  const reports = region === setup.region ? setup.configurationSet : setup.accountConfigurationSet;
   const url = `https://email.${region}.amazonaws.com/v2/email/outbound-emails`;
   const body = JSON.stringify({
     FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${setup.from}>`,
     Destination: { ToAddresses: [e.to_email] },
     ...(e.reply_to && !OURS.has(e.kind) && { ReplyToAddresses: [e.reply_to] }),
-    // A configuration set belongs to one region.
-    ...(setup.configurationSet && region === setup.region && { ConfigurationSetName: setup.configurationSet }),
+    ...(reports && { ConfigurationSetName: reports }),
     // Comes back in reports of bounces, also when the answer with SES's own id was lost.
     EmailTags: [{ Name: 'email_id', Value: e.id }],
     Content: { Simple: {

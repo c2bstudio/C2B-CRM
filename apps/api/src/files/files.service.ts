@@ -130,8 +130,8 @@ export class FilesService {
   }
 
   /** A link to a file the caller has shown may be opened. */
-  open(workspaceId: string, f: { id: string; name: string | null; contentType: string }): FileLink {
-    return { url: downloadLink(this.setup(), workspaceId, f.id, f.name ?? 'file', f.contentType) };
+  open(workspaceId: string, f: { id: string; attempts: number; name: string | null; contentType: string }): FileLink {
+    return { url: downloadLink(this.setup(), workspaceId, f.id, f.attempts, f.name ?? 'file', f.contentType) };
   }
 
   async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {

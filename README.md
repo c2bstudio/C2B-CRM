@@ -60,9 +60,9 @@ Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is se
 1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access. Do the same in a second region, Singapore (`ap-southeast-1`) unless `ACCOUNT_EMAIL_REGION` names another: password resets go through it, because SES counts each region's sending limit apart, so nothing workspaces send can use up theirs.
 2. Give an IAM user only `ses:SendEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
-4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it.
+4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it. Do the same in the second region: its configuration set goes into `ACCOUNT_SES_CONFIGURATION_SET`, and its topic into `SES_TOPIC_ARN` after the first one and a comma.
 
-An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own.
+An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
 
 Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
 
@@ -78,7 +78,7 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.
 5. Deploy the web app again: its security policy names the bucket's address.
 
-The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
+The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
 ### Logs and tracing
 

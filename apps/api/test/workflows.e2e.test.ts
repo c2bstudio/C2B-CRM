@@ -120,7 +120,7 @@ describe('workflows', () => {
     expect(await says()).toBe('Would email “Hi Meera”');
     await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) select gen_random_uuid(), m.workspace_id, 'workflow', 'meera@client.test', 'x', '{}', m.user_id
       from leads l join memberships m on m.workspace_id = l.workspace_id and m.role = 'owner', generate_series(1, 10) where l.id = $1`, [made.id]);
-    expect(await says()).toBe('Would send nothing: this address got all of these emails it may in a day');
+    expect(await says()).toBe('Would send nothing: a limit on emails in a day was reached');
     await pg.query(`delete from emails where to_email = 'meera@client.test'`);
     const theirs = await lead({}, other);
     expect((await call('POST', `/v1/workflows/${w.id}/test`, { recordId: theirs.id }, owner)).statusCode).toBe(404);

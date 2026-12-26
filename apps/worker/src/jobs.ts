@@ -91,6 +91,8 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '* * * * *',
     async run(db) {
       const setup = emailSetup(webhookKey());
+      // Turned off: what waits is still let go of when it is too old, with its text.
+      if (!setup) await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
       return setup ? `tried ${await forMostOfAMinute(() => sendEmails(db, setup))} emails` : 'email is not set up';
     },
   },

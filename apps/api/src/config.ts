@@ -20,7 +20,7 @@ const env = z.object({
   /** Who email comes from. Email is off when unset; the worker sends it and needs the AWS keys too. */
   EMAIL_FROM: z.string().email().optional(),
   /** The SNS topic SES reports bounces and complaints to. */
-  SES_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[\w-]+$/).optional(),
+  SES_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[\w-]+(,arn:aws:sns:[a-z0-9-]+:\d{12}:[\w-]+)?$/).optional(),
   /** Error tracking; off when unset. */
   SENTRY_DSN: z.string().url().optional(),
 });

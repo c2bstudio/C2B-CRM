@@ -120,7 +120,7 @@ it('is off without a sender and refuses half a setup', () => {
 });
 
 it('sends account mail through a region of its own, which nothing else can use up', async () => {
-  const two = emailSetup(key, { ...env, ACCOUNT_EMAIL_REGION: 'ap-southeast-1', SES_CONFIGURATION_SET: 'reports' })!;
+  const two = emailSetup(key, { ...env, ACCOUNT_EMAIL_REGION: 'ap-southeast-1', SES_CONFIGURATION_SET: 'reports', ACCOUNT_SES_CONFIGURATION_SET: 'account-reports' })!;
   const went = async (kind: string) => {
     let said = '';
     await sendEmail(two, { id: newId(), workspace_id: a.workspaceId, kind, to_email: 'c@client.test', subject: 'x', content: { heading: 'x', lines: [] }, optional: false, attempt: 1, business: 'Alpha', reply_to: null } as Parameters<typeof sendEmail>[1],
@@ -131,7 +131,7 @@ it('sends account mail through a region of its own, which nothing else can use u
       });
     return said;
   };
-  for (const kind of ['password_reset', 'verify_email', 'billing']) expect(await went(kind), kind).toBe('ap-southeast-1 ap-southeast-1 undefined');
+  for (const kind of ['password_reset', 'verify_email', 'billing']) expect(await went(kind), kind).toBe('ap-southeast-1 ap-southeast-1 account-reports');
   for (const kind of ['workflow', 'document', 'invitation', 'booking']) expect(await went(kind), kind).toBe('ap-south-1 ap-south-1 reports');
 });
 
@@ -389,5 +389,5 @@ it('lets a workflow write ten a day to one address, and nobody who was deleted m
   for (let i = 0; i < 11; i++) await as(a.ownerId, (tx) => tx.insert(leads).values({ id: newId(), workspaceId: a.workspaceId, name: `Flood ${i}`, email: 'victim@client.test' }));
   await runWorkflows(db, 20_000);
   expect((await pg.query(`select 1 from emails where to_email = 'victim@client.test'`)).rows).toHaveLength(10);
-  expect((await pg.query(`select 1 from workflow_run_steps where detail = 'Sent nothing: this address got all of these emails it may in a day'`)).rows).toHaveLength(1);
+  expect((await pg.query(`select 1 from workflow_run_steps where detail = 'Sent nothing: a limit on emails in a day was reached'`)).rows).toHaveLength(1);
 });

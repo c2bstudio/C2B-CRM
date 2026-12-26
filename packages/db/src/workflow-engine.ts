@@ -100,7 +100,8 @@ export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type'
 /** Why nothing would be sent, or null. */
 const unsendable = (person: WorkflowPerson | null): string | null =>
   !person?.email ? 'there is no email address' : person.stopped ? 'this address asked for no more email, or does not work'
-    : person.full ? (person.full === 'address' ? 'this address got all of these emails it may in a day' : 'your workflows sent all the emails they may in a day') : null;
+    // Not which limit: the one for the address counts other workspaces too, whose mail is not theirs to know about.
+    : person.full ? 'a limit on emails in a day was reached' : null;
 /** {person} is who it goes to, {name} the record. */
 const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => plainName(k === 'name' ? record.name : person));
 

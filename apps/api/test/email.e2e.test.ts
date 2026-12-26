@@ -17,6 +17,7 @@ let ip = 0;
 let owner = '';
 const PASSWORD = 'long enough pass';
 const TOPIC = 'arn:aws:sns:ap-south-1:123456789012:ses-events';
+const SECOND = 'arn:aws:sns:ap-southeast-1:123456789012:account-events';
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object | string, token = owner, headers = {}) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.52.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), ...headers } });
 interface Row { id: string; kind: string; to_email: string; subject: string; content: EmailContent | null; status: string }
@@ -24,7 +25,7 @@ const mails = async (kind: string) => (await pg.query<Row>(`select id, kind, to_
 const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-in', { email, password }, '');
 
 beforeAll(async () => {
-  ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: TOPIC } }));
+  ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: `${TOPIC},${SECOND}` } }));
   owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
 });
 afterAll(() => app?.close());
@@ -207,7 +208,7 @@ describe('reports from SES', () => {
   it('are taken only when Amazon signed them, for our topic, just now', async () => {
     expect((await post(note())).statusCode).toBe(204);
     for (const bad of [
-      { ...note(), Message: '{"changed":1}' }, note({ TopicArn: `${TOPIC}x` }), note({ Timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString() }),
+      { ...note(), Message: '{"changed":1}' }, note({ TopicArn: `${TOPIC}x` }), note({ TopicArn: `${TOPIC},${SECOND}` }), note({ TopicArn: SECOND }), note({ Timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString() }),
       { ...note(), SignatureVersion: '1' }, { ...note(), SigningCertURL: 'https://evil.example.com/SimpleNotificationService-abc123.pem' },
       { ...note(), SigningCertURL: 'https://sns.ap-south-1.amazonaws.com.evil.com/SimpleNotificationService-a.pem' }, { ...note(), SigningCertURL: 'https://sns.s3-us-west-2.amazonaws.com/SimpleNotificationService-abc123.pem' }, { Type: 'Notification' }, { Type: { toString: 1 } }, [], 'x' as unknown as object,
       sign({ Type: 'SubscriptionConfirmation', MessageId: 'm', TopicArn: TOPIC, Message: 'x', Timestamp: new Date().toISOString(), Token: 't', SubscribeURL: 'https://evil.example.com/?Action=ConfirmSubscription&x' }),
@@ -216,6 +217,8 @@ describe('reports from SES', () => {
     const confirm = 'https://sns.ap-south-1.amazonaws.com/?Action=ConfirmSubscription&TopicArn=x&Token=t';
     expect((await post(sign({ Type: 'SubscriptionConfirmation', MessageId: 'm', TopicArn: TOPIC, Message: 'x', Timestamp: new Date().toISOString(), Token: 't', SubscribeURL: confirm }))).statusCode).toBe(204);
     expect(fetched).toEqual([url, confirm]);
+    // The second region's topic, with the certificate of its own region.
+    expect((await post({ ...note({ TopicArn: SECOND }), SigningCertURL: url.replace('ap-south-1', 'ap-southeast-1') })).statusCode).toBe(204);
   });
 
   it('stop email to an address that bounced for good', async () => {
