@@ -200,6 +200,12 @@ it('disconnects', async () => {
   expect((await drop(revision)).statusCode).toBe(204);
   expect((await call('GET', '/v1/payment-account')).json().account.closing).toBe(true);
   expect(await code(call('POST', `/v1/invoices/${await issue()}/payment-link`, { id: newId(), amountPaise: 5000 }))).toBe('409 not_connected');
+  // Taken up again before the worker is done: another connection, with another secret, and the old links are still cancelled.
+  const again = (await call('PUT', '/v1/payment-account', keys({ expectedRevision: revision + 1 }))).json() as PaymentAccount;
+  expect(again).toMatchObject({ closing: false });
+  expect([again.id === account.id, again.webhookSecret === account.webhookSecret]).toEqual([false, false]);
+  expect((await pg.query("select distinct state, key_secret is not null as kept from payment_links where account_id = $1 and state in ('making', 'open', 'cancelling')", [account.id])).rows).toEqual([{ state: 'cancelling', kept: true }]);
+  expect((await drop(again.revision)).statusCode).toBe(204);
   // The worker is done: nothing is connected, and the same place takes keys again.
   await pg.query('update payment_accounts set key_secret = null, disconnected_at = now()');
   expect((await call('GET', '/v1/payment-account')).json()).toEqual({ account: null });
@@ -225,7 +231,7 @@ it('disconnects', async () => {
 
 it('gives another Razorpay account another webhook address', async () => {
   const had = (await call('GET', '/v1/payment-account')).json().account as PaymentAccount;
-  await pg.query("update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')");
+  await pg.query("update payment_links set state = 'closed', key_id = null, key_secret = null where state in ('making', 'open', 'cancelling')");
   // One made with the present connection, which the new keys do not see.
   await pg.query("update payment_links set provider_id = 'plink_seen' where account_id = $1", [had.id]);
   linkSays = 503;

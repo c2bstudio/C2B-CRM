@@ -28,7 +28,9 @@ insert into plans values
 -- itself, so nobody is held to a limit for long while the worker stands still, Razorpay is away or its keys are gone.
 create table billing_state (
   only_one boolean primary key default true check (only_one),
-  enforced_until timestamptz
+  enforced_until timestamptz,
+  -- Razorpay would not sell a plan the last time somebody tried, by a fault of our own setup.
+  refused_at timestamptz
 );
 insert into billing_state default values;
 
@@ -285,7 +287,18 @@ create function plan_now() returns jsonb
 create function billing_enforce(p_on boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
-  as $$ update billing_state set enforced_until = case when p_on then now() + interval '1 day' end $$;
+  as $$
+    update billing_state b set enforced_until = case when p_on and (b.refused_at is null or b.refused_at < now() - interval '1 day') then now() + interval '1 day' end
+  $$;
+
+/** Whether Razorpay sold a plan just now. Keys that can only read prove nothing: while no larger plan can be bought, nobody is held to theirs. Tried again after a day. */
+create function billing_sells(p_ok boolean) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then b.enforced_until end
+      where app_actor_id() is null and (not p_ok or b.refused_at is not null)
+  $$;
 
 -- Telling the agency ---------------------------------------------------------
 
@@ -450,8 +463,8 @@ begin
   end if;
 end $$;
 
-/** Notes a payment to us once, numbers its invoice, and fills the wallet when it was a top-up. */
-create function billing_paid(p_charge uuid, p_about uuid, p_payment text, p_currency text, p_amount bigint, p_at timestamptz, p_seller jsonb default '{}') returns boolean
+/** Notes a payment to us once, numbers its invoice, and fills the wallet when it was a top-up. p_kind (plan, top_up) says what p_about names: the ids come from two screens, and could be the same. */
+create function billing_paid(p_charge uuid, p_kind text, p_about uuid, p_payment text, p_currency text, p_amount bigint, p_at timestamptz, p_seller jsonb default '{}') returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -459,15 +472,16 @@ declare
   agency uuid;
   way text;
   said text;
-  top boolean := false;
+  top boolean := p_kind = 'top_up';
   year integer := extract(year from (p_at at time zone 'Asia/Kolkata') - interval '3 months')::int;
 begin
   if app_actor_id() is not null then return false; end if;
-  select s.agency_id, s.gateway, format('%s plan, %s', initcap(s.plan), s.period) into agency, way, said from subscriptions s where s.id = p_about;
-  if not found then
-    select t.agency_id, t.gateway, 'Wallet top-up', true into agency, way, said, top from wallet_top_ups t where t.id = p_about;
-    if not found then return false; end if;
+  if top then
+    select t.agency_id, t.gateway, 'Wallet top-up' into agency, way, said from wallet_top_ups t where t.id = p_about;
+  elsif p_kind = 'plan' then
+    select s.agency_id, s.gateway, format('%s plan, %s', initcap(s.plan), s.period) into agency, way, said from subscriptions s where s.id = p_about;
   end if;
+  if agency is null then return false; end if;
   if exists (select from billing_charges c where c.gateway = way and c.payment_id = p_payment) then return true; end if;
   perform pg_advisory_xact_lock(hashtextextended('billing:' || agency::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('billing-number:' || year::text, 0));
@@ -631,7 +645,7 @@ declare
   f regprocedure;
   jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim', 'wallet_return'];
   shared text[] := array['subscription_told', 'subscription_replaced', 'top_up_closed', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
-  app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made'];
+  app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made', 'billing_sells'];
   own  text[] := array['plan_of', 'limits_on', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (jobs || shared || app || own) loop

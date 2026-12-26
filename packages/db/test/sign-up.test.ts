@@ -53,6 +53,36 @@ it('writes to nobody from a workspace without a confirmed owner', async () => {
   expect(await queue(a.ownerId, a)).toBe('pending');
 });
 
+it('keeps what a visitor is told about their meeting until an owner has confirmed an address', async () => {
+  const w = await seedWorkspaceWithOwner(db, 'Chitra');
+  const [page, lead] = [newId(), newId()];
+  await pg.query(`insert into booking_pages (id, workspace_id, owner_id, name, time_zone, hours) values ($1, $2, $3, 'Call', 'UTC', '[[],[],[],[],[],[],[]]')`, [page, w.workspaceId, w.ownerId]);
+  await pg.query(`insert into leads (id, workspace_id, name) values ($1, $2, 'Vera')`, [lead, w.workspaceId]);
+  const book = async (hours: number, email = 'v@visitor.test') => {
+    const id = newId();
+    await pg.query(`insert into bookings (id, workspace_id, page_id, lead_id, name, email, starts_at, ends_at, time_zone, create_hash)
+      values ($1, $2, $3, $4, 'Vera', $5, now() + make_interval(hours => $6), now() + make_interval(hours => $6, mins => 30), 'UTC', sha256('x'))`, [id, w.workspaceId, page, lead, email, hours]);
+    await withoutTenant(db, (tx) => tx.execute(sql`select booking_email(${id}::uuid, 'Booked', '{}'::jsonb, 'Tomorrow', '{}'::jsonb)`));
+    return id;
+  };
+  const mails = async (id: string) => (await pg.query<{ m: string }>(`select kind || ' ' || status || ' ' || case when status <> 'pending' then '' when next_at <= now() then 'now' else round(extract(epoch from next_at - now()) / 3600)::text end as m
+    from emails where about_id = $1 order by kind`, [id])).rows.map((r) => r.m.trim());
+  const [far, near, past] = [await book(100), await book(30), await book(40)];
+  expect(await mails(far)).toEqual(['booking pending 124', 'booking_reminder pending 124']);
+  await pg.query(`update bookings set starts_at = starts_at - interval '20 days', ends_at = ends_at - interval '20 days' where id = $1`, [past]);
+  await pg.query(`update emails set status = 'pending', content = '{}', next_at = (select starts_at + interval '1 day' from bookings where id = $1) where about_id = $1`, [past]);
+  await pg.query(`update bookings set starts_at = now() + interval '20 hours', ends_at = now() + interval '21 hours' where id = $1`, [near]);
+  await pg.query(`update emails set status = 'pending', content = '{}', next_at = (select starts_at + interval '1 day' from bookings where id = $1) where about_id = $1`, [near]);
+  // Over before anyone confirmed: nobody is told any more.
+  await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
+  expect(await mails(past)).toEqual(['booking cancelled', 'booking_reminder cancelled']);
+  await start('7'.repeat(64), w);
+  expect(await confirm('7'.repeat(64))).toBe(true);
+  // A reminder within the day would say what the confirmation says.
+  expect(await mails(near)).toEqual(['booking pending now', 'booking_reminder cancelled']);
+  expect(await mails(far)).toEqual(['booking pending now', 'booking_reminder pending 76']);
+});
+
 it('ends a trial once, when plans are enforced', async () => {
   const end = async () => rows<{ n: number }>(await asJobRunner(db, (tx) => tx.execute(sql`select trials_end() as n`)))[0]!.n;
   await pg.query("update agencies set trial_ends_at = now() - interval '1 minute' where id = $1", [a.agencyId]);

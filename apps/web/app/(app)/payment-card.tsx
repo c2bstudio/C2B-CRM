@@ -127,7 +127,7 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
         )}
         {state === 'cancelling' && <p role="status" className="text-sm text-muted-foreground">Cancelling the payment link…</p>}
         {state === 'closed' && invoice.status === 'sent' && owed > 0 && <p role="status" className="text-sm text-muted-foreground">The last payment link no longer works: it was cancelled or ran out. Make a new one if the client is to pay online.</p>}
-        {state === 'failed' && <p role="alert" className="text-sm text-destructive">No payment link: {link!.error}</p>}
+        {state === 'failed' && <p role="alert" className="text-sm text-destructive">Payment link: {link!.error}</p>}
         {(failed ?? error) && <div role="alert" className="grid gap-2 text-sm text-destructive">{failed ?? error}{!data && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
         {canWrite && data && invoice.status !== 'void' && owed > 0 && (
           <div className="flex flex-wrap gap-2">

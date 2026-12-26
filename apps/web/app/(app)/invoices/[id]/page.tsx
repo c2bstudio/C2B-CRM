@@ -72,7 +72,8 @@ function InvoiceView({ id }: { id: string }) {
   const [refreshing, setRefreshing] = useState(false);
   /** The payments changed while something here was not saved: the latest is loaded after that. */
   const [behind, setBehind] = useState(false);
-  const refreshingNow = useRef(false);
+  /** The number of the refresh that is under way, 0 for none. */
+  const refreshingNow = useRef(0);
   /** Bumped by every load of the invoice: an older answer, or an older failure, changes nothing. */
   const loads = useRef(0);
   const [dirty, setDirty] = useState(false);
@@ -166,11 +167,12 @@ function InvoiceView({ id }: { id: string }) {
   /** Loads the stored invoice over a stale one; until it lands, writes stay locked. */
   async function refresh() {
     // One at a time, so a second answer never lands over edits made after the first.
-    if (!invoice || refreshingNow.current) return;
-    refreshingNow.current = true;
+    // Unless a reload has overtaken that one: then its answer no longer counts.
+    if (!invoice || (refreshingNow.current && refreshingNow.current === loads.current)) return;
     setRefreshing(true);
     setStale(true);
     const n = ++loads.current;
+    refreshingNow.current = n;
     try {
       const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
       if (!here.current || n !== loads.current) return;
@@ -181,8 +183,10 @@ function InvoiceView({ id }: { id: string }) {
     } catch {
       if (here.current && n === loads.current) setError(CHANGED_NOT_LOADED);
     } finally {
-      refreshingNow.current = false;
-      if (here.current) setRefreshing(false);
+      if (refreshingNow.current === n) {
+        refreshingNow.current = 0;
+        if (here.current) setRefreshing(false);
+      }
     }
   }
 

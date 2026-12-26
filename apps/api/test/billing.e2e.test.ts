@@ -34,6 +34,7 @@ let down = false;
 /** The customer pays in the moment that Razorpay is asked to cancel. */
 let paysJustBefore = false;
 let answersKeys = 200;
+let sells = 200;
 let busy = false;
 const razorpay = (async (input: string, init: RequestInit) => {
   if (down) throw new TypeError('fetch failed');
@@ -44,6 +45,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
   const no = (description: string) => say(400, { error: { description } });
   if (what === 'plans' && init.method === 'GET') return say(answersKeys, { items: [] });
   if (what === 'plans') { const p = { id: `plan_${plansThere.length + 1}`, ...body }; plansThere.push(p); return say(200, p); }
+  if (what === 'subscriptions' && init.method === 'POST' && !id && sells !== 200) return say(sells, {});
   if (what === 'invoices') {
     const [n, skip] = [Number(url.searchParams.get('count') ?? 10), Number(url.searchParams.get('skip') ?? 0)];
     return say(200, { items: bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')).slice(skip, skip + n) });
@@ -121,7 +123,7 @@ beforeAll(async () => {
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
   member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
 });
-beforeEach(() => { down = false; busy = false; paysJustBefore = false; answersKeys = 200; });
+beforeEach(() => { down = false; busy = false; paysJustBefore = false; answersKeys = 200; sells = 200; });
 afterAll(() => app?.close());
 
 it('shows the plans to anyone, and money only to owners of the account', async () => {
@@ -300,6 +302,30 @@ it('limits nobody by keys that do not work, and changes nothing while Razorpay i
   await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('BILLING_RAZORPAY_KEY_ID');
   expect(await enforced()).toBe(false);
   answersKeys = 200;
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(true);
+});
+
+it('limits nobody while Razorpay will not sell a plan', async () => {
+  const enforced = async () => ((await call('GET', '/v1/billing/plan')).json() as PlanStatus).enforced;
+  const buy = () => pick('starter');
+  await runBilling(db, KEYS, razorpay);
+  // Away or busy says nothing about our setup.
+  sells = 503;
+  expect((await buy()).statusCode).toBe(502);
+  expect(await enforced()).toBe(true);
+  // The keys read plans, but may not sell one.
+  sells = 401;
+  expect((await buy()).statusCode).toBe(502);
+  expect(await enforced()).toBe(false);
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(false);
+  sells = 200;
+  expect((await buy()).statusCode).toBe(200);
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(true);
+  // Nobody tried again: after a day it is given another chance.
+  await pg.query("update billing_state set refused_at = now() - interval '25 hours', enforced_until = null");
   await runBilling(db, KEYS, razorpay);
   expect(await enforced()).toBe(true);
 });

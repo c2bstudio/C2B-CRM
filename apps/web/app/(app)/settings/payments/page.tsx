@@ -57,7 +57,7 @@ function PaymentSettings({ canManage }: { canManage: boolean }) {
       {account === undefined && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
       {features && !features.payments && <Alert><AlertTitle>Online payments are not set up on this server yet. You can still record payments on invoices by hand.</AlertTitle></Alert>}
       {account?.refused && <Alert variant="destructive"><AlertTitle>Razorpay refused these keys. Make new ones in Razorpay and enter them here.</AlertTitle></Alert>}
-      {account?.closing && <Alert><AlertTitle>Disconnecting: open payment links are being cancelled first.</AlertTitle></Alert>}
+      {account?.closing && <Alert><AlertTitle>Disconnecting: open payment links are being cancelled first. Connecting again starts a new connection, with a new webhook address and secret to enter in Razorpay.</AlertTitle></Alert>}
       {account !== undefined && features?.payments && (canManage || account) && <KeysForm key={version} account={account} canManage={canManage} waiting={busy} onSaving={setSaving} onSaved={(a) => { gen.current++; setAccount(a); }} />}
       {account === null && !canManage && <p className="text-sm text-muted-foreground">Not connected. An owner or admin can connect Razorpay.</p>}
       {account?.webhookSecret && <WebhookCard account={account} />}

@@ -302,6 +302,40 @@ it('leaves nothing to pay when the keys are forgotten while a worker stands stil
   }
 });
 
+it('cancels the links of a connection that was replaced, and takes no word on them but Razorpay’s own', async () => {
+  const [unpaid, paid] = [await issue(), await issue()];
+  await run();
+  const [l1, l2] = [await link(unpaid), await link(paid)];
+  await pg.query('update payment_accounts set closing = true');
+  const next = newId();
+  await pg.query('update payment_accounts set id = $1, closing = false', [next]);
+  const keys = async () => (await pg.query<{ n: number }>("select count(*)::int as n from payment_links where key_secret is not null and state = 'cancelling'")).rows[0]!.n;
+  expect(await keys()).toBe(2);
+  // Whoever knew the old secret can neither call an invoice paid nor stop the cancelling.
+  expect(await told(l1.id, 'pay_forged', 10_000)).toBe(false);
+  await withoutTenant(db, (tx) => tx.execute(sql`select payment_link_closed(${account}::uuid, ${l1.id}::uuid)`));
+  expect([await invoiceNow(unpaid), (await link(unpaid)).state]).toEqual([{ status: 'sent', paid: 0, back: 0 }, 'cancelling']);
+  Object.assign(kept.get(l2.id)!, { status: 'paid', payments: [{ payment_id: 'pay_true', amount: '10000', method: 'upi', status: 'captured', created_at: 1_797_000_000 }] });
+  await run();
+  expect([(await link(unpaid)).state, kept.get(l1.id)!.status, (await invoiceNow(paid)).status, await keys()]).toEqual(['closed', 'cancelled', 'paid', 0]);
+  expect(await told(l1.id, 'pay_forged', 10_000)).toBe(false);
+  await pg.query('update payment_accounts set id = $1', [account]);
+});
+
+it('keeps the present keys until a late link is cancelled whose own keys were revoked', async () => {
+  const invoice = await issue();
+  await run();
+  const { id } = await link(invoice);
+  await pg.query("update payment_links set state = 'cancelling', key_id = 'rzp_test_revoked99', key_secret = $2 where id = $1", [id, sealCredential(key, a.workspaceId, 'revoked')]);
+  await pg.query('update payment_accounts set closing = true');
+  const withOld = (async (input: string, init: RequestInit) => ((init.headers as Record<string, string>).authorization === `Basic ${Buffer.from('rzp_test_revoked99:revoked').toString('base64')}`
+    ? new Response('{}', { status: 401 }) : go(input, init))) as unknown as typeof fetch;
+  for (let i = 0; i < 3; i++) { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, withOld); }
+  expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
+  expect((await pg.query('select key_secret from payment_accounts')).rows).toEqual([{ key_secret: null }]);
+  await pg.query('update payment_accounts set key_secret = $1, closing = false, disconnected_at = null', [sealCredential(key, a.workspaceId, 'shhh')]);
+});
+
 it('holds amounts and states to what they can be', async () => {
   const invoice = await issue();
   const add = (set: Record<string, unknown>, rule: RegExp) => {

@@ -58,7 +58,9 @@ const run = async (what: typeof trouble) => {
   trouble = 'none';
   return n;
 };
-const refund = (payment: string, id: string) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${account}::uuid, ${payment}, ${id}, 1000, now())`));
+/** The connection that made a link: a signed call names it. */
+const madeBy = async (link: string) => (await pg.query<{ id: string }>('select account_id as id from payment_links where id = $1', [link])).rows[0]!.id;
+const refund = async (link: string, payment: string, id: string) => { const by = await madeBy(link); return withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${by}::uuid, ${payment}, ${id}, 1000, now())`)); };
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -79,7 +81,8 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     if (at % parts !== part) continue;
     links.clear();
     await pg.query(`update payment_links set state = 'closed' where state in ('making', 'open', 'cancelling')`);
-    const connect = () => pg.query(`update payment_accounts set closing = false, disconnected_at = null, refused = false, key_secret = $1`, [sealCredential(key, w.workspaceId, 'shhh')]);
+    // Taken up again while disconnecting, it is another connection, as in the API.
+    const connect = () => pg.query(`update payment_accounts set id = case when closing then gen_random_uuid() else id end, closing = false, disconnected_at = null, refused = false, key_secret = $1`, [sealCredential(key, w.workspaceId, 'shhh')]);
     await connect();
     const invoice = newId();
     const items = JSON.stringify([{ description: 'Work', qty: 1, unitPaise: TOTAL, taxRateBp: 0 }]);
@@ -120,11 +123,13 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
         if (open) Object.assign(open, { status: 'paid', payments: [{ payment_id: `pay_${open.reference_id}`, amount: String(open.amount), method: 'upi', status: 'captured', created_at: Math.floor(Date.now() / 1000) }] });
       } else if (e === 'Razorpay tells us') {
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
-          await withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${account}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now())`));
-          known.add(id);
+          const by = await madeBy(link.reference_id);
+          await withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${by}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now())`));
+          // Word of an old connection's link counts once Razorpay has confirmed it to us.
+          if ((await pg.query('select from payment_links l join payment_accounts a on a.id = l.account_id where l.id = $1', [link.reference_id])).rows.length) known.add(id);
         }
       } else if (e === 'Razorpay refunds part') {
-        for (const { id } of paidAtRazorpay()) { refunds.add(id); await refund(id, `rfnd_${id}`); await refund(id, `rfnd_${id}`); }
+        for (const { link, id } of paidAtRazorpay()) { refunds.add(id); for (let twice = 0; twice < 2; twice++) await refund(link.reference_id, id, `rfnd_${id}`); }
       } else if (e === 'worker runs') await run('none');
       else if (e === 'worker gets no answer') await run('lost');
       else if (e === 'worker is refused') await run('keys');

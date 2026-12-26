@@ -2011,6 +2011,7 @@ export const plans = pgTable('plans', {
 export const billingState = pgTable('billing_state', {
   onlyOne: boolean('only_one').primaryKey().default(true),
   enforcedUntil: ts('enforced_until'),
+  refusedAt: ts('refused_at'),
 }, () => [check('billing_state_only_one_check', sql`only_one`)]);
 
 export const subscriptions = pgTable('subscriptions', {

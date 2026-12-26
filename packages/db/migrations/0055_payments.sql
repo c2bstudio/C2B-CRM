@@ -87,6 +87,20 @@ begin
 end $$;
 create trigger trg_payment_links_account before insert on payment_links for each row execute function payment_links_need_account();
 
+/** Another connection takes the place of this one: its links take the keys along, to be cancelled with those. */
+create function payment_links_keep_keys() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update payment_links l set state = 'cancelling', key_id = coalesce(l.key_id, old.key_id), key_secret = coalesce(l.key_secret, old.key_secret),
+      tries = 0, next_at = case when l.state = 'making' then l.next_at else now() end
+    where l.workspace_id = new.workspace_id and l.account_id = old.id and l.state = any (array['making', 'open', 'cancelling']);
+  return null;
+end $$;
+create trigger trg_payment_accounts_replaced after update of id on payment_accounts for each row
+  when (new.id <> old.id and old.key_secret is not null) execute function payment_links_keep_keys();
+
 create table payments (
   id           uuid primary key,
   workspace_id uuid not null references workspaces (id) on delete restrict,
@@ -398,6 +412,8 @@ declare
   waits interval[] := array['30 seconds', '1 minute', '5 minutes', '15 minutes', '1 hour', '3 hours', '6 hours', '12 hours'];
   waited interval;
 begin
+  -- The account before its links, as whoever disconnects or replaces it does.
+  perform from payment_accounts a join payment_links x on x.workspace_id = a.workspace_id where x.id = p_id for no key update of a;
   select * into l from payment_links x where x.id = p_id for update;
   if not found then return; end if;
   -- Made by a worker that stood still, after another one found nothing to cancel: a client could pay it, so it is cancelled.
@@ -436,8 +452,8 @@ begin
       or (l.state = 'cancelling' and (l.key_secret is not null or exists (select from payment_accounts a where a.workspace_id = l.workspace_id and a.closing)))) then
     -- These keys open nothing any more, and nobody will give us others. A link still to be cancelled
     -- otherwise waits for new keys, because a client can pay it until then.
-    update payment_links x set state = case when x.state = 'making' then 'failed' else 'closed' end, key_id = null, key_secret = null,
-        error = case when x.state = 'making' then 'Razorpay refused the keys' end where x.id = p_id;
+    update payment_links x set state = 'failed', key_id = null, key_secret = null,
+        error = case when x.state = 'making' then 'Razorpay refused the keys' else 'Razorpay refused the keys, so this link could not be cancelled. Cancel it in Razorpay.' end where x.id = p_id;
   else
     -- No answer does not mean no link: one we stop making is looked for and cancelled, however long that takes.
     update payment_links x set state = case when x.state = 'making' and x.tries >= cardinality(waits) then 'cancelling' else x.state end where x.id = p_id;
@@ -448,10 +464,10 @@ end $$;
 /**
  * A payment on one of our links, told by Razorpay or found by the worker. The
  * same payment twice counts once. False when it is not for a link this
- * connection made. p_id names the payment when it is new.
+ * connection made. p_id names the payment when it is new; p_verified: Razorpay said so when we asked, not only in a signed call.
  * This and the two below are for Razorpay's signed calls and the worker, never for a person.
  */
-create function payment_received(p_id uuid, p_account uuid, p_link uuid, p_provider text, p_payment text, p_amount bigint, p_currency text, p_channel text, p_at timestamptz) returns boolean
+create function payment_received(p_id uuid, p_account uuid, p_link uuid, p_provider text, p_payment text, p_amount bigint, p_currency text, p_channel text, p_at timestamptz, p_verified boolean default false) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -461,6 +477,12 @@ begin
   if app_actor_id() is not null then return false; end if;
   select x.* into l from payment_links x where x.id = p_link and x.account_id = p_account;
   if not found or l.currency <> p_currency or p_amount <= 0 or p_payment is null then return false; end if;
+  -- Whoever knew the secret of a connection that was replaced could sign this, so Razorpay is asked. One that nobody
+  -- could cancel can only be told this way.
+  if not p_verified and not (l.state = 'failed' and l.provider_id is not null and l.provider_id is not distinct from p_provider) and not exists (select from payment_accounts a where a.id = p_account) then
+    update payment_links x set next_at = now() where x.id = l.id and x.state = 'cancelling';
+    return exists (select from payments p where p.workspace_id = l.workspace_id and p.provider_id = p_payment);
+  end if;
   -- One at a time with word of a refund of it.
   perform pg_advisory_xact_lock(hashtextextended('razorpay_payment:' || p_payment, 0));
   perform from invoices i where i.workspace_id = l.workspace_id and i.id = l.invoice_id for update;
@@ -522,6 +544,8 @@ create function payment_link_closed(p_account uuid, p_link uuid) returns void
   as $$
     update payment_links x set state = 'closed', key_id = null, key_secret = null
       where x.id = p_link and x.account_id = p_account and x.state = any (array['making', 'open', 'cancelling']) and app_actor_id() is null
+        -- One of a connection that was replaced is closed by the worker, once Razorpay confirms it.
+        and exists (select from payment_accounts a where a.id = p_account)
   $$;
 
 /** Forgets the keys of accounts being disconnected, once none of their links needs them, and early refunds whose payment never came. */
@@ -538,7 +562,8 @@ begin
     from payment_accounts a where a.workspace_id = l.workspace_id and a.closing and l.state = any (array['making', 'open']);
   delete from payment_refunds_early e where e.created_at < now() - interval '30 days';
   update payment_accounts a set key_secret = null, disconnected_at = now(), refused = false, revision = a.revision + 1 where a.closing and a.disconnected_at is null
-    and not exists (select from payment_links l where l.workspace_id = a.workspace_id and l.key_secret is null and l.state = any (array['making', 'open', 'cancelling']));
+    -- Also while one has keys of its own: should Razorpay refuse those, these can still cancel it.
+    and not exists (select from payment_links l where l.workspace_id = a.workspace_id and l.account_id = a.id and l.state = any (array['making', 'open', 'cancelling']));
   get diagnostics n = row_count;
   return n;
 end $$;
@@ -571,11 +596,11 @@ create or replace function document_json(p_workspace uuid, p_invoice uuid, p_quo
   $$;
 
 revoke all on function payment_links_need_account(), invoice_add_up(uuid, uuid), payments_follow(), payment_refunds_follow(), invoice_links_follow(), payment_link_claim(integer),
-  payment_link_done(uuid, integer, text, bytea, text, text, text, text), payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz),
-  payment_refunded(uuid, text, text, bigint, timestamptz), payment_link_closed(uuid, uuid), payment_accounts_sweep() from public;
+  payment_link_done(uuid, integer, text, bytea, text, text, text, text), payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean),
+  payment_refunded(uuid, text, text, bigint, timestamptz), payment_link_closed(uuid, uuid), payment_accounts_sweep(), payment_links_keep_keys() from public;
 grant execute on function invoice_add_up(uuid, uuid) to auth_definer;
 grant execute on function payment_link_claim(integer), payment_link_done(uuid, integer, text, bytea, text, text, text, text), payment_accounts_sweep() to job_runner;
-grant execute on function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz), payment_link_closed(uuid, uuid) to app_user, job_runner;
+grant execute on function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean), payment_link_closed(uuid, uuid) to app_user, job_runner;
 grant execute on function payment_refunded(uuid, text, text, bigint, timestamptz) to app_user;
 alter function payment_links_need_account() owner to auth_definer;
 alter function payments_follow() owner to auth_definer;
@@ -583,7 +608,8 @@ alter function payment_refunds_follow() owner to auth_definer;
 alter function invoice_links_follow() owner to auth_definer;
 alter function payment_link_claim(integer) owner to auth_definer;
 alter function payment_link_done(uuid, integer, text, bytea, text, text, text, text) owner to auth_definer;
-alter function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz) owner to auth_definer;
+alter function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean) owner to auth_definer;
 alter function payment_refunded(uuid, text, text, bigint, timestamptz) owner to auth_definer;
 alter function payment_link_closed(uuid, uuid) owner to auth_definer;
 alter function payment_accounts_sweep() owner to auth_definer;
+alter function payment_links_keep_keys() owner to auth_definer;

@@ -26,7 +26,7 @@ const planNow = async () => (await pg.query<{ plan: string }>('select plan from 
 const start = async (plan = 'growth', who = a.ownerId) => { const id = newId(); const [s] = await as(who, sql`select (subscription_start(${id}, ${plan}, 'monthly', 'razorpay')).id`); return s?.id ? id : null; };
 const told = (id: string, status: string, over: { plan?: string; gateway?: string } = {}) =>
   job(sql`select subscription_told(${id}::uuid, ${over.gateway ?? `sub_${id.slice(-8)}`}, ${status}, ${over.plan ?? null}, null, now() + interval '1 month', null) as ok`).then((r) => r[0]!.ok);
-const paid = (about: string, payment: string, paise: number, at = '2026-12-01T10:00:00Z') => job(sql`select billing_paid(${newId()}::uuid, ${about}::uuid, ${payment}, 'INR', ${paise}, ${at}::timestamptz) as ok`).then((r) => r[0]!.ok);
+const paid = (about: string, payment: string, paise: number, at = '2026-12-01T10:00:00Z', kind = 'plan') => job(sql`select billing_paid(${newId()}::uuid, ${kind}, ${about}::uuid, ${payment}, 'INR', ${paise}, ${at}::timestamptz) as ok`).then((r) => r[0]!.ok);
 const topUp = async (paise = 50_000) => { const id = newId(); await as(a.ownerId, sql`select top_up_start(${id}, ${paise}, 'razorpay')`); return id; };
 const spend = (paise: number, ref: string) => job(sql`select wallet_spend(${a.workspaceId}::uuid, 'sms', 1, ${paise}, ${ref}) as r`).then((r) => r[0]!.r);
 const balance = async () => Number((await pg.query<{ n: string }>('select balance_paise as n from wallets where agency_id = $1', [agency])).rows[0]?.n);
@@ -119,7 +119,7 @@ it('lets nobody give themselves a plan or money', async () => {
   // What the payment company says is taken from it, not from someone signed in.
   const mine = (await start('agency'))!;
   expect((await as(a.ownerId, sql`select subscription_told(${mine}::uuid, 'sub_made_up', 'active', 'agency', 'monthly', now() + interval '1 year', null) as ok`))[0]!.ok).toBe(false);
-  expect((await as(a.ownerId, sql`select billing_paid(${newId()}::uuid, ${mine}::uuid, 'pay_made_up', 'INR', 100, now()) as ok`))[0]!.ok).toBe(false);
+  expect((await as(a.ownerId, sql`select billing_paid(${newId()}::uuid, 'plan', ${mine}::uuid, 'pay_made_up', 'INR', 100, now()) as ok`))[0]!.ok).toBe(false);
   expect((await as(a.ownerId, sql`select wallet_spend(${b.workspaceId}::uuid, 'sms', 1, 1, 'x') as r`))[0]!.r).toBe('empty');
   await refused(as(a.ownerId, sql`select wallet_return('sms', 'x')`), /permission denied/);
   expect(await planNow()).toBe('free');
@@ -220,8 +220,12 @@ it('numbers what was paid without gaps, once each, by the Indian financial year'
 
 it('fills the wallet once, spends no more than there is, and gives back', async () => {
   const t = await topUp();
-  await paid(t, 'pay_w1', 50_000);
-  await paid(t, 'pay_w1', 50_000);
+  // The same id for a plan, in another agency: a top-up stays a top-up.
+  await as(b.ownerId, sql`select subscription_start(${t}, 'growth', 'monthly', 'razorpay')`, b);
+  expect(await paid(t, 'pay_w1', 50_000, undefined, 'top_up')).toBe(true);
+  await paid(t, 'pay_w1', 50_000, undefined, 'top_up');
+  expect((await pg.query("select agency_id, kind from billing_charges where payment_id = 'pay_w1'")).rows).toEqual([{ agency_id: agency, kind: 'top_up' }]);
+  await pg.query('delete from subscriptions where id = $1', [t]);
   expect(await balance()).toBe(50_000);
   // Someone who may only look spends nothing.
   await pg.query('update billing_state set enforced_until = null');

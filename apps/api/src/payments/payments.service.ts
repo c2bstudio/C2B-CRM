@@ -73,7 +73,8 @@ export class PaymentsService {
     });
     if ((had?.revision ?? null) !== input.expectedRevision) throw stale();
     if (!input.keySecret && had?.keyId !== input.keyId) throw new BadRequestException({ error: { code: 'invalid_input', message: 'keySecret: Enter the key secret that belongs to this key id' } });
-    let sameAccount = had?.keyId === input.keyId;
+    // Taken up again while it was being disconnected: that is a new connection too, and the old one's secret ends with it.
+    let sameAccount = had?.keyId === input.keyId && !had.closing;
     if (input.keySecret) {
       const ask = (path: string) => razorpayCall(input.keyId, input.keySecret!, 'GET', path, undefined, this.fetcher).catch(() => null);
       const said = await ask('payment_links/?count=1');
@@ -81,7 +82,7 @@ export class PaymentsService {
       const noAnswer = () => new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
       if (said?.status !== 200) throw noAnswer();
       // New keys of the same Razorpay account see the links made with the old ones.
-      if (!sameAccount && known) {
+      if (!sameAccount && known && !had?.closing) {
         const seen = await ask(`payment_links/${encodeURIComponent(known)}`);
         // No answer is not "another account".
         if (!seen || seen.status === 429 || seen.status >= 500) throw noAnswer();
@@ -100,11 +101,11 @@ export class PaymentsService {
       } else {
         const [saved] = await tx.update(paymentAccounts).set({
           keyId: input.keyId, autoLink: input.autoLink, closing: false, revision: had.revision + 1,
-          // Another Razorpay account: calls signed for the old one no longer reach what is made from now on.
+          // Another connection: calls signed for the old one no longer reach what is made from now on. A trigger has the old links cancelled with the old keys.
           ...(!sameAccount && { id: newId() }), ...(sealed && { keySecret: sealed, refused: false }),
         }).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.revision, had.revision))).returning({ id: paymentAccounts.id });
         if (!saved) throw stale();
-        if (!sameAccount) {
+        if (!sameAccount && !had.closing) {
           const [active] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.accountId, had.id), sql`${paymentLinks.state} = any (array['making', 'open', 'cancelling'])`)).limit(1);
           if (active) throw refuse('links_open', 'Payment links made with the old keys are still open, and only those keys can cancel them. Disconnect Razorpay first, then connect the new account in a few minutes.');
         }

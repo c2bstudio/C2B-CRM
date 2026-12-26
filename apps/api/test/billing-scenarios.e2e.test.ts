@@ -103,9 +103,10 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
   const onGrowth: Event[] = ['chooses Growth', 'pays the newest page'];
   // Deepest where most can go wrong: on a plan whose mandate cannot be changed, so a second subscription takes its place.
   const from = (start: Event[], cannotChange: boolean, n: number) => orders(n).map((o) => ({ order: [...start, ...o], fixed: cannotChange }));
+  // Always there, in every part and at any depth: the case that is easiest to skip without noticing.
+  const race = { order: ['chooses Starter', 'pays as it is dropped'] as Event[], fixed: false };
   const all = [...from(onGrowth, true, depth), ...from(onGrowth, false, depth - 1), ...from([], true, depth - 1), ...from([], false, depth - 1)];
-  for (const [at, { order, fixed: cannotChange }] of all.entries()) {
-    if (at % parts !== part) continue;
+  for (const { order, fixed: cannotChange } of [race, ...all.filter((_, at) => at % parts === part)]) {
     [subs, bills, fixed] = [[], [], cannotChange];
     await pg.exec(`update subscriptions set status = 'ended', gateway_id = coalesce(gateway_id, 'gone_' || right(id::text, 8)) where status <> 'ended'; update agencies set plan = 'free'`);
     const say = (when: string, what: string) => wrong.push(`${cannotChange ? 'mandate: ' : ''}${order.join(', ')} [at: ${when}] ${what}`);
@@ -180,6 +181,6 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     const { rows: noted } = await pg.query<{ id: string }>('select payment_id as id from billing_charges where payment_id = any ($1) order by 1', [bills.map((b) => b.payment_id)]);
     if (noted.length !== bills.length) say('the end', `${bills.length} payments, ${noted.length} invoices`);
   }
-  expect(raced).toBeGreaterThan(0); // the case that is easiest to skip without noticing
+  expect(raced).toBeGreaterThan(0);
   expect(wrong).toEqual([]);
 }, 600_000);

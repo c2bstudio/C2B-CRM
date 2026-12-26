@@ -134,6 +134,7 @@ export class BillingService {
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
     const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(30) });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
+    await this.sells(said.status);
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();
     const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
     // Asked twice at the same moment: both get the page of the one that was stored, so nobody can pay for two.
@@ -302,12 +303,18 @@ export class BillingService {
     return razorpayCall(keys.keyId, keys.secret, method, path, body, this.fetcher).catch(() => { throw noAnswer(); });
   }
 
+  /** What we ask for a new plan or subscription is ours alone, so a refusal is a fault in our setup: nobody can buy a larger plan until it is mended. */
+  private async sells(status: number): Promise<void> {
+    if (status === 200 || (status >= 400 && status < 500 && status !== 429)) await this.run((tx) => tx.execute(sql`select billing_sells(${status === 200})`));
+  }
+
   /** Razorpay's id for a plan at this price; made there the first time it is needed. */
   private async planId(keys: { keyId: string }, plan: string, period: BillingPeriod, amount: number): Promise<string> {
     const [had] = await this.run(async (tx) => rowsOf<{ id: string | null }>(await tx.execute(sql`select gateway_plan(${keys.keyId}, ${plan}, ${period}, ${amount}) as id`)));
     if (had?.id) return had.id;
     const said = await this.call('POST', 'plans', { period, interval: 1, item: { name: `C2B CRM ${plan[0]!.toUpperCase()}${plan.slice(1)}, ${period}`, amount, currency: 'INR' } });
     const id = gatewayId(said.body.id);
+    if (said.status !== 200) await this.sells(said.status);
     if (said.status !== 200 || !id) throw said.status === 400 ? refused() : noAnswer();
     return this.run(async (tx) => rowsOf<{ id: string }>(await tx.execute(sql`select gateway_plan_made(${keys.keyId}, ${plan}, ${period}, ${amount}, ${id}) as id`))[0]!.id);
   }

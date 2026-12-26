@@ -73,7 +73,7 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
     const ok = first<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${id}::uuid, ${gatewayId}, ${kept ? 'active' : status}, ${plan?.plan ?? null}, ${plan?.period ?? null}, ${kept ?? time(s.current_end)}::timestamptz, ${typeof s.short_url === 'string' ? s.short_url : null}, ${seen}::timestamptz, ${kept !== null}, ${time(paid[0]?.paid_at)}::timestamptz) as ok`))?.ok;
     if (!ok) return false;
     for (const i of paid) {
-      await tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`);
+      await tx.execute(sql`select billing_paid(${newId()}::uuid, 'plan', ${id}::uuid, ${i.payment_id}, ${i.currency ?? 'INR'}, ${i.amount_paid}, ${time(i.paid_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`);
     }
     return true;
   });
@@ -104,7 +104,7 @@ export async function syncTopUp(run: Run, keys: BillingKeys, id: string, gateway
   if (link.reference_id !== id) return false;
   for (const p of (link.payments as LinkPayment[] | null | undefined) ?? []) {
     if (p.status !== 'captured' || !p.payment_id) continue;
-    await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`));
+    await run((tx) => tx.execute(sql`select billing_paid(${newId()}::uuid, 'top_up', ${id}::uuid, ${p.payment_id}, ${String(link.currency ?? 'INR')}, ${Number(p.amount)}, ${time(p.created_at) ?? new Date().toISOString()}::timestamptz, ${JSON.stringify(billingSeller())}::jsonb)`));
     await syncRefund(run, keys, p.payment_id, go); // told before the payment was stored here, it found nothing to take back from
   }
   if (link.status === 'expired' || link.status === 'cancelled') await run((tx) => tx.execute(sql`select top_up_closed(${id}::uuid)`));

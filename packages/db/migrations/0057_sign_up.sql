@@ -90,11 +90,16 @@ begin
   return true;
 end $$;
 
-/** No owner has confirmed an address: what a person sends is refused, what the system would send is dropped. */
+/**
+ * No owner has confirmed an address: what a person sends is refused, what the system would send is dropped.
+ * What a visitor is told about their meeting waits instead, until emails_let_go or email_expire: at most ten for one address.
+ */
 create function emails_need_owner() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
+declare
+  starts timestamptz;
 begin
   if new.kind = any (array['password_reset', 'verify_email', 'billing']) or new.status <> 'pending' or exists (
     select from memberships m join users u on u.id = m.user_id where m.workspace_id = new.workspace_id and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null
@@ -102,11 +107,47 @@ begin
   if new.created_by is not null then
     raise exception using errcode = 'CP002', message = 'Confirm your own email address first. The link is in the email we sent you when you signed up.';
   end if;
+  if new.kind = any (array['booking', 'booking_reminder']) then
+    select b.starts_at into starts from bookings b where b.workspace_id = new.workspace_id and b.id = new.about_id and b.starts_at > now();
+    if found and (select count(*) from emails e where e.to_email = new.to_email and e.kind = new.kind and e.status = 'pending' and e.next_at > now() + interval '1 day') < 10 then
+      new.next_at := starts + interval '1 day'; -- after the meeting: by then email_expire has dropped it
+      return new;
+    end if;
+  end if;
   new.status := 'suppressed';
   new.content := null;
   return new;
 end $$;
 create trigger trg_emails_need_owner before insert on emails for each row execute function emails_need_owner();
+
+/** An owner has confirmed their address, or one who had became an owner: what visitors were to hear about their meetings goes out. */
+create function emails_let_go(p_workspace uuid) returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if not exists (select from memberships m join users u on u.id = m.user_id where m.workspace_id = p_workspace and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null) then return; end if;
+  -- The confirmation goes out now; a reminder within a day would say the same again.
+  update emails e set status = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then 'cancelled' else e.status end,
+      content = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then null else e.content end,
+      next_at = case when e.kind = 'booking_reminder' then b.starts_at - interval '24 hours' else now() end
+    from bookings b where e.workspace_id = p_workspace and e.status = 'pending' and e.kind = any (array['booking', 'booking_reminder'])
+      and b.workspace_id = e.workspace_id and b.id = e.about_id and e.next_at = b.starts_at + interval '1 day';
+end $$;
+create function emails_owner_confirmed() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if tg_table_name = 'memberships' then
+    perform emails_let_go(new.workspace_id);
+  else
+    perform emails_let_go(m.workspace_id) from memberships m where m.user_id = new.id and m.role = 'owner' order by m.workspace_id;
+  end if;
+  return null;
+end $$;
+create trigger trg_users_confirmed after update of email_verified_at on users for each row when (old.email_verified_at is null and new.email_verified_at is not null) execute function emails_owner_confirmed();
+create trigger trg_memberships_owner_emails after insert or update of role on memberships for each row when (new.role = 'owner') execute function emails_owner_confirmed();
 
 /** Trials that are over: back to the paid or Free plan, once, with word to the owners. */
 create function trials_end() returns integer
@@ -139,6 +180,7 @@ create or replace function email_expire() returns void
         and (e.next_at < now() - interval '3 days' or (e.kind = 'password_reset' and e.created_at <= now() - interval '30 minutes')
           or (e.kind = 'verify_email' and e.created_at <= now() - interval '1 hour')
           or (e.kind = 'booking_reminder' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now()))
+          or (e.kind = 'booking' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now() - interval '1 hour'))
           or (e.kind = 'invitation' and e.about_id is not null
             and not exists (select from invitations i where i.workspace_id = e.workspace_id and i.id = e.about_id and i.accepted_at is null and i.expires_at > now()))
           or (e.kind = 'document' and exists (select from document_links l
@@ -166,11 +208,13 @@ begin
   return gone;
 end $$;
 
-revoke all on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), trials_end() from public;
+revoke all on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_owner_confirmed(), trials_end() from public;
 grant execute on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet) to app_user, auth_definer;
 grant execute on function trials_end() to job_runner;
 alter function trial_begin() owner to auth_definer;
 alter function verify_email_start(text, uuid, uuid, text, jsonb) owner to auth_definer;
 alter function verify_email(text, inet) owner to auth_definer;
 alter function emails_need_owner() owner to auth_definer;
+alter function emails_let_go(uuid) owner to auth_definer;
+alter function emails_owner_confirmed() owner to auth_definer;
 alter function trials_end() owner to auth_definer;
