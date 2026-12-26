@@ -33,6 +33,7 @@ export class SegmentsService {
     return this.inTenant(ctx, async (tx) => {
       const where = and(isNull(contacts.deletedAt), await segmentWhere(tx, rules));
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(contacts).where(where) as [{ n: number }];
+      if (!n) await segmentWhere(tx, rules); // nobody, or a tag deleted just now
       return { count: n, sample: n ? await tx.select({ id: contacts.id, name: contacts.name }).from(contacts).where(where).orderBy(desc(contacts.createdAt), desc(contacts.id)).limit(5) : [] };
     });
   }

@@ -8,7 +8,7 @@ import {
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
-import { limitBookingRead, limitForm, limitFormSend } from '../auth/rate-limit.js';
+import { limitBookingRead, limitBookingSend, limitForm } from '../auth/rate-limit.js';
 import { MIN_FILL_MS, mac, openedAt, sameMac, signOpened } from '../forms/opened.js';
 import { leadParts } from '../intake/intake.service.js';
 import { bodyHash, decodeCursor, encodeCursor, lockOwner } from '../paging.js';
@@ -152,7 +152,7 @@ export class BookingsService {
   }
 
   async make(id: string, input: MakeBookingInput, meta: RequestMeta): Promise<BookingReceipt> {
-    await limitFormSend(meta.ip ?? 'unknown');
+    await limitBookingSend(meta.ip ?? 'unknown');
     // Before everything that may have changed since: the page, its questions, the time.
     const { started, homepage, attribution, ...content } = input;
     const hash = bodyHash({ page: id.toLowerCase(), ...content });
@@ -189,7 +189,7 @@ export class BookingsService {
 
   /** Moves the meeting, or cancels it when startsAt is null. */
   async change(id: string, token: string, startsAt: string | null, meta: RequestMeta): Promise<BookingReceipt> {
-    await limitFormSend(meta.ip ?? 'unknown');
+    await limitBookingSend(meta.ip ?? 'unknown');
     this.check(id, token);
     const [{ said }] = await withoutTenant(this.db, async (tx) => rows<{ said: string }>(await tx.execute(sql`
       select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet) as said`))) as [{ said: string }];

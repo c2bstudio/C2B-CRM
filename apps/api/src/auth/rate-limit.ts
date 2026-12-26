@@ -78,6 +78,8 @@ export const limitVisit = (ip: string) => guard(() => perIpVisits.consume(ip));
 /** Looking at free times while choosing one; each look is a database search. */
 const perIpBookingReads = new RateLimiterMemory({ keyPrefix: 'booking_read_ip', points: 300, duration: 15 * 60 });
 export const limitBookingRead = (ip: string) => guard(() => perIpBookingReads.consume(ip));
+const perIpBookingSends = new RateLimiterMemory({ keyPrefix: 'booking_send_ip', points: 20, duration: 10 * 60 });
+export const limitBookingSend = (ip: string) => guard(() => perIpBookingSends.consume(ip));
 export const limitForm = (formId: string) => guard(() => perForm.consume(formId));
 
 /** Web chat: per address, per conversation, and new conversations per widget, so a flood cannot fill an inbox. */

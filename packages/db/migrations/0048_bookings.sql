@@ -135,8 +135,11 @@ begin
     what := 'booking_moved';
     update tasks set due_at = new.starts_at, reminded_at = null, revision = revision + 1
       where workspace_id = new.workspace_id and id = new.task_id and deleted_at is null and done_at is null;
+  elsif new.owner_id is distinct from old.owner_id and new.status = 'booked' then
+    what := 'booking_new'; -- from someone who left: for this person it is new
   end if;
-  if what is not null and new.owner_id is not null and new.owner_id is distinct from app_actor_id() then
+  -- Nobody hears what they did themselves, but whoever removes a teammate may not know they get the meetings.
+  if what is not null and new.owner_id is not null and (new.owner_id is distinct from app_actor_id() or (tg_op = 'UPDATE' and what = 'booking_new')) then
     -- Passed over while they are being removed: that waits for this meeting, so waiting for it would end in a deadlock.
     insert into notifications (id, workspace_id, user_id, kind, booking_id) select gen_random_uuid(), m.workspace_id, m.user_id, what, new.id
       from memberships m where m.workspace_id = new.workspace_id and m.user_id = new.owner_id for key share of m skip locked;
@@ -149,6 +152,37 @@ begin
   return null;
 end $$;
 create trigger trg_bookings_follow after insert or update on bookings for each row execute function booking_follow();
+
+/**
+ * Someone leaves, or is removed: the visitors who booked them still come. Their meetings to come, with the tasks,
+ * go to whoever has been an owner the longest, who can cancel them or give the task to someone else.
+ */
+create function bookings_of_leaver() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  heir uuid;
+begin
+  if not exists (select from bookings b where b.workspace_id = old.workspace_id and b.owner_id = old.user_id and b.status = 'booked' and b.ends_at > now()) then return old; end if;
+  -- Someone else who is being removed right now is passed over; waited for only when there is nobody else.
+  select m.user_id into heir from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id and m.role = 'owner'
+    order by m.created_at, m.id limit 1 for key share skip locked;
+  if heir is null then
+    select m.user_id into heir from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id and m.role = 'owner'
+      order by m.created_at, m.id limit 1 for key share;
+  end if;
+  if heir is null then return old; end if; -- the workspace itself is going
+  with theirs as (
+    select b.id from bookings b where b.workspace_id = old.workspace_id and b.owner_id = old.user_id and b.status = 'booked' and b.ends_at > now() order by b.id for update
+  ), given as (
+    update bookings b set owner_id = heir from theirs where b.id = theirs.id returning b.task_id
+  )
+  update tasks t set assignee_id = heir, reminded_at = null, revision = t.revision + 1 from given
+    where t.workspace_id = old.workspace_id and t.id = given.task_id and t.assignee_id = old.user_id and t.deleted_at is null and t.done_at is null;
+  return old;
+end $$;
+create trigger trg_memberships_bookings before delete on memberships for each row execute function bookings_of_leaver();
 
 /** What a visitor sees of an open page; null when unknown or archived. */
 create function public_booking_page(p_id uuid) returns jsonb
@@ -315,13 +349,14 @@ create policy auth_definer_bookings on bookings for all to auth_definer using (t
 create policy auth_definer_notifications_booked on notifications for delete to auth_definer using (true);
 
 alter function booking_follow() owner to auth_definer;
+alter function bookings_of_leaver() owner to auth_definer;
 alter function public_booking_page(uuid) owner to auth_definer;
 alter function booking_times(uuid, date, date, uuid) owner to auth_definer;
 alter function booking_open(uuid) owner to auth_definer;
 alter function booking_known(uuid, bytea) owner to auth_definer;
 alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer) owner to auth_definer;
 alter function booking_change(uuid, timestamptz, inet) owner to auth_definer;
-revoke all on function booking_follow(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
+revoke all on function booking_follow(), bookings_of_leaver(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
   booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) from public;
 grant execute on function public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
   booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) to app_user;

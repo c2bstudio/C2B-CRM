@@ -125,5 +125,7 @@ it('matches nobody, instead of everybody, when a tag goes between the check and 
     expect(await count()).toBeGreaterThan(0);
     await tx.execute(sql`delete from tags where id = ${tag.id}`);
     expect(await count()).toBe(0);
+    // The list looks once more after its search, so this is an answer with a reason and not an empty list.
+    await expect(segmentWhere(tx, { match: 'any', conditions: [{ kind: 'tag', tagId: tag.id, op: 'is_not' }] })).rejects.toThrow();
   });
 });

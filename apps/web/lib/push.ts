@@ -99,7 +99,8 @@ export function usePush(userId: string) {
     const mine = on ? newTurn() : '';
     try {
       if (!on) {
-        return setState((await turnOffPush()) ? await check(userId) : 'off');
+        // Another tab turned it on meanwhile: only look at that one, which '' as the turn sees to.
+        return setState((await turnOffPush()) ? await check(userId, '') : 'off');
       }
       // Asked first: browsers want this straight from the click.
       if ((await Notification.requestPermission()) !== 'granted') return setState(Notification.permission === 'denied' ? 'blocked' : 'off');

@@ -53,7 +53,7 @@ it('keeps the meeting, its task and the free times in step, whatever happens in 
     const [page, theirs] = [await newPage(w.ownerId), await newPage(second)];
     const id = await book(page, TEN);
     let secondIn = true;
-    let busy = false;
+    let busy: string | null = null; // who has the other meeting, at two
     const s: State = { page: { owner: w.ownerId, open: true, minutes: 30 }, meeting: { status: 'booked', start: TEN, minutes: 30, owner: w.ownerId }, task: { owner: w.ownerId, due: TEN, done: false, gone: false } };
     const cancelled = () => { s.meeting.status = 'cancelled'; if (!s.task.done) s.task.gone = true; };
     for (const e of order) {
@@ -61,7 +61,7 @@ it('keeps the meeting, its task and the free times in step, whatever happens in 
       const change = async (to: string | null) => (await visitor<{ said: string }>(sql`select booking_change(${id}::uuid, ${to}::timestamptz, null) as said`))[0]!.said;
       if (e === 'visitor moves') {
         const to = s.meeting.start === TEN ? TWO : TEN;
-        const want = s.meeting.status !== 'booked' ? 'over' : !s.page.open || !s.page.owner || (busy && s.page.owner === second && to === TWO) ? 'taken' : 'ok';
+        const want = s.meeting.status !== 'booked' ? 'over' : !s.page.open || !s.page.owner || (s.page.owner === busy && to === TWO) ? 'taken' : 'ok';
         const said = await change(to);
         if (said !== want) say(`said ${said}, should be ${want}`);
         if (want === 'ok') {
@@ -85,10 +85,15 @@ it('keeps the meeting, its task and the free times in step, whatever happens in 
       } else if (e === 'second host is put out') {
         await as((tx) => tx.execute(sql`delete from memberships where user_id = ${second}`));
         secondIn = false;
-        for (const part of [s.page, s.meeting, s.task]) if (part.owner === second) part.owner = null;
+        // What is still to come goes to the owner who stays; the rest is nobody's.
+        const coming = s.meeting.status === 'booked' && s.meeting.owner === second;
+        if (s.page.owner === second) s.page.owner = null;
+        if (s.task.owner === second) s.task.owner = coming && !s.task.done && !s.task.gone ? w.ownerId : null;
+        if (s.meeting.owner === second) s.meeting.owner = coming ? w.ownerId : null;
+        if (busy) busy = w.ownerId;
       } else if (e === 'second host gets busy') {
         // Only where that time is theirs to give.
-        if (secondIn && !busy && !(s.meeting.owner === second && s.meeting.status === 'booked' && s.meeting.start === TWO)) { await book(theirs, TWO); busy = true; }
+        if (secondIn && !busy && !(s.meeting.owner === second && s.meeting.status === 'booked' && s.meeting.start === TWO)) { await book(theirs, TWO); busy = second; }
       } else if (e === 'meetings get longer') {
         s.page.minutes = 60;
         await as((tx) => tx.update(bookingPages).set({ durationMin: 60 }).where(eq(bookingPages.id, page)));
@@ -111,7 +116,7 @@ it('keeps the meeting, its task and the free times in step, whatever happens in 
       }
       // A time is on offer when the page is open with someone behind it who has nothing then.
       for (const at of [TEN, TWO]) {
-        const taken = (s.meeting.status === 'booked' && s.meeting.owner === s.page.owner && s.meeting.start === at) || (busy && s.page.owner === second && at === TWO);
+        const taken = (s.meeting.status === 'booked' && s.meeting.owner === s.page.owner && s.meeting.start === at) || (s.page.owner === busy && at === TWO);
         const want = s.page.open && s.page.owner !== null && !taken;
         if ((await isFree(page, at)) !== want) say(`${at} on offer should be ${want}`);
       }

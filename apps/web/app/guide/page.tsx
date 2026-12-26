@@ -21,7 +21,7 @@ const TOPICS: { id: string; title: string; intro: string; steps: string[] }[] = 
     ],
   },
   {
-    id: 'leads', title: 'Get leads from your website', intro: 'Each of these tells your team. All but the chat make the lead by themselves.',
+    id: 'leads', title: 'Get leads from your website', intro: 'Each of these tells your team. All but the chat make the lead by themselves; someone you already know who books a time gets the meeting on their own page.',
     steps: [
       'Settings, Forms: build a form and paste one line of code where it should appear, or share its own page.',
       'Settings, Booking pages: visitors pick a time you are free, and can move or cancel it themselves.',

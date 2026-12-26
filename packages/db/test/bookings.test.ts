@@ -156,6 +156,27 @@ it('tells both people when a meeting moves to someone else', async () => {
   expect((await pg.query<{ user_id: string }>(`select user_id from notifications where booking_id = $1 and kind = 'booking_moved'`, [meeting])).rows.map((r) => r.user_id).sort()).toEqual([a.ownerId, mate].sort());
 });
 
+it('gives the meetings to come of someone who leaves to an owner, who hears of it', async () => {
+  await clear();
+  const mate = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'leaver@book.test', 'L')`, [mate]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), a.workspaceId, mate]);
+  const id = await page({ ownerId: mate });
+  const [coming, off, over] = [await make(id, `${day(9)}T10:00:00Z`), await make(id, `${day(9)}T11:00:00Z`), await make(id, `${day(9)}T12:00:00Z`)];
+  expect(await change(off.id, null)).toBe('ok');
+  await pg.query(`update bookings set starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' where id = $1`, [over.id]);
+  // The owner removes them, and still hears that the meeting is theirs now.
+  await as(a, (tx) => tx.execute(sql`delete from memberships where user_id = ${mate}`));
+  const of = async (b: string) => (await pg.query<object>(`select b.owner_id, t.assignee_id, b.status from bookings b join tasks t on t.id = b.task_id where b.id = $1`, [b])).rows[0];
+  expect(await of(coming.id)).toEqual({ owner_id: a.ownerId, assignee_id: a.ownerId, status: 'booked' });
+  expect(await of(off.id)).toEqual({ owner_id: null, assignee_id: null, status: 'cancelled' });
+  expect(await of(over.id)).toMatchObject({ owner_id: null });
+  expect((await pg.query(`select user_id, kind from notifications where booking_id = any ($1)`, [[coming.id, off.id, over.id]])).rows).toEqual([{ user_id: a.ownerId, kind: 'booking_new' }]);
+  // The visitor can still cancel it, but not move it: nobody's times are offered on that page now.
+  expect(await change(coming.id, `${day(9)}T15:00:00Z`)).toBe('taken');
+  expect(await change(coming.id, null)).toBe('ok');
+});
+
 it('changes nothing for a visitor once the workspace is deleted', async () => {
   await clear();
   const { id } = await make(await page(), `${day(9)}T10:00:00Z`);

@@ -8,7 +8,7 @@ import { hasAnyTag } from '../tags/tag-links.js';
 const gone = (what: string) => new BadRequestException({ error: { code: 'segment_broken', message: `This segment uses a ${what} that no longer exists. Change its conditions.` } });
 const FILLED = { email: contacts.email, phone: contacts.phone, company: contacts.companyId, source: contacts.source } as const;
 
-/** The where clause of a query on contacts. Each condition is true or false, never null, so "is not" is its exact opposite. */
+/** The where clause of a query on contacts. Made once more after the query, it refuses what went missing meanwhile, which finds nobody. Each condition is true or false, never null, so "is not" is its exact opposite. */
 export async function segmentWhere(tx: Tx, rules: SegmentRules): Promise<SQL> {
   const tagIds = [...new Set(rules.conditions.flatMap((c) => (c.kind === 'tag' ? c.tagId.toLowerCase() : [])))];
   if (tagIds.length && (await tx.select({ id: tags.id }).from(tags).where(inArray(tags.id, tagIds))).length < tagIds.length) throw gone('tag');

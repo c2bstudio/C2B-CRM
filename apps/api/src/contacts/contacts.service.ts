@@ -53,11 +53,14 @@ export class ContactsService {
     const found = await this.inTenant(ctx, async (tx) => {
       const custom = await customFilter(tx, 'contact', contacts.custom, query.field, query.value);
       if (query.segment) where.push(await inSegment(tx, query.segment));
-      return tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      const page = await tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(contacts)
         .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(contacts.createdAt), desc(contacts.id))
         .limit(query.limit + 1);
+      // A tag of the segment deleted just now would look like the end of the list.
+      if (query.segment && page.length <= query.limit) await inSegment(tx, query.segment);
+      return page;
     });
     const page = found.slice(0, query.limit);
     const last = page.at(-1);
