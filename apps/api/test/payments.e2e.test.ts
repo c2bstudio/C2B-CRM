@@ -288,15 +288,28 @@ it('disconnects', async () => {
   atRazorpay = { rfnd_meant11: meant, rfnd_slipped2: { payment_id: 'pay_other', amount: 1000, status: 'processed' } };
   expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: meant } } }, sign)).statusCode).toBe(204);
   expect(await refunded()).toBe(4300);
+  // One written down in the very moment of asking: not taken for done, so Razorpay tells it again.
+  await pg.query(`create function slip() returns trigger language plpgsql as $$ begin
+    insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on) values (gen_random_uuid(), old.workspace_id, old.payment_id, 100, 'rfnd_slipped5', current_date); return null; end $$`);
+  await pg.query("create trigger slip after delete on payment_refunds for each row when (old.provider_id = 'rfnd_slipped4') execute function slip()");
+  atRazorpay = {};
+  expect((await write(back({ providerId: 'rfnd_slipped4', amountPaise: 100 }))).statusCode).toBe(200);
+  const next = { id: 'rfnd_meant22', payment_id: 'pay_1', amount: 100, status: 'processed' };
+  atRazorpay = { rfnd_meant22: next };
+  const tell = () => razorpay({ event: 'refund.processed', payload: { refund: { entity: next } } }, sign);
+  expect((await tell()).statusCode).toBe(502);
+  await pg.query('drop trigger slip on payment_refunds');
+  expect((await tell()).statusCode).toBe(204);
+  expect(await refunded()).toBe(4400);
   // The same when the true one is written down.
   atRazorpay = {};
   expect((await write(back({ providerId: 'rfnd_slipped3', amountPaise: 700 }))).statusCode).toBe(200);
   atRazorpay = { rfnd_meant33: { payment_id: 'pay_1', amount: 700, status: 'processed' } };
   expect((await write(back({ providerId: 'rfnd_meant33', amountPaise: 700 }))).statusCode).toBe(200);
-  expect(await refunded()).toBe(5000);
+  expect(await refunded()).toBe(5100);
   expect((await pg.query("select 1 from payment_refunds where provider_id like 'rfnd_slipped%'")).rows).toEqual([]);
   atRazorpay = null;
-  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5000`))).toBe('409 from_razorpay');
+  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5100`))).toBe('409 from_razorpay');
 });
 
 it('gives another Razorpay account another webhook address', async () => {

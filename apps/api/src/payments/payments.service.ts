@@ -42,6 +42,7 @@ interface RazorpayEvent {
 }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const text = (v: unknown): string | null => (typeof v === 'string' && v.length >= 1 && v.length <= 60 ? v : null);
+const noAnswer = () => new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
 const whole = (v: unknown): number => (typeof v === 'number' && Number.isSafeInteger(v) ? v : 0);
 const at = (v: unknown): string => new Date((whole(v) > 946_684_800 && whole(v) < 4_102_444_800 ? whole(v) : Date.now() / 1000) * 1000).toISOString();
 
@@ -82,7 +83,6 @@ export class PaymentsService {
       const ask = (path: string) => razorpayCall(input.keyId, input.keySecret!, 'GET', path, undefined, this.fetcher).catch(() => null);
       const said = await ask('payment_links/?count=1');
       if (said?.status === 401) throw new BadRequestException({ error: { code: 'keys_refused', message: 'Razorpay does not accept these keys. Check both and try again.' } });
-      const noAnswer = () => new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
       if (said?.status !== 200) throw noAnswer();
       // New keys of the same Razorpay account see the links made with the old ones.
       if (!sameAccount && known && !had?.closing) {
@@ -325,7 +325,8 @@ export class PaymentsService {
       const said = await this.ask(accountId, `refunds/${encodeURIComponent(id)}`);
       if (said && said.payment_id === back!.payment_id && said.status === 'processed' && (await refunded(said, true)) === null) {
         await this.checkRefunds(accountId, String(said.payment_id), id);
-        await refunded(said, true);
+        // Another one was written down meanwhile: Razorpay calls again.
+        if ((await refunded(said, true)) === null) throw noAnswer();
       }
     }
   }
@@ -353,7 +354,7 @@ export class PaymentsService {
     if (said?.status === 200) return said.body;
     if (said && [400, 404].includes(said.status)) return null;
     if (said?.status === 401) throw refuse('keys_refused', 'Razorpay refuses the keys saved here. Save working ones in Settings first.');
-    throw new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
+    throw noAnswer();
   }
 
   private async readAccount(tx: Tx, ctx: AuthContext): Promise<PaymentAccount | null> {
