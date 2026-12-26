@@ -1,15 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
-import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  invoiceNumber, type ClientAnswer, type ClientAnswerKind, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
+  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
+import { EmailService } from '../email/email.service.js';
+import { FilesService } from '../files/files.service.js';
 import { assertCan } from '../permissions.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
@@ -39,6 +41,8 @@ export class PortalService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
+    private readonly files: FilesService,
   ) {}
 
   // For the client ------------------------------------------------------------
@@ -87,7 +91,7 @@ export class PortalService {
     return this.asClient(ctx, async (tx) => {
       const [me] = rows<{ name: string; email: string; business: string }>(await tx.execute(sql`select name, email, business from portal_me()`));
       if (!me) throw new UnauthorizedException({ error: { code: 'unauthorized', message: 'Sign in required' } });
-      const list = rows<Omit<PortalProject, 'milestones'> & Record<string, unknown>>(await tx.execute(sql`
+      const list = rows<Omit<PortalProject, 'milestones' | 'files'> & Record<string, unknown>>(await tx.execute(sql`
         select id, name, status, progress, start_on::text as "startOn", due_on::text as "dueOn" from projects
         order by (status = 'done'), created_at desc, id desc limit ${LIST}`));
       const steps = list.length ? rows<{ id: string; projectId: string; name: string; dueOn: string | null; doneAt: string | Date | null; version: string; answer: ClientAnswerKind | null; comment: string | null; at: string | Date | null; answered: string | null }>(await tx.execute(sql`
@@ -96,6 +100,9 @@ export class PortalService {
         from milestones m left join lateral (select x.answer, x.comment, x.created_at, x.version from client_answers x
           where x.project_id = m.project_id and x.milestone_id = m.id order by x.created_at desc limit 1) a on true
         where m.project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by m.project_id, m.position, m.id limit 2000`)) : [];
+      const shared = list.length ? rows<{ id: string; projectId: string; name: string; size: string | number; at: string | Date }>(await tx.execute(sql`
+        select id, project_id as "projectId", name, size_bytes as size, created_at as at from files
+        where project_id in (${sql.join(list.map((p) => sql`${p.id}::uuid`), sql`, `)}) order by created_at desc, id desc limit ${LIST * MAX_RECORD_FILES}`)) : [];
       const offers = rows<{ id: string; number: number; title: string; status: PortalQuote['status']; currency: string; total: string | number; validUntil: string | null; version: string }>(await tx.execute(sql`
         select id, number, title, status, currency, total_paise as total, valid_until::text as "validUntil", quote_version(title, currency, items, valid_until, app_portal_who(), sent_at) as version from quotes
         order by sent_at desc, id desc limit ${LIST}`));
@@ -105,6 +112,7 @@ export class PortalService {
         workspaceId: ctx.workspaceId, ...me,
         projects: list.map((p) => ({
           ...p,
+          files: shared.filter((f) => f.projectId === p.id).map((f) => ({ id: f.id, name: f.name, size: Number(f.size), createdAt: iso(f.at)! })),
           milestones: steps.filter((m) => m.projectId === p.id).map((m) => ({
             id: m.id, name: m.name, dueOn: m.dueOn, doneAt: iso(m.doneAt), version: m.version,
             answer: m.answer && { answer: m.answer, comment: m.comment, at: iso(m.at)!, current: m.answered === m.version },
@@ -121,6 +129,13 @@ export class PortalService {
     const [found] = await this.asClient(ctx, async (tx) => rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select portal_document(${invoice}::uuid, ${quote}::uuid) as doc`)));
     if (!found?.doc) throw notFound('Document');
     return toDocument(found.doc);
+  }
+
+  /** A file the team shared; row-level security decides whether it is theirs to open. */
+  async file(ctx: PortalContext, id: string): Promise<FileLink> {
+    const [f] = await this.asClient(ctx, async (tx) => rows<{ id: string; attempts: number; name: string; contentType: string }>(await tx.execute(sql`select id, attempts, name, content_type as "contentType" from files where id = ${id}::uuid`)));
+    if (!f) throw notFound('File');
+    return this.files.open(ctx.workspaceId, f);
   }
 
   async answer(ctx: PortalContext, input: PortalAnswerInput, meta: RequestMeta): Promise<void> {
@@ -161,12 +176,13 @@ export class PortalService {
       if (!c.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to this contact first' } });
       const [had] = await tx.select(accessColumns).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update'); // held, so a link used just now counts
       const moved = !!had && had.email.toLowerCase() !== c.email.toLowerCase();
+      const reset = !!had?.passwordSetAt && !moved;
       // A login that ended, a password to replace, or no login so far with work already there: whoever has this address now may be someone else.
       const unsure = had ? moved || !!had.disabledAt || !!had.passwordSetAt : await this.hasWork(tx, contactId);
       if (checkedEmail === undefined ? unsure : checkedEmail.toLowerCase() !== c.email.toLowerCase()) { // not asked yet, or the address changed since
         throw new ConflictException({ error: { code: 'check_person', email: c.email, message: `${moved ? `This contact's portal login was for ${had.email}. ` : ''}With a new link, ${c.email} sees every project of this contact and the proposals and invoices sent to that address, and can answer the open ones. What was sent to another address stays hidden. Is it the same client?` } });
       }
-      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${had?.passwordSetAt && !moved ? 1 : 7 * 24})` };
+      const link = { email: c.email, linkHash: sha(token), linkExpiresAt: sql`now() + make_interval(hours => ${reset ? 1 : 7 * 24})` };
       let row;
       try {
         [row] = had
@@ -182,7 +198,17 @@ export class PortalService {
         throw err;
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(unsure && { diff: { checked: true } }) });
-      return { access: toAccess(row!), url: `${this.config.WEB_ORIGIN}/portal/link#${token}` };
+      const url = `${this.config.WEB_ORIGIN}/portal/link#${token}`;
+      const [ws] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
+      const emailed = await this.email.queue(tx, ctx, {
+        kind: 'portal_link', to: c.email, aboutId: contactId, subject: reset ? `Choose a new password for ${ws!.name}` : `Your client area at ${ws!.name}`,
+        content: {
+          heading: reset ? 'Choose a new password' : `Welcome to ${ws!.name}`,
+          lines: [reset ? 'Use the link below to choose a new password for your client area.' : 'Follow your projects, answer proposals and see your invoices in one place. Choose a password to get in.'],
+          button: { label: 'Choose a password', url }, note: `The link works once, for ${reset ? 'an hour' : '7 days'}.`,
+        },
+      });
+      return { access: toAccess(row!), url, emailed };
     });
   }
 

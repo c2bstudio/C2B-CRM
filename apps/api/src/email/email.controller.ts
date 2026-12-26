@@ -1,0 +1,44 @@
+import { Body, Controller, Get, HttpCode, Param, Post, Req } from '@nestjs/common';
+import type { FastifyRequest } from 'fastify';
+import { unsubscribeInput, type Features, type UnsubscribeInput } from '@c2b/schemas';
+import { ZodPipe } from '../zod.pipe.js';
+import { limitEmailFeedback, limitEmailLinks } from '../auth/rate-limit.js';
+import { FilesService } from '../files/files.service.js';
+import { EmailService } from './email.service.js';
+
+const linkToken = new ZodPipe(unsubscribeInput.shape.token);
+
+@Controller('v1')
+export class EmailController {
+  constructor(private readonly email: EmailService, private readonly files: FilesService) {}
+
+  /** What this server can do, for pages shown before signing in. */
+  @Get('features')
+  features(): Features {
+    return { email: this.email.on, files: this.files.on };
+  }
+
+  @Post('email/unsubscribe')
+  @HttpCode(200)
+  async unsubscribe(@Body(new ZodPipe(unsubscribeInput)) body: UnsubscribeInput, @Req() req: FastifyRequest): Promise<{ business: string }> {
+    await limitEmailLinks(req.ip);
+    return this.email.unsubscribe(body.token);
+  }
+
+  /** The "Unsubscribe" button of a mail app (RFC 8058): the address alone says who. */
+  @Post('email/unsubscribe/:token')
+  @HttpCode(200)
+  async oneClick(@Param('token', linkToken) token: string): Promise<Record<string, never>> {
+    // Mail services call this for many people from few addresses, and the signature stops guessing: no limit per address.
+    await this.email.unsubscribe(token);
+    return {};
+  }
+
+  /** Called by Amazon SNS, which signs what it sends. */
+  @Post('email/ses')
+  @HttpCode(204)
+  async feedback(@Body() body: unknown, @Req() req: FastifyRequest): Promise<void> {
+    await limitEmailFeedback(req.ip);
+    await this.email.feedback(body);
+  }
+}

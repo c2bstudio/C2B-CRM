@@ -424,6 +424,9 @@ export const quotes = pgTable('quotes', {
   validUntil: date('valid_until'),
   sentAt: ts('sent_at'),
   acceptedAt: ts('accepted_at'),
+  /** Kept from when it was sent; a draft follows the settings. */
+  terms: text('terms'),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }),
   declinedAt: ts('declined_at'),
   /** Goes up with every change; set by the database. */
   revision: integer('revision').notNull().default(1),
@@ -440,6 +443,8 @@ export const quotes = pgTable('quotes', {
   foreignKey({ name: 'quotes_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_quotes_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }),
   check('quotes_revision_check', sql`revision >= 1`),
+  check('quotes_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
+  check('quotes_terms_check', sql`char_length(terms) <= 5000`),
   check('quotes_number_check', sql`number > 0`),
   check('quotes_title_check', sql`btrim(title) <> '' and char_length(title) <= 200`),
   check('quotes_status_check', sql`status = any (array['draft', 'sent', 'accepted', 'declined'])`),
@@ -638,6 +643,7 @@ export const invoices = pgTable('invoices', {
   placeOfSupply: text('place_of_supply'),
   /** Seller, buyer and place of supply as they were when issued; the database fills it (migration 0036). */
   parties: jsonb('parties'),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }),
   retainerId: uuid('retainer_id'),
   retainerDay: date('retainer_day'),
   createHash: bytea('create_hash'),
@@ -648,6 +654,7 @@ export const invoices = pgTable('invoices', {
   uniqueIndex('uq_invoices_ws_retainer_day').on(t.workspaceId, t.retainerId, t.retainerDay).where(sql`retainer_id is not null`),
   check('ck_invoices_place', sql`place_of_supply is null or place_of_supply ~ '^(0[1-9]|[12][0-9]|3[0-8]|96|97)$'`),
   check('ck_invoices_parties', sql`(status = 'draft') = (parties is null)`),
+  check('invoices_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
   check('invoices_revision_check', sql`revision >= 0`),
   unique('uq_invoices_ws_id').on(t.workspaceId, t.id),
   unique('uq_invoices_ws_number').on(t.workspaceId, t.fy, t.seq),
@@ -1278,7 +1285,7 @@ export const workflowVersions = pgTable('workflow_versions', {
   // "on delete set null (published_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_workflow_versions_publisher', columns: [t.workspaceId, t.publishedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   check('workflow_versions_version_check', sql`version >= 1`),
-  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'lead_booked', 'contact_tagged', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
+  check('workflow_versions_trigger_kind_check', sql`trigger_kind = any (array['lead_created', 'form_submitted', 'lead_status', 'lead_tagged', 'lead_booked', 'lead_missed', 'contact_tagged', 'contact_missed', 'deal_stage', 'deal_won', 'quote_sent', 'project_done', 'invoice_overdue'])`),
   check('workflow_versions_trigger_match_check', sql`char_length(trigger_match) <= 100`),
   check('workflow_versions_steps_check', sql`jsonb_typeof(steps) = 'array' and jsonb_array_length(steps) >= 1 and jsonb_array_length(steps) <= 30`),
   index('idx_workflow_versions_trigger').on(t.workspaceId, t.triggerKind),
@@ -1612,6 +1619,177 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
   index('idx_webhook_deliveries_out').on(t.webhookId).where(sql`claim is not null`),
 ]);
 
+/** Email waiting to go and gone (migration 0052). The text is wiped once sent; no app role reads it. */
+export const emails = pgTable('emails', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'] }).notNull(),
+  toEmail: citext('to_email').notNull(),
+  subject: text('subject').notNull(),
+  content: jsonb('content'),
+  aboutId: uuid('about_id'),
+  personId: uuid('person_id'),
+  optional: boolean('optional').notNull().default(false),
+  status: text('status', { enum: ['pending', 'sent', 'failed', 'suppressed', 'cancelled'] }).notNull().default('pending'),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  providerId: text('provider_id'),
+  lastError: text('last_error'),
+  sentAt: ts('sent_at'),
+  createdBy: uuid('created_by'),
+  /** The same person, kept after they leave; a trigger fills it. */
+  sentBy: uuid('sent_by'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'emails_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_emails_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_emails_ws_id').on(t.workspaceId, t.id),
+  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'])`),
+  check('emails_to_email_check', sql`to_email::text ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(to_email::text) <= 254`),
+  check('emails_subject_check', sql`btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\\r\\n]'`),
+  check('emails_content_check', sql`jsonb_typeof(content) = 'object'`),
+  check('emails_status_check', sql`status = any (array['pending', 'sent', 'failed', 'suppressed', 'cancelled'])`),
+  check('emails_attempts_check', sql`attempts >= 0`),
+  check('emails_provider_id_check', sql`char_length(provider_id) <= 200`),
+  check('emails_last_error_check', sql`char_length(last_error) <= 60`),
+  check('ck_emails_sent', sql`(status = 'sent') = (sent_at is not null)`),
+  check('ck_emails_content', sql`(status = 'pending') = (content is not null)`),
+  index('idx_emails_due').on(t.nextAt).where(sql`status = 'pending'`),
+  index('idx_emails_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()),
+  index('idx_emails_to').on(t.toEmail, t.createdAt),
+  index('idx_emails_sender_day').on(t.sentBy, t.createdAt).where(sql`sent_by is not null`),
+  index('idx_emails_about').on(t.workspaceId, t.aboutId, t.createdAt.desc()).where(sql`about_id is not null`),
+  index('idx_emails_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+  uniqueIndex('uq_emails_provider').on(t.providerId).where(sql`provider_id is not null`),
+]);
+
+/** Addresses a workspace must not write to again (migration 0052). */
+export const emailSuppressions = pgTable('email_suppressions', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  email: citext('email').notNull(),
+  reason: text('reason', { enum: ['bounce', 'complaint', 'unsubscribe'] }).notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'email_suppressions_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_email_suppressions_ws_id').on(t.workspaceId, t.id),
+  unique('uq_email_suppressions_email').on(t.workspaceId, t.email, t.reason),
+  check('email_suppressions_email_check', sql`char_length(email::text) <= 254`),
+  check('email_suppressions_reason_check', sql`reason = any (array['bounce', 'complaint', 'unsubscribe'])`),
+]);
+
+/** Links to choose a new password (migration 0052). Reached only through the auth_* functions. */
+export const passwordResets = pgTable('password_resets', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'password_resets_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('cascade'),
+  foreignKey({ name: 'password_resets_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  unique('password_resets_token_hash_key').on(t.tokenHash),
+  unique('uq_password_resets_ws_id').on(t.workspaceId, t.id),
+  check('password_resets_token_hash_check', sql`token_hash ~ '^[0-9a-f]{64}$'`),
+  check('ck_password_resets_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
+  index('idx_password_resets_user').on(t.userId),
+  index('idx_password_resets_ws').on(t.workspaceId),
+]);
+
+/** Files in the bucket and the record each belongs to (migration 0053). The worker's functions move `status` on. */
+export const files = pgTable('files', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  contactId: uuid('contact_id'),
+  companyId: uuid('company_id'),
+  leadId: uuid('lead_id'),
+  projectId: uuid('project_id'),
+  expenseId: uuid('expense_id'),
+  name: text('name'),
+  contentType: text('content_type').notNull(),
+  sizeBytes: bigint('size_bytes', { mode: 'number' }).notNull(),
+  status: text('status', { enum: ['uploading', 'checking', 'ready', 'blocked'] }).notNull().default('uploading'),
+  blockedFor: text('blocked_for', { enum: ['virus', 'type', 'size', 'missing', 'unchecked'] }),
+  clientVisible: boolean('client_visible').notNull().default(false),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  uploadedBy: uuid('uploaded_by'),
+  deletedAt: ts('deleted_at'),
+  createdAt: created(),
+  updatedAt: ts('updated_at').notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ name: 'files_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_files_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_company', columns: [t.workspaceId, t.companyId], foreignColumns: [companies.workspaceId, companies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_lead', columns: [t.workspaceId, t.leadId], foreignColumns: [leads.workspaceId, leads.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_project', columns: [t.workspaceId, t.projectId], foreignColumns: [projects.workspaceId, projects.id] }).onDelete('cascade'),
+  foreignKey({ name: 'fk_files_expense', columns: [t.workspaceId, t.expenseId], foreignColumns: [expenses.workspaceId, expenses.id] }).onDelete('cascade'),
+  // "on delete set null (uploaded_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_files_uploader', columns: [t.workspaceId, t.uploadedBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_files_ws_id').on(t.workspaceId, t.id),
+  check('files_name_check', sql`btrim(name) <> '' and char_length(name) <= 200 and name !~ '[\\u0001-\\u001f\\u007f/\\\\]'`),
+  check('files_content_type_check', sql`char_length(content_type) >= 3 and char_length(content_type) <= 100`),
+  check('files_size_bytes_check', sql`size_bytes >= 1 and size_bytes <= 26214400`),
+  check('files_status_check', sql`status = any (array['uploading', 'checking', 'ready', 'blocked'])`),
+  check('files_blocked_for_check', sql`blocked_for = any (array['virus', 'type', 'size', 'missing', 'unchecked'])`),
+  check('files_attempts_check', sql`attempts >= 0`),
+  check('ck_files_record', sql`num_nonnulls(contact_id, company_id, lead_id, project_id, expense_id) = 1`),
+  check('ck_files_name', sql`(deleted_at is null) = (name is not null)`),
+  check('ck_files_blocked', sql`(status = 'blocked') = (blocked_for is not null)`),
+  check('ck_files_client', sql`not client_visible or project_id is not null`),
+  index('idx_files_contact').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`contact_id is not null`),
+  index('idx_files_company').on(t.workspaceId, t.companyId, t.createdAt.desc(), t.id.desc()).where(sql`company_id is not null`),
+  index('idx_files_lead').on(t.workspaceId, t.leadId, t.createdAt.desc(), t.id.desc()).where(sql`lead_id is not null`),
+  index('idx_files_project').on(t.workspaceId, t.projectId, t.createdAt.desc(), t.id.desc()).where(sql`project_id is not null`),
+  index('idx_files_expense').on(t.workspaceId, t.expenseId, t.createdAt.desc(), t.id.desc()).where(sql`expense_id is not null`),
+  index('idx_files_uploader').on(t.workspaceId, t.uploadedBy).where(sql`uploaded_by is not null`),
+  index('idx_files_live').on(t.workspaceId).where(sql`deleted_at is null`),
+  index('idx_files_due').on(t.nextAt).where(sql`status = 'checking' and deleted_at is null`),
+  index('idx_files_unfinished').on(t.createdAt).where(sql`status = 'uploading'`),
+]);
+
+/** Deleted files to be taken out of the bucket, and those that were (migration 0053). */
+export const fileRemovals = pgTable('file_removals', {
+  fileId: uuid('file_id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  copies: integer('copies').notNull().default(0),
+  attempts: integer('attempts').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  beganAt: ts('began_at'),
+  doneAt: ts('done_at'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'file_removals_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_file_removals_ws_id').on(t.workspaceId, t.fileId),
+  check('file_removals_copies_check', sql`copies >= 0`),
+  check('file_removals_attempts_check', sql`attempts >= 0`),
+  index('idx_file_removals_due').on(t.nextAt).where(sql`done_at is null`),
+]);
+
+/** How printed proposals and invoices look, and what they always say (migration 0054). */
+export const documentSettings = pgTable('document_settings', {
+  workspaceId: uuid('workspace_id').primaryKey(),
+  template: text('template', { enum: ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] }).notNull().default('classic'),
+  color: text('color').notNull().default('#1c1917'),
+  logo: text('logo'),
+  invoiceTerms: text('invoice_terms'),
+  proposalTerms: text('proposal_terms'),
+  bankDetails: text('bank_details'),
+  revision: integer('revision').notNull().default(1),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'document_settings_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('document_settings_template_check', sql`template = any (array['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'])`),
+  check('document_settings_color_check', sql`color ~ '^#[0-9a-f]{6}$'`),
+  check('document_settings_logo_check', sql`logo ~ '^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$' and char_length(logo) <= 100000`),
+  check('document_settings_invoice_terms_check', sql`btrim(invoice_terms) <> '' and char_length(invoice_terms) <= 5000`),
+  check('document_settings_proposal_terms_check', sql`btrim(proposal_terms) <> '' and char_length(proposal_terms) <= 5000`),
+  check('document_settings_bank_details_check', sql`btrim(bank_details) <> '' and char_length(bank_details) <= 1000`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1619,4 +1797,5 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
+  emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
 };

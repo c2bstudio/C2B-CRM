@@ -3,7 +3,7 @@ import { ConflictException, ForbiddenException, GoneException, Inject, Injectabl
 import { Algorithm, hash, verify } from '@node-rs/argon2';
 import {
   agencies, agencyMembers, auditLogs, enterWorkspace, eq, memberships, newId, sessions, sql, users, workspaces,
-  withoutTenant, withTenant, type Db, type Tx,
+  withoutTenant, withTenant, type Db, type EmailContent, type Tx,
 } from '@c2b/db';
 import type { InviteOutcome, Me, Role, SignInInput, SignUpInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -213,6 +213,29 @@ export class AuthService {
 
   emailMismatch(): ForbiddenException {
     return new ForbiddenException({ error: { code: 'email_mismatch', message: 'This invitation was sent to a different email. Sign in with that email to accept it.' } });
+  }
+
+  /** The answer never says whether the address has an account. */
+  async forgotPassword(email: string): Promise<void> {
+    if (!this.config.EMAIL_FROM) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up here. Ask an owner of your workspace for help.' } });
+    const token = randomBytes(32).toString('base64url');
+    const content: EmailContent = {
+      heading: 'Choose a new password', lines: ['Someone, we hope you, asked for a new password for your C2B CRM account.'],
+      button: { label: 'Choose a password', url: `${this.config.WEB_ORIGIN}/reset-password#${token}` },
+      note: 'The link works once, for 30 minutes. If it was not you, ignore this email: your password stays as it is.',
+    };
+    await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_forgot_password(${email}::citext, ${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Choose a new password', ${JSON.stringify(content)}::jsonb)`));
+  }
+
+  /** Sets the password a link is for and ends every session. Signing in again keeps two-factor in place. */
+  async resetPassword(token: string, password: string, meta: RequestMeta): Promise<void> {
+    const gone = () => new GoneException({ error: { code: 'link_closed', message: 'This link has expired or was already used. Ask for a new one.' } });
+    const tokenHash = sha256(token);
+    const [open] = await withoutTenant(this.db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select auth_reset_open(${tokenHash}) as ok`)));
+    if (!open?.ok) throw gone(); // before the slow hash, so made-up links cost little
+    const passwordHash = await hash(password, ARGON);
+    const [done] = await withoutTenant(this.db, async (tx) => rows<{ ok: boolean }>(await tx.execute(sql`select auth_reset_password(${tokenHash}, ${passwordHash}, ${meta.ip ?? null}::inet) as ok`)));
+    if (!done?.ok) throw gone();
   }
 
   async signOut(token: string): Promise<void> {

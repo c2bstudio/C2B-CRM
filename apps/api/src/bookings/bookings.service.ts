@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { bookingPages, bookings, eq, newId, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
+import { bookingPages, bookings, eq, newId, plainName, sql, withTenant, withoutTenant, workspaces, type Db, type EmailContent, type Tx } from '@c2b/db';
 import {
   intakeLeadInput,
   type Booking, type BookingList, type BookingPage, type BookingReceipt, type BookingTimes, type BookingTimesQuery, type CreateBookingPageInput, type ListBookingsQuery,
@@ -9,6 +9,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { limitBookingRead, limitBookingSend, limitForm } from '../auth/rate-limit.js';
+import { subjectOf } from '../email/email.service.js';
 import { MIN_FILL_MS, mac, openedAt, sameMac, signOpened } from '../forms/opened.js';
 import { leadParts } from '../intake/intake.service.js';
 import { bodyHash, decodeCursor, encodeCursor, lockOwner } from '../paging.js';
@@ -134,6 +135,7 @@ export class BookingsService {
         await tx.update(bookings).set({ status, cancelledBy: status === 'cancelled' ? 'team' : null, revision: sql`${bookings.revision} + 1` }).where(eq(bookings.id, id));
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, status === 'cancelled' ? 'meeting.cancelled' : 'meeting.missed', meta,
           b.contactId ? { type: 'contact', id: b.contactId } : { type: 'lead', id: b.leadId! });
+        if (status === 'cancelled') await this.tell(tx, id);
       }
       return toBooking((await this.readBookings(tx, sql`b.id = ${id}`))[0]!);
     });
@@ -172,9 +174,13 @@ export class BookingsService {
 
     const lead = intakeLeadInput.parse({ name: input.name, email: input.email, phone: input.phone, attribution });
     const { number, details, utm } = leadParts(lead);
-    const [{ said }] = await withoutTenant(this.db, async (tx) => rows<{ said: string }>(await tx.execute(sql`
+    const said = await withoutTenant(this.db, async (tx) => {
+      const [r] = rows<{ said: string }>(await tx.execute(sql`
       select booking_make(${id}::uuid, ${input.id}::uuid, ${input.startsAt}::timestamptz, ${lead.name}, ${input.email}::citext, ${number}, ${JSON.stringify(answers.filter((a) => a.answer))}::jsonb,
-        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet, ${hash}, ${page.revision}) as said`))) as [{ said: string }];
+        ${input.timeZone}, ${newId()}::uuid, ${newId()}::uuid, ${page.name}, ${JSON.stringify(utm)}::jsonb, ${JSON.stringify(details)}::jsonb, ${meta.ip ?? null}::inet, ${hash}, ${page.revision}) as said`));
+      if (r!.said === 'ok') await this.tell(tx, input.id);
+      return r!.said;
+    });
     if (said === 'closed') throw closed();
     if (said === 'changed') throw new BadRequestException({ error: { code: 'form_stale', message: 'The page just changed. Reload it and try again.' } });
     if (said === 'taken') throw taken();
@@ -192,12 +198,36 @@ export class BookingsService {
   async change(id: string, token: string, startsAt: string | null, meta: RequestMeta): Promise<BookingReceipt> {
     await limitBookingSend(meta.ip ?? 'unknown');
     this.check(id, token);
-    const [{ said }] = await withoutTenant(this.db, async (tx) => rows<{ said: string }>(await tx.execute(sql`
-      select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet) as said`))) as [{ said: string }];
+    const said = await withoutTenant(this.db, async (tx) => {
+      const [r] = rows<{ said: string }>(await tx.execute(sql`select booking_change(${id}::uuid, ${startsAt}::timestamptz, ${meta.ip ?? null}::inet) as said`));
+      if (r!.said === 'ok') await this.tell(tx, id);
+      return r!.said;
+    });
     if (said === 'not_found') throw notFound('Meeting');
     if (said === 'over') throw refused('over', 'This meeting is over or was cancelled, so it cannot be changed.');
     if (said === 'taken') throw taken();
     return this.receipt(id);
+  }
+
+  /** Emails the visitor about their meeting as it is now, and a reminder the day before. */
+  private async tell(tx: Tx, id: string): Promise<void> {
+    if (!this.config.EMAIL_FROM) return;
+    const [found] = rows<{ b: Omit<BookingReceipt, 'token'> | null }>(await tx.execute(sql`select booking_open(${id}::uuid) as b`));
+    const b = found?.b;
+    if (!b || b.status === 'no_show') return;
+    const when = new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: b.timeZone }).format(new Date(b.startsAt));
+    const place = `${when} (${b.timeZone.replaceAll('_', ' ')})`;
+    const button = { label: 'Move or cancel', url: `${this.config.WEB_ORIGIN}/meeting/${id}#${this.token(id).toString('base64url')}` };
+    const who = `${b.pageName} with ${b.host ? `${b.host}, ` : ''}${b.businessName}`;
+    const lines = [`Hi ${plainName(b.name)},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : [])];
+    const off = b.status === 'cancelled';
+    const subject = off ? `Cancelled: ${b.pageName}` : `Your meeting: ${b.pageName}, ${when}`;
+    const content: EmailContent = off
+      ? { heading: 'Your meeting is cancelled', lines, note: 'You can book another time whenever it suits you.', button: { label: 'Book another time', url: `${this.config.WEB_ORIGIN}/f/meet/${b.pageId}` } }
+      : { heading: 'Your meeting is booked', lines, button };
+    // Written now and sent the day before: the place may be another one by then, so it is read from the page.
+    const reminder: EmailContent = { heading: 'Your meeting is tomorrow', lines: [...lines.slice(0, 2), 'Open your meeting to see where it is, or to move or cancel it.'], button: { ...button, label: 'Open your meeting' } };
+    await tx.execute(sql`select booking_email(${id}::uuid, ${subjectOf(subject)}, ${JSON.stringify(content)}::jsonb, ${subjectOf(`Reminder: ${b.pageName}, ${when}`)}, ${off ? null : JSON.stringify(reminder)}::jsonb)`);
   }
 
   private token(id: string): Buffer {

@@ -3,8 +3,8 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { Check, Circle, LogOut } from 'lucide-react';
-import { portalSignInInput, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
+import { Check, Circle, Download, LogOut } from 'lucide-react';
+import { portalSignInInput, type PortalFile, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -13,6 +13,7 @@ import { api, ApiFailure } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { fileSize, openFile } from '../../(app)/files-panel';
 import { AuthForm, AuthShell } from '../../auth-form';
 
 const PROJECT = { planning: 'Planning', active: 'In progress', on_hold: 'On hold', done: 'Done' } as const;
@@ -133,7 +134,32 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
         </div>
       </CardHeader>
       {p.milestones.length > 0 && <CardContent><ol className="grid gap-4">{p.milestones.map((m) => <Milestone key={m.id} milestone={m} onAnswered={onAnswered} />)}</ol></CardContent>}
+      {p.files.length > 0 && <CardContent><Files files={p.files} /></CardContent>}
     </Card>
+  );
+}
+
+function Files({ files }: { files: PortalFile[] }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  async function open(id: string) {
+    setBusy(true);
+    setError(null);
+    try { await openFile(`/v1/portal/files/${id}/link`); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+  }
+  return (
+    <div className="grid gap-2">
+      <h3 className="text-sm font-semibold">Files</h3>
+      {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+      <ul className="divide-y rounded-lg border">
+        {files.map((f) => (
+          <li key={f.id} className="flex items-center justify-between gap-2 p-3">
+            <div className="min-w-0"><p className="text-sm font-medium break-words">{f.name}</p><p className="text-xs text-muted-foreground">{fileSize(f.size)} · {day(f.createdAt)}</p></div>
+            <Button variant="ghost" size="icon" disabled={busy} aria-label={`Download ${f.name}`} onClick={() => void open(f.id)}><Download /></Button>
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

@@ -2,13 +2,13 @@ import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
-import { gstKind, gstSummary, rupeesInWords, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
+import { contrast, gstKind, gstSummary, inkOf, rupeesInWords, textOn, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
 let pg: PGlite;
 let ip = 0;
-const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
+const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token?: string) =>
   app.inject({
     method, url, payload: body, remoteAddress: `10.36.${Math.floor(++ip / 250)}.${ip % 250}`,
     headers: token ? { authorization: `Bearer ${token}` } : {},
@@ -181,5 +181,65 @@ describe('printed documents', () => {
     const tries = await Promise.all(Array.from({ length: 61 }, () => app.inject({
       method: 'POST', url: '/v1/shared-documents/open', payload: { token: 'B'.repeat(43) }, remoteAddress: '10.99.0.1' })));
     expect(tries.filter((r) => r.statusCode === 429)).toHaveLength(1);
+  });
+});
+
+describe('how documents look', () => {
+  const png = (w: number, h: number) => {
+    const head = Buffer.alloc(33);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]).copy(head);
+    head.writeUInt32BE(w, 16);
+    head.writeUInt32BE(h, 20);
+    return `data:image/png;base64,${head.toString('base64')}`;
+  };
+  const input = (over: object = {}) => ({ expectedRevision: 0, template: 'modern', color: '#0a7d5a', logo: png(400, 100), invoiceTerms: ' Pay in 15 days ', proposalTerms: '', bankDetails: 'HDFC 0001', ...over });
+
+  it('is set by owners and admins, one change at a time', async () => {
+    expect((await call('GET', '/v1/document-settings', undefined, viewer)).json()).toMatchObject({ template: 'classic', revision: 0 });
+    expect((await call('PUT', '/v1/document-settings', input(), viewer)).statusCode).toBe(403);
+    for (const bad of [{ color: 'red' }, { logo: png(5000, 10) }, { logo: 'data:image/png;base64,AAAA' }, { logo: 'https://x.test/a.png' }, { template: 'x' }, { invoiceTerms: 'x'.repeat(5001) }]) {
+      expect((await call('PUT', '/v1/document-settings', input(bad), owner)).statusCode, JSON.stringify(bad).slice(0, 60)).toBe(400);
+    }
+    const saved = await call('PUT', '/v1/document-settings', input(), owner);
+    expect(saved.json()).toMatchObject({ template: 'modern', invoiceTerms: 'Pay in 15 days', proposalTerms: null, revision: 1 });
+    expect((await call('PUT', '/v1/document-settings', input(), owner)).json().revision).toBe(1); // a retry
+    expect((await call('PUT', '/v1/document-settings', input({ template: 'bold' }), owner)).json().error.code).toBe('stale');
+    expect((await call('PUT', '/v1/document-settings', input({ template: 'bold', expectedRevision: 1 }), owner)).json()).toMatchObject({ template: 'bold', revision: 2 });
+    // Two at once from the same page: one is kept, the other is told.
+    const both = await Promise.all(['#111111', '#0a7d5a'].map((color) => call('PUT', '/v1/document-settings', input({ template: 'bold', color, expectedRevision: 2 }), owner)));
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const won = both.find((r) => r.statusCode === 200)!.json();
+    expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+    expect((await call('GET', '/v1/document-settings', undefined, owner)).json()).toMatchObject({ color: won.color, revision: 3 });
+    expect((await call('PUT', '/v1/document-settings', input({ template: 'bold', expectedRevision: 3 }), owner)).statusCode).toBe(200);
+  });
+
+  it('lets one document have its own layout', async () => {
+    const { id, revision } = (await call('POST', '/v1/invoices', { id: newId(), title: 'Look at me', contactId, items: ITEMS }, owner)).json();
+    const seen = async () => (await call('GET', `/v1/invoices/${id}/document`, undefined, viewer)).json();
+    expect(await seen()).toMatchObject({ template: 'bold', color: '#0a7d5a', terms: 'Pay in 15 days', bank: 'HDFC 0001' });
+    expect((await call('PATCH', `/v1/invoices/${id}/look`, { template: 'minimal' }, viewer)).statusCode).toBe(403);
+    expect((await call('PATCH', `/v1/invoices/${newId()}/look`, { template: 'minimal' }, owner)).statusCode).toBe(404);
+    expect((await call('PATCH', `/v1/invoices/${id}/look`, { template: 'minimal' }, other)).statusCode).toBe(404);
+    for (const bad of [{}, { template: 'fancy' }, { template: null, title: 'x' }]) expect((await call('PATCH', `/v1/invoices/${id}/look`, bad, owner)).statusCode).toBe(400);
+    expect((await call('PATCH', `/v1/invoices/${id}/look`, { template: 'minimal' }, owner)).statusCode).toBe(204);
+    expect((await seen()).template).toBe('minimal');
+    // An open editor is not made stale by it.
+    expect((await call('GET', `/v1/invoices/${id}`, undefined, owner)).json()).toMatchObject({ template: 'minimal', revision });
+    expect((await call('PATCH', `/v1/invoices/${id}/look`, { template: null }, owner)).statusCode).toBe(204);
+    expect((await seen()).template).toBe('bold');
+    const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Look at me too', contactId, items: ITEMS }, owner)).json();
+    // Chosen twice, from two tabs or a retry: the proposal is as it was for whoever has it open.
+    for (let i = 0; i < 2; i++) expect((await call('PATCH', `/v1/quotes/${quote.id}/look`, { template: 'minimal' }, owner)).statusCode).toBe(204);
+    expect((await call('GET', `/v1/quotes/${quote.id}`, undefined, owner)).json().revision).toBe(quote.revision);
+    expect((await call('GET', `/v1/quotes/${quote.id}`, undefined, owner)).json()).toMatchObject({ template: 'minimal', revision: quote.revision });
+  });
+
+  it('keeps text readable on any colour', () => {
+    for (const color of ['#000000', '#ffffff', '#ffff00', '#0a7d5a', '#777777', '#ff0000', '#00ff00', '#1c1917']) {
+      expect(contrast(color, textOn(color)), color).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(inkOf(color), '#ffffff'), color).toBeGreaterThanOrEqual(4.5);
+    }
+    expect([inkOf('#0a4d3a'), Math.round(contrast('#000000', '#ffffff'))]).toEqual(['#0a4d3a', 21]);
   });
 });

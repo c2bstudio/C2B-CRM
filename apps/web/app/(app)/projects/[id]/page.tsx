@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from '../status';
+import { FilesPanel } from '../../files-panel';
 import { TaskPanel } from '../../task-list';
 import { ClientAnswers } from '../../portal-access';
 
@@ -51,6 +52,7 @@ function ProjectView({ id }: { id: string }) {
    */
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [filing, setFiling] = useState(false);
   const here = useRef(true);
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
@@ -146,18 +148,18 @@ function ProjectView({ id }: { id: string }) {
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
 
       <div className="grid gap-6 lg:grid-cols-[1fr_20rem]">
-        <Milestones project={project} canWrite={canWrite} saving={saving || deleting} unread={unread} write={write} />
+        <Milestones project={project} canWrite={canWrite} saving={saving || deleting || filing} unread={unread} write={write} />
 
         <div className="grid content-start gap-6">
-          <Details key={version} project={project} canWrite={canWrite} saving={saving || deleting} write={write} onSaved={() => setVersion((n) => n + 1)} />
+          <Details key={version} project={project} canWrite={canWrite} saving={saving || deleting || filing} write={write} onSaved={() => setVersion((n) => n + 1)} />
           {canWrite && (
             <Card>
               <CardHeader>
                 <CardTitle className="text-base">Delete project</CardTitle>
-                <CardDescription>Removes it and its milestones from this workspace.</CardDescription>
+                <CardDescription>Removes it, its milestones and its files from this workspace.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving || unread}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving || filing || unread}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}
@@ -166,6 +168,7 @@ function ProjectView({ id }: { id: string }) {
 
       <ClientAnswers key={`answers/${project.id}`} kind="projects" id={project.id} about={project} onShown={setShown} />
       <TaskPanel key={project.id} entity="project" recordId={project.id} canWrite={canWrite} />
+      <FilesPanel key={`files/${project.id}`} entity="project" recordId={project.id} canWrite={canWrite} clientId={project.contactId} waiting={saving || deleting} onSending={setFiling} />
     </div>
   );
 }

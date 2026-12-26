@@ -38,7 +38,7 @@ pnpm dev                     # web on :3000, API on :4000, worker
 
 Rules live in `apps/api/src/permissions.ts` (deny by default) and again in row-level security (migrations 0004 and 0005), so a bug in one is caught by the other. Owners and admins are asked to turn on two-factor sign-in (TOTP with 10 one-time recovery codes; secrets encrypted with `MFA_ENCRYPTION_KEY`).
 
-Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). Until the email sprint, the inviter copies the link.
+Invitations are links that work once, for 7 days, for one email. The token sits after `#` in the link, so it never reaches a server log; the invite page moves it to the tab's sessionStorage and removes it from the address bar and history straight away, and sign-in picks it up from there (never from a query string). The link is emailed when email is set up, and the inviter can always copy it.
 
 Nobody can leave their only workspace. Someone an admin removes from their only workspace can no longer sign in on its own (`no_workspace`); a new invitation brings them back, because signing in from an invitation link accepts it in the same step (after the second factor, if they use one).
 
@@ -52,6 +52,39 @@ ALTER ROLE crm_worker LOGIN PASSWORD '<another one>';
 ```
 
 Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. Migrations still run as the owner role, from CI only.
+
+### Email
+
+Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is set, and everything else works without it: links are then copied by hand.
+
+1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access. Do the same in a second region, Singapore (`ap-southeast-1`) unless `ACCOUNT_EMAIL_REGION` names another: password resets go through it, because SES counts each region's sending limit apart, so nothing workspaces send can use up theirs.
+2. Give an IAM user only `ses:SendEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
+3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
+4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it. Do the same in the second region: its configuration set goes into `ACCOUNT_SES_CONFIGURATION_SET`, and its topic into `SES_TOPIC_ARN` after the first one and a comma.
+
+An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
+
+Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
+
+ The text of an email is wiped from the database once it is sent. Its subject and address stay for a year.
+
+### Files
+
+Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.
+
+1. Make a private bucket (block all public access) **without versioning**, with encryption at rest. `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`. A bucket with versioning keeps a copy of everything that is deleted; if it ever had it on, add a lifecycle rule that expires noncurrent versions after one day.
+2. Make two keys, so that whoever got hold of the API could not swap or delete files that were checked. The deploy stops when they are the same.
+   - The worker's (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/*`, and `s3:ListBucket` on `arn:aws:s3:::<bucket>` (without it, S3 does not say that an upload is missing).
+   - The API's (`S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY`): only `s3:PutObject` on `arn:aws:s3:::<bucket>/incoming/*` and `s3:GetObject` on `arn:aws:s3:::<bucket>/files/*`.
+   - Use Amazon S3 for real client files: a lasting key of Cloudflare R2 is limited to a bucket, not to a folder or to writing only.
+3. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
+4. Add a lifecycle rule that deletes everything under `incoming/` after one day.
+5. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.
+6. Deploy the web app again: its security policy names the bucket's address.
+
+The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
+
+Before taking `S3_BUCKET` away for good, empty the bucket: without it the worker removes nothing more, so files deleted from then on would stay there. Set it again and the waiting removals go on.
 
 ### Logs and tracing
 
@@ -96,7 +129,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

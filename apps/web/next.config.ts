@@ -3,6 +3,8 @@ import type { NextConfig } from 'next';
 
 const api = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 const dev = process.env.NODE_ENV !== 'production';
+/** The bucket files are sent to, straight from the browser. */
+const storage = process.env.NEXT_PUBLIC_STORAGE_ORIGIN ? ` ${new URL(process.env.NEXT_PUBLIC_STORAGE_ORIGIN).origin}` : '';
 /** Sentry's ingest host, when browser error tracking is configured. */
 const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUBLIC_SENTRY_DSN).origin : '';
 
@@ -18,7 +20,7 @@ const csp = [
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
-  `connect-src 'self' ${api}${sentry ? ` ${sentry}` : ''}${dev ? ' ws:' : ''}`,
+  `connect-src 'self' ${api}${storage}${sentry ? ` ${sentry}` : ''}${dev ? ' ws:' : ''}`,
   "frame-ancestors 'none'",
   "base-uri 'self'",
   "form-action 'self'",

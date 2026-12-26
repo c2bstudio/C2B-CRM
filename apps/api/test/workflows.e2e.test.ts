@@ -7,6 +7,7 @@ import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
 let db: Db;
+let pg: Awaited<ReturnType<typeof testApp>>['pg'];
 let ip = 0;
 const call = (method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', url: string, body?: object, token?: string) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.40.${Math.floor(++ip / 250)}.${ip % 250}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -29,7 +30,7 @@ const lead = async (over: object = {}, token = owner) => (await call('POST', '/v
 const runs = async (w: Workflow) => ((await call('GET', `/v1/workflows/${w.id}/runs`, undefined, viewer)).json() as WorkflowRunPage).items;
 
 beforeAll(async () => {
-  ({ app } = await testApp());
+  ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com' } }));
   db = app.get<Db>(DB);
   const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@workflows.test`, password: PASSWORD, workspaceName: `${name} Studio` })).json().token;
   owner = await signUp('ravi');
@@ -113,6 +114,14 @@ describe('workflows', () => {
     const res = await call('POST', `/v1/workflows/${w.id}/test`, { recordId: made.id }, viewer);
     expect(res.json() as WorkflowTest).toEqual({ recordName: 'Meera', steps: [{ stepId: 'a', kind: 'if', detail: 'Yes' }, { stepId: 't1', kind: 'create_task', detail: 'Would add the task “Call Meera”' }] });
     expect((await call('GET', `/v1/tasks?entity=lead&recordId=${made.id}`, undefined, owner)).json().items).toEqual([]);
+    // An address that got its emails for today: it says so, as the run would.
+    const mail = await add({ steps: [{ id: 'm', kind: 'send_email', subject: 'Hi {person}', body: 'Hello' }] });
+    const says = async () => ((await call('POST', `/v1/workflows/${mail.id}/test`, { recordId: made.id }, viewer)).json() as WorkflowTest).steps[0]!.detail;
+    expect(await says()).toBe('Would email “Hi Meera”');
+    await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) select gen_random_uuid(), m.workspace_id, 'workflow', 'meera@client.test', 'x', '{}', m.user_id
+      from leads l join memberships m on m.workspace_id = l.workspace_id and m.role = 'owner', generate_series(1, 10) where l.id = $1`, [made.id]);
+    expect(await says()).toBe('Would send nothing: a limit on emails in a day was reached');
+    await pg.query(`delete from emails where to_email = 'meera@client.test'`);
     const theirs = await lead({}, other);
     expect((await call('POST', `/v1/workflows/${w.id}/test`, { recordId: theirs.id }, owner)).statusCode).toBe(404);
   });
@@ -146,10 +155,8 @@ describe('workflows', () => {
   });
 
   it('come ready-made: each template installs, publishes and starts', async () => {
-    const ready = WORKFLOW_TEMPLATES.filter((t) => !t.needs);
-    expect([WORKFLOW_TEMPLATES.length, ready.length]).toEqual([8, 5]);
     const live = new Map<string, Workflow>();
-    for (const { name, trigger, steps, key } of ready) {
+    for (const { name, trigger, steps, key } of WORKFLOW_TEMPLATES) {
       const res = await setLive(await add({ name, trigger, steps }), true);
       expect([key, res.statusCode]).toEqual([key, 200]);
       live.set(key, res.json());

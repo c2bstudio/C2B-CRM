@@ -71,6 +71,7 @@ function InvoiceView({ id }: { id: string }) {
    * other controls wait, so the last answer shown is the stored invoice.
    */
   const [saving, setSaving] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const here = useRef(true);
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
@@ -195,7 +196,7 @@ function InvoiceView({ id }: { id: string }) {
   }
 
   const editable = canWrite && invoice.status === 'draft';
-  const busy = moving || saving || deleting || stale;
+  const busy = moving || saving || deleting || sharing || stale;
   const row = (label: string, value: ReactNode) => (
     <div className="flex justify-between gap-2"><dt className="text-muted-foreground">{label}</dt><dd className="text-right">{value}</dd></div>
   );
@@ -258,7 +259,8 @@ function InvoiceView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
-          <DocumentCard kind="invoices" id={invoice.id} draft={invoice.status === 'draft'} canWrite={canWrite} />
+          <DocumentCard kind="invoices" id={invoice.id} template={invoice.template} draft={invoice.status === 'draft'} canWrite={canWrite}
+            locked={busy} onBusy={(b) => { if (here.current) setSharing(b); }} onLook={(template) => { if (here.current) setInvoice((i) => i && { ...i, template }); }} />
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>

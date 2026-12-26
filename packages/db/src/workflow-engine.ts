@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { sql, type SQL } from 'drizzle-orm';
+import { emailLimit, plainName } from './email.js';
 import { newId } from './ids.js';
 import { auditLogs, contactTags, leadTags, tasks } from './schema.js';
 import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
@@ -21,13 +22,14 @@ export type WorkflowStep = { id: string } & (
   | { kind: 'set_status'; status: string }
   | { kind: 'add_tag'; tagId: string }
   | { kind: 'assign_owner'; ownerId: string }
+  | { kind: 'send_email'; subject: string; body: string }
   | { kind: 'tell_webhooks' });
 /** What conditions and texts may use of a record. */
 export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
 export interface WorkflowPreview { stepId: string; kind: string; detail: string }
 
 /** Every kind of step above. The queue keeps runs with any other from this worker, for a newer one during a deploy. */
-const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
+const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, send_email: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
 
 interface Claim { id: string; workspace_id: string; workflow_id: string; actor_id: string | null; lease: number }
 interface Held { todo: WorkflowStep[]; subject_type: WorkflowRecordType; subject_id: string; chain: string[] }
@@ -84,10 +86,30 @@ const span = (minutes: number) => {
 };
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
+export interface WorkflowPerson { id: string; name: string; email: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean; /** No more email today (emailLimit). */ full?: 'address' | 'day' | null }
+/** Who an email about this record goes to: the lead or contact itself, or the contact it is for. */
+export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<WorkflowPerson | null> {
+  const own = record.type === 'lead' || record.type === 'contact';
+  const table = sql.identifier(WORKFLOW_RECORDS[record.type].table);
+  const stopped = (r: string) => sql`exists (select 1 from email_suppressions s where s.email = ${sql.identifier(r)}.email) as stopped`;
+  const [p] = rows<WorkflowPerson>(await tx.execute(own
+    ? sql`select r.id, r.name, r.email::text as email, ${stopped('r')} from ${table} r where r.id = ${record.id} and r.deleted_at is null`
+    : sql`select c.id, c.name, c.email::text as email, ${stopped('c')} from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
+  return p ?? null;
+}
+/** Why nothing would be sent, or null. */
+const unsendable = (person: WorkflowPerson | null): string | null =>
+  !person?.email ? 'there is no email address' : person.stopped ? 'this address asked for no more email, or does not work'
+    // Not which limit: the one for the address counts other workspaces too, whose mail is not theirs to know about.
+    : person.full ? 'a limit on emails in a day was reached' : null;
+/** {person} is who it goes to, {name} the record. */
+const fill = (text: string, record: WorkflowRecord, person: string) => text.replace(/\{(name|person)\}/g, (_, k: string) => plainName(k === 'name' ? record.name : person));
+
 /** What the steps would do to this record as it is now. Changes nothing, and does not wait. */
-export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] => preview(steps, { ...record, fields: { ...record.fields } });
+export const previewWorkflow = (steps: WorkflowStep[], record: WorkflowRecord, person: WorkflowPerson | null = null): WorkflowPreview[] =>
+  preview(steps, { ...record, fields: { ...record.fields } }, person);
 /** `record` is a copy that takes on each new status, as later conditions would find it. */
-function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview[] {
+function preview(steps: WorkflowStep[], record: WorkflowRecord, person: WorkflowPerson | null): WorkflowPreview[] {
   return steps.flatMap((s): WorkflowPreview[] => {
     const line = (detail: string) => ({ stepId: s.id, kind: s.kind, detail });
     switch (s.kind) {
@@ -95,7 +117,7 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview
       case 'wait_until': return [line(`Would wait until ${s.on}`)];
       case 'if': {
         const yes = matches(record, s);
-        return [line(yes ? 'Yes' : 'No'), ...preview(yes ? s.then : s.else, record)];
+        return [line(yes ? 'Yes' : 'No'), ...preview(yes ? s.then : s.else, record, person)];
       }
       case 'create_task': return [line(`Would add the task “${taskTitle(s.title, record)}”`)];
       case 'set_status':
@@ -104,6 +126,10 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord): WorkflowPreview
         return [line(`Would set the status to ${s.status}`)];
       case 'add_tag': return [line('Would add the tag')];
       case 'assign_owner': return [line('Would set the owner')];
+      case 'send_email': {
+        const not = unsendable(person);
+        return [line(not ? `Would send nothing: ${not}` : `Would email “${fill(s.subject, record, person!.name)}”`)];
+      }
       case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });
@@ -172,6 +198,20 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
       await tx.execute(sql`update ${table} set owner_id = ${step.ownerId}${record.type === 'deal' ? sql`, revision = revision + 1` : sql``} where id = ${record.id} and deleted_at is null`);
       await log(`${record.type}.updated`, record.type, record.id, ['ownerId']);
       return { detail: 'Set the owner' };
+    }
+    case 'send_email': {
+      const person = await workflowPerson(tx, record);
+      // Anyone can fill in a form with someone else's address, again and again.
+      if (person?.email && !person.stopped) person.full = await emailLimit(tx, 'workflow', person.email);
+      const not = unsendable(person);
+      if (not || !person?.email) return { detail: `Sent nothing: ${not}` };
+      const subject = fill(step.subject, record, person.name).replace(/\s+/g, ' ').trim().slice(0, 200);
+      const id = newId();
+      // Named columns only: the role may not write the rest, not even as defaults.
+      await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, person_id, optional, created_by) values (${id}, ${workspaceId}, 'workflow', ${person.email}, ${subject},
+        ${JSON.stringify({ heading: subject, lines: fill(step.body, record, person.name).split(/\n{2,}/) })}::jsonb, ${record.id}, ${person.id}, true, ${claim.actor_id})`);
+      await log('email.queued', record.type, record.id);
+      return { detail: `Queued the email “${subject}”` };
     }
     case 'tell_webhooks': {
       // Named and counted as in the other webhooks: a proposal, and money in paise.

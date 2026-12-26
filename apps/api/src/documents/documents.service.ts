@@ -1,10 +1,11 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, documentLinks, eq, gt, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
-import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { and, desc, documentLinks, documentSettings, eq, gt, invoices, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type DocumentLookInput, type DocumentSettings, type DocumentSettingsInput, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
 
 export type DocumentKind = PrintDocument['kind'];
@@ -26,6 +27,11 @@ const hashOf = (token: string) => createHash('sha256').update(token).digest();
 const column = (kind: DocumentKind) => (kind === 'invoice' ? documentLinks.invoiceId : documentLinks.quoteId);
 const live = and(isNull(documentLinks.revokedAt), gt(documentLinks.expiresAt, sql`now()`));
 const linkColumns = { id: documentLinks.id, createdAt: documentLinks.createdAt, expiresAt: documentLinks.expiresAt };
+const settingsColumns = {
+  template: documentSettings.template, color: documentSettings.color, logo: documentSettings.logo, invoiceTerms: documentSettings.invoiceTerms,
+  proposalTerms: documentSettings.proposalTerms, bankDetails: documentSettings.bankDetails, revision: documentSettings.revision,
+};
+const UNSET: DocumentSettings = { template: 'classic', color: '#1c1917', logo: null, invoiceTerms: null, proposalTerms: null, bankDetails: null, revision: 0 };
 const toLink = (l: { id: string; createdAt: Date; expiresAt: Date }): DocumentLink =>
   ({ id: l.id, createdAt: l.createdAt.toISOString(), expiresAt: l.expiresAt.toISOString() });
 
@@ -36,6 +42,7 @@ export class DocumentsService {
     @Inject(DB) private readonly db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
+    private readonly email: EmailService,
   ) {}
 
   async get(ctx: AuthContext, kind: DocumentKind, id: string): Promise<PrintDocument> {
@@ -43,6 +50,45 @@ export class DocumentsService {
     return this.inTenant(ctx, async (tx) => {
       const doc = await this.read(tx, ctx, kind, id);
       return { ...toDocument(doc), ...(doc.assumed && { buyerAssumed: true as const }) };
+    });
+  }
+
+  async settings(ctx: AuthContext): Promise<DocumentSettings> {
+    assertCan(ctx.role, 'contacts.read');
+    return this.inTenant(ctx, async (tx) => (await tx.select(settingsColumns).from(documentSettings).where(eq(documentSettings.workspaceId, ctx.workspaceId)))[0] ?? UNSET);
+  }
+
+  async saveSettings(ctx: AuthContext, { expectedRevision, ...input }: DocumentSettingsInput, meta: RequestMeta): Promise<DocumentSettings> {
+    assertCan(ctx.role, 'workspace.update');
+    return this.inTenant(ctx, async (tx) => {
+      const [saved] = expectedRevision === 0
+        ? await tx.insert(documentSettings).values({ workspaceId: ctx.workspaceId, ...input }).onConflictDoNothing().returning(settingsColumns)
+        : await tx.update(documentSettings).set({ ...input, revision: sql`${documentSettings.revision} + 1` })
+          .where(and(eq(documentSettings.workspaceId, ctx.workspaceId), eq(documentSettings.revision, expectedRevision))).returning(settingsColumns);
+      if (!saved) {
+        const [now] = await tx.select(settingsColumns).from(documentSettings).where(eq(documentSettings.workspaceId, ctx.workspaceId));
+        // It already holds what was sent: a retry of a save whose answer was lost.
+        if (now && (Object.keys(input) as (keyof typeof input)[]).every((k) => now[k] === input[k])) return now;
+        throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'document_settings.updated', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: Object.keys(input) } });
+      return saved;
+    });
+  }
+
+  /** Its own layout. Looks only, so an issued invoice may change it too. */
+  async look(ctx: AuthContext, kind: DocumentKind, id: string, { template }: DocumentLookInput, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'contacts.write');
+    await this.inTenant(ctx, async (tx) => {
+      const table = kind === 'invoice' ? invoices : quotes;
+      const it = and(eq(table.id, id), isNull(table.deletedAt));
+      const [row] = await tx.update(table).set({ template }).where(and(it, sql`${table.template} is distinct from ${template}`)).returning({ id: table.id });
+      if (!row) {
+        // The same layout again writes nothing, so an open page is not made stale by it.
+        if (!(await tx.select({ id: table.id }).from(table).where(it)).length) throw notFound();
+        return;
+      }
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.updated`, meta, { type: kind, id, diff: { fields: ['template'] } });
     });
   }
 
@@ -55,7 +101,7 @@ export class DocumentsService {
     });
   }
 
-  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
+  async share(ctx: AuthContext, kind: DocumentKind, id: string, { days, sentAt, checked, email, emailTo }: CreateDocumentLinkInput, meta: RequestMeta): Promise<IssuedDocumentLink> {
     assertCan(ctx.role, 'contacts.write');
     const token = randomBytes(32).toString('base64url');
     return this.inTenant(ctx, async (tx) => {
@@ -85,7 +131,31 @@ export class DocumentsService {
       }).returning(linkColumns);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days, ...(doc.assumed && { checked: true }) } });
       // In the fragment, which browsers never send to a server or put in a referrer.
-      return { link: toLink(made!), url: `${this.config.WEB_ORIGIN}/share#${token}` };
+      const url = `${this.config.WEB_ORIGIN}/share#${token}`;
+      return { link: toLink(made!), url, emailed: email === true && await this.send(tx, ctx, kind, id, toDocument(doc), url, made!, emailTo) };
+    });
+  }
+
+  /** To the contact it is for; the address never comes from the request. */
+  private async send(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string, doc: PrintDocument, url: string, link: { id: string; expiresAt: Date }, agreed?: string): Promise<boolean> {
+    if (!this.email.on) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up yet. Copy the link and send it yourself.' } });
+    const [to] = rows<{ name: string; email: string | null }>(await tx.execute(sql`select c.name, c.email::text as email from ${sql.identifier(kind === 'invoice' ? 'invoices' : 'quotes')} d
+      join contacts c on c.workspace_id = d.workspace_id and c.id = d.contact_id and c.deleted_at is null where d.id = ${id}`));
+    if (!to?.email) throw new BadRequestException({ error: { code: 'email_missing', message: 'Add an email to the contact first' } });
+    const what = kind === 'invoice' ? 'invoice' : 'proposal';
+    const [now, then] = [to.email.toLowerCase(), doc.buyer?.email?.toLowerCase()];
+    // It may be someone else's address by now, who should not see what the one before was sent.
+    if (now !== then && now !== agreed) {
+      throw new ConflictException({ error: { code: 'check_address', address: to.email,
+        message: `This ${what} was made out to ${doc.buyer?.name ?? 'nobody'}${then ? ` at ${then}` : ', without an email address'}. The contact's address is ${to.email} now. Send it there?` } });
+    }
+    // False when too many went out today: the link is still made, to send by hand.
+    return this.email.queue(tx, ctx, {
+      kind: 'document', to: to.email, aboutId: link.id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
+      content: {
+        heading: doc.title, lines: [`Hi ${to.name},`, `Here is your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}. You can read, print or save it from the link below.`],
+        button: { label: `Open the ${what}`, url }, note: `The link works until ${link.expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
+      },
     });
   }
 

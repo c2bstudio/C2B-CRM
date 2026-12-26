@@ -104,9 +104,7 @@ function Workflows({ canManage }: { canManage: boolean }) {
                   <h3 className="font-medium">{t.name}</h3>
                   <p className="text-sm text-muted-foreground">{t.about}</p>
                 </div>
-                {t.needs
-                  ? <p className="flex h-8 items-center text-sm text-muted-foreground">Needs {t.needs}, not available yet</p>
-                  : <Button size="sm" variant="outline" className="w-fit" asChild><Link href={`/workflows/new?template=${t.key}`} aria-label={`Use ${t.name}`}>Use this</Link></Button>}
+                <Button size="sm" variant="outline" className="w-fit" asChild><Link href={`/workflows/new?template=${t.key}`} aria-label={`Use ${t.name}`}>Use this</Link></Button>
               </li>
             ))}
           </ul>

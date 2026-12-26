@@ -1,5 +1,5 @@
 import { BadGatewayException, Inject, Injectable, Logger, NotFoundException, type OnModuleDestroy, type OnModuleInit } from '@nestjs/common';
-import { and, eq, inArray, isNull, leads, newId, sheetConnections, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, eq, inArray, isNull, leads, newId, readText, sheetConnections, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { newTraceId, runWithTrace } from '@c2b/log';
 import { importLeadRow, type LeadStatus, type SheetConnection, type SheetConnectionInput, type SheetSyncResult } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -300,9 +300,9 @@ export class SheetSyncService implements OnModuleInit, OnModuleDestroy {
     } catch (err) {
       throw scriptFailed((err as Error).name === 'TimeoutError' ? 'The sheet took too long to answer' : 'Could not reach the Apps Script web app');
     }
-    if (Number(res.headers.get('content-length') ?? 0) > MAX_ANSWER) throw scriptFailed('The sheet sent too much data at once');
-    const text = await res.text();
-    if (text.length > MAX_ANSWER) throw scriptFailed('The sheet sent too much data at once');
+    const text = await readText(res, MAX_ANSWER).catch((err: Error) => {
+      throw scriptFailed(err.name === 'TimeoutError' ? 'The sheet took too long to answer' : 'The sheet sent too much data at once, or stopped half way');
+    });
     let answer: unknown;
     try {
       answer = JSON.parse(text);
