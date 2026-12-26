@@ -22,7 +22,15 @@ export const agencies = pgTable('agencies', {
   whiteLabel: jsonb('white_label').notNull().default({}),
   createdAt: created(),
   updatedAt: updated(),
-});
+  trialPlan: text('trial_plan'),
+  trialEndsAt: ts('trial_ends_at'),
+  trialDone: boolean('trial_done').notNull().default(false),
+}, (t) => [
+  foreignKey({ name: 'agencies_trial_plan_fkey', columns: [t.trialPlan], foreignColumns: [plans.key] }),
+  check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`),
+  check('ck_agencies_trial_done', sql`not trial_done or trial_plan is not null`),
+  index('idx_agencies_trial').on(t.trialEndsAt).where(sql`trial_plan is not null and not trial_done`),
+]);
 
 export const users = pgTable('users', {
   id: uuid('id').primaryKey(),
@@ -40,6 +48,8 @@ export const users = pgTable('users', {
   createdAt: created(),
   updatedAt: updated(),
   deletedAt: ts('deleted_at'),
+  emailVerifiedAt: ts('email_verified_at'),
+  mustConfirm: boolean('must_confirm').notNull().default(false),
 }, () => [
   check('users_job_title_check', sql`char_length(job_title) <= 100`),
   check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
@@ -647,8 +657,12 @@ export const invoices = pgTable('invoices', {
   retainerId: uuid('retainer_id'),
   retainerDay: date('retainer_day'),
   createHash: bytea('create_hash'),
+  /** What came in and went back; the database adds the payments up (migration 0055). */
+  paidPaise: bigint('paid_paise', { mode: 'number' }).notNull().default(0),
+  refundedPaise: bigint('refunded_paise', { mode: 'number' }).notNull().default(0),
 }, (t) => [
   check('invoices_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('ck_invoices_paid_paise', sql`refunded_paise >= 0 and paid_paise >= refunded_paise`),
   check('ck_invoices_retainer', sql`(retainer_id is null) = (retainer_day is null)`),
   foreignKey({ name: 'fk_invoices_retainer', columns: [t.workspaceId, t.retainerId], foreignColumns: [retainers.workspaceId, retainers.id] }).onDelete('restrict'),
   uniqueIndex('uq_invoices_ws_retainer_day').on(t.workspaceId, t.retainerId, t.retainerDay).where(sql`retainer_id is not null`),
@@ -1623,7 +1637,7 @@ export const webhookDeliveries = pgTable('webhook_deliveries', {
 export const emails = pgTable('emails', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
-  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'] }).notNull(),
+  kind: text('kind', { enum: ['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing', 'verify_email'] }).notNull(),
   toEmail: citext('to_email').notNull(),
   subject: text('subject').notNull(),
   content: jsonb('content'),
@@ -1645,7 +1659,7 @@ export const emails = pgTable('emails', {
   // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_emails_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_emails_ws_id').on(t.workspaceId, t.id),
-  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow'])`),
+  check('emails_kind_check', sql`kind = any (array['invitation', 'password_reset', 'portal_link', 'document', 'booking', 'booking_reminder', 'workflow', 'billing', 'verify_email'])`),
   check('emails_to_email_check', sql`to_email::text ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$' and char_length(to_email::text) <= 254`),
   check('emails_subject_check', sql`btrim(subject) <> '' and char_length(subject) <= 200 and subject !~ '[\\r\\n]'`),
   check('emails_content_check', sql`jsonb_typeof(content) = 'object'`),
@@ -1696,6 +1710,25 @@ export const passwordResets = pgTable('password_resets', {
   check('ck_password_resets_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
   index('idx_password_resets_user').on(t.userId),
   index('idx_password_resets_ws').on(t.workspaceId),
+]);
+
+/** Links that confirm the address of a new account (migration 0057). */
+export const emailVerifications = pgTable('email_verifications', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  expiresAt: ts('expires_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'email_verifications_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('cascade'),
+  foreignKey({ name: 'email_verifications_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  unique('email_verifications_token_hash_key').on(t.tokenHash),
+  unique('uq_email_verifications_ws_id').on(t.workspaceId, t.id),
+  check('email_verifications_token_hash_check', sql`token_hash ~ '^[0-9a-f]{64}$'`),
+  check('ck_email_verifications_expiry', sql`expires_at > created_at and expires_at <= created_at + '01:00:00'::interval`),
+  index('idx_email_verifications_user').on(t.userId),
+  index('idx_email_verifications_ws').on(t.workspaceId),
 ]);
 
 /** Files in the bucket and the record each belongs to (migration 0053). The worker's functions move `status` on. */
@@ -1790,6 +1823,354 @@ export const documentSettings = pgTable('document_settings', {
   check('document_settings_bank_details_check', sql`btrim(bank_details) <> '' and char_length(bank_details) <= 1000`),
 ]);
 
+/** A workspace's own Razorpay keys (migration 0055); the secret is sealed and never read by requests. */
+export const paymentAccounts = pgTable('payment_accounts', {
+  workspaceId: uuid('workspace_id').primaryKey(),
+  id: uuid('id').notNull(),
+  keyId: text('key_id').notNull(),
+  keySecret: bytea('key_secret'),
+  autoLink: boolean('auto_link').notNull().default(true),
+  refused: boolean('refused').notNull().default(false),
+  closing: boolean('closing').notNull().default(false),
+  /** The keys are gone; the next connection takes this row with a new id. */
+  disconnectedAt: ts('disconnected_at'),
+  revision: integer('revision').notNull().default(1),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'payment_accounts_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_payment_accounts_id').on(t.id),
+  check('payment_accounts_key_id_check', sql`key_id ~ '^rzp_(test|live)_[A-Za-z0-9]{6,40}$'`),
+  check('payment_accounts_key_secret_check', sql`octet_length(key_secret) >= 29 and octet_length(key_secret) <= 300`),
+  check('payment_accounts_revision_check', sql`revision >= 1`),
+  check('ck_payment_accounts_disconnected', sql`(disconnected_at is null) = (key_secret is not null) and (disconnected_at is null or closing)`),
+]);
+
+/** Razorpay links on invoices; the worker makes, checks and cancels them. */
+export const paymentLinks = pgTable('payment_links', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  invoiceId: uuid('invoice_id').notNull(),
+  /** The connection that made it; a trigger fills it in. */
+  accountId: uuid('account_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  currency: char('currency', { length: 3 }).notNull(),
+  state: text('state', { enum: ['making', 'open', 'paid', 'cancelling', 'closed', 'failed'] }).notNull().default('making'),
+  providerId: text('provider_id'),
+  url: text('url'),
+  error: text('error'),
+  /** Not for requests: the keys it still has to be cancelled with. */
+  keyId: text('key_id'),
+  keySecret: bytea('key_secret'),
+  lease: integer('lease').notNull().default(0),
+  tries: integer('tries').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'payment_links_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_payment_links_ws_id').on(t.workspaceId, t.id),
+  unique('uq_payment_links_provider').on(t.workspaceId, t.providerId),
+  foreignKey({ name: 'fk_payment_links_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_payment_links_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('payment_links_amount_paise_check', sql`amount_paise >= 100`),
+  check('payment_links_currency_check', sql`currency ~ '^[A-Z]{3}$'`),
+  check('payment_links_state_check', sql`state = any (array['making', 'open', 'paid', 'cancelling', 'closed', 'failed'])`),
+  check('payment_links_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
+  check('payment_links_url_check', sql`url ~ '^https://' and char_length(url) <= 500`),
+  check('payment_links_error_check', sql`char_length(error) <= 300`),
+  check('payment_links_key_id_check', sql`key_id ~ '^rzp_(test|live)_[A-Za-z0-9]{6,40}$'`),
+  check('payment_links_key_secret_check', sql`octet_length(key_secret) >= 29 and octet_length(key_secret) <= 300`),
+  check('payment_links_lease_check', sql`lease >= 0`),
+  check('payment_links_tries_check', sql`tries >= 0`),
+  check('ck_payment_links_open', sql`state <> 'open' or (provider_id is not null and url is not null)`),
+  check('ck_payment_links_failed', sql`(state = 'failed') = (error is not null)`),
+  check('ck_payment_links_keys', sql`(key_id is null) = (key_secret is null) and (key_id is null or state = 'cancelling')`),
+  uniqueIndex('uq_payment_links_live').on(t.workspaceId, t.invoiceId).where(sql`state = any (array['making', 'open'])`),
+  index('idx_payment_links_invoice').on(t.workspaceId, t.invoiceId, t.createdAt.desc()),
+  index('idx_payment_links_account').on(t.accountId),
+  index('idx_payment_links_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+  index('idx_payment_links_due').on(t.nextAt).where(sql`state = any (array['making', 'open', 'cancelling'])`),
+]);
+
+export const payments = pgTable('payments', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  invoiceId: uuid('invoice_id').notNull(),
+  linkId: uuid('link_id'),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  currency: char('currency', { length: 3 }).notNull(),
+  method: text('method', { enum: ['razorpay', 'bank_transfer', 'upi', 'cash', 'cheque', 'card', 'other'] }).notNull(),
+  channel: text('channel'),
+  providerId: text('provider_id'),
+  paidOn: date('paid_on').notNull(),
+  reference: text('reference'),
+  createHash: bytea('create_hash'),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+  updatedAt: updated(),
+  deletedAt: ts('deleted_at'),
+}, (t) => [
+  foreignKey({ name: 'payments_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_payments_ws_id').on(t.workspaceId, t.id),
+  unique('uq_payments_provider').on(t.workspaceId, t.providerId),
+  foreignKey({ name: 'fk_payments_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_payments_link', columns: [t.workspaceId, t.linkId], foreignColumns: [paymentLinks.workspaceId, paymentLinks.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_payments_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('payments_amount_paise_check', sql`amount_paise > 0 and amount_paise <= '9007199254740991'::bigint`),
+  check('payments_currency_check', sql`currency ~ '^[A-Z]{3}$'`),
+  check('payments_method_check', sql`method = any (array['razorpay', 'bank_transfer', 'upi', 'cash', 'cheque', 'card', 'other'])`),
+  check('payments_channel_check', sql`char_length(channel) <= 40`),
+  check('payments_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
+  check('payments_paid_on_check', sql`paid_on >= '2000-01-01'::date and paid_on < '2100-01-01'::date`),
+  check('payments_reference_check', sql`btrim(reference) <> '' and char_length(reference) <= 100`),
+  check('payments_create_hash_check', sql`octet_length(create_hash) = 32`),
+  check('ck_payments_provider', sql`(method = 'razorpay') = (provider_id is not null)`),
+  check('ck_payments_manual', sql`(method = 'razorpay') = (create_hash is null)`),
+  check('ck_payments_deleted', sql`deleted_at is null or method <> 'razorpay'`),
+  index('idx_payments_ws_day').on(t.workspaceId, t.paidOn.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_payments_invoice').on(t.workspaceId, t.invoiceId),
+  index('idx_payments_link').on(t.workspaceId, t.linkId).where(sql`link_id is not null`),
+  index('idx_payments_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+]);
+
+/** Refunds told before their payment; only database functions use them. */
+export const paymentRefundsEarly = pgTable('payment_refunds_early', {
+  workspaceId: uuid('workspace_id').notNull(),
+  accountId: uuid('account_id').notNull(),
+  providerId: text('provider_id').notNull(),
+  paymentProviderId: text('payment_provider_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  refundedAt: ts('refunded_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  primaryKey({ name: 'uq_payment_refunds_early', columns: [t.accountId, t.providerId] }),
+  foreignKey({ name: 'payment_refunds_early_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('payment_refunds_early_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
+  check('payment_refunds_early_payment_provider_id_check', sql`char_length(payment_provider_id) >= 1 and char_length(payment_provider_id) <= 60`),
+  check('payment_refunds_early_amount_paise_check', sql`amount_paise > 0`),
+  index('idx_payment_refunds_early_payment').on(t.workspaceId, t.paymentProviderId),
+  index('idx_payment_refunds_early_created').on(t.createdAt),
+]);
+
+export const paymentRefunds = pgTable('payment_refunds', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  paymentId: uuid('payment_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  providerId: text('provider_id'),
+  refundedOn: date('refunded_on').notNull(),
+  verified: boolean('verified').notNull().default(false),
+  createdBy: uuid('created_by'),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'payment_refunds_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_payment_refunds_ws_id').on(t.workspaceId, t.id),
+  unique('uq_payment_refunds_provider').on(t.workspaceId, t.providerId),
+  foreignKey({ name: 'fk_payment_refunds_payment', columns: [t.workspaceId, t.paymentId], foreignColumns: [payments.workspaceId, payments.id] }).onDelete('restrict'),
+  // "on delete set null (created_by)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_payment_refunds_creator', columns: [t.workspaceId, t.createdBy], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  check('payment_refunds_amount_paise_check', sql`amount_paise > 0`),
+  check('payment_refunds_provider_id_check', sql`char_length(provider_id) >= 1 and char_length(provider_id) <= 60`),
+  check('payment_refunds_refunded_on_check', sql`refunded_on >= '2000-01-01'::date and refunded_on < '2100-01-01'::date`),
+  index('idx_payment_refunds_payment').on(t.workspaceId, t.paymentId),
+  index('idx_payment_refunds_creator').on(t.workspaceId, t.createdBy).where(sql`created_by is not null`),
+]);
+
+// What the product costs (migration 0056).
+const PLAN_KEYS = ['free', 'starter', 'growth', 'pro', 'agency'] as const;
+const PERIODS = ['monthly', 'yearly'] as const;
+const GATEWAYS = ['razorpay', 'stripe'] as const;
+const periodCheck = sql`period = any (array['monthly', 'yearly'])`;
+const gatewayCheck = sql`gateway = any (array['razorpay', 'stripe'])`;
+const gatewayIdCheck = sql`gateway_id ~ '^[A-Za-z0-9_]{1,100}$'`;
+const payUrlCheck = sql`pay_url ~ '^https://' and char_length(pay_url) <= 1000`;
+
+export const plans = pgTable('plans', {
+  key: text('key', { enum: PLAN_KEYS }).primaryKey(),
+  position: integer('position').notNull().unique('plans_position_key'),
+  monthlyPaise: bigint('monthly_paise', { mode: 'number' }).notNull(),
+  yearlyPaise: bigint('yearly_paise', { mode: 'number' }).notNull(),
+  seats: integer('seats').notNull(),
+  contacts: integer('contacts').notNull(),
+  workflows: integer('workflows'),
+  portalClients: integer('portal_clients'),
+  workspaces: integer('workspaces').notNull(),
+}, () => [
+  check('plans_key_check', sql`key = any (array['free', 'starter', 'growth', 'pro', 'agency'])`),
+  check('plans_monthly_paise_check', sql`monthly_paise >= 0`),
+  check('plans_yearly_paise_check', sql`yearly_paise >= 0`),
+  check('plans_seats_check', sql`seats > 0`),
+  check('plans_contacts_check', sql`contacts > 0`),
+  check('plans_workflows_check', sql`workflows >= 0`),
+  check('plans_portal_clients_check', sql`portal_clients >= 0`),
+  check('plans_workspaces_check', sql`workspaces > 0`),
+]);
+
+export const billingState = pgTable('billing_state', {
+  onlyOne: boolean('only_one').primaryKey().default(true),
+  enforcedUntil: ts('enforced_until'),
+  refusedAt: ts('refused_at'),
+  keyId: text('key_id'),
+}, () => [check('billing_state_only_one_check', sql`only_one`)]);
+
+export const subscriptions = pgTable('subscriptions', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  plan: text('plan', { enum: PLAN_KEYS }).notNull(),
+  period: text('period', { enum: PERIODS }).notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  gatewayId: text('gateway_id'),
+  status: text('status', { enum: ['made', 'active', 'past_due', 'ended'] }).notNull().default('made'),
+  payUrl: text('pay_url'),
+  currentEnd: ts('current_end'),
+  ends: boolean('ends').notNull().default(false),
+  startedAt: ts('started_at'),
+  kept: boolean('kept').notNull().default(false),
+  nextPlan: text('next_plan', { enum: PLAN_KEYS }),
+  nextPeriod: text('next_period', { enum: PERIODS }),
+  syncedAt: ts('synced_at').notNull().defaultNow(),
+  checkedAt: ts('checked_at').notNull().defaultNow(),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'subscriptions_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'subscriptions_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  foreignKey({ name: 'subscriptions_plan_fkey', columns: [t.plan], foreignColumns: [plans.key] }),
+  foreignKey({ name: 'subscriptions_next_plan_fkey', columns: [t.nextPlan], foreignColumns: [plans.key] }),
+  unique('uq_subscriptions_gateway').on(t.gateway, t.gatewayId),
+  unique('uq_subscriptions_agency_id').on(t.agencyId, t.id),
+  index('idx_subscriptions_agency').on(t.agencyId, t.createdAt.desc()),
+  index('idx_subscriptions_creator').on(t.createdBy),
+  index('idx_subscriptions_check').on(t.checkedAt).where(sql`status <> 'ended' and gateway_id is not null`),
+  check('subscriptions_plan_check', sql`plan <> 'free'`),
+  check('subscriptions_period_check', periodCheck),
+  check('subscriptions_gateway_check', gatewayCheck),
+  check('subscriptions_gateway_id_check', gatewayIdCheck),
+  check('subscriptions_status_check', sql`status = any (array['made', 'active', 'past_due', 'ended'])`),
+  check('subscriptions_pay_url_check', payUrlCheck),
+  check('subscriptions_next_period_check', sql`next_period = any (array['monthly', 'yearly'])`),
+  check('ck_subscriptions_next', sql`(next_plan is null) = (next_period is null)`),
+  check('ck_subscriptions_started', sql`status = any (array['made', 'ended']) or started_at is not null`),
+  check('ck_subscriptions_known', sql`status = 'made' or gateway_id is not null`),
+]);
+
+export const gatewayPlans = pgTable('gateway_plans', {
+  keyId: text('key_id').notNull(),
+  plan: text('plan', { enum: PLAN_KEYS }).notNull(),
+  period: text('period', { enum: PERIODS }).notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  gatewayId: text('gateway_id').notNull(),
+}, (t) => [
+  primaryKey({ name: 'gateway_plans_pkey', columns: [t.keyId, t.plan, t.period, t.amountPaise] }),
+  foreignKey({ name: 'gateway_plans_plan_fkey', columns: [t.plan], foreignColumns: [plans.key] }),
+  check('gateway_plans_key_id_check', sql`key_id ~ '^[A-Za-z0-9_]{1,100}$'`),
+  check('gateway_plans_period_check', periodCheck),
+  check('gateway_plans_amount_paise_check', sql`amount_paise > 0`),
+  check('gateway_plans_gateway_id_check', gatewayIdCheck),
+]);
+
+export const wallets = pgTable('wallets', {
+  agencyId: uuid('agency_id').primaryKey(),
+  balancePaise: bigint('balance_paise', { mode: 'number' }).notNull().default(0),
+  capPaise: bigint('cap_paise', { mode: 'number' }),
+  lowPaise: bigint('low_paise', { mode: 'number' }).notNull().default(10000),
+  lowToldAt: ts('low_told_at'),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'wallets_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  check('wallets_balance_paise_check', sql`balance_paise >= 0`),
+  check('wallets_cap_paise_check', sql`cap_paise >= 0 and cap_paise <= 100000000`),
+  check('wallets_low_paise_check', sql`low_paise >= 0 and low_paise <= 100000000`),
+]);
+
+export const creditLedger = pgTable('credit_ledger', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  workspaceId: uuid('workspace_id'),
+  reason: text('reason', { enum: ['top_up', 'whatsapp', 'sms', 'email', 'ai', 'returned', 'refund'] }).notNull(),
+  quantity: integer('quantity').notNull().default(1),
+  deltaPaise: bigint('delta_paise', { mode: 'number' }).notNull(),
+  balanceAfterPaise: bigint('balance_after_paise', { mode: 'number' }).notNull(),
+  ref: text('ref').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'credit_ledger_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  unique('uq_credit_ledger_ref').on(t.agencyId, t.reason, t.ref),
+  index('idx_credit_ledger_agency').on(t.agencyId, t.createdAt.desc(), t.id.desc()),
+  index('idx_credit_ledger_ref').on(t.reason, t.ref),
+  check('credit_ledger_reason_check', sql`reason = any (array['top_up', 'whatsapp', 'sms', 'email', 'ai', 'returned', 'refund'])`),
+  check('credit_ledger_quantity_check', sql`quantity > 0`),
+  check('credit_ledger_delta_paise_check', sql`delta_paise <> 0`),
+  check('credit_ledger_balance_after_paise_check', sql`balance_after_paise >= 0`),
+  check('credit_ledger_ref_check', sql`ref <> '' and char_length(ref) <= 220`),
+  check('ck_credit_ledger_way', sql`(reason = any (array['top_up', 'returned'])) = (delta_paise > 0)`),
+]);
+
+export const walletTopUps = pgTable('wallet_top_ups', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  gatewayId: text('gateway_id'),
+  payUrl: text('pay_url'),
+  paidAt: ts('paid_at'),
+  closedAt: ts('closed_at'),
+  checkedAt: ts('checked_at').notNull().defaultNow(),
+  createdBy: uuid('created_by').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'wallet_top_ups_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  foreignKey({ name: 'wallet_top_ups_created_by_fkey', columns: [t.createdBy], foreignColumns: [users.id] }).onDelete('restrict'),
+  unique('uq_wallet_top_ups_gateway').on(t.gateway, t.gatewayId),
+  index('idx_wallet_top_ups_agency').on(t.agencyId, t.createdAt.desc()),
+  index('idx_wallet_top_ups_creator').on(t.createdBy),
+  index('idx_wallet_top_ups_due').on(t.checkedAt).where(sql`paid_at is null and closed_at is null and gateway_id is not null`),
+  check('wallet_top_ups_amount_paise_check', sql`amount_paise >= 10000 and amount_paise <= 10000000`),
+  check('wallet_top_ups_gateway_check', gatewayCheck),
+  check('wallet_top_ups_gateway_id_check', gatewayIdCheck),
+  check('wallet_top_ups_pay_url_check', payUrlCheck),
+]);
+
+export const billingCharges = pgTable('billing_charges', {
+  id: uuid('id').primaryKey(),
+  agencyId: uuid('agency_id').notNull(),
+  kind: text('kind', { enum: ['plan', 'top_up'] }).notNull(),
+  about: text('about').notNull(),
+  gateway: text('gateway', { enum: GATEWAYS }).notNull(),
+  paymentId: text('payment_id').notNull(),
+  currency: char('currency', { length: 3 }).notNull().default('INR'),
+  amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
+  refundedPaise: bigint('refunded_paise', { mode: 'number' }).notNull().default(0),
+  fy: integer('fy').notNull(),
+  seq: integer('seq').notNull(),
+  buyer: jsonb('buyer').$type<{ name: string; gstin: string | null; address: Record<string, string>; email: string | null }>().notNull(),
+  seller: jsonb('seller').$type<{ name?: string; gstin?: string; address?: string }>().notNull(),
+  paidAt: ts('paid_at').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'billing_charges_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
+  unique('uq_billing_charges_payment').on(t.gateway, t.paymentId),
+  unique('uq_billing_charges_number').on(t.fy, t.seq),
+  index('idx_billing_charges_agency').on(t.agencyId, t.paidAt.desc(), t.id.desc()),
+  check('billing_charges_kind_check', sql`kind = any (array['plan', 'top_up'])`),
+  check('billing_charges_about_check', sql`about <> '' and char_length(about) <= 200`),
+  check('billing_charges_gateway_check', gatewayCheck),
+  check('billing_charges_payment_id_check', sql`payment_id ~ '^[A-Za-z0-9_]{1,100}$'`),
+  check('billing_charges_currency_check', sql`currency ~ '^[A-Z]{3}$'`),
+  check('billing_charges_amount_paise_check', sql`amount_paise > 0`),
+  check('billing_charges_refunded_paise_check', sql`refunded_paise >= 0`),
+  check('billing_charges_fy_check', sql`fy >= 2020 and fy <= 2100`),
+  check('billing_charges_seq_check', sql`seq > 0`),
+  check('billing_charges_buyer_check', sql`jsonb_typeof(buyer) = 'object'`),
+  check('billing_charges_seller_check', sql`jsonb_typeof(seller) = 'object'`),
+  check('ck_billing_charges_refund', sql`refunded_paise <= amount_paise`),
+]);
+
 export const tables = {
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
@@ -1797,5 +2178,7 @@ export const tables = {
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
-  emails, emailSuppressions, passwordResets, files, fileRemovals, documentSettings,
+  emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
+  paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
+  plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
 };

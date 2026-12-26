@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  BadgeIndianRupee, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
@@ -23,6 +23,7 @@ import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { moveSession, useLeaveQuestion } from '@/lib/save';
 import { SessionProvider, useSession } from '@/lib/session';
+import { ConfirmEmail, PlanNotice } from './notices';
 import { dueText, taskHref } from './task-list';
 
 interface NavItem { href: string; label: string; icon: ComponentType<LucideProps>; ready: boolean }
@@ -57,7 +58,7 @@ const SECTIONS: NavSection[] = [
     label: 'Money',
     items: [
       { href: '/invoices', label: 'Invoices', icon: Receipt, ready: true },
-      { href: '/payments', label: 'Payments', icon: Wallet, ready: false },
+      { href: '/payments', label: 'Payments', icon: IndianRupee, ready: true },
       { href: '/expenses', label: 'Expenses', icon: Wallet, ready: true },
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
     ],
@@ -69,6 +70,8 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
       { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
       { href: '/settings/documents', label: 'Documents', icon: FileText, ready: true },
+      { href: '/settings/payments', label: 'Online payments', icon: CreditCard, ready: true },
+      { href: '/settings/billing', label: 'Plan and billing', icon: BadgeIndianRupee, ready: true },
       { href: '/settings/members', label: 'Team', icon: Users, ready: true },
       { href: '/settings/setup', label: 'Starter sets', icon: Blocks, ready: true },
       { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
@@ -214,6 +217,8 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
 
       <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset px-4 py-6 md:px-8 md:py-8">
         <div className="mx-auto max-w-6xl">
+          {me.confirmEmail && <ConfirmEmail email={me.user.email} />}
+          <PlanNotice key={me.workspace.id} path={path} />
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">
               <ShieldAlert />

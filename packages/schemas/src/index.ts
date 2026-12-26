@@ -10,12 +10,21 @@ import * as z from 'zod/mini';
 export const email = z.string().check(z.trim(), z.toLowerCase(), z.email('Enter a valid email address'), z.maxLength(254));
 export const password = z.string().check(z.minLength(10, 'Use at least 10 characters'), z.maxLength(200));
 
+/** What Cloudflare Turnstile gave the browser, where it is set up. */
+const turnstile = z.optional(z.string().check(z.maxLength(2048)));
+
 export const signUpInput = z.object({
   name: z.string().check(z.trim(), z.minLength(1, 'Enter your name'), z.maxLength(120)),
   email,
   password,
   workspaceName: z.string().check(z.trim(), z.minLength(1, 'Enter your business or agency name'), z.maxLength(120)),
+  turnstile,
 });
+export const verifyEmailInput = z.strictObject({ token: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
+export type VerifyEmailInput = z.infer<typeof verifyEmailInput>;
+/** `done`: confirmed already. `wait`: three links are on their way. */
+export interface VerifyEmailSent { status: 'sent' | 'done' | 'wait' }
+
 export type SignUpInput = z.infer<typeof signUpInput>;
 
 const inviteToken = z.string().check(z.trim(), z.minLength(20, 'This invitation link is incomplete'), z.maxLength(200));
@@ -34,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -51,6 +60,8 @@ export const me = z.object({
   mfaEnabled: z.boolean(),
   /** Owners and admins must turn on two-factor sign-in. */
   mfaSetupRequired: z.boolean(),
+  /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
+  confirmEmail: z.boolean(),
   /** This workspace runs the product: its owners and admins see how it is used. */
   operator: z.boolean(),
   /** One of the people of the agency this workspace belongs to. */
@@ -901,6 +912,8 @@ export interface Invoice {
   notes: string | null; dueOn: string | null; placeOfSupply: string | null;
   /** Its own layout, or null for the workspace's. */
   template: DocumentTemplate | null;
+  /** What came in, and what of it went back. */
+  paidPaise: number; refundedPaise: number;
   issuedAt: string | null; paidAt: string | null; voidedAt: string | null;
   createdAt: string; updatedAt: string;
   /** Goes up by one on every save. */
@@ -1325,6 +1338,8 @@ export interface PrintDocument {
   /** Kept from the day it was issued or sent; missing on documents from before there were any. */
   terms?: string | null; bank?: string | null;
   template: DocumentTemplate; color: string; logo: string | null;
+  /** What came in so far, and where to pay the rest while a payment link is open. */
+  paidPaise: number; payUrl: string | null;
 }
 
 export const DOCUMENT_TEMPLATES = ['classic', 'modern', 'minimal', 'bold', 'compact', 'detailed'] as const;
@@ -1495,6 +1510,7 @@ export const submitFormInput = z.strictObject({
   /** Answers by field; a tick box sends "true". */
   values: z.record(z.string().check(z.maxLength(60)), z.string().check(z.maxLength(5000))).check(z.refine((v) => Object.keys(v).length <= 40, 'Too many answers')),
   attribution: intakeLeadInput.shape.attribution,
+  turnstile,
 });
 export type SubmitFormInput = z.infer<typeof submitFormInput>;
 export interface FormReceipt { thankYou: string; redirectUrl: string | null }
@@ -1590,6 +1606,58 @@ export const EXPENSE_CATEGORIES = ['software', 'advertising', 'contractors', 'sa
 export type ExpenseCategory = (typeof EXPENSE_CATEGORIES)[number];
 const expenseCategory = z.enum(EXPENSE_CATEGORIES, { error: 'Pick a category' });
 const paise = z.number({ error: 'Enter an amount like 1499.50' }).check(z.int('Enter an amount like 1499.50'), z.minimum(0, 'Enter an amount like 1499.50'), z.maximum(100_000_000_000, 'That amount is too large'));
+// Payments ------------------------------------------------------------------------------
+/** How money can come in by hand; Razorpay's own payments write themselves down. */
+export const PAYMENT_METHODS = ['bank_transfer', 'upi', 'cash', 'cheque', 'card', 'other'] as const;
+export type PaymentMethod = (typeof PAYMENT_METHODS)[number] | 'razorpay';
+const pastDay = isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000'));
+const someMoney = paise.check(z.minimum(1, 'Enter an amount like 1499.50'));
+export const addPaymentInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  invoiceId: z.uuid({ error: 'Pick an invoice' }),
+  amountPaise: someMoney,
+  method: z.enum(PAYMENT_METHODS, { error: 'Pick how it was paid' }),
+  paidOn: pastDay,
+  reference: nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(100, 'Keep it under 100 characters'))),
+});
+export type AddPaymentInput = z.infer<typeof addPaymentInput>;
+export const addRefundInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: someMoney, refundedOn: pastDay,
+  /** Razorpay's id of the refund, for a payment made there. */
+  providerId: z.optional(z.string().check(z.trim(), z.regex(/^rfnd_[A-Za-z0-9]{6,40}$/, 'A refund id looks like rfnd_ and then letters and digits'))),
+});
+export type AddRefundInput = z.infer<typeof addRefundInput>;
+/** `refundedPaise` is what the screen showed as given back: a refund added since must be seen first. */
+export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type RemovePaymentQuery = z.infer<typeof removePaymentQuery>;
+export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
+export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
+export const savePaymentAccountInput = z.strictObject({
+  keyId: z.string().check(z.trim(), z.regex(/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, 'A key id looks like rzp_live_ and then letters and digits')),
+  /** Left out to keep the one already saved. */
+  keySecret: z.optional(z.string().check(z.trim(), z.regex(/^[A-Za-z0-9]{8,100}$/, 'Paste the key secret exactly as Razorpay shows it'))),
+  autoLink: z.boolean(),
+  /** Null when connecting for the first time. */
+  expectedRevision: z.nullable(z.number().check(z.int(), z.minimum(1))),
+});
+export type SavePaymentAccountInput = z.infer<typeof savePaymentAccountInput>;
+export const removePaymentAccountQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(1)) });
+export type RemovePaymentAccountQuery = z.infer<typeof removePaymentAccountQuery>;
+export const listPaymentsQuery = z.strictObject({ ...pageQuery, from: z.optional(isoDate), to: z.optional(isoDate), method: z.optional(z.enum(['razorpay', ...PAYMENT_METHODS])) });
+export type ListPaymentsQuery = z.infer<typeof listPaymentsQuery>;
+/** The webhook secret is for owners and admins only. */
+export interface PaymentAccount { id: string; keyId: string; mode: 'test' | 'live'; autoLink: boolean; refused: boolean; closing: boolean; revision: number; webhookSecret: string | null }
+export interface PaymentLink { id: string; amountPaise: number; currency: string; state: 'making' | 'open' | 'paid' | 'cancelling' | 'closed' | 'failed'; url: string | null; error: string | null; createdAt: string }
+export interface Payment {
+  id: string; invoiceId: string; invoiceTitle: string; invoiceNumber: string; amountPaise: number; refundedPaise: number; currency: string; method: PaymentMethod;
+  /** How it was paid at Razorpay, and Razorpay's own id for it. */
+  channel: string | null; providerId: string | null; paidOn: string; reference: string | null;
+  /** Written down by hand; false when Razorpay tells us of it. */
+  refundByHand: boolean;
+}
+export interface PaymentPage { items: Payment[]; nextCursor: string | null; totals: { currency: string; payments: number; amountPaise: number; refundedPaise: number }[] | null }
+export interface InvoicePayments { payments: Payment[]; link: PaymentLink | null; canLink: boolean }
+
 const expenseFields = {
   spentOn: isoDate.check(z.refine((v) => v >= '2000-01-01' && v < '2100-01-01', 'Pick a date after 2000')),
   category: expenseCategory,
@@ -2332,3 +2400,66 @@ export interface StoredFile {
 export interface CreatedFile { file: StoredFile; upload: { url: string; contentType: string } | null }
 /** Opens the file for one minute. */
 export interface FileLink { url: string }
+
+// What the product costs -------------------------------------------------------
+
+export const PLANS = ['free', 'starter', 'growth', 'pro', 'agency'] as const;
+export type PlanKey = (typeof PLANS)[number];
+export type BillingPeriod = 'monthly' | 'yearly';
+/** Null is no limit. All are for each workspace, but `workspaces`. */
+export interface PlanLimits { people: number; contacts: number; workflows: number | null; clientLogins: number | null; workspaces: number }
+export interface Plan { key: PlanKey; monthlyPaise: number; yearlyPaise: number; limits: PlanLimits }
+/** `enforced` is false while billing is not set up on the server: nothing is limited then. */
+export interface PlanStatus { plan: PlanKey; enforced: boolean; trialEndsAt: string | null; limits: PlanLimits; used: Record<keyof PlanLimits, number> }
+export interface Subscription {
+  id: string; plan: PlanKey; period: BillingPeriod; status: 'made' | 'active' | 'past_due' | 'ended'; payUrl: string | null; currentEnd: string | null;
+  /** It stops at the end of this period. */
+  ends: boolean;
+  nextPlan: PlanKey | null; nextPeriod: BillingPeriod | null;
+}
+export interface Wallet { balancePaise: number; capPaise: number | null; lowPaise: number; spentPaise: number }
+/** `subscription` is the one that counts; `waiting` was started and not paid yet; `topUp` is the one that was asked about. */
+export interface BillingOverview { subscription: Subscription | null; waiting: Subscription | null; wallet: Wallet; topUp: { id: string; paid: boolean } | null; testMode: boolean }
+export interface LedgerLine {
+  id: string; reason: 'top_up' | 'whatsapp' | 'sms' | 'email' | 'ai' | 'returned' | 'refund'; quantity: number; deltaPaise: number; balanceAfterPaise: number; workspace: string | null; createdAt: string;
+}
+export interface LedgerPage { items: LedgerLine[]; nextCursor: string | null }
+export interface BillingCharge { id: string; number: string; about: string; currency: string; amountPaise: number; refundedPaise: number; paidAt: string }
+export interface BillingChargePage { items: BillingCharge[]; nextCursor: string | null }
+
+export const subscribeInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Pick a plan'),
+  period: z.enum(['monthly', 'yearly'], 'Pick monthly or yearly'),
+  /** The running plan as it stood on the screen: a change is charged at once, so it is refused when that is another one by now. */
+  seen: z.nullable(z.strictObject({
+    id: z.uuid({ version: 'v7', error: 'Invalid id' }), plan: z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan'), period: z.enum(['monthly', 'yearly'], 'Unknown period'),
+    ends: z.boolean(), nextPlan: z.nullable(z.enum(['starter', 'growth', 'pro', 'agency'], 'Unknown plan')), nextPeriod: z.nullable(z.enum(['monthly', 'yearly'], 'Unknown period')),
+  })),
+});
+export type SubscribeInput = z.infer<typeof subscribeInput>;
+/** Names the subscription and how it stood on the screen: dropping one that was not paid never cancels one that was. */
+export const cancelSubscriptionQuery = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  status: z.enum(['made', 'active', 'past_due'], 'Unknown status'),
+});
+export type CancelSubscriptionQuery = z.infer<typeof cancelSubscriptionQuery>;
+/** Names the top-up someone is waiting for, so its answer is not taken from another one. */
+export const refreshBillingInput = z.strictObject({ topUpId: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })) });
+export type RefreshBillingInput = z.infer<typeof refreshBillingInput>;
+export const topUpInput = z.strictObject({
+  id: z.uuid({ version: 'v7', error: 'Invalid id' }),
+  amountPaise: paise.check(z.minimum(10_000, 'Top up at least \u20B9100'), z.maximum(10_000_000, 'Top up at most \u20B91,00,000 at a time')),
+});
+export type TopUpInput = z.infer<typeof topUpInput>;
+export const walletLimitsInput = z.strictObject({
+  /** The most to spend in a calendar month; null is no cap. */
+  capPaise: z.nullable(paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep the cap under \u20B910,00,000'))),
+  lowPaise: paise.check(z.minimum(0), z.maximum(100_000_000, 'Keep it under \u20B910,00,000')),
+});
+/** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
+export const saveWalletLimitsInput = z.extend(walletLimitsInput, { was: walletLimitsInput });
+export type SaveWalletLimitsInput = z.infer<typeof saveWalletLimitsInput>;
+export type WalletLimitsInput = z.infer<typeof walletLimitsInput>;
+export const billingListQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))) });
+export type BillingListQuery = z.infer<typeof billingListQuery>;

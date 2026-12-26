@@ -84,7 +84,7 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 
 The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
-Before taking `S3_BUCKET` away for good, empty the bucket: without it the worker removes nothing more, so files deleted from then on would stay there. Set it again and the waiting removals go on.
+To stop keeping files for good: stop the API, wait half an hour (upload links that were given out stop working, and checks under way end), stop the worker, empty the bucket, and only then deploy without `S3_BUCKET`. Without it the worker removes nothing, so what is still in the bucket stays there. Set it again and the waiting removals go on.
 
 ### Logs and tracing
 
@@ -128,8 +128,8 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 
@@ -146,6 +146,8 @@ Kamal also needs the three values the workflow fills in itself:
 
 Release rules:
 
+- **Plan limits.** They hold only while Razorpay sells plans with the `BILLING_RAZORPAY_*` keys. The worker tries it once a day: it opens a subscription for the largest plan and cancels it at once, so your Razorpay dashboard shows one cancelled subscription a day that nobody was charged for. When Razorpay refuses, limits are off, the worker's log says so, and it is tried again a day later, or at once with other keys.
+- **Turnstile.** To turn the check for bots on, deploy the web with `NEXT_PUBLIC_TURNSTILE_SITE_KEY` first, then the API with `TURNSTILE_SECRET_KEY`: an API that asks for proof while the pages give none refuses every sign-up. A page someone opened before the web was deployed has no check either: they are told to reload it, so leave an hour between the two. To turn it off, take them away the other way round.
 - **Rolling back.** Migrations run before the new image and are not undone. Roll back only to an image built after the last migration, never past one. In particular, an image older than migration 0004 would sign 2FA users in with only a password.
 - **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.
 - **`MFA_ENCRYPTION_KEY` never changes** from the first API start on (see `.env.example`). That start records the key, and every later start refuses any other key: restore the recorded key to bring the API back. If people already use 2FA when no key is recorded yet (a database from before migration 0007), the API cannot check the key against their secrets and refuses to start; start it once with the original key and `MFA_RECORD_KEY=true` to record it, then remove that setting. While running, if one user's stored secret cannot be opened, that user's authenticator codes are refused but their recovery codes still work (they are stored as hashes).

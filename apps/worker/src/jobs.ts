@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, emailSetup, newId, pushKey, removeFiles, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runBillingRefunds, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -87,12 +87,38 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Makes, cancels and checks Razorpay links.
+    name: 'payments.links',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      return key ? `went through ${await forMostOfAMinute(() => runPaymentLinks(db, key))} payment links` : 'payments are not set up';
+    },
+  },
+  {
+    // Reads subscriptions and top-ups back when news of them may have been lost, and turns plan limits on.
+    name: 'billing.check',
+    cron: '*/5 * * * *',
+    async run(db) {
+      return `looked at ${await runBilling(db, billingKeys())} subscriptions and top-ups`;
+    },
+  },
+  {
+    name: 'billing.refunds',
+    cron: '17 * * * *',
+    async run(db) {
+      const keys = billingKeys();
+      return keys ? `looked at ${await runBillingRefunds(db, keys)} refunded payments` : 'billing is not set up';
+    },
+  },
+  {
     name: 'emails.send',
     cron: '* * * * *',
     async run(db) {
       const setup = emailSetup(webhookKey());
       // Turned off: what waits is still let go of when it is too old, with its text.
       if (!setup) await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
+      await asJobRunner(db, (tx) => tx.execute(sql`select emails_catch_up()`));
       return setup ? `tried ${await forMostOfAMinute(() => sendEmails(db, setup))} emails` : 'email is not set up';
     },
   },

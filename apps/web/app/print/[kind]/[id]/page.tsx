@@ -9,14 +9,19 @@ import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { DocumentPage } from '../../../document-page';
 
-/** /print/invoices/:id and /print/proposals/:id, for the team; clients use /share. */
+const FROM: Record<string, { at: string; back: (id: string) => string }> = {
+  proposals: { at: 'quotes', back: (id) => `/proposals/${id}` }, billing: { at: 'billing/charges', back: () => '/settings/billing' },
+};
+const from = (kind: string) => (Object.hasOwn(FROM, kind) ? FROM[kind] : undefined) ?? { at: 'invoices', back: (id: string) => `/invoices/${id}` };
+
+/** /print/billing/:id, our own invoices; /print/invoices/:id and /print/proposals/:id, for the team; clients use /share. */
 export default function PrintPage() {
   const { kind, id } = useParams<{ kind: string; id: string }>();
   const router = useRouter();
   const [state, setState] = useState<{ id: string; doc: PrintDocument | null; error: string | null } | null>(null);
   useEffect(() => {
     let live = true;
-    api<PrintDocument>(`/v1/${kind === 'proposals' ? 'quotes' : 'invoices'}/${encodeURIComponent(id)}/document`).then(
+    api<PrintDocument>(`/v1/${from(kind).at}/${encodeURIComponent(id)}/document`).then(
       (doc) => { if (live) setState({ id, doc, error: null }); },
       (err) => {
         if (!live) return;
@@ -29,7 +34,7 @@ export default function PrintPage() {
   const now = state?.id === id ? state : null;
   return (
     <DocumentPage doc={now?.doc ?? null} error={now?.error ?? null}>
-      <Link href={`/${kind === 'proposals' ? 'proposals' : 'invoices'}/${id}`} className="inline-flex items-center gap-1 hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Back</Link>
+      <Link href={from(kind).back(id)} className="inline-flex items-center gap-1 hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Back</Link>
     </DocumentPage>
   );
 }

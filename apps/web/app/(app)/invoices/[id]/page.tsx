@@ -22,6 +22,7 @@ import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { day, isOverdue, StatusBadge } from '../status';
+import { PaymentCard } from '../../payment-card';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
 
@@ -45,6 +46,12 @@ const MOVES: Record<InvoiceStatus, Move[]> = {
   paid: [{ to: 'sent', label: 'Mark as unpaid', icon: RotateCcw, variant: 'outline' }],
   void: [],
 };
+const VOID = MOVES.sent[1]!;
+/** Payments cover a paid invoice, so it cannot be owed again; once all of that went back, it can be voided. */
+const movesOf = (i: Invoice): Move[] => (i.status !== 'paid' || !i.paidPaise ? MOVES[i.status] : i.paidPaise === i.refundedPaise ? [VOID] : i.paidPaise < i.totalPaise ? MOVES.paid : []);
+
+const CHANGED_NOT_LOADED = 'This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.';
+const PAID_NOT_LOADED = 'The payments of this invoice changed, and the latest copy did not load. Load it before making changes.';
 
 function InvoiceView({ id }: { id: string }) {
   const { me } = useSession();
@@ -63,7 +70,12 @@ function InvoiceView({ id }: { id: string }) {
   /** The latest copy failed to load after a conflict: nothing is written until it does. */
   const [stale, setStale] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const refreshingNow = useRef(false);
+  /** The payments changed while something here was not saved: the latest is loaded after that. */
+  const [behind, setBehind] = useState(false);
+  /** The number of the refresh that is under way, 0 for none. */
+  const refreshingNow = useRef(0);
+  /** Bumped by every load of the invoice: an older answer, or an older failure, changes nothing. */
+  const loads = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
   /**
@@ -73,6 +85,12 @@ function InvoiceView({ id }: { id: string }) {
   const [saving, setSaving] = useState(false);
   const [sharing, setSharing] = useState(false);
   const here = useRef(true);
+  /** Something here is not stored yet; read after a wait, when the values of that render are old. */
+  const unsaved = useRef(false);
+  unsaved.current = dirty || notesDirty || saving || moving;
+  /** A reload that was asked before a save must not bring back what was there then. */
+  const shownRevision = useRef(0);
+  shownRevision.current = invoice?.revision ?? 0;
   useEffect(() => {
     here.current = true; // again after React's dev-mode remount
     return () => { here.current = false; };
@@ -149,24 +167,51 @@ function InvoiceView({ id }: { id: string }) {
   /** Loads the stored invoice over a stale one; until it lands, writes stay locked. */
   async function refresh() {
     // One at a time, so a second answer never lands over edits made after the first.
-    if (!invoice || refreshingNow.current) return;
-    refreshingNow.current = true;
+    // Unless a reload has overtaken that one: then its answer no longer counts.
+    if (!invoice || (refreshingNow.current && refreshingNow.current === loads.current)) return;
     setRefreshing(true);
     setStale(true);
+    const n = ++loads.current;
+    refreshingNow.current = n;
     try {
       const latest = await api<Invoice>(`/v1/invoices/${invoice.id}`);
-      if (!here.current) return;
+      if (!here.current || n !== loads.current) return;
       setNotesVersion((n) => n + 1);
       stored(latest);
       setStale(false);
       setError('This invoice changed since you opened it. Here is the latest: check it, then try again.');
     } catch {
-      if (here.current) setError('This invoice changed since you opened it, and the latest copy did not load. Load it before making changes.');
+      if (here.current && n === loads.current) setError(CHANGED_NOT_LOADED);
     } finally {
-      refreshingNow.current = false;
-      if (here.current) setRefreshing(false);
+      if (refreshingNow.current === n) {
+        refreshingNow.current = 0;
+        if (here.current) setRefreshing(false);
+      }
     }
   }
+
+  /** A payment came in: show what is stored now, or once what is typed here is saved. */
+  async function reload() {
+    if (unsaved.current) return setBehind(true);
+    setBehind(false);
+    const n = ++loads.current;
+    try {
+      const latest = await api<Invoice>(`/v1/invoices/${id}`);
+      if (!here.current || n !== loads.current || latest.revision < shownRevision.current) return;
+      if (unsaved.current) return setBehind(true); // typed while this loaded
+      setNotesVersion((v) => v + 1);
+      stored(latest);
+      setStale(false);
+      // What went wrong with a save stays on the screen.
+      setError((e) => (e === CHANGED_NOT_LOADED || e === PAID_NOT_LOADED ? null : e));
+    } catch {
+      if (!here.current || n !== loads.current) return;
+      setStale(true);
+      setError(PAID_NOT_LOADED);
+    }
+  }
+  const clean = !dirty && !notesDirty && !saving && !moving;
+  useEffect(() => { if (behind && clean) void reload(); }, [behind, clean]); // eslint-disable-line react-hooks/exhaustive-deps -- reload is new each time
 
   async function remove() {
     if (!invoice || !confirm(`Delete the draft “${invoice.title}”? You can't undo this from here.`)) return;
@@ -216,10 +261,10 @@ function InvoiceView({ id }: { id: string }) {
             <span className="font-medium tabular-nums">{formatMoney(invoice.totalPaise, invoice.currency)}</span>
           </div>
         </div>
-        {canWrite && MOVES[invoice.status].length > 0 && (
+        {canWrite && movesOf(invoice).length > 0 && (
           <div className="grid justify-items-end gap-1">
             <div className="flex flex-wrap gap-2">
-              {MOVES[invoice.status].map((m) => (
+              {movesOf(invoice).map((m) => (
                 <Button key={m.to} variant={m.variant} onClick={() => void move(m)} disabled={busy || dirty || notesDirty}><m.icon /> {m.label}</Button>
               ))}
             </div>
@@ -259,6 +304,7 @@ function InvoiceView({ id }: { id: string }) {
         </div>
 
         <div className="grid content-start gap-6">
+          {invoice.status !== 'draft' && <PaymentCard key={`payments-${invoice.id}`} invoice={invoice} canWrite={canWrite} onChanged={() => void reload()} />}
           <DocumentCard kind="invoices" id={invoice.id} template={invoice.template} draft={invoice.status === 'draft'} canWrite={canWrite}
             locked={busy} onBusy={(b) => { if (here.current) setSharing(b); }} onLook={(template) => { if (here.current) setInvoice((i) => i && { ...i, template }); }} />
           <Card>
