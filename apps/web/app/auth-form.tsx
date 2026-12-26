@@ -39,6 +39,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer, botCh
   botCheck?: boolean;
 }) {
   const [turnstile, setTurnstile] = useState('');
+  const [checkFailed, setCheckFailed] = useState(false);
   const [round, setRound] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -54,7 +55,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer, botCh
     setError(null);
     const parsed = schema.safeParse({ ...Object.fromEntries(new FormData(e.currentTarget)), ...(turnstile && { turnstile }) });
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the form');
-    if (botCheck && BOT_CHECK && !turnstile) return setError('Wait for the check that you are a person, then try again.');
+    if (botCheck && BOT_CHECK && !turnstile && !checkFailed) return setError('Wait for the check that you are a person, then try again.');
     setBusy(true);
     try {
       await submit(parsed.data);
@@ -76,7 +77,7 @@ export function AuthForm<T>({ schema, fields, submitLabel, submit, footer, botCh
               defaultValue={f.defaultValue} readOnly={f.readOnly} autoFocus={i === 0 && !f.readOnly} required />
           </Field>
         ))}
-        {botCheck && <BotCheck key={round} onToken={setTurnstile} />}
+        {botCheck && <BotCheck key={round} onToken={setTurnstile} onFailed={setCheckFailed} />}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <Button type="submit" size="lg" disabled={!ready || busy} className="w-full">{busy ? 'Please wait…' : submitLabel}</Button>
       </form>

@@ -64,13 +64,8 @@ const run = async (what: typeof trouble) => {
 };
 /** The connection there is now: a signed call names it. */
 const present = async () => (await pg.query<{ id: string; of: string; keys: boolean }>('select id, key_id as of, key_secret is not null as keys from payment_accounts')).rows[0]!;
-/** As the API does: what Razorpay signed, and when that is not enough, what it answers with the keys of now. True when it was believed. */
-const told = async (call: (sure: boolean) => ReturnType<typeof sql>, answers: boolean, first?: () => Promise<unknown>) => {
-  const ask = async (sure: boolean) => ((await withoutTenant(db, (tx) => tx.execute(sql`select ${call(sure)} as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
-  if ((await ask(false)) !== null) return true;
-  if (answers && (await ask(true)) === null && first) { await first(); await ask(true); }
-  return answers;
-};
+/** As the API does: a signed call only makes it ask, with the keys of now. */
+const told = async (call: ReturnType<typeof sql>) => ((await withoutTenant(db, (tx) => tx.execute(sql`select ${call} as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -121,10 +116,8 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     const given = new Set<string>(); // refunds Razorpay has
     /** As the API does before a refund counts: what was written down by hand is looked up. */
     const lookUp = (by: string, payment: string, refund: string) => withoutTenant(db, async (tx) => {
-      const { rows } = (await tx.execute(sql`select refund from payment_refunds_unsure(${by}::uuid, ${payment}, ${refund})`)) as unknown as { rows: { refund: string }[] };
-      for (const r of rows.sort((x, y) => Number(given.has(x.refund)) - Number(given.has(y.refund)))) {
-        await tx.execute(sql`select payment_refund_checked(${by}::uuid, ${r.refund}, ${given.has(r.refund) ? 1000 : null}::bigint)`);
-      }
+      const { rows } = (await tx.execute(sql`select * from payment_refunds_unsure(${by}::uuid, ${payment}, ${refund})`)) as unknown as { rows: { id: string; refund: string }[] };
+      await tx.execute(sql`select payment_refunds_checked(${by}::uuid, ${JSON.stringify(rows.map((r) => ({ id: r.id, amount: given.has(r.refund) ? 1000 : null, sure: true })))}::jsonb)`);
     });
     /** Razorpay could be asked about this payment: only what it has counts from now on. */
     const slipsGo = (payment: string) => { for (const [r, p] of refunds) if (p === payment && !given.has(r)) refunds.delete(r); };
@@ -154,22 +147,20 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
       } else if (e === 'Razorpay tells us') {
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
           const by = await present();
-          const mine = by.of === link.of; // another account signs nothing about this one, unless someone makes it up
-          await told((sure) => sql`payment_received(${newId()}::uuid, ${by.id}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now(), ${sure})`, by.keys && mine);
+          if (!by.keys || by.of !== link.of) continue; // another account has no such link
+          await told(sql`payment_received(${newId()}::uuid, ${by.id}::uuid, ${link.reference_id}::uuid, ${link.id}, ${id}, ${link.amount}, 'INR', 'upi', now())`);
           // A link of an earlier connection, whose id at Razorpay we never heard, counts once the worker has looked.
-          if ((await pg.query('select from payment_links l where l.id = $1 and (l.account_id = $3 or (l.provider_id = $2 and $4))', [link.reference_id, link.id, by.id, by.keys && mine])).rows.length) known.add(id);
-          else if ((await now()).online.includes(id) && !known.has(id)) say(e, `${id} was believed from another account`);
+          if ((await pg.query('select from payment_links l where l.id = $1 and (l.account_id = $3 or l.provider_id = $2)', [link.reference_id, link.id, by.id])).rows.length) known.add(id);
         }
       } else if (e === 'Razorpay refunds part') {
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
           const by = await present();
-          const same = (await pg.query('select from payment_links where id = $1 and account_id = $2', [link.reference_id, by.id])).rows.length > 0;
           given.add(`rfnd_${id}`);
-          const refunded = (sure: boolean) => sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now(), ${sure})`;
-          const answers = by.keys && by.of === link.of;
-          await told(refunded, answers, () => lookUp(by.id, id, `rfnd_${id}`));
-          if (answers) slipsGo(id);
-          if (same || (by.keys && by.of === link.of)) refunds.set(`rfnd_${id}`, id);
+          if (!by.keys || by.of !== link.of) continue;
+          const refunded = () => told(sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now())`);
+          if ((await refunded()) === null) { await lookUp(by.id, id, `rfnd_${id}`); await refunded(); }
+          slipsGo(id);
+          refunds.set(`rfnd_${id}`, id);
         }
       } else if (e === 'refunds are written down') {
         // Two of the same amount: one that Razorpay may tell as well, and one with a slip in its id. Only for what an earlier connection took.

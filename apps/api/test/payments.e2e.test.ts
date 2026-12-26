@@ -20,6 +20,8 @@ let razorpaySays = 200;
 let linkSays = 200;
 /** What the connected Razorpay account has, by id; null leaves the plain answers above. */
 let atRazorpay: Record<string, object> | null = null;
+/** Happens while Razorpay is being asked. */
+let meanwhile: (() => Promise<unknown>) | null = null;
 const PASSWORD = 'long enough pass';
 const call = (method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.55.${Math.floor(++ip / 250)}.${(ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -36,13 +38,24 @@ const razorpay = (body: object | string, { secret = account.webhookSecret!, id =
   const payload = typeof body === 'string' ? body : JSON.stringify(body, null, 1); // spaces and all: the bytes are what is signed
   return app.inject({ method: 'POST', url: `/v1/webhooks/razorpay/${id}`, payload, headers: { 'content-type': 'application/json', 'x-razorpay-signature': createHmac('sha256', secret).update(payload).digest('hex') } });
 };
-const paidEvent = (link: string, id: string, amount: number) => ({ event: 'payment_link.paid', payload: { payment_link: { entity: { id: 'plink_1', reference_id: link } }, payment: { entity: { id, amount, currency: 'INR', method: 'upi', created_at: 1_796_000_000 } } } });
+/** What really happened there, whether or not anyone tells us. */
+const there: Record<string, object> = {};
+const paidEvent = (link: string, id: string, amount: number, plink = 'plink_1') => {
+  there[plink] = { id: plink, reference_id: link, currency: 'INR', payments: [{ payment_id: id, amount: String(amount), method: 'upi', status: 'captured', created_at: 1_796_000_000 }] };
+  return { event: 'payment_link.paid', payload: { payment_link: { entity: { id: plink, reference_id: link } }, payment: { entity: { id, amount, currency: 'INR', method: 'upi', created_at: 1_796_000_000 } } } };
+};
+const refundEvent = (r: { id: string; payment_id: string; amount: number; status?: string; created_at?: number }, event = 'refund.processed') => {
+  there[r.id] = { status: 'processed', ...r };
+  return { event, payload: { refund: { entity: r } } };
+};
 const keys = (over: object = {}) => ({ keyId: 'rzp_test_abcdef123', keySecret: 'notarealsecret1', autoLink: true, expectedRevision: null, ...over });
 
 beforeAll(async () => {
   ({ app, pg } = await testApp());
   app.get(PaymentsService).fetcher = (async (url: string) => {
+    await meanwhile?.();
     const [, kind, id] = /\/(refunds|payments|payment_links)\/(\w+)$/.exec(url) ?? [];
+    if (kind && !atRazorpay && id! in there) return new Response(JSON.stringify(there[id!]), { status: 200 });
     if (kind && atRazorpay && !(kind === 'payment_links' && !(id! in atRazorpay))) return id! in atRazorpay ? new Response(JSON.stringify(atRazorpay[id!]), { status: 200 }) : new Response('{}', { status: razorpaySays === 200 ? 400 : razorpaySays });
     return new Response('{}', { status: url.includes('/plink_') ? linkSays : razorpaySays });
   }) as unknown as typeof fetch;
@@ -176,15 +189,35 @@ it('believes only what Razorpay signed', async () => {
   const paid = (await of(id)).payments;
   expect(paid).toMatchObject([{ method: 'razorpay', channel: 'upi', providerId: 'pay_1' }]);
   expect(await code(call('DELETE', `/v1/payments/${paid[0]!.id}?refundedPaise=0`))).toBe('409 from_razorpay');
-  const back = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_1', payment_id: 'pay_1', amount: 2500, created_at: 1_796_000_100 } } } };
+  const back = refundEvent({ id: 'rfnd_1', payment_id: 'pay_1', amount: 2500, created_at: 1_796_000_100 });
   for (let i = 0; i < 2; i++) expect((await razorpay(back)).statusCode).toBe(204);
   expect((await call('GET', `/v1/invoices/${id}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 2500 });
+  // Whoever sees the settings knows the secret: what it signs counts only when Razorpay has it too.
+  const [unpaid, theirs] = [await issue(), newId()];
+  await call('POST', `/v1/invoices/${unpaid}/payment-link`, { id: theirs, amountPaise: 10_000 });
+  const made = paidEvent(theirs, 'pay_made_up', 10_000, 'plink_mine');
+  for (const has of [undefined, { reference_id: theirs, currency: 'INR', payments: [] }, { reference_id: newId(), currency: 'INR', payments: [{ payment_id: 'pay_made_up', amount: 10_000, status: 'captured' }] },
+    { reference_id: theirs, currency: 'INR', payments: [{ payment_id: 'pay_made_up', amount: 10_000, status: 'failed' }] }]) {
+    if (has) there.plink_mine = has; else delete there.plink_mine;
+    expect((await razorpay(made)).statusCode).toBe(204);
+  }
+  expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_made_up', payment_id: 'pay_1', amount: 100 } } } })).statusCode).toBe(204);
+  expect([(await call('GET', `/v1/invoices/${unpaid}`)).json().status, (await of(unpaid)).link!.state, (await call('GET', `/v1/invoices/${id}`)).json().refundedPaise]).toEqual(['sent', 'making', 2500]);
+  // Told of less than was paid: what Razorpay has counts.
+  there.plink_mine = { reference_id: theirs, currency: 'INR', payments: [{ payment_id: 'pay_true', amount: '10000', method: 'card', status: 'captured', created_at: 1_796_000_000 }] };
+  razorpaySays = 503;
+  delete there.plink_1;
+  expect((await razorpay({ ...made, payload: { ...made.payload, payment_link: { entity: { id: 'x', reference_id: theirs } } } })).statusCode).toBe(502);
+  razorpaySays = 200;
+  expect((await razorpay(made)).statusCode).toBe(204);
+  expect((await of(unpaid)).payments).toMatchObject([{ providerId: 'pay_true', channel: 'card', amountPaise: 10_000 }]);
+  delete there.plink_mine;
   // Things that are not ours are taken and left alone.
   for (const odd of [{ event: 'payment.captured' }, paidEvent('INV-7', 'pay_7', 100), paidEvent(newId(), 'pay_8', 100), { ...back, payload: { refund: { entity: { id: 'r', payment_id: 'pay_unknown', amount: 5 } } } }, { event: 'payment_link.paid', payload: null }, []]) {
     expect((await razorpay(odd)).statusCode, JSON.stringify(odd)).toBe(204);
   }
   expect((await razorpay('null')).statusCode).toBe(204);
-  expect((await call('GET', '/v1/payments?method=razorpay')).json().items).toHaveLength(1);
+  expect((await call('GET', '/v1/payments?method=razorpay')).json().items).toHaveLength(2);
 });
 
 it('changes keys within one Razorpay account, not to another while links are open', async () => {
@@ -222,11 +255,10 @@ it('disconnects', async () => {
   expect([now.id === account.id, now.webhookSecret === account.webhookSecret]).toEqual([false, false]);
   const [invoice, link] = [await issue(), newId()];
   expect((await call('POST', `/v1/invoices/${invoice}/payment-link`, { id: link, amountPaise: 10_000 })).statusCode).toBe(201);
-  const refund = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_forged', payment_id: 'pay_new', amount: 9000, created_at: 1_796_000_100 } } } };
+  const refund = refundEvent({ id: 'rfnd_forged', payment_id: 'pay_new', amount: 9000, created_at: 1_796_000_100 });
   for (const forged of [paidEvent(link, 'pay_new', 10_000), { event: 'payment_link.cancelled', payload: { payment_link: { entity: { id: 'plink_1', reference_id: link } } } }, refund]) expect((await razorpay(forged)).statusCode).toBe(204);
   expect((await of(invoice)).link!.state).toBe('making');
-  const real = paidEvent(link, 'pay_new', 10_000);
-  real.payload.payment_link.entity.id = 'plink_new';
+  const real = paidEvent(link, 'pay_new', 10_000, 'plink_new');
   expect((await razorpay(real, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
   expect((await razorpay(refund)).statusCode).toBe(204);
   expect((await call('GET', `/v1/invoices/${invoice}`)).json()).toMatchObject({ status: 'paid', refundedPaise: 0 });
@@ -301,15 +333,35 @@ it('disconnects', async () => {
   await pg.query('drop trigger slip on payment_refunds');
   expect((await tell()).statusCode).toBe(204);
   expect(await refunded()).toBe(4400);
+  // Its money is still on the way: it counts, holds up no other, and goes when it fails.
+  atRazorpay = {};
+  expect((await write(back({ providerId: 'rfnd_slowly11', amountPaise: 200 }))).statusCode).toBe(200);
+  const slow = { id: 'rfnd_slowly11', payment_id: 'pay_1', amount: 200, status: 'pending' };
+  const quick = { id: 'rfnd_quickly1', payment_id: 'pay_1', amount: 50, status: 'processed' };
+  atRazorpay = { rfnd_slowly11: slow, rfnd_quickly1: quick };
+  expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: quick } } }, sign)).statusCode).toBe(204);
+  expect(await refunded()).toBe(4650);
+  atRazorpay = { rfnd_slowly11: { ...slow, status: 'failed' }, rfnd_quickly1: quick };
+  expect((await razorpay({ event: 'refund.failed', payload: { refund: { entity: slow } } }, sign)).statusCode).toBe(204);
+  expect(await refunded()).toBe(4450);
+  // Another connection is saved while this one is asked, so its "not here" says nothing any more.
+  atRazorpay = {};
+  meanwhile = () => pg.query('update payment_accounts set id = gen_random_uuid()');
+  expect(await code(write(back({ providerId: 'rfnd_toolate1', amountPaise: 10 })))).toBe('409 stale');
+  meanwhile = null;
+  await pg.query('update payment_accounts set id = $1', [now.id]);
+  expect(await refunded()).toBe(4450);
+  // A member may write one down too, though not see the keys.
+  expect((await call('POST', `/v1/payments/${old.id}/refunds`, back({ providerId: 'rfnd_member11', amountPaise: 10 }), member)).statusCode).toBe(200);
   // The same when the true one is written down.
   atRazorpay = {};
   expect((await write(back({ providerId: 'rfnd_slipped3', amountPaise: 700 }))).statusCode).toBe(200);
   atRazorpay = { rfnd_meant33: { payment_id: 'pay_1', amount: 700, status: 'processed' } };
   expect((await write(back({ providerId: 'rfnd_meant33', amountPaise: 700 }))).statusCode).toBe(200);
-  expect(await refunded()).toBe(5100);
+  expect(await refunded()).toBe(5150);
   expect((await pg.query("select 1 from payment_refunds where provider_id like 'rfnd_slipped%'")).rows).toEqual([]);
   atRazorpay = null;
-  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5100`))).toBe('409 from_razorpay');
+  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5150`))).toBe('409 from_razorpay');
 });
 
 it('gives another Razorpay account another webhook address', async () => {

@@ -331,7 +331,17 @@ it('limits nobody by keys that read plans but sell none, and tries once a day', 
   sells = 403;
   await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('will not sell');
   expect(await enforced()).toBe(false);
-  // Other keys are tried at once, and what the old ones proved is gone.
+  // Other keys: what the old ones proved is gone at once, also while Razorpay does not answer. A late sale through the old ones says nothing.
+  sells = 200;
+  await pg.query('update billing_state set refused_at = null');
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(true);
+  answersKeys = 503;
+  await expect(runBilling(db, { ...KEYS, keyId: 'rzp_test_other1234' }, razorpay)).rejects.toThrow('503');
+  answersKeys = 200;
+  expect(await enforced()).toBe(false);
+  expect((await pick('starter')).statusCode).toBe(200);
+  expect(await enforced()).toBe(false);
   sells = 200;
   await runBilling(db, { ...KEYS, keyId: 'rzp_test_other1234' }, razorpay);
   expect(await enforced()).toBe(true);

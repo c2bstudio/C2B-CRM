@@ -130,10 +130,11 @@ export class BillingService {
     const row = await begun();
     if (!row?.id) throw idTaken();
     if (row.gateway_id) return { payUrl: row.pay_url };
+    const { keyId } = this.need();
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
     const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(30) });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
-    await noteSale(this.run, said.status);
+    await noteSale(this.run, keyId, said.status);
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();
     const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
     // Asked twice at the same moment: both get the page of the one that was stored, so nobody can pay for two.
@@ -303,9 +304,10 @@ export class BillingService {
   }
 
   private async planId(plan: string, period: BillingPeriod, amount: number): Promise<string> {
-    const made = await gatewayPlanId(this.run, this.need(), plan, period, amount, this.fetcher).catch(() => { throw noAnswer(); });
+    const keys = this.need();
+    const made = await gatewayPlanId(this.run, keys, plan, period, amount, this.fetcher).catch(() => { throw noAnswer(); });
     if ('id' in made) return made.id;
-    await noteSale(this.run, made.status);
+    await noteSale(this.run, keys.keyId, made.status);
     throw made.status === 400 ? refused() : noAnswer();
   }
 

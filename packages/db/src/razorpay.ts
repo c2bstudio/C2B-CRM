@@ -68,7 +68,7 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
     for (const p of link.payments ?? []) {
       if (p.status !== 'captured' || !p.payment_id) continue;
       await asJobRunner(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${due.account_id}::uuid, ${due.id}::uuid, ${link.id}, ${p.payment_id}, ${Number(p.amount)}, ${due.currency}, ${p.method ?? null},
-        ${new Date((p.created_at ?? Date.now() / 1000) * 1000).toISOString()}::timestamptz, true)`));
+        ${new Date((p.created_at ?? Date.now() / 1000) * 1000).toISOString()}::timestamptz)`));
     }
     if (link.status === 'expired' || link.status === 'cancelled') return { result: 'closed' };
     return { result: 'open', provider: link.id, url: link.short_url };

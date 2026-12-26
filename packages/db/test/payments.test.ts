@@ -311,25 +311,19 @@ it('cancels the links of a connection that was replaced, and takes no word on th
   await pg.query('update payment_accounts set id = $1, closing = false', [next]);
   const keys = async () => (await pg.query<{ n: number }>("select count(*)::int as n from payment_links where key_secret is not null and state = 'cancelling'")).rows[0]!.n;
   expect(await keys()).toBe(2);
-  // Whoever knew the old secret can neither call an invoice paid nor stop the cancelling.
-  expect(await told(l1.id, 'pay_forged', 10_000)).toBe(false);
+  // Whoever knew the old secret cannot stop the cancelling.
   await withoutTenant(db, (tx) => tx.execute(sql`select payment_link_look(${account}::uuid, ${l1.id}::uuid, ${kept.get(l1.id)!.id})`));
   expect([await invoiceNow(unpaid), (await link(unpaid)).state]).toEqual([{ status: 'sent', paid: 0, back: 0 }, 'cancelling']);
   Object.assign(kept.get(l2.id)!, { status: 'paid', payments: [{ payment_id: 'pay_true', amount: '10000', method: 'upi', status: 'captured', created_at: 1_797_000_000 }] });
   await run();
   expect([(await link(unpaid)).state, kept.get(l1.id)!.status, (await invoiceNow(paid)).status, await keys()]).toEqual(['closed', 'cancelled', 'paid', 0]);
-  expect(await told(l1.id, 'pay_forged', 10_000)).toBe(false);
 
-  // Nor call money given back. The connection there is now tells of a refund, as it is the same Razorpay account.
-  const said = async (of: string, refund: string, amount: number, sure = false, pay = 'pay_true') =>
-    ((await withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${of}::uuid, ${pay}, ${refund}, ${amount}, now(), ${sure}) as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
-  const back = (of: string, refund: string, amount: number) => said(of, refund, amount, true);
+  // Nor does an old connection speak of money given back. The one there is now does, as it is the same Razorpay account.
+  const said = async (of: string, refund: string, amount: number, onItsWay: string[] = []) =>
+    ((await withoutTenant(db, (tx) => tx.execute(sql`select payment_refunded(${of}::uuid, 'pay_true', ${refund}, ${amount}, now(), ${JSON.stringify(onItsWay)}::jsonb) as ok`))) as unknown as { rows: { ok: boolean | null }[] }).rows[0]!.ok;
+  const back = (of: string, refund: string, amount: number) => said(of, refund, amount);
   await back(account, 'rfnd_forged', 10_000);
   await back(account, 'rfnd_forged_early', 10_000);
-  expect([(await invoiceNow(paid)).back, (await pg.query('select 1 from payment_refunds_early')).rows.length]).toEqual([0, 0]);
-  // Only once that account was asked: the connection there is now may be of another Razorpay account.
-  expect(await said(next, 'rfnd_true', 1000)).toBeNull();
-  expect(await said(next, 'rfnd_unknown', 1000, false, 'pay_unknown')).toBeNull();
   expect([(await invoiceNow(paid)).back, (await pg.query('select 1 from payment_refunds_early')).rows.length]).toEqual([0, 0]);
   await back(next, 'rfnd_true', 1000);
   expect((await invoiceNow(paid)).back).toBe(1000);
@@ -340,18 +334,19 @@ it('cancels the links of a connection that was replaced, and takes no word on th
   expect(await byHand('rfnd_by_hand')).toBe('ok');
   // Before Razorpay's word counts, what was written down is looked up there.
   const unsure = async (of: string, refund: string) => ((await withoutTenant(db, (tx) => tx.execute(sql`select * from payment_refunds_unsure(${of}::uuid, 'pay_true', ${refund})`))) as unknown as { rows: { refund: string; of: string }[] }).rows;
-  const checked = (of: string, refund: string, amount: number | null) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refund_checked(${of}::uuid, ${refund}, ${amount}::bigint)`));
-  expect(await said(next, 'rfnd_by_hand', 2000, true)).toBeNull();
-  expect([await unsure(next, 'rfnd_by_hand'), await unsure(account, 'rfnd_by_hand')]).toEqual([[{ refund: 'rfnd_by_hand', of: 'pay_true' }], []]);
+  const idOf = async (refund: string) => (await pg.query<{ id: string }>('select id from payment_refunds where provider_id = $1', [refund])).rows[0]?.id ?? newId();
+  const checkedAll = (of: string, rows: { id: string; amount: number | null; sure: boolean }[]) => withoutTenant(db, (tx) => tx.execute(sql`select payment_refunds_checked(${of}::uuid, ${JSON.stringify(rows)}::jsonb)`));
+  const checked = async (of: string, refund: string, amount: number | null, sure = true) => checkedAll(of, [{ id: await idOf(refund), amount, sure }]);
+  expect(await said(next, 'rfnd_by_hand', 2000)).toBeNull();
+  expect([await unsure(next, 'rfnd_by_hand'), await unsure(account, 'rfnd_by_hand')]).toEqual([[{ id: await idOf('rfnd_by_hand'), refund: 'rfnd_by_hand', of: 'pay_true' }], []]);
   await checked(account, 'rfnd_by_hand', null); // an earlier connection
   await checked(next, 'rfnd_by_hand', 2000);
-  for (let i = 0; i < 2; i++) expect(await said(next, 'rfnd_by_hand', 2000, true)).toBe(true);
+  for (let i = 0; i < 2; i++) expect(await said(next, 'rfnd_by_hand', 2000)).toBe(true);
   expect((await invoiceNow(paid)).back).toBe(3000);
   await checked(next, 'rfnd_by_hand', null); // confirmed once, it stays
   // A slip in the id: the true one takes its place, or the same money would count twice.
   expect(await byHand('rfnd_slip')).toBe('ok');
   expect(await said(next, 'rfnd_meant', 2000)).toBeNull();
-  expect(await said(next, 'rfnd_meant', 2000, true)).toBeNull();
   await checked(next, 'rfnd_slip', null);
   expect((await invoiceNow(paid)).back).toBe(3000);
   await back(next, 'rfnd_meant', 500);
@@ -359,9 +354,32 @@ it('cancels the links of a connection that was replaced, and takes no word on th
   expect(await byHand('rfnd_less')).toBe('ok');
   await checked(next, 'rfnd_less', 1500);
   expect((await invoiceNow(paid)).back).toBe(5000);
-  await pg.query("delete from payment_refunds where provider_id in ('rfnd_meant', 'rfnd_less')");
+  // Money still on its way: it counts, does not hold up the others, and is looked at again.
+  expect(await byHand('rfnd_slow')).toBe('ok');
+  await checked(next, 'rfnd_slow', 2000, false);
+  expect((await unsure(next, '')).map((r) => r.refund)).toEqual(['rfnd_slow']);
+  expect([await said(next, 'rfnd_quick', 100), await said(next, 'rfnd_quick', 100, ['rfnd_slow'])]).toEqual([null, true]);
+  await checked(next, 'rfnd_slow', null); // it failed in the end
+  expect((await invoiceNow(paid)).back).toBe(5100);
+  // Two whose amounts were mixed up: either alone would be more than was paid.
+  await pg.query("delete from payment_refunds where provider_id <> 'rfnd_by_hand'");
+  await pg.query("update payment_refunds set amount_paise = 1000, verified = false where provider_id = 'rfnd_by_hand'");
+  await pg.query(`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on) values ($1, $2, $3, 9000, 'rfnd_mixed', current_date)`, [newId(), a.workspaceId, payment]);
+  const mixed = [{ id: await idOf('rfnd_by_hand'), amount: 9000, sure: true }, { id: await idOf('rfnd_mixed'), amount: 1000, sure: true }];
+  await checkedAll(next, mixed);
+  expect([(await invoiceNow(paid)).back, (await pg.query("select amount_paise::int as n from payment_refunds where provider_id = 'rfnd_by_hand'")).rows]).toEqual([10_000, [{ n: 9000 }]]);
+  // Written down anew after it was removed: an answer to the first one says nothing about it.
+  await pg.query('delete from payment_refunds');
+  expect(await byHand('rfnd_again')).toBe('ok');
+  const removed = await idOf('rfnd_again');
+  for (const amount of [null, null, 700]) {
+    await checkedAll(next, [{ id: removed, amount, sure: true }]);
+    if (!(await pg.query("select 1 from payment_refunds where provider_id = 'rfnd_again'")).rows.length) expect(await byHand('rfnd_again')).toBe('ok');
+  }
+  expect((await invoiceNow(paid)).back).toBe(2000);
+  await pg.query('delete from payment_refunds');
   await back(next, 'rfnd_alike', 2000);
-  expect((await pg.query<{ n: number }>('select sum(amount_paise)::int as n from payment_refunds where payment_id = $1', [payment])).rows[0]!.n).toBe(5000);
+  expect((await invoiceNow(paid)).back).toBe(2000);
   expect([await byHand('rfnd_alike'), await byHand(null)]).toEqual(['23505', '42501']);
   await pg.query('update payment_accounts set id = $1', [account]);
   expect(await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, refunded_on, created_by) values (${newId()}, ${a.workspaceId}, ${payment}, 1, current_date, ${a.ownerId})`)).then(() => 'ok', (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');
@@ -377,7 +395,7 @@ it('puts a refund right on an invoice that was voided for it', async () => {
   await as(a.ownerId, (tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
     select ${newId()}, ${a.workspaceId}, p.id, 10000, 'rfnd_wrong', current_date, ${a.ownerId} from payments p where p.provider_id = 'pay_voided'`));
   await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now(), paid_at = null where id = ${invoice}`));
-  await withoutTenant(db, (tx) => tx.execute(sql`select payment_refund_checked(${next}::uuid, 'rfnd_wrong', null)`));
+  await withoutTenant(db, (tx) => tx.execute(sql`select payment_refunds_checked(${next}::uuid, (select jsonb_agg(jsonb_build_object('id', x.id)) from payment_refunds_unsure(${next}::uuid, 'pay_voided', '') x))`));
   expect(await invoiceNow(invoice)).toEqual({ status: 'void', paid: 10_000, back: 0 });
   expect((await pg.query("select 1 from audit_logs where action = 'invoice.refund_corrected' and entity_id = $1", [invoice])).rows).toHaveLength(1);
   await pg.query('update payment_accounts set id = $1', [account]);
@@ -399,6 +417,30 @@ it('closes a link only when Razorpay itself says it is closed', async () => {
   expect([await due(), (await link(invoice)).state, there.status]).toEqual([true, 'cancelling', 'created']);
   await runPaymentLinks(db, key, go);
   expect([(await link(invoice)).state, there.status]).toEqual(['closed', 'cancelled']);
+});
+
+it('looks for a link to be cancelled a day longer when Razorpay refuses to make it', async () => {
+  const invoice = await issue();
+  const { id } = await link(invoice);
+  await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
+  // Asked for once, with no answer yet; then the invoice is voided.
+  await pg.query("update payment_links set lease = 1, state = 'cancelling' where id = $1", [id]);
+  trouble = 'refuse';
+  await run();
+  expect((await link(invoice)).state).toBe('cancelling');
+  // The first request arrives after all.
+  kept.set(id, { ...kept.values().next().value!, id: 'plink_late', reference_id: id, status: 'created', payments: null });
+  trouble = 'none';
+  for (let i = 0; i < 2; i++) await run();
+  expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
+  // Not for ever: a refusal after all the tries ends it.
+  const never = await issue();
+  const l = await link(never);
+  await pg.query("update payment_links set lease = 1, state = 'cancelling', tries = 8 where id = $1", [l.id]);
+  trouble = 'refuse';
+  await run();
+  trouble = 'none';
+  expect((await link(never)).state).toBe('closed');
 });
 
 it('asks for no link once its turn is over', async () => {
@@ -424,14 +466,11 @@ it('takes no word of an old connection on a link that nobody could cancel, only 
   await pg.query("update payment_links set state = 'failed', error = 'Razorpay refused the keys' where id = $1", [l.id]);
   const next = newId();
   await pg.query('update payment_accounts set id = $1', [next]);
-  const say = (of: string, provider: string, sure = false) => withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${of}::uuid, ${l.id}::uuid, ${provider}, 'pay_failed', 10000, 'INR', 'upi', now(), ${sure})`));
-  await say(account, at);
+  const say = (of: string, provider: string) => withoutTenant(db, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${of}::uuid, ${l.id}::uuid, ${provider}, 'pay_failed', 10000, 'INR', 'upi', now())`));
+  await say(newId(), at);
   await say(next, 'plink_of_another_account');
   expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 0, back: 0 });
-  // Its signed call names the right link, but that alone does not show it is the same account: Razorpay is asked.
   await say(next, at);
-  expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 0, back: 0 });
-  await say(next, at, true);
   expect(await invoiceNow(invoice)).toEqual({ status: 'paid', paid: 10_000, back: 0 });
   await pg.query('update payment_accounts set id = $1', [account]);
 });
@@ -479,7 +518,7 @@ it('counts a payment on a link whose making was never answered', async () => {
 it('takes no word on payments from a person signed in', async () => {
   const invoice = await issue();
   const { id } = await link(invoice);
-  await as(a.ownerId, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${account}::uuid, ${id}::uuid, 'plink_x', 'pay_x', 10000, 'INR', 'upi', now()), payment_link_look(${account}::uuid, ${id}::uuid, 'plink_x'), payment_refund_checked(${account}::uuid, 'rfnd_x', null)`));
+  await as(a.ownerId, (tx) => tx.execute(sql`select payment_received(${newId()}::uuid, ${account}::uuid, ${id}::uuid, 'plink_x', 'pay_x', 10000, 'INR', 'upi', now()), payment_link_look(${account}::uuid, ${id}::uuid, 'plink_x'), payment_refunds_checked(${account}::uuid, '[]')`));
   expect([await invoiceNow(invoice), (await link(invoice)).state]).toEqual([{ status: 'sent', paid: 0, back: 0 }, 'making']);
 });
 

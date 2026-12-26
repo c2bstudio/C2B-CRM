@@ -305,13 +305,13 @@ create function billing_enforce(p_on boolean) returns void
     update billing_state b set enforced_until = case when p_on then now() + interval '1 day' end
   $$;
 
-/** Whether Razorpay sold a plan just now, to a customer or to try it. While no larger plan can be bought, nobody is held to theirs. */
-create function billing_sells(p_ok boolean) returns void
+/** Whether Razorpay sold a plan with these keys just now, to a customer or to try it. While no larger plan can be bought, nobody is held to theirs. A late answer to other keys says nothing about the ones of now. */
+create function billing_sells(p_key text, p_ok boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then now() + interval '1 day' end
-      where app_actor_id() is null
+      where app_actor_id() is null and b.key_id = p_key
   $$;
 
 -- Telling the agency ---------------------------------------------------------
