@@ -15,7 +15,7 @@ vi.mock('../src/auth/rate-limit.js', async (real) => ({ ...(await real<object>()
 const KEYS = { keyId: 'rzp_test_orders12345', secret: 'oursecret', webhookSecret: 'hooksecret' };
 Object.assign(process.env, { BILLING_RAZORPAY_KEY_ID: KEYS.keyId, BILLING_RAZORPAY_KEY_SECRET: KEYS.secret, BILLING_RAZORPAY_WEBHOOK_SECRET: KEYS.webhookSecret });
 
-const EVENTS = ['chooses Starter', 'chooses Growth', 'chooses Pro', 'chooses Growth by the year', 'pays the newest page', 'pays the oldest page', 'pays, news is lost', 'cancels', 'period ends', 'payment fails',
+const EVENTS = ['chooses Starter', 'chooses Growth', 'chooses Pro', 'chooses Growth by the year', 'pays the newest page', 'pays the oldest page', 'pays, news is lost', 'cancels', 'pays as it is dropped', 'period ends', 'payment fails',
   'Razorpay gives up', 'worker looks'] as const;
 type Event = (typeof EVENTS)[number];
 
@@ -30,8 +30,9 @@ const call = (method: 'GET' | 'POST' | 'DELETE', url: string, body?: object, tok
 interface Sub { id: string; plan_id: string; status: string; notes: { subscription_id: string }; short_url: string; current_end: number | null; atEnd?: string; fixed: boolean }
 const plansThere: { id: string; period: string; item: { amount: number } }[] = [];
 let subs: Sub[] = [];
-let bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; status: string }[] = [];
+let bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; billing_end: number; status: string }[] = [];
 let made = 0;
+let racing = false; // the customer pays while Razorpay is asked to cancel
 let fixed = false; // a UPI or bank mandate, which cannot be changed
 const razorpay = (async (input: string, init: RequestInit) => {
   const url = new URL(input);
@@ -39,6 +40,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
   const body = (init.body ? JSON.parse(String(init.body)) : {}) as Sub & { period: string; item: { amount: number }; schedule_change_at: string; cancel_at_cycle_end: boolean };
   const say = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
   const no = (description: string) => say(400, { error: { description } });
+  if (what === 'plans' && init.method === 'GET') return say(200, { items: [] });
   if (what === 'plans') { const p = { ...body, id: `plan_o${plansThere.length + 1}` }; plansThere.push(p); return say(200, p); }
   if (what === 'invoices') return say(200, { items: Number(url.searchParams.get('skip')) ? [] : bills.filter((b) => b.subscription_id === url.searchParams.get('subscription_id')) });
   if (what === 'payments') return say(200, { id, amount_refunded: 0 });
@@ -58,6 +60,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
     delete s.atEnd;
   } else if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
+    if (racing && s.status === 'created') charge(s);
     if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
   }
   return say(200, s);
@@ -69,8 +72,9 @@ const tell = async (s: Sub) => {
 const charge = (s: Sub) => {
   s.status = 'active';
   s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
-  bills.push({ subscription_id: s.id, payment_id: `pay_o${++made}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), status: 'paid' });
+  bills.push({ subscription_id: s.id, payment_id: `pay_o${++made}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), billing_end: s.current_end, status: 'paid' });
 };
+const periodOver = (s: Sub) => { for (const b of bills) if (b.subscription_id === s.id) b.billing_end = Math.floor(Date.now() / 1000) - 1; };
 const looks = async () => { await pg.query(`update subscriptions set checked_at = now() - interval '2 days'`); await runBilling(db, KEYS, razorpay); };
 const overview = async () => (await call('GET', '/v1/billing')).json() as BillingOverview;
 
@@ -116,13 +120,20 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
         const { subscription, waiting } = await overview();
         const s = subscription ?? waiting;
         if (s) { const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
+      } else if (e === 'pays as it is dropped') {
+        const { waiting } = await overview();
+        racing = true;
+        if (waiting) { const res = await call('DELETE', `/v1/billing/subscription?id=${waiting.id}&status=made`); if (![204, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
+        racing = false;
       } else if (e === 'period ends') {
+        for (const s of subs) if (s.status === 'cancelled') periodOver(s);
         for (const s of live()) {
+          periodOver(s);
           if (s.atEnd === 'cancel') s.status = 'cancelled';
           else { if (s.atEnd) s.plan_id = s.atEnd; charge(s); }
           delete s.atEnd;
         }
-      } else if (e === 'payment fails') { for (const s of live()) { s.status = 'pending'; await tell(s); } }
+      } else if (e === 'payment fails') { for (const s of live()) { periodOver(s); s.status = 'pending'; await tell(s); } }
       else if (e === 'Razorpay gives up') { for (const s of live()) if (s.status === 'pending') s.status = 'halted'; }
       else await looks();
     }
@@ -130,6 +141,16 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     const run = live();
     if (run.length > 1) say('the end', `pays for ${run.length} plans`);
     const is = await overview();
+    // Cancelled as it was paid: theirs until it ends, unless they paid for a newer one.
+    const ahead = (x: Sub) => bills.some((b) => b.subscription_id === x.id && b.billing_end * 1000 > Date.now());
+    const kept = subs.filter((x, i) => x.status === 'cancelled' && ahead(x) && !subs.slice(i + 1).some((n) => bills.some((b) => b.subscription_id === n.id)));
+    if (kept.length) {
+      const best = Math.max(...[...kept, ...run].map((x) => { const p = plansThere.find((y) => y.id === x.plan_id)!; return p.item.amount / (p.period === 'yearly' ? 10 : 1); }));
+      const { rows: [now] } = await pg.query<{ monthly: number }>('select p.monthly_paise::int as monthly from agencies a join plans p on p.key = a.plan');
+      if (now!.monthly !== best) say('the end', `has a plan of ${now!.monthly}, paid for ${best}`);
+      if (is.subscription?.ends !== true) say('the end', 'does not show that the plan ends');
+      continue;
+    }
     const [s] = run;
     const there = s && plansThere.find((p) => p.id === s.plan_id)!;
     const { rows: [has] } = await pg.query<{ plan: string; monthly: number; yearly: number }>('select a.plan, p.monthly_paise::int as monthly, p.yearly_paise::int as yearly from agencies a join plans p on p.key = a.plan');

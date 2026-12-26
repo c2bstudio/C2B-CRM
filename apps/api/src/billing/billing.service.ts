@@ -1,7 +1,7 @@
 import { BadGatewayException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   and, billingCharges, billingKeys, creditLedger, desc, eq, inArray, newId, ne, plans, razorpayCall, razorpaySays, razorpaySigned, sql, subscriptions, syncRefund, syncSubscription, syncTopUp,
-  wallets, withTenant, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
+  wallets, walletTopUps, withTenant, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
 } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals, type BillingChargePage, type BillingListQuery, type BillingOverview, type BillingPeriod, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
@@ -20,6 +20,8 @@ const idTaken = () => refuse('id_taken', 'This was already started. Reload to se
 const rowsOf = <T>(res: unknown): T[] => (res as { rows: T[] }).rows;
 /** Ten years of periods: long enough not to end by itself. */
 const COUNT: Record<BillingPeriod, number> = { monthly: 120, yearly: 10 };
+/** For Razorpay, which counts in seconds: when a page to pay on runs out. */
+const inDays = (n: number) => Math.floor(Date.now() / 1000) + n * 86_400;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const gatewayId = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9_]{1,100}$/.test(v) ? v : null);
 
@@ -63,11 +65,14 @@ export class BillingService {
       const [w] = await tx.select({ balancePaise: wallets.balancePaise, capPaise: wallets.capPaise, lowPaise: wallets.lowPaise }).from(wallets).where(eq(wallets.agencyId, agencyId));
       const [spent] = rowsOf<{ n: string }>(await tx.execute(sql`select -coalesce(sum(delta_paise), 0) as n from credit_ledger where agency_id = ${agencyId} and reason <> all (array['top_up', 'refund'])
         and created_at >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata'`));
+      const [top] = await tx.select({ id: walletTopUps.id, paidAt: walletTopUps.paidAt }).from(walletTopUps)
+        .where(and(eq(walletTopUps.agencyId, agencyId), eq(walletTopUps.createdBy, ctx.userId))).orderBy(desc(walletTopUps.createdAt), desc(walletTopUps.id)).limit(1);
       const counts = live.find((s) => s.status !== 'made');
       const waiting = live.find((s) => s.status === 'made' && s.payUrl);
       return {
         subscription: counts ? toSub(counts) : null, waiting: waiting ? toSub(waiting) : null,
         wallet: { ...(w ?? { balancePaise: 0, capPaise: null, lowPaise: 10_000 }), spentPaise: Math.max(0, Number(spent!.n)) },
+        topUp: top ? { id: top.id, paid: top.paidAt !== null } : null,
         testMode: this.keys?.keyId.startsWith('rzp_test_') ?? false,
       };
     });
@@ -127,7 +132,7 @@ export class BillingService {
     if (!row?.id) throw idTaken();
     if (row.gateway_id) return { payUrl: row.pay_url };
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
-    const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id } });
+    const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(30) });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();
     const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
@@ -163,7 +168,7 @@ export class BillingService {
     if (this.keys) {
       const { live, tops } = await this.asOwner(ctx, async (tx, agencyId) => ({
         live: await this.live(tx, agencyId),
-        tops: rowsOf<{ id: string; gateway_id: string }>(await tx.execute(sql`select id, gateway_id from wallet_top_ups where agency_id = ${agencyId} and paid_at is null and gateway_id is not null and created_at > now() - interval '1 day' order by created_at desc limit 5`)),
+        tops: rowsOf<{ id: string; gateway_id: string }>(await tx.execute(sql`select id, gateway_id from wallet_top_ups where agency_id = ${agencyId} and paid_at is null and closed_at is null and gateway_id is not null order by created_at desc limit 5`)),
       }));
       const keys = this.keys;
       await Promise.all([
@@ -180,7 +185,7 @@ export class BillingService {
     if (!row?.id) throw idTaken();
     if (row.pay_url) return { payUrl: row.pay_url };
     const made = await this.call('POST', 'payment_links/', {
-      amount: input.amountPaise, currency: 'INR', reference_id: input.id, accept_partial: false, description: 'Usage wallet top-up',
+      amount: input.amountPaise, currency: 'INR', reference_id: input.id, accept_partial: false, description: 'Usage wallet top-up', expire_by: inDays(7),
       notify: { sms: false, email: false }, reminder_enable: false,
     });
     let link = made.status === 200 ? made.body : null;

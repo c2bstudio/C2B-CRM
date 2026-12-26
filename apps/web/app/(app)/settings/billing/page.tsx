@@ -18,7 +18,7 @@ import { api, ApiFailure } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { formatMoney, parseMoney } from '@/lib/money';
 import { LEDGER_REASON, LIMIT_NAME, PLAN_NAME, planLines } from '@/lib/plans';
-import { errorMessage, SavedNote, useSave } from '@/lib/save';
+import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 
@@ -88,7 +88,7 @@ function Billing() {
       {status && <UsageCard status={status} mine={mine ?? null} looked={looked} locked={writing} hold={hold} onChanged={load} />}
       {mine === null && <p className="text-sm text-muted-foreground">Only an owner of the account can change the plan.</p>}
       {mine && plans && status && features?.billing && <PlanPicker plans={plans} mine={mine} current={mine.subscription?.plan ?? 'free'} locked={writing} hold={hold} onChanged={load} />}
-      {mine && features?.billing && <WalletCard wallet={mine.wallet} looked={looked} onLook={() => load(true)} onPaying={() => { setPaying(true); setLooked(false); }} locked={writing} hold={hold} onChanged={(o) => { gen.current++; setMine(o); }} />}
+      {mine && features?.billing && <WalletCard wallet={mine.wallet} topUp={mine.topUp} looked={looked} onLook={() => load(true)} onPaying={() => { setPaying(true); setLooked(false); }} locked={writing} hold={hold} onChanged={(o) => { gen.current++; setMine(o); }} />}
       {mine && <Ledger key={`ledger-${version}`} />}
       {mine && <Charges key={`charges-${version}`} />}
     </div>
@@ -139,7 +139,7 @@ function UsageCard({ status, mine, looked, locked, hold, onChanged }: { status: 
               <span className="mt-2 flex flex-wrap gap-2">
                 <Button asChild size="sm"><a href={mine.waiting.payUrl!} target="_blank" rel="noopener noreferrer"><ExternalLink /> Pay now</a></Button>
                 <Button size="sm" variant="outline" disabled={locked} onClick={() => void hold(() => onChanged(true))}>I have paid</Button>
-                {!sub && <Button size="sm" variant="ghost" disabled={locked} onClick={() => void hold(() => cancel(true))}>Drop it</Button>}
+                <Button size="sm" variant="ghost" disabled={locked} onClick={() => void hold(() => cancel(true))}>Drop it</Button>
               </span>
               <NotPaid show={looked} />
             </AlertDescription></Alert>
@@ -174,7 +174,8 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
   async function choose(plan: Plan) {
     const [to, sub] = [plans.indexOf(plan), mine.subscription];
     const up = to > at || (to === at && period === 'yearly' && sub?.period === 'monthly');
-    if (sub && !confirm(sub.ends ? `Start ${PLAN_NAME[plan.key]} now? You pay for all of it, and your present plan stops.` : up ? `Change to ${PLAN_NAME[plan.key]} now? You pay the difference for the rest of this period, or the whole plan if you pay by UPI.` : `Change to ${PLAN_NAME[plan.key]} at the end of this period? Workflows past its limit are switched off then; nothing is deleted.`)) return;
+    const stay = !!sub?.nextPlan && !sub.ends && plan.key === sub.plan && period === sub.period;
+    if (sub && !confirm(stay ? `Stay on ${PLAN_NAME[plan.key]}? The change to ${PLAN_NAME[sub.nextPlan!]} is called off.` : sub.ends ? `Start ${PLAN_NAME[plan.key]} now? You pay for all of it, and your present plan stops.` : up ? `Change to ${PLAN_NAME[plan.key]} now? You pay the difference for the rest of this period, or the whole plan if you pay by UPI.` : `Change to ${PLAN_NAME[plan.key]} at the end of this period? Workflows past its limit are switched off then; nothing is deleted.`)) return;
     setBusy(plan.key);
     setError(null);
     const what = `${plan.key}:${period}`;
@@ -203,6 +204,7 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
       <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         {plans.filter((p) => p.key !== 'free').map((p) => {
           const now = p.key === current && mine.subscription?.period === period && !mine.subscription.ends;
+          const keep = now && !!mine.subscription?.nextPlan; // a change is planned, and can be called off
           return (
             <li key={p.key}>
               <Card className={`h-full ${now ? 'border-brand-strong' : ''}`}>
@@ -212,8 +214,8 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
                 </CardHeader>
                 <CardContent className="flex grow flex-col gap-4">
                   <ul className="grid gap-1 text-sm">{planLines(p.limits).map((l) => <li key={l} className="flex gap-2"><Check className="mt-0.5 size-4 shrink-0 text-brand-strong" aria-hidden />{l}</li>)}</ul>
-                  <Button className="mt-auto" variant={now ? 'outline' : 'default'} disabled={now || locked || mine.subscription?.status === 'past_due'} onClick={() => void hold(() => choose(p))} aria-label={now ? `${PLAN_NAME[p.key]} is your plan` : `Choose ${PLAN_NAME[p.key]}`}>
-                    {now ? 'Your plan' : busy === p.key ? 'One moment…' : 'Choose'}</Button>
+                  <Button className="mt-auto" variant={now ? 'outline' : 'default'} disabled={(now && !keep) || locked || mine.subscription?.status === 'past_due'} onClick={() => void hold(() => choose(p))} aria-label={keep ? `Keep ${PLAN_NAME[p.key]}` : now ? `${PLAN_NAME[p.key]} is your plan` : `Choose ${PLAN_NAME[p.key]}`}>
+                    {busy === p.key ? 'One moment…' : keep ? 'Keep this plan' : now ? 'Your plan' : 'Choose'}</Button>
                 </CardContent>
               </Card>
             </li>
@@ -224,7 +226,7 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
   );
 }
 
-function WalletCard({ wallet, looked, locked, hold, onLook, onPaying, onChanged }: { wallet: Wallet; looked: boolean; locked: boolean; hold: Hold; onLook: () => Promise<void>; onPaying: () => void; onChanged: (o: BillingOverview) => void }) {
+function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onChanged }: { wallet: Wallet; topUp: BillingOverview['topUp']; looked: boolean; locked: boolean; hold: Hold; onLook: () => Promise<void>; onPaying: () => void; onChanged: (o: BillingOverview) => void }) {
   const top = useSave(topUpInput);
   const limits = useSave(saveWalletLimitsInput);
   const [amount, setAmount] = useState('500');
@@ -233,12 +235,10 @@ function WalletCard({ wallet, looked, locked, hold, onLook, onPaying, onChanged 
   const [low, setLow] = useState(typed(wallet.lowPaise));
   // What the fields started from: a later look at the wallet leaves them as they are.
   const [was, setWas] = useState({ capPaise: wallet.capPaise, lowPaise: wallet.lowPaise });
-  // Once money arrived, that link is used up; spending leaves it. What is typed below stays.
-  const balance = useRef(wallet.balancePaise);
-  useEffect(() => {
-    if (wallet.balancePaise > balance.current) setLink({ id: uuidv7(), url: null });
-    balance.current = wallet.balancePaise;
-  }, [wallet.balancePaise]);
+  useUnloadWarning((cap.trim() ? parseMoney(cap) : null) !== was.capPaise || parseMoney(low) !== was.lowPaise);
+  // Once it is paid, that link is used up. What is typed below stays.
+  const mine = topUp?.id === link.id ? topUp : null;
+  if (mine?.paid) setLink({ id: uuidv7(), url: null });
   function pay(e: FormEvent) {
     e.preventDefault();
     void hold(() => top.run({ id: link.id, amountPaise: parseMoney(amount) ?? NaN }, async (data: TopUpInput) => {
@@ -269,7 +269,7 @@ function WalletCard({ wallet, looked, locked, hold, onLook, onPaying, onChanged 
             : <Button type="submit" disabled={locked}>{top.busy ? 'One moment…' : 'Top up'}</Button>}
         </form>
         {link.url && <p role="status" className="text-sm text-muted-foreground">Pay on Razorpay&apos;s page, then come back to this one.</p>}
-        <NotPaid show={looked && !!link.url} />
+        <NotPaid show={looked && !!link.url && mine?.paid === false} />
         {top.error && <p role="alert" className="text-sm text-destructive">{top.error}</p>}
         <form method="post" noValidate onSubmit={save} className="grid gap-4 border-t pt-4">
           <div className="grid gap-4 sm:grid-cols-2">

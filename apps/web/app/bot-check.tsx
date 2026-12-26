@@ -25,21 +25,26 @@ function load(): Promise<Turnstile> {
   return loading;
 }
 
-/** Gives `onToken` a proof that counts once; '' when it runs out. Mount it anew (a new key) after a failed send. */
-export function BotCheck({ onToken }: { onToken: (token: string) => void }) {
+/** Gives `onToken` a proof that counts once; '' when it runs out. `onFailed` says whether it cannot give one. Mount it anew (a new key) after a failed send. */
+export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => void; onFailed?: (failed: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
   const tell = useRef(onToken);
-  useEffect(() => { tell.current = onToken; });
+  const tellFailed = useRef(onFailed);
+  useEffect(() => { tell.current = onToken; tellFailed.current = onFailed; });
   const [failed, setFailed] = useState(false);
+  useEffect(() => { tellFailed.current?.(failed); }, [failed]);
   useEffect(() => {
     if (!SITE_KEY) return;
     let live = true;
     let id: string | undefined;
     let there: Turnstile | undefined;
     tell.current('');
+    // A server that does not answer keeps the browser waiting for minutes.
+    const late = setTimeout(() => { if (live && !there) setFailed(true); }, 10_000);
     load().then((t) => {
       if (!live || !box.current) return;
       there = t;
+      setFailed(false);
       id = t.render(box.current, {
         sitekey: SITE_KEY, theme: 'light', size: 'flexible', 'response-field': false,
         callback: (token: string) => { if (live) { setFailed(false); tell.current(token); } },
@@ -47,7 +52,7 @@ export function BotCheck({ onToken }: { onToken: (token: string) => void }) {
         'error-callback': () => { if (live) { tell.current(''); setFailed(true); } },
       });
     }, () => { if (live) setFailed(true); });
-    return () => { live = false; if (id) there?.remove(id); };
+    return () => { live = false; clearTimeout(late); if (id) there?.remove(id); };
   }, []);
   if (!SITE_KEY) return null;
   return (

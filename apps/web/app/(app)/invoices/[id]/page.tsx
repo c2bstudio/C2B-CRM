@@ -46,6 +46,9 @@ const MOVES: Record<InvoiceStatus, Move[]> = {
   paid: [{ to: 'sent', label: 'Mark as unpaid', icon: RotateCcw, variant: 'outline' }],
   void: [],
 };
+const VOID = MOVES.sent[1]!;
+/** Payments cover a paid invoice, so it cannot be owed again; once all of that went back, it can be voided. */
+const movesOf = (i: Invoice): Move[] => (i.status !== 'paid' || !i.paidPaise ? MOVES[i.status] : i.paidPaise === i.refundedPaise ? [VOID] : i.paidPaise < i.totalPaise ? MOVES.paid : []);
 
 function InvoiceView({ id }: { id: string }) {
   const { me } = useSession();
@@ -64,6 +67,8 @@ function InvoiceView({ id }: { id: string }) {
   /** The latest copy failed to load after a conflict: nothing is written until it does. */
   const [stale, setStale] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  /** The payments changed while something here was not saved: the latest is loaded after that. */
+  const [behind, setBehind] = useState(false);
   const refreshingNow = useRef(false);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
@@ -175,16 +180,24 @@ function InvoiceView({ id }: { id: string }) {
     }
   }
 
-  /** A payment came in: show what is stored now, unless something here is not saved. */
+  /** A payment came in: show what is stored now, or once what is typed here is saved. */
   async function reload() {
-    if (unsaved.current) return;
+    if (unsaved.current) return setBehind(true);
+    setBehind(false);
     try {
       const latest = await api<Invoice>(`/v1/invoices/${id}`);
-      if (unsaved.current || latest.revision < shownRevision.current) return; // typed or saved while this loaded
+      if (!here.current || latest.revision < shownRevision.current) return;
+      if (unsaved.current) return setBehind(true); // typed while this loaded
       setNotesVersion((n) => n + 1);
       stored(latest);
-    } catch { /* the payment card says when the server cannot be reached */ }
+    } catch {
+      if (!here.current) return;
+      setStale(true);
+      setError('The payments of this invoice changed, and the latest copy did not load. Load it before making changes.');
+    }
   }
+  const clean = !dirty && !notesDirty && !saving && !moving;
+  useEffect(() => { if (behind && clean) void reload(); }, [behind, clean]); // eslint-disable-line react-hooks/exhaustive-deps -- reload is new each time
 
   async function remove() {
     if (!invoice || !confirm(`Delete the draft “${invoice.title}”? You can't undo this from here.`)) return;
@@ -234,10 +247,10 @@ function InvoiceView({ id }: { id: string }) {
             <span className="font-medium tabular-nums">{formatMoney(invoice.totalPaise, invoice.currency)}</span>
           </div>
         </div>
-        {canWrite && MOVES[invoice.status].length > 0 && (
+        {canWrite && movesOf(invoice).length > 0 && (
           <div className="grid justify-items-end gap-1">
             <div className="flex flex-wrap gap-2">
-              {MOVES[invoice.status].map((m) => (
+              {movesOf(invoice).map((m) => (
                 <Button key={m.to} variant={m.variant} onClick={() => void move(m)} disabled={busy || dirty || notesDirty}><m.icon /> {m.label}</Button>
               ))}
             </div>

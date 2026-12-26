@@ -37,7 +37,7 @@ const CONTENT = ['title', 'contactId', 'currency', 'items', 'dueOn', 'placeOfSup
 
 /** The steps an invoice may take, as in the database trigger. */
 const STEPS: Record<InvoiceStatus, readonly InvoiceStatus[]> = {
-  draft: ['sent'], sent: ['paid', 'void'], paid: ['sent'], void: [],
+  draft: ['sent'], sent: ['paid', 'void'], paid: ['sent', 'void'], void: [],
 };
 const STATUS_WORD: Record<InvoiceStatus, string> = { draft: 'a draft', sent: 'issued', paid: 'paid', void: 'void' };
 const AUDIT: Record<InvoiceStatus, string> = { draft: 'invoice.updated', sent: 'invoice.issued', paid: 'invoice.paid', void: 'invoice.voided' };
@@ -210,14 +210,15 @@ export class InvoicesService {
         if (onlyStatus && edits.status === from) return toInvoice(current);
         throw new ConflictException({ error: { code: 'invoice_changed', message: 'This invoice changed since you opened it. Reload to see the latest.' } });
       }
-      // Marking a paid invoice unpaid clears its payment: only from a page that shows the current version.
-      if (from === 'paid' && to === 'sent' && expectedRevision === undefined && expectedUpdatedAt === undefined) {
-        throw new ConflictException({ error: { code: 'invoice_changed', message: 'Reload the invoice before marking it unpaid.' } });
-      }
-      if (to !== from && !STEPS[from].includes(to)) {
+      // A paid one can be voided only when payments were recorded and all of it went back, which the check below makes sure of.
+      if (to !== from && (!STEPS[from].includes(to) || (from === 'paid' && to === 'void' && !current.paidPaise))) {
         throw new ConflictException({ error: { code: 'invoice_status_step', message: `An invoice that is ${STATUS_WORD[from]} cannot become ${STATUS_WORD[to]}` } });
       }
-      if (from === 'paid' && to === 'sent' && current.paidPaise >= current.totalPaise) {
+      // Marking a paid invoice unpaid clears its payment: only from a page that shows the current version. Voiding it is as final.
+      if (from === 'paid' && to !== 'paid' && expectedRevision === undefined && expectedUpdatedAt === undefined) {
+        throw new ConflictException({ error: { code: 'invoice_changed', message: 'Reload the invoice before changing its status.' } });
+      }
+      if (from === 'paid' && to === 'sent' && current.paidPaise > 0 && current.paidPaise >= current.totalPaise) {
         throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Its payments cover this invoice. Remove a payment to make it owed again.' } });
       }
       if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
@@ -251,7 +252,7 @@ export class InvoicesService {
 
       set.revision = sql`${invoices.revision} + 1`;
       const [row] = await this.mapErrors(() => tx.update(invoices).set(set as Partial<typeof invoices.$inferInsert>).where(eq(invoices.id, id)).returning(columns));
-      const action = to === from ? 'invoice.updated' : from === 'paid' ? 'invoice.unpaid' : AUDIT[to];
+      const action = to === from ? 'invoice.updated' : from === 'paid' && to === 'sent' ? 'invoice.unpaid' : AUDIT[to];
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(edits) } });
       return toInvoice(row!);
     });

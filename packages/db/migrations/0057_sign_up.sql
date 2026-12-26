@@ -120,14 +120,37 @@ begin
   if not (select b.enforced from billing_state b) then return 0; end if;
   for a in select x.id, x.plan from agencies x where x.trial_plan is not null and not x.trial_done and x.trial_ends_at <= now() order by x.trial_ends_at limit 100 for update skip locked loop
     update agencies x set trial_done = true where x.id = a.id;
+    perform plan_fit(a.id); -- to the plan they pay for as well: the trial's was larger
     if a.plan = 'free' then
-      perform plan_fit(a.id);
       perform billing_tell(a.id, 'Your trial has ended', 'You are on the Free plan now. All your records are kept; workflows past its limit are switched off. Choose a plan to go on as before.');
     end if;
     n := n + 1;
   end loop;
   return n;
 end $$;
+
+-- A link to confirm an address is good for an hour, and its email no longer.
+create or replace function email_expire() returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update emails e set status = 'cancelled', content = null
+      where e.status = 'pending' and e.next_at <= now()
+        and (e.next_at < now() - interval '3 days' or (e.kind = 'password_reset' and e.created_at <= now() - interval '30 minutes')
+          or (e.kind = 'verify_email' and e.created_at <= now() - interval '1 hour')
+          or (e.kind = 'booking_reminder' and exists (select from bookings b where b.workspace_id = e.workspace_id and b.id = e.about_id and b.starts_at <= now()))
+          or (e.kind = 'invitation' and e.about_id is not null
+            and not exists (select from invitations i where i.workspace_id = e.workspace_id and i.id = e.about_id and i.accepted_at is null and i.expires_at > now()))
+          or (e.kind = 'document' and exists (select from document_links l
+            left join invoices i on i.workspace_id = l.workspace_id and i.id = l.invoice_id left join quotes q on q.workspace_id = l.workspace_id and q.id = l.quote_id
+            where l.workspace_id = e.workspace_id and l.id = e.about_id and (l.revoked_at is not null or l.expires_at <= now() or i.deleted_at is not null or q.deleted_at is not null)))
+          or (e.kind = 'portal_link' and e.about_id is not null
+            and (not exists (select from portal_users u where u.workspace_id = e.workspace_id and u.contact_id = e.about_id and u.email = e.to_email and u.disabled_at is null and u.link_expires_at > now())
+              or exists (select from emails n where n.workspace_id = e.workspace_id and n.about_id = e.about_id and n.kind = 'portal_link' and n.created_at > e.created_at)))
+          or (e.kind = 'workflow' and (exists (select from leads l where l.workspace_id = e.workspace_id and l.id in (e.about_id, e.person_id) and l.deleted_at is not null)
+            or exists (select from contacts c where c.workspace_id = e.workspace_id and c.id in (e.about_id, e.person_id) and c.deleted_at is not null)))
+          or exists (select from workspaces w where w.id = e.workspace_id and w.deleted_at is not null))
+  $$;
 
 create or replace function email_sweep() returns integer
   language plpgsql volatile security definer

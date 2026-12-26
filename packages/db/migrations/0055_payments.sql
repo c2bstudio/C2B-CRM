@@ -217,6 +217,57 @@ create trigger trg_invoices_paid_guard before update on invoices for each row
 create trigger trg_invoices_paid_guard_new before insert on invoices for each row
   when (new.paid_paise <> 0 or new.refunded_paise <> 0) execute function invoices_paid_guard();
 
+-- 0036 has the rest: an invoice whose money all went back can be voided too.
+create or replace function invoices_guard() returns trigger
+  language plpgsql
+  as $$
+declare
+  current_fy integer;
+  next_seq integer;
+begin
+  if tg_op = 'DELETE' then
+    if old.status <> 'draft' then
+      raise exception 'An issued invoice cannot be deleted'
+        using errcode = 'C2B02', constraint = 'invoices_issued_kept';
+    end if;
+    return old;
+  end if;
+  if old.status <> 'draft'
+     and (new.fy, new.seq, new.title, new.contact_id, new.currency, new.items,
+          new.subtotal_paise, new.tax_paise, new.total_paise, new.due_on, new.issued_at, new.deleted_at, new.place_of_supply, new.parties)
+         is distinct from
+         (old.fy, old.seq, old.title, old.contact_id, old.currency, old.items,
+          old.subtotal_paise, old.tax_paise, old.total_paise, old.due_on, old.issued_at, old.deleted_at, old.place_of_supply, old.parties) then
+    raise exception 'An issued invoice cannot be changed'
+      using errcode = 'C2B02', constraint = 'invoices_issued_frozen';
+  end if;
+  if new.status is distinct from old.status
+     and (old.status, new.status) not in (('draft', 'sent'), ('sent', 'paid'), ('paid', 'sent'), ('sent', 'void'))
+     -- A paid one, once all of what came in went back.
+     and not (old.status = 'paid' and new.status = 'void' and new.paid_paise > 0 and new.refunded_paise = new.paid_paise) then
+    raise exception 'An invoice cannot move from % to %', old.status, new.status
+      using errcode = 'C2B02', constraint = 'invoices_status_step';
+  end if;
+  if old.status = 'draft' and new.status = 'sent' then
+    select extract(year from (now() at time zone w.timezone) - interval '3 months')::int
+      into current_fy from workspaces w where w.id = new.workspace_id;
+    if new.fy is distinct from current_fy then
+      raise exception 'An invoice is issued in the current financial year (%)', current_fy
+        using errcode = 'C2B02', constraint = 'invoices_issue_year';
+    end if;
+    select coalesce(max(i.seq), 0) + 1 into next_seq
+      from invoices i where i.workspace_id = new.workspace_id and i.fy = new.fy;
+    if new.seq is distinct from next_seq then
+      raise exception 'An invoice is issued with the next number (%)', next_seq
+        using errcode = 'C2B02', constraint = 'invoices_issue_next';
+    end if;
+    -- The printed date too, so a later change of time zone cannot move it.
+    new.parties := document_parties(new.workspace_id, new.contact_id, new.place_of_supply)
+      || (select jsonb_build_object('date', (new.issued_at at time zone w.timezone)::date) from workspaces w where w.id = new.workspace_id);
+  end if;
+  return new;
+end $$;
+
 /** Adds an invoice's payments up again, and moves it to paid or back. A refund does not make it owed again. */
 create function invoice_add_up(p_workspace uuid, p_invoice uuid) returns void
   language plpgsql volatile
@@ -325,8 +376,11 @@ create function payment_link_claim(p_limit integer) returns table (id uuid, acco
       left join contacts c on c.workspace_id = i.workspace_id and c.id = i.contact_id and c.deleted_at is null
   $$;
 
-/** Notes what Razorpay said about a link: made, open, closed, failed, refused (the keys) or retry. p_secret is the key it was asked with. */
-create function payment_link_done(p_id uuid, p_lease integer, p_secret bytea, p_result text, p_provider text, p_url text, p_error text) returns void
+/**
+ * Notes what Razorpay said about a link: made, open, closed, failed, refused (the keys) or retry. p_secret is the key it was asked with.
+ * False when a link was made that nobody waits for and the keys are gone or changed: whoever made it must cancel it.
+ */
+create function payment_link_done(p_id uuid, p_lease integer, p_secret bytea, p_result text, p_provider text, p_url text, p_error text) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -336,18 +390,18 @@ declare
   waited interval;
 begin
   select * into l from payment_links x where x.id = p_id for update;
-  if not found then return; end if;
+  if not found then return p_result <> 'made'; end if;
   -- Made by a worker that stood still, after another one found nothing to cancel: a client could pay it, so it is cancelled now.
   if p_result = 'made' and l.lease <> p_lease and l.state = any (array['closed', 'failed']) and l.provider_id is null then
     update payment_links x set state = 'cancelling', error = null, provider_id = p_provider, url = p_url, tries = 0, next_at = now()
-      from payment_accounts a where x.id = p_id and a.workspace_id = x.workspace_id and a.key_secret is not null;
-    return;
+      from payment_accounts a where x.id = p_id and a.workspace_id = x.workspace_id and a.key_secret = p_secret;
+    return found;
   end if;
-  if l.lease <> p_lease or l.state <> all (array['making', 'open', 'cancelling']) then return; end if;
+  if l.lease <> p_lease or l.state <> all (array['making', 'open', 'cancelling']) then return true; end if;
   -- New keys were saved meanwhile: what Razorpay thinks of the old ones says nothing about them.
   if p_result = 'refused' and not exists (select from payment_accounts a where a.workspace_id = l.workspace_id and a.key_secret = p_secret) then
     update payment_links x set next_at = now() where x.id = p_id;
-    return;
+    return true;
   end if;
   update payment_accounts a set refused = (p_result = 'refused') where a.workspace_id = l.workspace_id and a.key_secret = p_secret and p_result <> 'retry' and a.refused <> (p_result = 'refused');
   if p_result = any (array['made', 'open']) then
@@ -373,6 +427,7 @@ begin
     update payment_links x set state = case when x.state = 'making' and x.tries >= cardinality(waits) then 'cancelling' else x.state end where x.id = p_id;
     update payment_links x set tries = x.tries + 1, next_at = now() + waits[least(x.tries + 1, case when p_result = 'refused' then 5 else cardinality(waits) end)] where x.id = p_id;
   end if;
+  return true;
 end $$;
 
 /**

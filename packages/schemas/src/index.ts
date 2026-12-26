@@ -2412,8 +2412,8 @@ export interface Subscription {
   nextPlan: PlanKey | null; nextPeriod: BillingPeriod | null;
 }
 export interface Wallet { balancePaise: number; capPaise: number | null; lowPaise: number; spentPaise: number }
-/** `subscription` is the one that counts; `waiting` was started and not paid yet. */
-export interface BillingOverview { subscription: Subscription | null; waiting: Subscription | null; wallet: Wallet; testMode: boolean }
+/** `subscription` is the one that counts; `waiting` was started and not paid yet; `topUp` is the last one this person started. */
+export interface BillingOverview { subscription: Subscription | null; waiting: Subscription | null; wallet: Wallet; topUp: { id: string; paid: boolean } | null; testMode: boolean }
 export interface LedgerLine {
   id: string; reason: 'top_up' | 'whatsapp' | 'sms' | 'email' | 'ai' | 'returned' | 'refund'; quantity: number; deltaPaise: number; balanceAfterPaise: number; workspace: string | null; createdAt: string;
 }

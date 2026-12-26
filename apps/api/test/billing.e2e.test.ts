@@ -1,10 +1,13 @@
 import { createHmac } from 'node:crypto';
 import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { afterAll, beforeAll, beforeEach, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
 import { newId, runBilling, runBillingRefunds, type Db } from '@c2b/db';
 import type { BillingChargePage, BillingOverview, LedgerPage, Plan, PlanStatus, PrintDocument } from '@c2b/schemas';
 import { testApp } from './helpers.js';
+
+// More calls than one person may make; the limits have tests of their own.
+vi.mock('../src/auth/rate-limit.js', async (real) => ({ ...(await real<object>()), limitBilling: async () => {}, limitBillingHook: async () => {} }));
 
 const KEYS = { keyId: 'rzp_test_ourown123', secret: 'oursecret', webhookSecret: 'hooksecret' };
 Object.assign(process.env, { BILLING_RAZORPAY_KEY_ID: KEYS.keyId, BILLING_RAZORPAY_KEY_SECRET: KEYS.secret, BILLING_RAZORPAY_WEBHOOK_SECRET: KEYS.webhookSecret, BILLING_SELLER_NAME: 'C2B Studio', BILLING_SELLER_GSTIN: '33ABCDE1234F1Z5' });
@@ -24,10 +27,13 @@ interface Sub { id: string; plan_id: string; status: string; notes: Record<strin
 interface Asked { period: string; item: { amount: number }; reference_id: string; amount: number; currency: string; plan_id: string; notes: Record<string, string>; schedule_change_at: string; cancel_at_cycle_end: boolean }
 const plansThere: { id: string; period: string; item: { amount: number } }[] = [];
 const subs: Sub[] = [];
-const bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; status: string }[] = [];
+const bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; billing_end?: number; status: string }[] = [];
 const links: { id: string; reference_id: string; amount: number; currency: string; short_url: string; payments: object[] | null }[] = [];
 const refundsThere = new Map<string, number>();
 let down = false;
+/** The customer pays in the moment that Razorpay is asked to cancel. */
+let paysJustBefore = false;
+let answersKeys = 200;
 let busy = false;
 const razorpay = (async (input: string, init: RequestInit) => {
   if (down) throw new TypeError('fetch failed');
@@ -36,6 +42,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
   const body = init.body ? JSON.parse(String(init.body)) as Asked : {} as Asked;
   const say = (status: number, b: unknown) => new Response(JSON.stringify(b), { status });
   const no = (description: string) => say(400, { error: { description } });
+  if (what === 'plans' && init.method === 'GET') return say(answersKeys, { items: [] });
   if (what === 'plans') { const p = { id: `plan_${plansThere.length + 1}`, ...body }; plansThere.push(p); return say(200, p); }
   if (what === 'invoices') {
     const [n, skip] = [Number(url.searchParams.get('count') ?? 10), Number(url.searchParams.get('skip') ?? 0)];
@@ -71,6 +78,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
   }
   if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
+    if (paysJustBefore) charged(s);
     if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
   }
   return say(200, s);
@@ -81,11 +89,15 @@ const tell = (body: object, secret = KEYS.webhookSecret) => {
   return app.inject({ method: 'POST', url: '/v1/webhooks/billing/razorpay', payload, headers: { 'content-type': 'application/json', 'x-razorpay-signature': createHmac('sha256', secret).update(payload).digest('hex') } });
 };
 const about = (s: Sub, event = 'subscription.updated') => ({ event, payload: { subscription: { entity: { id: s.id, notes: s.notes } } } });
-/** The customer pays on Razorpay's page. */
-const paysFor = async (s: Sub) => {
+const charged = (s: Sub) => {
   s.status = 'active';
   s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
-  bills.push({ subscription_id: s.id, payment_id: `pay_s${bills.length + 1}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), status: 'paid' });
+  bills.push({ subscription_id: s.id, payment_id: `pay_s${bills.length + 1}`, amount_paid: plansThere.find((p) => p.id === s.plan_id)!.item.amount, currency: 'INR', paid_at: Math.floor(Date.now() / 1000), billing_end: s.current_end, status: 'paid' });
+};
+const periodOver = (s: Sub) => { for (const b of bills) if (b.subscription_id === s.id) b.billing_end = Math.floor(Date.now() / 1000) - 1; };
+/** The customer pays on Razorpay's page. */
+const paysFor = async (s: Sub) => {
+  charged(s);
   expect((await tell(about(s, 'subscription.charged'))).statusCode).toBe(204);
 };
 const running = async (token = owner) => {
@@ -109,7 +121,7 @@ beforeAll(async () => {
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
   member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
 });
-beforeEach(() => { down = false; busy = false; });
+beforeEach(() => { down = false; busy = false; paysJustBefore = false; answersKeys = 200; });
 afterAll(() => app?.close());
 
 it('shows the plans to anyone, and money only to owners of the account', async () => {
@@ -203,6 +215,7 @@ it('subscribes, changes plan and cancels', async () => {
   // What is paid for is not cut short for a smaller plan.
   expect(await code(pick('starter'))).toBe('409 ends_first');
   subs[1]!.status = 'cancelled';
+  periodOver(subs[1]!);
   // Nobody told us: looking is enough.
   await call('POST', '/v1/billing/refresh');
   expect(await planNow()).toBe('free');
@@ -230,11 +243,62 @@ it('drops a plan nobody paid for, but never one that was paid meanwhile', async 
   expect(await planNow()).toBe('free');
 });
 
+it('keeps what was paid in the moment the plan was dropped, until it ends or is refunded', async () => {
+  await pick('starter');
+  const { waiting } = await overview();
+  paysJustBefore = true;
+  expect((await cancel(waiting)).statusCode).toBe(204);
+  const s = subs.at(-1)!;
+  expect(s.status).toBe('cancelled');
+  expect((await overview()).subscription).toMatchObject({ id: waiting!.id, plan: 'starter', status: 'active', ends: true, currentEnd: new Date(s.current_end! * 1000).toISOString() });
+  expect(await planNow()).toBe('starter');
+  refundsThere.set(bills.at(-1)!.payment_id, bills.at(-1)!.amount_paid);
+  await tell(about(s, 'subscription.cancelled'));
+  expect(await planNow()).toBe('free');
+  expect((await overview()).subscription).toBeNull();
+
+  // Once its time is over it ends without a refund too, and one that took its place ends it at once.
+  await pick('starter');
+  await cancel((await overview()).waiting);
+  expect(await planNow()).toBe('starter');
+  const kept = subs.at(-1)!;
+  paysJustBefore = false;
+  await pick('growth');
+  await paysFor(subs.at(-1)!);
+  await tell(about(kept, 'subscription.cancelled'));
+  expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: false });
+  const { rows } = await pg.query('select status from subscriptions where id = $1', [kept.notes.subscription_id]);
+  expect(rows).toEqual([{ status: 'ended' }]);
+  const now = subs.at(-1)!;
+  now.status = 'cancelled';
+  await tell(about(now, 'subscription.cancelled'));
+  expect((await overview()).subscription).toMatchObject({ plan: 'growth', ends: true });
+  periodOver(now);
+  await tell(about(now, 'subscription.cancelled'));
+  expect(await planNow()).toBe('free');
+});
+
+it('limits nobody by keys that do not work, and changes nothing while Razorpay is away', async () => {
+  const enforced = async () => ((await call('GET', '/v1/billing/plan')).json() as PlanStatus).enforced;
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(true);
+  answersKeys = 503;
+  await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('503');
+  expect(await enforced()).toBe(true);
+  answersKeys = 401;
+  await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('BILLING_RAZORPAY_KEY_ID');
+  expect(await enforced()).toBe(false);
+  answersKeys = 200;
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(true);
+});
+
 it('ends a subscription whose payments were given up on', async () => {
   await pick('starter');
   const s = subs.at(-1)!;
   await paysFor(s);
   s.status = 'halted';
+  periodOver(s);
   await tell(about(s, 'subscription.halted'));
   expect(s.status).toBe('cancelled');
   expect(await planNow()).toBe('free');
@@ -330,4 +394,21 @@ it('takes money back that was refunded before the payment was known here', async
   expect(((await call('GET', '/v1/billing', undefined, other)).json() as BillingOverview).wallet.balancePaise).toBe(0);
   const { rows } = await pg.query<{ refunded_paise: string }>(`select refunded_paise from billing_charges where payment_id = 'pay_early'`);
   expect(Number(rows[0]?.refunded_paise)).toBe(20_000);
+});
+
+it('finds the payment of a top-up however late, and stops looking once its link ran out', async () => {
+  const looks = async () => { await pg.query("update wallet_top_ups set created_at = created_at - interval '10 days', checked_at = now() - interval '2 days'"); await runBilling(db, KEYS, razorpay); };
+  const start = async () => { const id = newId(); expect((await call('POST', '/v1/billing/top-ups', { id, amountPaise: 20_000 }, other)).statusCode).toBe(200); return links.find((l) => l.reference_id === id)!; };
+  const last = async () => ((await call('GET', '/v1/billing', undefined, other)).json() as BillingOverview).topUp;
+  const late = await start();
+  expect(await last()).toEqual({ id: late.reference_id, paid: false });
+  await looks();
+  late.payments = [{ payment_id: 'pay_slow', amount: 20_000, status: 'captured', created_at: Math.floor(Date.now() / 1000) }];
+  await looks();
+  expect(await last()).toEqual({ id: late.reference_id, paid: true });
+  const never = await start();
+  Object.assign(never, { status: 'expired' });
+  await looks();
+  const { rows } = await pg.query('select paid_at, closed_at is not null as closed from wallet_top_ups where id = $1', [never.reference_id]);
+  expect(rows).toEqual([{ paid_at: null, closed: true }]);
 });

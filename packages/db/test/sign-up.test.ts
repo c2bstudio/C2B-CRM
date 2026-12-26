@@ -64,6 +64,34 @@ it('ends a trial once, when plans are enforced', async () => {
   expect(await agency()).toMatchObject({ trial_done: true, days: 0 });
 });
 
+it('switches off what only the trial allowed, also for someone who pays for a smaller plan', async () => {
+  await pg.query("update agencies set plan = 'starter', trial_plan = 'growth', trial_done = false, trial_ends_at = now() + interval '1 day' where id = $1", [b.agencyId]);
+  for (let i = 0; i < 6; i++) {
+    const id = newId();
+    await pg.query(`insert into workflows (id, workspace_id, name, trigger, steps, create_hash) values ($1, $2, $3, '{"kind":"lead_created"}', '[]', sha256('x'))`, [id, b.workspaceId, `W${i}`]);
+    await pg.query('update workflows set last_version = 1, live_version = 1 where id = $1', [id]);
+  }
+  await pg.query("update agencies set trial_ends_at = now() - interval '1 minute' where id = $1", [b.agencyId]);
+  await asJobRunner(db, (tx) => tx.execute(sql`select billing_enforce(true)`));
+  await asJobRunner(db, (tx) => tx.execute(sql`select trials_end()`));
+  expect((await pg.query<{ n: number }>('select count(*)::int as n from workflows where workspace_id = $1 and live_version is not null', [b.workspaceId])).rows[0]!.n).toBe(5);
+});
+
+it('gives up a link to confirm an address once it no longer works', async () => {
+  const add = async (minutes: number) => (await pg.query<{ id: string }>(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_at, next_at) values (gen_random_uuid(), $1, 'verify_email', 'late@x.test', 'Confirm', '{}'::jsonb, now() - make_interval(mins => $2::int), now()) returning id`, [a.workspaceId, minutes])).rows[0]!.id;
+  const [old, fresh] = [await add(61), await add(50)];
+  await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
+  const { rows } = await pg.query<{ id: string; status: string }>('select id, status from emails where id in ($1, $2)', [old, fresh]);
+  expect(Object.fromEntries(rows.map((r) => [r.id, r.status]))).toEqual({ [old]: 'cancelled', [fresh]: 'pending' });
+});
+
+it('keeps a link within its hour, and a trial that is done tied to one', async () => {
+  const insert = (hash: string, expires: string) => code(pg.query(`insert into email_verifications (id, workspace_id, user_id, token_hash, expires_at) values ($1, $2, $3, $4, now() + $5::interval)`, [newId(), b.workspaceId, b.ownerId, hash, expires]).catch((e: unknown) => { throw { cause: e }; }));
+  expect([await insert('nohash', '1 hour'), await insert('e'.repeat(64), '61 minutes'), await insert('e'.repeat(64), '-1 minute'), await insert('e'.repeat(64), '1 hour'), await insert('e'.repeat(64), '1 hour')])
+    .toEqual(['23514', '23514', '23514', 'ok', '23505']);
+  expect(await code(pg.query('update agencies set trial_plan = null, trial_ends_at = null, trial_done = true where id = $1', [b.agencyId]).catch((e: unknown) => { throw { cause: e }; }))).toBe('23514');
+});
+
 it('counts the address of everyone from before as confirmed', async () => {
   const { pg: old, up } = await ownedDb('0057_');
   try {

@@ -119,6 +119,7 @@ create table wallet_top_ups (
   gateway_id   text check (gateway_id ~ '^[A-Za-z0-9_]{1,100}$'),
   pay_url      text check (pay_url ~ '^https://' and char_length(pay_url) <= 1000),
   paid_at      timestamptz,
+  closed_at    timestamptz,
   checked_at   timestamptz not null default now(),
   created_by   uuid not null references users (id) on delete restrict,
   created_at   timestamptz not null default now(),
@@ -126,6 +127,7 @@ create table wallet_top_ups (
 );
 create index idx_wallet_top_ups_agency on wallet_top_ups (agency_id, created_at desc);
 create index idx_wallet_top_ups_creator on wallet_top_ups (created_by);
+create index idx_wallet_top_ups_due on wallet_top_ups (checked_at) where paid_at is null and closed_at is null and gateway_id is not null;
 
 -- Each payment to us, numbered without gaps in a financial year, with who it was billed to and by as they were then.
 create table billing_charges (
@@ -326,9 +328,10 @@ end $$;
  * Stores what the payment company says about a subscription, whole. The agency's
  * plan follows from what it holds: the best one that is running, or free.
  * p_seen is when it was asked: an answer older than the one stored is dropped.
+ * p_kept: cancelled there, but paid for until p_end, so it runs until then unless a newer one took its place.
  * False when the subscription is unknown or got another gateway id meanwhile.
  */
-create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text, p_seen timestamptz default now()) returns boolean
+create function subscription_told(p_id uuid, p_gateway_id text, p_status text, p_plan text, p_period text, p_end timestamptz, p_url text, p_seen timestamptz default now(), p_kept boolean default false) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -345,8 +348,9 @@ begin
   if s.gateway_id <> p_gateway_id then return false; end if;
   -- Once over, it stays over.
   if s.status = 'ended' or (s.gateway_id is not null and p_seen < s.synced_at) then return true; end if;
+  if p_kept and exists (select from subscriptions x where x.agency_id = s.agency_id and x.id <> s.id and x.status = any (array['active', 'past_due']) and x.created_at > s.created_at) then p_status := 'ended'; end if;
   update subscriptions x set gateway_id = p_gateway_id, status = p_status, plan = coalesce(p_plan, x.plan), period = coalesce(p_period, x.period),
-      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen, checked_at = now(),
+      current_end = p_end, pay_url = coalesce(p_url, x.pay_url), synced_at = p_seen, checked_at = now(), ends = x.ends or p_kept,
       -- A change that was waiting is over once any change has happened.
       next_plan = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_plan end,
       next_period = case when (coalesce(p_plan, x.plan), coalesce(p_period, x.period)) = (x.plan, x.period) then x.next_period end
@@ -377,30 +381,37 @@ create function subscription_claim(p_limit integer) returns table (id uuid, gate
   as $$
     with due as (
       select x.id from subscriptions x where x.status <> 'ended' and x.gateway_id is not null
-          and x.checked_at < now() - case when x.status = 'active' and x.current_end > now() then interval '1 day' else interval '1 hour' end
-          and (x.status <> 'made' or x.created_at > now() - interval '30 days')
+          -- One that waits to be paid is looked at until Razorpay says that its page ran out, less often as time goes by.
+          and x.checked_at < now() - case when (x.status = 'active' and x.current_end > now()) or (x.status = 'made' and x.created_at < now() - interval '1 day') then interval '1 day' else interval '1 hour' end
         order by x.checked_at limit least(p_limit, 50) for update skip locked
     ) update subscriptions s set checked_at = now() from due where s.id = due.id returning s.id, s.gateway, s.gateway_id
   $$;
 
-/** Top-ups to look at again, for the same reason. */
+/** Top-ups to look at again, for the same reason, until each is paid or its link ran out: often on the first day, then once a day. */
 create function top_up_claim(p_limit integer) returns table (id uuid, gateway text, gateway_id text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     with due as (
-      select x.id from wallet_top_ups x where x.paid_at is null and x.gateway_id is not null and x.created_at > now() - interval '3 days' and x.checked_at < now() - interval '15 minutes'
+      select x.id from wallet_top_ups x where x.paid_at is null and x.closed_at is null and x.gateway_id is not null
+          and x.checked_at < now() - case when x.created_at > now() - interval '1 day' then interval '15 minutes' else interval '1 day' end
         order by x.checked_at limit least(p_limit, 50) for update skip locked
     ) update wallet_top_ups t set checked_at = now() from due where t.id = due.id returning t.id, t.gateway, t.gateway_id
   $$;
 
-/** Which of an agency's subscriptions a newer one has replaced: these must be cancelled. */
+/** Razorpay says that a link ran out unpaid. Links live for a week; a payment that began just before that gets another day to arrive. */
+create function top_up_closed(p_id uuid) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ update wallet_top_ups t set closed_at = now() where t.id = p_id and t.paid_at is null and t.closed_at is null and t.created_at < now() - interval '8 days' and app_actor_id() is null $$;
+
+/** Which of an agency's subscriptions a newer one has replaced: these must be cancelled. One whose latest payment failed was paid before that, so it counts. */
 create function subscription_replaced(p_id uuid) returns table (id uuid, gateway text, gateway_id text)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     select o.id, o.gateway, o.gateway_id from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id and o.created_at < n.created_at
-    where app_actor_id() is null and n.id = p_id and n.status = 'active' and o.status <> 'ended' and o.gateway_id is not null
+    where app_actor_id() is null and n.id = p_id and n.status = any (array['active', 'past_due']) and o.status <> 'ended' and o.gateway_id is not null
   $$;
 
 -- Money ------------------------------------------------------------------------
@@ -598,7 +609,7 @@ do $$
 declare
   f regprocedure;
   jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim', 'wallet_return'];
-  shared text[] := array['subscription_told', 'subscription_replaced', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
+  shared text[] := array['subscription_told', 'subscription_replaced', 'top_up_closed', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
   app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made'];
   own  text[] := array['plan_of', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
 begin

@@ -262,9 +262,47 @@ it('cancels a link that a worker made late, after it was given up', async () => 
     }
     return go(input, init);
   }) as unknown as typeof fetch);
-  expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['cancelling', 'created']);
-  await again();
+  // The second worker used the reference up, so Razorpay refuses the first one.
   expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
+});
+
+it('leaves nothing to pay when the keys are forgotten while a worker stands still', async () => {
+  for (const refuses of [true, false]) {
+    const invoice = await issue();
+    const { id } = await link(invoice);
+    await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
+    const sealed = (await pg.query<{ key_secret: Uint8Array }>('select key_secret from payment_accounts')).rows[0]!.key_secret;
+    let still = true;
+    await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
+      if (still && init.method === 'POST') {
+        still = false;
+        await pg.query('update payment_accounts set closing = true');
+        for (let i = 0; i < 3; i++) { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); }
+        expect((await pg.query('select key_secret from payment_accounts')).rows).toEqual([{ key_secret: null }]);
+        if (!refuses) kept.delete(id); // even if Razorpay took the same reference again
+      }
+      return go(input, init);
+    }) as unknown as typeof fetch);
+    expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
+    await pg.query('update payment_accounts set key_secret = $1, closing = false, disconnected_at = null', [sealed]);
+  }
+});
+
+it('holds amounts and states to what they can be', async () => {
+  const invoice = await issue();
+  const add = (set: Record<string, unknown>, rule: RegExp) => {
+    const row: Record<string, unknown> = { id: newId(), workspace_id: a.workspaceId, invoice_id: invoice, amount_paise: 100, currency: 'INR', method: 'cash', paid_on: '2026-12-01', create_hash: Buffer.alloc(32), created_by: a.ownerId, ...set };
+    return refused(pg.query(`insert into payments (${Object.keys(row).join(', ')}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join(', ')})`, Object.values(row)), rule);
+  };
+  await add({ amount_paise: 0 }, /payments_amount_paise_check/);
+  await add({ method: 'shells' }, /payments_method_check/);
+  await add({ method: 'razorpay' }, /ck_payments_/);
+  await add({ create_hash: null }, /ck_payments_manual/);
+  const { id } = await link(invoice);
+  for (const [bad, rule] of [["state = 'open', url = null", /ck_payment_links_open/], ["state = 'lost'", /payment_links_state_check/], ['amount_paise = 0', /payment_links_amount_paise_check/], ["url = 'http://x.test'", /payment_links_url_check/]] as const) {
+    await refused(pg.query(`update payment_links set ${bad} where id = $1`, [id]), rule);
+  }
+  await refused(pg.query('update payment_accounts set key_secret = null'), /ck_payment_accounts_disconnected/);
 });
 
 it('counts a payment on a link whose making was never answered', async () => {

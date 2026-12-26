@@ -23,6 +23,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
   const [busy, setBusy] = useState(false);
   const [thanks, setThanks] = useState<string | null>(null);
   const [turnstile, setTurnstile] = useState('');
+  const [checkFailed, setCheckFailed] = useState(false);
   const [round, setRound] = useState(0);
   /** One id for the same answers across tries, so a lost reply never makes a second lead; corrected answers are a new send. */
   const sending = useRef<{ id: string; answers: string }>(undefined);
@@ -39,7 +40,8 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (busy || !form) return;
-    if (BOT_CHECK && !turnstile) return setError({ field: null, text: 'Wait for the check that you are a person, then try again.' });
+    // When the check cannot load, the server decides: it lets the enquiry through while Cloudflare is down.
+    if (BOT_CHECK && !turnstile && !checkFailed) return setError({ field: null, text: 'Wait for the check that you are a person, then try again.' });
     setBusy(true);
     setError(null);
     const data = new FormData(e.currentTarget);
@@ -89,7 +91,7 @@ export function VisitorForm({ id, next }: { id: string; next?: string | null }) 
       {form.fields.map((f) => <Answer key={f.target} id={`${uid}-${f.target}`} field={f} error={error?.field === f.target ? error.text : null} />)}
       {/* Hidden from people and screen readers; bots fill it in. */}
       <div aria-hidden className="absolute -left-[9999px]"><label>Homepage<input name="homepage" tabIndex={-1} autoComplete="off" maxLength={500} /></label></div>
-      <BotCheck key={round} onToken={setTurnstile} />
+      <BotCheck key={round} onToken={setTurnstile} onFailed={setCheckFailed} />
       {error && !known && <p role="alert" className="text-sm text-destructive">{error.text}</p>}
       <Button type="submit" disabled={busy} className="w-full sm:w-fit">{busy ? 'Sending…' : form.buttonLabel}</Button>
     </form>

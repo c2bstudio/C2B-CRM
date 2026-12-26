@@ -10,7 +10,8 @@ let app: NestFastifyApplication;
 let pg: PGlite;
 let ip = 0;
 let n = 0;
-let answer: () => Response | Promise<Response> = () => new Response(JSON.stringify({ success: true }));
+const honest = (body: Record<string, string>) => new Response(JSON.stringify(body.response ? { success: true } : { success: false, 'error-codes': ['missing-input-response'] }));
+let answer: (body: Record<string, string>) => Response | Promise<Response> = honest;
 const asked: { url: string; body: Record<string, string> }[] = [];
 const call = (method: 'GET' | 'POST', url: string, body?: object, token = '') =>
   app.inject({ method, url, payload: body, remoteAddress: `10.57.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -19,9 +20,9 @@ const links = async () => (await pg.query<{ content: EmailContent }>("select con
 
 beforeAll(async () => {
   ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', TURNSTILE_SECRET_KEY: 'bot-secret' } }));
-  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => { asked.push({ url, body: JSON.parse(String(init.body)) as Record<string, string> }); return answer(); });
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => { const body = JSON.parse(String(init.body)) as Record<string, string>; asked.push({ url, body }); return answer(body); });
 });
-afterEach(() => { answer = () => new Response(JSON.stringify({ success: true })); });
+afterEach(() => { answer = honest; });
 afterAll(async () => { vi.unstubAllGlobals(); await app?.close(); });
 
 it('takes a person from sign-up to a confirmed address and an invitation', async () => {
@@ -70,5 +71,7 @@ it('checks visitors of a form, but keeps the enquiry when the check is down', as
   for (const down of [() => new Response('oops', { status: 502 }), () => new Response(JSON.stringify({ success: false, 'error-codes': ['invalid-input-secret'] }))]) {
     answer = down;
     expect((await send('token')).statusCode).toBe(200);
+    // The page could not get a proof either: Cloudflare is asked all the same, and does not answer.
+    expect((await send()).statusCode).toBe(200);
   }
 });

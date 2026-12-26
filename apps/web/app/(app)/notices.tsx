@@ -67,7 +67,7 @@ export function PlanNotice({ path }: { path: string }) {
       <Gauge />
       <AlertTitle>{full.length ? `Your ${PLAN_NAME[plan.plan]} plan is full: ${full.map((k) => `${plan.used[k].toLocaleString('en-IN')} of ${plan.limits[k]!.toLocaleString('en-IN')} ${LIMIT_NAME[k].toLowerCase()}`).join(', ')}` : `Your ${PLAN_NAME[plan.plan]} trial ends ${days! <= 1 ? 'within a day' : `in ${days} days`}`}</AlertTitle>
       <AlertDescription>
-        <span>{full.length ? 'What you have is kept, but nothing can be added.' : 'After that you are on the Free plan. Your records are kept.'}{' '}
+        <span>{full.length ? 'What you have is kept, but nothing can be added.' : 'After that you are on the plan you pay for, or the Free plan. Your records are kept.'}{' '}
           {me.role === 'owner' ? <Link href="/settings/billing" className="font-medium text-foreground underline underline-offset-4">See the plans</Link> : 'Ask an owner of the workspace to change the plan.'}</span>
       </AlertDescription>
     </Alert>

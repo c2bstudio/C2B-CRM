@@ -7,16 +7,17 @@ import type { Config } from './config.js';
  * while no key is set. When Cloudflare does not answer, or does not know our
  * key (our fault, not the visitor's), `ifDown` decides: a
  * client's enquiry is let through (its other guards remain), a new account is not.
+ * Without a token Cloudflare is asked all the same where 'allow' is given: when it is down, the page could not get one.
  */
 export async function botCheck(config: Config, token: string | undefined, ip: string | undefined, ifDown: 'allow' | 'refuse'): Promise<void> {
   if (!config.TURNSTILE_SECRET_KEY) return;
   const failed = () => new BadRequestException({ error: { code: 'bot_check', message: 'We could not tell that you are a person. Wait for the check to finish, then try again.' } });
-  if (!token) throw failed();
+  if (!token && ifDown === 'refuse') throw failed();
   let ok: boolean;
   try {
     const res = await fetch('https://challenges.cloudflare.com/turnstile/v0/siteverify', {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ secret: config.TURNSTILE_SECRET_KEY, response: token, ...(ip && { remoteip: ip }) }),
+      body: JSON.stringify({ secret: config.TURNSTILE_SECRET_KEY, response: token ?? '', ...(ip && { remoteip: ip }) }),
     });
     const said = JSON.parse(await readText(res, 100_000)) as { success?: unknown; 'error-codes'?: unknown };
     const codes: unknown[] = Array.isArray(said['error-codes']) ? said['error-codes'] : [];

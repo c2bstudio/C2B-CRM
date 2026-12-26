@@ -110,6 +110,26 @@ it('records payments by hand and settles the invoice', async () => {
   expect(await code(call('POST', '/v1/payments', cash(draft, 100)))).toBe('409 invoice_draft');
 });
 
+it('voids a paid invoice once all of it went back, and only then', async () => {
+  const id = await issue();
+  const p = cash(id, 10_000);
+  await call('POST', '/v1/payments', p);
+  const now = async () => (await call('GET', `/v1/invoices/${id}`)).json() as { status: string; revision: number };
+  const step = async (status: string, seen = true) => call('PATCH', `/v1/invoices/${id}`, { status, ...(seen && { expectedRevision: (await now()).revision }) });
+  expect(await code(step('void'))).toBe('409 invoice_has_payments');
+  await call('POST', `/v1/payments/${p.id}/refunds`, { id: newId(), amountPaise: 9999, refundedOn: '2026-12-02' });
+  expect(await code(step('void'))).toBe('409 invoice_has_payments');
+  await call('POST', `/v1/payments/${p.id}/refunds`, { id: newId(), amountPaise: 1, refundedOn: '2026-12-02' });
+  expect(await code(step('void', false))).toBe('409 invoice_changed');
+  expect((await step('void')).json()).toMatchObject({ status: 'void', paidPaise: 10_000, refundedPaise: 10_000 });
+  // Paid by hand without a payment: marked unpaid first. One for nothing can go back too.
+  const free = await issue(0);
+  for (const [status, answer] of [['paid', 200], ['void', 409], ['sent', 200]] as const) {
+    const { revision } = (await call('GET', `/v1/invoices/${free}`)).json();
+    expect([status, (await call('PATCH', `/v1/invoices/${free}`, { status, expectedRevision: revision })).statusCode]).toEqual([status, answer]);
+  }
+});
+
 it('makes and cancels a link on request', async () => {
   const id = await issue();
   expect(await of(id)).toEqual({ payments: [], link: null, canLink: true });
