@@ -32,7 +32,6 @@ const links: { id: string; reference_id: string; amount: number; currency: strin
 const refundsThere = new Map<string, number>();
 let down = false;
 /** The customer pays in the moment that Razorpay is asked to cancel. */
-let paysJustBefore = false;
 let answersKeys = 200;
 let sells = 200;
 const tried: string[] = [];
@@ -84,7 +83,6 @@ const razorpay = (async (input: string, init: RequestInit) => {
   }
   if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
-    if (paysJustBefore) charged(s);
     if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
   }
   return say(200, s);
@@ -102,10 +100,12 @@ const charged = (s: Sub) => {
 };
 const periodOver = (s: Sub) => { for (const b of bills) if (b.subscription_id === s.id) b.billing_end = Math.floor(Date.now() / 1000) - 1; };
 /** The customer pays on Razorpay's page. */
-const paysFor = async (s: Sub) => {
+const paysFor = async (s: Sub, told = true) => {
   charged(s);
-  expect((await tell(about(s, 'subscription.charged'))).statusCode).toBe(204);
+  if (told) expect((await tell(about(s, 'subscription.charged'))).statusCode).toBe(204);
 };
+/** Cancelled in Razorpay's own screens, right after it was paid. */
+const endedPaid = async (s: Sub) => { charged(s); s.status = 'cancelled'; await tell(about(s, 'subscription.cancelled')); };
 const running = async (token = owner) => {
   const s = ((await call('GET', '/v1/billing', undefined, token)).json() as BillingOverview).subscription;
   return s && { id: s.id, plan: s.plan, period: s.period, ends: s.ends, nextPlan: s.nextPlan, nextPeriod: s.nextPeriod };
@@ -127,7 +127,7 @@ beforeAll(async () => {
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'admin@bill.test', role: 'admin' })).json();
   member = (await call('POST', '/v1/invitations/accept-new', { token: inviteUrl.split('#')[1], name: 'Admin', password: PASSWORD }, '')).json().token;
 });
-beforeEach(() => { down = false; busy = false; paysJustBefore = false; answersKeys = 200; sells = 200; });
+beforeEach(() => { down = false; busy = false; answersKeys = 200; sells = 200; });
 afterAll(() => app?.close());
 
 it('shows the plans to anyone, and money only to owners of the account', async () => {
@@ -234,32 +234,33 @@ it('subscribes, changes plan and cancels', async () => {
   expect(await planNow(other)).toBe('free');
 });
 
-it('drops a plan nobody paid for, but never one that was paid meanwhile', async () => {
+it('leaves a page nobody paid to run out, and takes the one paid last though its news is lost', async () => {
   await pick('starter');
-  expect((await cancel((await overview()).waiting)).statusCode).toBe(204);
-  expect(subs.at(-1)!.status).toBe('cancelled');
-  expect((await overview()).waiting).toBeNull();
-
-  await pick('starter');
+  const first = subs.at(-1)!;
   const { waiting } = await overview();
-  const s = subs.at(-1)!;
-  // Paid at Razorpay; the news has not reached us.
-  s.status = 'active';
-  s.current_end = Math.floor(Date.now() / 1000) + 30 * 86_400;
-  expect(await code(cancel(waiting))).toBe('409 stale');
-  expect([s.status, s.atEnd]).toEqual(['active', undefined]);
-  expect((await overview()).subscription).toMatchObject({ id: waiting!.id, status: 'active', ends: false });
-  s.status = 'cancelled';
-  await tell(about(s, 'subscription.cancelled'));
+  expect((await cancel(waiting)).statusCode).toBe(400);
+  // Dropping it could cancel what is being paid right now.
+  expect(await code(cancel({ id: waiting!.id, status: 'active' }))).toBe('409 stale');
+  expect(first.status).toBe('created');
+  await pick('growth');
+  const second = subs.at(-1)!;
+  await paysFor(first);
+  expect([second.status, await planNow()]).toEqual(['created', 'starter']);
+  // The later one is paid as well, and only the first one is told of again.
+  bills.at(-1)!.paid_at -= 10;
+  await pg.query("update subscriptions set started_at = started_at - interval '10 seconds' where id = $1", [waiting!.id]);
+  await paysFor(second, false);
+  await tell(about(first, 'subscription.charged'));
+  expect([first.status, second.status, await planNow()]).toEqual(['cancelled', 'active', 'growth']);
+  for (const s of [first, second]) { s.status = 'cancelled'; periodOver(s); await tell(about(s, 'subscription.cancelled')); }
   expect(await planNow()).toBe('free');
 });
 
-it('keeps what was paid in the moment the plan was dropped, until it ends or is refunded', async () => {
+it('keeps what was paid when Razorpay ended the plan, until it ends or is refunded', async () => {
   await pick('starter');
   const { waiting } = await overview();
-  paysJustBefore = true;
-  expect((await cancel(waiting)).statusCode).toBe(204);
   const s = subs.at(-1)!;
+  await endedPaid(s);
   expect(s.status).toBe('cancelled');
   expect((await overview()).subscription).toMatchObject({ id: waiting!.id, plan: 'starter', status: 'active', ends: true, currentEnd: new Date(s.current_end! * 1000).toISOString() });
   expect(await planNow()).toBe('starter');
@@ -270,10 +271,9 @@ it('keeps what was paid in the moment the plan was dropped, until it ends or is 
 
   // Once its time is over it ends without a refund too. One that is paid after it goes first, and does not cut it short.
   await pick('starter');
-  await cancel((await overview()).waiting);
-  expect(await planNow()).toBe('starter');
   const kept = subs.at(-1)!;
-  paysJustBefore = false;
+  await endedPaid(kept);
+  expect(await planNow()).toBe('starter');
   await pick('growth');
   await paysFor(subs.at(-1)!);
   await tell(about(kept, 'subscription.cancelled'));

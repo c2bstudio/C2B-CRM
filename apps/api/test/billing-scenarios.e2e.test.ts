@@ -15,7 +15,7 @@ vi.mock('../src/auth/rate-limit.js', async (real) => ({ ...(await real<object>()
 const KEYS = { keyId: 'rzp_test_orders12345', secret: 'oursecret', webhookSecret: 'hooksecret' };
 Object.assign(process.env, { BILLING_RAZORPAY_KEY_ID: KEYS.keyId, BILLING_RAZORPAY_KEY_SECRET: KEYS.secret, BILLING_RAZORPAY_WEBHOOK_SECRET: KEYS.webhookSecret });
 
-const EVENTS = ['chooses Starter', 'chooses Growth', 'chooses Pro', 'chooses Growth by the year', 'pays the newest page', 'pays the oldest page', 'pays, news is lost', 'cancels', 'pays as it is dropped', 'period ends', 'payment fails',
+const EVENTS = ['chooses Starter', 'chooses Growth', 'chooses Pro', 'chooses Growth by the year', 'pays the newest page', 'pays the oldest page', 'pays, news is lost', 'cancels', 'period ends', 'payment fails',
   'Razorpay gives up', 'worker looks'] as const;
 type Event = (typeof EVENTS)[number];
 
@@ -32,9 +32,7 @@ const plansThere: { id: string; period: string; item: { amount: number } }[] = [
 let subs: Sub[] = [];
 let bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; billing_end: number; status: string }[] = [];
 let made = 0;
-let asked = false; // the customer drops a page
-let unasked = 0; // pages closed that nobody asked for: each could be paid at that very moment
-let racing = false; // the customer pays while Razorpay is asked to cancel
+let closedUnpaid = 0; // each could be paid at that very moment
 let fixed = false; // a UPI or bank mandate, which cannot be changed
 const razorpay = (async (input: string, init: RequestInit) => {
   const url = new URL(input);
@@ -62,8 +60,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
     delete s.atEnd;
   } else if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
-    if (s.status === 'created' && !asked && s.notes.subscription_id) unasked++; // not our daily try, which nobody sees
-    if (racing && s.status === 'created') charge(s);
+    if (s.status === 'created' && s.notes.subscription_id) closedUnpaid++; // not our daily try, which nobody sees
     if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
   }
   return say(200, s);
@@ -100,16 +97,13 @@ const orders = (n: number): Event[][] => (n === 0 ? [[]] : orders(n - 1).flatMap
 
 it('gives what is paid for, once, whatever is chosen and told in whatever order', async () => {
   const wrong: string[] = [];
-  let raced = 0;
   const depth = Number(process.env.SCENARIO_DEPTH ?? 2);
   const [part, parts] = (process.env.SCENARIO_PART ?? '0/1').split('/').map(Number) as [number, number]; // to share a deep run
   const onGrowth: Event[] = ['chooses Growth', 'pays the newest page'];
   // Deepest where most can go wrong: on a plan whose mandate cannot be changed, so a second subscription takes its place.
   const from = (start: Event[], cannotChange: boolean, n: number) => orders(n).map((o) => ({ order: [...start, ...o], fixed: cannotChange }));
-  // Always there, in every part and at any depth: the case that is easiest to skip without noticing.
-  const race = { order: ['chooses Starter', 'pays as it is dropped'] as Event[], fixed: false };
   const all = [...from(onGrowth, true, depth), ...from(onGrowth, false, depth - 1), ...from([], true, depth - 1), ...from([], false, depth - 1)];
-  for (const { order, fixed: cannotChange } of [race, ...all.filter((_, at) => at % parts === part)]) {
+  for (const { order, fixed: cannotChange } of all.filter((_, at) => at % parts === part)) {
     [subs, bills, fixed] = [[], [], cannotChange];
     await pg.exec(`update subscriptions set status = 'ended', gateway_id = coalesce(gateway_id, 'gone_' || right(id::text, 8)) where status <> 'ended'; update agencies set plan = 'free'`);
     const say = (when: string, what: string) => wrong.push(`${cannotChange ? 'mandate: ' : ''}${order.join(', ')} [at: ${when}] ${what}`);
@@ -124,22 +118,12 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
         if (![200, 201, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`);
         const page = res.json().payUrl as string | null | undefined;
         if (page && !pages().some((s) => s.short_url === page)) say(e, 'sends to a page that cannot be paid');
-      } else if (e === 'pays as it is dropped') {
-        const { waiting } = await overview();
-        if (waiting) {
-          [racing, asked] = [true, true];
-          const res = await call('DELETE', `/v1/billing/subscription?id=${waiting.id}&status=made`);
-          [racing, asked] = [false, false];
-          if (![204, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`);
-          if (res.statusCode === 204) raced++;
-        }
       } else if (e.startsWith('pays')) {
         const s = e === 'pays the oldest page' ? pages()[0] : pages().at(-1);
         if (s) { charge(s); if (e !== 'pays, news is lost' && (await tell(s)) !== 204) say(e, 'the news is refused'); }
       } else if (e === 'cancels') {
-        const { subscription, waiting } = await overview();
-        const s = subscription ?? waiting;
-        if (s) { asked = true; const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); asked = false; if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
+        const { subscription: s } = await overview();
+        if (s) { const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
       } else if (e === 'period ends') {
         for (const s of subs) if (s.status === 'cancelled') periodOver(s);
         for (const s of live()) {
@@ -184,7 +168,6 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     const { rows: noted } = await pg.query<{ id: string }>('select payment_id as id from billing_charges where payment_id = any ($1) order by 1', [bills.map((b) => b.payment_id)]);
     if (noted.length !== bills.length) say('the end', `${bills.length} payments, ${noted.length} invoices`);
   }
-  expect(raced).toBeGreaterThan(0);
-  expect(unasked).toBe(0);
+  expect(closedUnpaid).toBe(0);
   expect(wrong).toEqual([]);
 }, 600_000);

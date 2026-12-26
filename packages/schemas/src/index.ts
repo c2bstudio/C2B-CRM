@@ -2438,10 +2438,10 @@ export const subscribeInput = z.strictObject({
   })),
 });
 export type SubscribeInput = z.infer<typeof subscribeInput>;
-/** Names the subscription and how it stood on the screen: dropping one that was not paid never cancels one that was. */
+/** Names the subscription and how it stood on the screen. One that waits to be paid is not cancelled: it runs out. */
 export const cancelSubscriptionQuery = z.strictObject({
   id: z.uuid({ version: 'v7', error: 'Invalid id' }),
-  status: z.enum(['made', 'active', 'past_due'], 'Unknown status'),
+  status: z.enum(['active', 'past_due'], 'Unknown status'),
 });
 export type CancelSubscriptionQuery = z.infer<typeof cancelSubscriptionQuery>;
 /** Names the top-up someone is waiting for, so its answer is not taken from another one. */

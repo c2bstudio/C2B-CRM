@@ -83,9 +83,12 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
   // Money given back may have been told before the payment was stored here.
   for (const i of paid.filter((x) => (x.paid_at ?? 0) * 1000 > Date.now() - 3 * 86_400_000)) await syncRefund(run, keys, i.payment_id!, go);
   if (!kept && status !== 'active' && status !== 'past_due') return true;
-  // The customer has moved to this one: nobody goes on paying for two.
-  const { rows: replaced } = (await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string }[] };
-  for (const o of replaced) {
+  const others = async () => ((await run((tx) => tx.execute(sql`select * from subscription_replaced(${id}::uuid)`))) as unknown as { rows: { id: string; gateway_id: string; status: Status }[] }).rows;
+  // Paid as well, with the news still on its way: then that is the later choice.
+  for (const o of await others()) if (o.status === 'made') await syncSubscription(run, keys, o.id, o.gateway_id, go);
+  // The customer has moved to this one: nobody goes on paying for two. One nobody paid is left to run out, as it can be paid at the very moment it is cancelled.
+  for (const o of await others()) {
+    if (o.status === 'made') continue;
     const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `subscriptions/${encodeURIComponent(o.gateway_id)}/cancel`, { cancel_at_cycle_end: false }, go);
     // 400: it is over already, which the read then shows.
     if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);

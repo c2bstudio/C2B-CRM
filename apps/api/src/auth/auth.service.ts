@@ -308,6 +308,7 @@ export class AuthService {
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
           emailVerifiedAt: users.emailVerifiedAt,
+          mustConfirm: users.mustConfirm,
           operator: sql<boolean>`is_operator()`,
           agency: sql<boolean>`my_agency() is not null`,
         })
@@ -326,7 +327,7 @@ export class AuthService {
         agency: row.agency,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
-        confirmEmail: !!this.config.EMAIL_FROM && !row.emailVerifiedAt && auth.role === 'owner',
+        confirmEmail: !!this.config.EMAIL_FROM && row.mustConfirm && !row.emailVerifiedAt && auth.role === 'owner',
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),
       };
     });

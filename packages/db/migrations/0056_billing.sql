@@ -458,8 +458,8 @@ create function subscription_replaced(p_id uuid) returns table (id uuid, gateway
     select o.id, o.gateway, o.gateway_id, o.status from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id
       join plans pn on pn.key = n.plan join plans po on po.key = o.plan
     where app_actor_id() is null and n.id = p_id and n.status = any (array['active', 'past_due']) and o.status <> 'ended' and not o.kept and o.gateway_id is not null
-      -- One that nobody paid is left to run out: it may be paid at the very moment it is cancelled, and is the later choice then.
-      and o.started_at is not null and (o.started_at, o.created_at, o.id) < (n.started_at, n.created_at, n.id) and (not n.kept or pn.position >= po.position)
+      -- Those that wait to be paid are named too, only to be looked at: one may be paid already, and is the later choice then.
+      and (o.started_at is null or (o.started_at, o.created_at, o.id) < (n.started_at, n.created_at, n.id) and (not n.kept or pn.position >= po.position))
   $$;
 
 -- Money ------------------------------------------------------------------------

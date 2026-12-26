@@ -168,10 +168,12 @@ it('keeps a refund told before its payment', async () => {
   expect((await pg.query('select 1 from payment_refunds_early')).rows).toEqual([]);
 });
 
+const giveUp = (invoice: string) => as(a.ownerId, (tx) => tx.execute(sql`update payment_links set state = 'cancelling', tries = 0, next_at = case when state = 'open' then now() else next_at end where invoice_id = ${invoice} and state in ('making', 'open')`));
+
 it('waits for new keys to cancel a link, however long the old ones are refused', async () => {
   const invoice = await issue();
   await run();
-  await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`));
+  await giveUp(invoice);
   trouble = 'keys';
   for (let i = 0; i < 12; i++) await run();
   expect((await link(invoice)).state).toBe('cancelling');
@@ -196,12 +198,17 @@ it('gives up a link that asks too much, and cancels it at Razorpay', async () =>
   await as(a.ownerId, (tx) => tx.execute(sql`update payments set deleted_at = now() where id = ${p}`));
   expect(await invoiceNow(invoice)).toEqual({ status: 'sent', paid: 7500, back: 0 });
 
-  // Voided while the worker was making it: found by its reference, then cancelled.
+  // Given up while the worker was making it: found by its reference, then cancelled. Until then the client could pay, so the invoice is not voided.
   const second = await issue();
   trouble = 'lost';
   await run();
-  await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${second}`));
+  const voids = () => as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${second}`))
+    .then(() => 'ok', (e: { cause?: { constraint?: string } }) => e.cause?.constraint);
+  expect(await voids()).toBe('invoices_void_link');
+  await giveUp(second);
+  expect(await voids()).toBe('invoices_void_link');
   await run();
+  expect(await voids()).toBe('ok');
   const gone = await link(second);
   expect(gone.state).toBe('closed');
   expect(kept.get(gone.id)!.status).toBe('cancelled');
@@ -251,12 +258,12 @@ it('cancels a link that a worker made late, after it was given up', async () => 
   // Only this one is due: a worker takes ten at a time, and the other tests left some.
   await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
   const again = async () => { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); };
-  // The worker stands still before it asks for the link; the invoice is voided, and another worker finds nothing to cancel.
+  // The worker stands still before it asks for the link; it is given up, and another worker finds nothing to cancel.
   let still = true;
   await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
     if (still && init.method === 'POST' && (JSON.parse(String(init.body)) as { reference_id: string }).reference_id === id) {
       still = false;
-      await as(a.ownerId, (tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`));
+      await giveUp(invoice);
       await again();
       expect((await link(invoice)).state).toBe('closed');
     }
@@ -429,7 +436,7 @@ it('looks for a link to be cancelled a day longer when Razorpay refuses to make 
   const invoice = await issue();
   const { id } = await link(invoice);
   await pg.query("update payment_links set next_at = now() + interval '1 day' where id <> $1", [id]);
-  // Asked for once, with no answer yet; then the invoice is voided.
+  // Asked for once, with no answer yet; then it is given up.
   await pg.query("update payment_links set lease = 1, state = 'cancelling' where id = $1", [id]);
   trouble = 'refuse';
   await run();

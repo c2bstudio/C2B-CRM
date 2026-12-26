@@ -58,6 +58,7 @@ it('holds nobody to confirming while the web app has no page for it', async () =
     const before = (await links()).length;
     const token = (await signUp()).json().token as string;
     const invited = await call('POST', '/v1/invitations', { email: 'mate@studio.test', role: 'member' }, token);
+    expect((await call('GET', '/v1/auth/me', undefined, token)).json().confirmEmail).toBe(invited.statusCode === 403);
     return [(await links()).length - before, invited.statusCode, (await call('GET', '/v1/billing/plan', undefined, token)).json().plan];
   };
   expect(await web(() => new Response(null, { status: 404 }))).toEqual([0, 201, 'growth']);

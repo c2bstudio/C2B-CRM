@@ -284,6 +284,12 @@ begin
     raise exception 'A refund of this invoice is not confirmed by Razorpay yet'
       using errcode = 'C2B02', constraint = 'invoices_void_unconfirmed';
   end if;
+  -- Nor on a link the client can still pay: Razorpay has to have closed it.
+  if new.status = 'void' and old.status <> 'void' and exists (select from payment_links l
+      where l.workspace_id = new.workspace_id and l.invoice_id = new.id and l.state = any (array['making', 'open', 'cancelling'])) then
+    raise exception 'The payment link of this invoice is not closed yet'
+      using errcode = 'C2B02', constraint = 'invoices_void_link';
+  end if;
   if old.status = 'draft' and new.status = 'sent' then
     select extract(year from (now() at time zone w.timezone) - interval '3 months')::int
       into current_fy from workspaces w where w.id = new.workspace_id;

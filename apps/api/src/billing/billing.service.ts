@@ -145,7 +145,7 @@ export class BillingService {
     return { payUrl: url };
   }
 
-  /** Stops at the end of what is paid for; one that was never paid stops now. */
+  /** Stops at the end of what is paid for. One that was never paid runs out by itself: it could be paid at the very moment it is cancelled. */
   async cancel(ctx: AuthContext, { id, status }: CancelSubscriptionQuery, meta: RequestMeta): Promise<void> {
     this.need();
     const find = async () => {
@@ -153,9 +153,7 @@ export class BillingService {
       if (!s?.gatewayId) throw new NotFoundException({ error: { code: 'not_found', message: 'There is no subscription to cancel' } });
       return { ...s, gatewayId: s.gatewayId };
     };
-    let s = await find();
-    // It may have been paid a moment ago, with the news still on its way.
-    if (s.status === 'made') { await this.sync(s.id, s.gatewayId); s = await find(); }
+    const s = await find();
     if (s.status !== status) throw refuse('stale', 'This plan was paid or changed meanwhile. Look at it again before you cancel it.');
     if (s.ends) return;
     const later = s.status === 'active';

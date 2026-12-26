@@ -161,15 +161,16 @@ it('follows a subscription through its life, whatever order the news comes in', 
 });
 
 it('lets the plan paid last take the place of the others, whichever was begun first', async () => {
-  const replaced = async (id: string) => (await job(sql`select id from subscription_replaced(${id}::uuid)`)).map((r) => r.id);
+  const replaced = async (id: string) => (await job(sql`select id from subscription_replaced(${id}::uuid) where status <> 'made'`)).map((r) => r.id);
+  const unpaid = async (id: string) => (await job(sql`select id from subscription_replaced(${id}::uuid) where status = 'made'`)).map((r) => r.id).sort();
   const [first, second, third] = [(await start('pro'))!, (await start('starter'))!, (await start('growth'))!] as const;
   for (const id of [first, second, third]) await told(id, 'made');
   const paidAgo = (id: string, seconds: number) => pg.query(`update subscriptions set status = 'active', started_at = now() - make_interval(secs => $2) where id = $1`, [id, seconds]);
   await pg.query(`update subscriptions set created_at = now() - interval '1 minute' where id = any ($1)`, [[first, second]]);
   // The cheaper one is paid, then the page begun before it: the latter counts. A page opened after that is a new choice.
   await paidAgo(second, 30);
-  // One nobody paid is left alone: it could be paid while it is being cancelled.
-  expect(await replaced(second)).toEqual([]);
+  // Those nobody paid are only looked at: one could be paid while it is being cancelled.
+  expect([await replaced(second), await unpaid(second)]).toEqual([[], [first, third].sort()]);
   await paidAgo(first, 20);
   expect([await replaced(second), await replaced(first)]).toEqual([[], [second]]);
   // One that is only kept until it ends takes no larger one with it, and needs no cancelling itself.

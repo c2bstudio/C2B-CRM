@@ -109,13 +109,12 @@ function UsageCard({ status, mine, looked, locked, hold, onChanged }: { status: 
   const sub = mine?.subscription;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  async function cancel(waiting: boolean) {
-    const which = waiting ? mine?.waiting : sub;
-    if (!which) return;
-    if (!confirm(waiting ? 'Drop this change of plan? Nothing was paid for it.' : `Cancel your plan? You keep it until ${sub?.currentEnd ? when(sub.currentEnd) : 'the end of the period'}, then you are on the Free plan. Your records are kept.`)) return;
+  async function cancel() {
+    if (!sub) return;
+    if (!confirm(`Cancel your plan? You keep it until ${sub.currentEnd ? when(sub.currentEnd) : 'the end of the period'}, then you are on the Free plan. Your records are kept.`)) return;
     setBusy(true);
     setError(null);
-    try { await api(`/v1/billing/subscription?id=${which.id}&status=${which.status}`, { method: 'DELETE' }); } catch (err) { setError(errorMessage(err)); }
+    try { await api(`/v1/billing/subscription?id=${sub.id}&status=${sub.status}`, { method: 'DELETE' }); } catch (err) { setError(errorMessage(err)); }
     await onChanged(); // after a refusal too: it says that something changed
     setBusy(false);
   }
@@ -138,11 +137,10 @@ function UsageCard({ status, mine, looked, locked, hold, onChanged }: { status: 
         {mine?.waiting && (
           <Alert><AlertTitle>{PLAN_NAME[mine.waiting.plan]}, {mine.waiting.period}: waiting for your payment</AlertTitle>
             <AlertDescription>
-              <span>Pay on Razorpay&apos;s page, then come back to this one.{sub && ' Your present plan stops once the new one is paid.'}</span>
+              <span>Pay on Razorpay&apos;s page, then come back to this one.{sub && ' Your present plan stops once the new one is paid.'} Changed your mind? Do nothing: the page runs out within two days.</span>
               <span className="mt-2 flex flex-wrap gap-2">
                 <Button asChild size="sm"><a href={mine.waiting.payUrl!} target="_blank" rel="noopener noreferrer"><ExternalLink /> Pay now</a></Button>
                 <Button size="sm" variant="outline" disabled={locked} onClick={() => void hold(() => onChanged(true))}>I have paid</Button>
-                <Button size="sm" variant="ghost" disabled={locked} onClick={() => void hold(() => cancel(true))}>Drop it</Button>
               </span>
               <NotPaid show={looked} />
             </AlertDescription></Alert>
@@ -161,7 +159,7 @@ function UsageCard({ status, mine, looked, locked, hold, onChanged }: { status: 
           })}
         </dl>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {sub && !sub.ends && <Button variant="outline" size="sm" className="w-fit" disabled={locked} onClick={() => void hold(() => cancel(false))}>{busy ? 'Cancelling…' : 'Cancel plan'}</Button>}
+        {sub && !sub.ends && <Button variant="outline" size="sm" className="w-fit" disabled={locked} onClick={() => void hold(cancel)}>{busy ? 'Cancelling…' : 'Cancel plan'}</Button>}
       </CardContent>
     </Card>
   );

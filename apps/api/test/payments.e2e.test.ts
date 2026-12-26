@@ -132,6 +132,20 @@ it('records payments by hand and settles the invoice', async () => {
   expect(await code(call('POST', '/v1/payments', cash(draft, 100)))).toBe('409 invoice_draft');
 });
 
+it('voids nothing while the client can still pay by a link', async () => {
+  const id = await issue();
+  const link = newId();
+  expect((await call('POST', `/v1/invoices/${id}/payment-link`, { id: link, amountPaise: 10_000 })).statusCode).toBeLessThan(300);
+  const voids = () => call('PATCH', `/v1/invoices/${id}`, { status: 'void' });
+  const first = (await voids()).json().error;
+  expect([first.code, first.message]).toEqual(['link_open', expect.stringContaining('Cancel the link first')]);
+  await call('DELETE', `/v1/invoices/${id}/payment-link/${link}`);
+  const second = (await voids()).json().error;
+  expect([second.code, second.message]).toEqual(['link_open', expect.stringContaining('still closing')]);
+  await pg.query("update payment_links set state = 'closed' where id = $1", [link]);
+  expect((await voids()).json()).toMatchObject({ status: 'void' });
+});
+
 it('voids a paid invoice once all of it went back, and only then', async () => {
   const id = await issue();
   const p = cash(id, 10_000);
@@ -367,17 +381,20 @@ it('disconnects', async () => {
   const left = 10_000 - (await refunded());
   const voids = async () => call('PATCH', `/v1/invoices/${inv}`, { status: 'void', expectedRevision: (await call('GET', `/v1/invoices/${inv}`)).json().revision });
   atRazorpay = {};
-  expect((await write(back({ providerId: 'rfnd_therest1', amountPaise: left }))).statusCode).toBe(200);
+  // Written down as less than it was, so not all seems to have gone back.
+  expect((await write(back({ providerId: 'rfnd_therest1', amountPaise: left - 100 }))).statusCode).toBe(200);
   expect(await code(voids())).toBe('409 refund_unconfirmed');
   const there1: Record<string, object> = Object.fromEntries((await pg.query<{ id: string; amount: number }>('select provider_id as id, amount_paise::int as amount from payment_refunds r where payment_id = $1', [old.id])).rows
     .map((r) => [r.id, { id: r.id, payment_id: 'pay_1', amount: r.amount, status: 'processed' }]));
-  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1, rfnd_therest1: { ...there1.rfnd_therest1, status: 'pending' } };
+  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1, rfnd_therest1: { ...there1.rfnd_therest1, amount: left, status: 'pending' } };
+  // Its amount was put right, which the page has not shown yet.
+  expect(await code(voids())).toBe('409 invoice_changed');
   expect(await code(voids())).toBe('409 refund_unconfirmed');
   atRazorpay = {};
   razorpaySays = 503;
   expect((await voids()).statusCode).toBe(502);
   razorpaySays = 200;
-  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1 };
+  atRazorpay = { pay_1: { id: 'pay_1' }, ...there1, rfnd_therest1: { ...there1.rfnd_therest1, amount: left } };
   // An API key that may change invoices changes no refund, nor does a request that is refused for another reason.
   const unsure = async () => (await pg.query('select 1 from payment_refunds where payment_id = $1 and not verified', [old.id])).rows.length;
   const { secret } = (await call('POST', '/v1/api-keys', { id: newId(), name: 'Books', scopes: ['invoices:read', 'invoices:write'] })).json();

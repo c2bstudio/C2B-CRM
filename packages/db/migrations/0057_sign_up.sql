@@ -15,6 +15,7 @@ create policy users_insert_self on users for insert to app_user
 -- none, and may still be serving people while this one starts.
 alter table users add column must_confirm boolean not null default false;
 grant update (must_confirm) on users to auth_definer;
+grant select (must_confirm) on users to app_user;
 
 /** Whether a workspace has an owner who confirmed their address, or never had to. */
 create function owner_confirmed(p_workspace uuid) returns boolean

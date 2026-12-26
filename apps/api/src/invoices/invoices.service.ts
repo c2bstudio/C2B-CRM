@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, invoices, isNotNull, isNull, newId, or, paymentRefunds, payments, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, desc, eq, ilike, inArray, invoices, isNotNull, isNull, newId, or, paymentLinks, paymentRefunds, payments, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals,
   type CreateInvoiceInput, type Invoice, type InvoiceItem, type InvoicePage, type InvoiceStatus, type ListInvoicesQuery, type UpdateInvoiceInput,
@@ -226,12 +226,21 @@ export class InvoicesService {
       if (from === 'paid' && to === 'sent' && current.paidPaise > 0 && current.paidPaise >= current.totalPaise) {
         throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Its payments cover this invoice. Remove a payment to make it owed again.' } });
       }
-      if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
-        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
-      }
+      // Before the amounts are compared: one that was written down may be put right.
       if (from !== to && to === 'void' && (await tx.select({ id: paymentRefunds.id }).from(paymentRefunds).innerJoin(payments, and(eq(payments.workspaceId, paymentRefunds.workspaceId), eq(payments.id, paymentRefunds.paymentId)))
         .where(and(eq(payments.invoiceId, id), isNotNull(paymentRefunds.providerId), eq(paymentRefunds.verified, false))).limit(1)).length) {
         throw new RefundUnconfirmed();
+      }
+      if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
+        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
+      }
+      if (from !== to && to === 'void') {
+        const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), inArray(paymentLinks.state, ['making', 'open', 'cancelling']))).orderBy(sql`${paymentLinks.state} = 'cancelling'`).limit(1);
+        if (live) {
+          throw new ConflictException({ error: { code: 'link_open', message: live.state === 'cancelling'
+            ? 'Razorpay is still closing the payment link of this invoice. Void it once the link is closed, usually within a minute.'
+            : 'The client can still pay this invoice by its payment link. Cancel the link first, then void the invoice.' } });
+        }
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
       if (changes.contactId) await lockContact(tx, changes.contactId);

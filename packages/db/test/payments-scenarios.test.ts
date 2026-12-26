@@ -185,7 +185,12 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
         const last = cash.pop();
         if (last) await as((tx) => tx.execute(sql`update payments set deleted_at = now() where id = ${last.id}`));
       } else if (e === 'invoice is voided') {
-        if (is.invoice.status === 'sent') { voided = true; await as((tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`)); }
+        if (is.invoice.status === 'sent') {
+          const done = await as((tx) => tx.execute(sql`update invoices set status = 'void', voided_at = now() where id = ${invoice}`)).then(() => true, () => false);
+          // Never while the client can still pay.
+          if (done !== !is.links.some((l) => ['making', 'open', 'cancelling'].includes(l.state))) say(e, done ? 'is voided with a link that can be paid' : 'cannot be voided');
+          voided ||= done;
+        }
       } else if (e === 'link is given up') await as((tx) => tx.execute(sql`update payment_links set state = 'cancelling', tries = 0 where invoice_id = ${invoice} and state in ('making', 'open')`));
       else if (e === 'link is asked for') {
         if (is.invoice.status === 'sent' && !closing && !is.links.some((l) => l.state === 'making' || l.state === 'open'))
