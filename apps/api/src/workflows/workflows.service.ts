@@ -189,6 +189,7 @@ export class WorkflowsService {
     if (!await has('memberships', 'user_id', all.flatMap((s) => (s.kind === 'assign_owner' ? [s.ownerId] : [])))) throw cannotPublish('A person it uses is no longer in the team. Pick another.');
     if (trigger.kind === 'deal_stage' && trigger.match && !await has('stages', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The stage it waits for was removed. Pick another.');
     if (trigger.kind === 'form_submitted' && trigger.match && !await has('forms', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The form it waits for was archived. Pick another.');
+    if (trigger.kind === 'lead_booked' && trigger.match && !await has('booking_pages', 'id', [trigger.match], sql`and t.archived_at is null`)) throw cannotPublish('The booking page it waits for was archived. Pick another.');
   }
 
   private async lock(tx: Tx, id: string, expectedRevision: number) {

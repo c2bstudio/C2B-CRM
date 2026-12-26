@@ -1,7 +1,7 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { SupportChat } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -63,13 +63,12 @@ export default function HelpPage() {
   }
   const rate = (rating: 'good' | 'bad') => void save(() => api('/v1/support/rating', { method: 'POST', body: { rating } }));
   const problem = (failed ?? error) && <p role="alert" className="text-sm text-destructive">{failed ?? error}</p>;
-  const leave = (e: MouseEvent) => { if (body.trim() && !confirm('Leave without sending your message?')) e.preventDefault(); };
 
   return (
     <div className="grid grid-cols-1 gap-6">
       <header>
         <h1 className="text-2xl font-semibold">Help and feedback</h1>
-        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/changelog" onClick={leave} className="underline underline-offset-4">what is new</Link> and <Link href="/developers" onClick={leave} className="underline underline-offset-4">the API</Link>.</p>
+        <p className="text-sm text-muted-foreground">Ask a question, report a problem or tell us what is missing. See also <Link href="/guide" className="underline underline-offset-4">the guide</Link>, <Link href="/changelog" className="underline underline-offset-4">what is new</Link> and <Link href="/developers" className="underline underline-offset-4">the API</Link>.</p>
       </header>
       {chat === undefined && (error
         ? <div className="flex flex-wrap items-center gap-3">{problem}<Button size="sm" variant="outline" onClick={() => { setError(null); void load(); }}>Try again</Button></div>

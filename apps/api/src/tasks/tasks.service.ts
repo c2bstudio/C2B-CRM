@@ -42,6 +42,7 @@ interface Row { id: string; title: string; priority: Task['priority']; assignee_
   done_at: string | Date | null; created_at: string | Date; revision: number; key_text: string }
 
 interface NoticeRow { id: string; kind: string; task_id: string | null; lead_id: string | null; lead_name: string | null; conversation_id: string | null; chat_name: string | null; preview: string | null;
+  booking_id: string | null; booking_name: string | null; starts_at: string | Date | null;
   read_at: string | Date | null; pushed_at: string | Date | null; created_at: string | Date }
 
 const toTask = (r: Row): Task => ({
@@ -166,22 +167,27 @@ export class TasksService {
     assertCan(ctx.role, 'tasks.read');
     return this.inTenant(ctx, async (tx) => {
       // Left out: notices about something deleted since, or a task given to someone else or moved to another time.
-      const mine = sql`from notifications n left join tasks t on t.id = n.task_id left join leads l on l.id = n.lead_id left join conversations c on c.id = n.conversation_id
+      const mine = sql`from notifications n left join tasks t on t.id = n.task_id left join leads l on l.id = n.lead_id left join conversations c on c.id = n.conversation_id left join bookings b on b.id = n.booking_id
         where n.user_id = ${ctx.userId} and t.deleted_at is null and l.deleted_at is null
           and (t.id is null or (t.assignee_id = n.user_id and t.reminded_at is not null)) and (${all} or n.kind = 'task_due')`;
       const latest = rows<NoticeRow>(await tx.execute(sql`
-        select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, c.name as chat_name, c.preview, n.read_at, n.pushed_at, n.created_at
+        select n.id, n.kind, n.task_id, n.lead_id, l.name as lead_name, n.conversation_id, c.name as chat_name, c.preview, n.booking_id, b.name as booking_name, b.starts_at, n.read_at, n.pushed_at, n.created_at
         ${mine} order by (n.read_at is null) desc, n.created_at desc, n.id desc limit 20`));
       const [count] = rows<{ unread: number; as_of: string }>(await tx.execute(sql`select count(*)::int as unread, to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as as_of ${mine} and n.read_at is null`));
+      const [chats] = rows<{ n: number }>(await tx.execute(sql`select count(*)::int as n from (select from conversations c
+        left join conversation_reads r on r.workspace_id = c.workspace_id and r.conversation_id = c.id and r.user_id = ${ctx.userId}
+        where c.workspace_id = app_workspace_id() and (c.status = 'open' or (c.status = 'snoozed' and c.snoozed_until <= now())) and c.last_inbound_at > coalesce(r.read_at, '-infinity') limit 100) x`));
       const taskIds = latest.flatMap((n) => n.task_id ?? []);
       const about = new Map(taskIds.length ? (await this.read(tx, ctx.userId, inIds(taskIds), dueKey, sql`t.id`, taskIds.length)).map((r) => [r.id, toTask(r)]) : []);
       return {
         unread: count!.unread,
+        chats: chats!.n,
         asOf: count!.as_of,
         items: latest.flatMap((n): Notification[] => {
           const base = { id: n.id, createdAt: new Date(n.created_at).toISOString(), readAt: n.read_at && new Date(n.read_at).toISOString(), pushedAt: n.pushed_at && new Date(n.pushed_at).toISOString() };
           if (n.lead_id) return [{ ...base, kind: 'lead_new' as const, lead: { id: n.lead_id, name: n.lead_name! } }];
           if (n.conversation_id) return [{ ...base, kind: 'message_new' as const, conversation: { id: n.conversation_id, name: n.chat_name, preview: n.preview ?? '' } }];
+          if (n.booking_id) return [{ ...base, kind: n.kind as 'booking_new', booking: { id: n.booking_id, name: n.booking_name!, startsAt: new Date(n.starts_at!).toISOString() } }];
           if (n.kind === 'support_reply') return [{ ...base, kind: 'support_reply' as const }];
           const task = about.get(n.task_id!);
           return task ? [{ ...base, kind: 'task_due' as const, task }] : [];
@@ -193,10 +199,14 @@ export class TasksService {
   /** Marks some of my notifications read; ids that are not mine change nothing. */
   async markRead(ctx: AuthContext, { ids, asOf }: ReadNotificationsInput): Promise<void> {
     assertCan(ctx.role, 'tasks.read');
-    await this.inTenant(ctx, (tx) => tx.update(notifications).set({ readAt: new Date() })
-      .where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt),
+    await this.inTenant(ctx, async (tx) => {
+      // A message that is being saved finishes first: it found the notice still open, and so made none of its own.
+      await tx.execute(sql`select 1 from conversations c where c.id in (select n.conversation_id from notifications n
+        where n.user_id = ${ctx.userId} and n.id in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})) order by c.id for share`);
+      await tx.update(notifications).set({ readAt: new Date() }).where(and(inArray(notifications.id, ids), eq(notifications.userId, ctx.userId), isNull(notifications.readAt),
         // One notice stands for all that is new in a chat, so also for what came after the list was shown.
-        asOf ? sql`not exists (select from messages m where m.workspace_id = notifications.workspace_id and m.conversation_id = notifications.conversation_id and m.direction = 'in' and m.created_at > ${asOf}::timestamptz)` : undefined)));
+        asOf ? sql`not exists (select from messages m where m.workspace_id = notifications.workspace_id and m.conversation_id = notifications.conversation_id and m.direction = 'in' and m.created_at > ${asOf}::timestamptz)` : undefined));
+    });
   }
 
   private async read(tx: Tx, userId: string, where: SQL, key: SQL, order: SQL, limit: number): Promise<Row[]> {

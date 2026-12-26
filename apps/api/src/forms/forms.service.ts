@@ -1,4 +1,4 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, customFields, desc, eq, forms, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
 import {
@@ -12,11 +12,10 @@ import { limitForm, limitFormRead, limitFormSend } from '../auth/rate-limit.js';
 import { isDay, type FieldDef } from '../custom-fields/custom-values.js';
 import { leadParts } from '../intake/intake.service.js';
 import { assertCan } from '../permissions.js';
+import { MIN_FILL_MS, openedAt, signOpened } from './opened.js';
 
 /** Archived ones included. */
 const MAX_FORMS = 100;
-/** Nobody reads and fills in a form faster than this. */
-const MIN_FILL_MS = 2000;
 const STARTER: FormField[] = [
   { target: 'name', label: 'Your name', required: true },
   { target: 'email', label: 'Email', required: true },
@@ -145,7 +144,7 @@ export class FormsService {
     await limitFormRead(ip);
     const form = await this.stored(id);
     const fields = asked(form);
-    return { id: form.id, name: form.name, businessName: form.businessName, buttonLabel: form.buttonLabel, fields, started: this.sign(`${id.toLowerCase()}.${version(fields)}`, Date.now()) };
+    return { id: form.id, name: form.name, businessName: form.businessName, buttonLabel: form.buttonLabel, fields, started: signOpened(this.config.SESSION_SECRET, `form.${id.toLowerCase()}.${version(fields)}`) };
   }
 
   /** Makes a lead from the answers, as website intake does. */
@@ -153,7 +152,7 @@ export class FormsService {
     await limitFormSend(meta.ip ?? 'unknown');
     const form = await this.stored(id);
     const fields = asked(form);
-    const startedAt = this.startedAt(`${id.toLowerCase()}.${version(fields)}`, input.started);
+    const startedAt = openedAt(this.config.SESSION_SECRET, `form.${id.toLowerCase()}.${version(fields)}`, input.started);
     if (startedAt === null) {
       const [had] = await withoutTenant(this.db, async (tx) => rows<{ sent: boolean }>(await tx.execute(sql`select form_sent(${id}::uuid, ${input.id}::uuid) as sent`)));
       if (had?.sent) return { thankYou: form.thankYou, redirectUrl: form.redirectUrl };
@@ -195,21 +194,6 @@ export class FormsService {
     const [found] = await withoutTenant(this.db, async (tx) => rows<{ form: Stored | null }>(await tx.execute(sql`select public_form(${id}::uuid) as form`)));
     if (!found?.form) throw closed();
     return found.form;
-  }
-
-  private mac(what: string, at: string): Buffer {
-    return createHmac('sha256', this.config.SESSION_SECRET).update(`form.${what}.${at}`).digest();
-  }
-  private sign(what: string, at: number): string {
-    return `${at}.${this.mac(what, String(at)).toString('base64url')}`;
-  }
-  /** When the visitor opened this form, or null when the API did not sign it for these questions. */
-  private startedAt(what: string, token: string): number | null {
-    const [at, mac] = token.split('.');
-    if (!at || !mac || !/^\d{13}$/.test(at)) return null;
-    const given = Buffer.from(mac, 'base64url');
-    const expected = this.mac(what, at);
-    return given.length === expected.length && timingSafeEqual(given, expected) ? Number(at) : null;
   }
 
   /** A newly added custom field must exist and be live; one already on the form may have been archived since. */

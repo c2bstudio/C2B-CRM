@@ -1,6 +1,6 @@
 import { eq, sql } from 'drizzle-orm';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { contacts, contactTags, deals, invoices, leads, leadTags, pipelines, projects, quotes, stages, tags, tasks, workflowRuns, workflowRunSteps, workflows, workflowVersions } from '../src/schema.js';
+import { contacts, contactTags, deals, invoices, leads, leadTags, pipelines, projects, quotes, stages, tags, tasks, workflowRuns, webhooks, workflowRunSteps, workflows, workflowVersions } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, type Db } from '../src/tenant.js';
 import { loadWorkflowRecord, previewWorkflow, runWorkflows, type WorkflowStep } from '../src/workflow-engine.js';
@@ -112,6 +112,41 @@ describe('a run', () => {
     expect(previewWorkflow([after], record!).map((p) => p.detail)).toEqual(['No']);
     expect(previewWorkflow([step({ kind: 'set_status', status: 'contacted' }), after], { ...record!, fields: { ...record!.fields, status: 'converted' } }).map((p) => p.detail)).toEqual(['Would leave it as it is: the lead is converted', 'No']);
     expect(await tasksFor(high)).toHaveLength(before);
+  });
+
+  it('keeps runs with a newer kind of step from a worker that does not know it', async () => {
+    const inner = step({ kind: 'if', field: 'email', op: 'set', value: '', then: [], else: [step({ kind: 'tell_webhooks' })] });
+    const [newer, older] = [await publish('lead_created', null, [task('First'), inner]), await publish('lead_created', null, [task('Only')])];
+    await addLead();
+    const claimed = (await pg.query<{ workflow_id: string }>('select workflow_id from claim_workflow_runs(10)')).rows.map((r) => r.workflow_id);
+    expect(claimed).toEqual([older]);
+    await pg.query('update workflow_runs set locked_until = null');
+    await runWorkflows(db);
+    expect([(await runsOf(newer))[0]!.status, (await runsOf(older))[0]!.status]).toEqual(['done', 'done']);
+    await off(newer);
+    await off(older);
+  });
+
+  it('tells the webhooks that listen, in its own workspace only', async () => {
+    const hook = async (events: string[], w = a, active = true) => {
+      const id = newId();
+      await as(w, (tx) => tx.insert(webhooks).values({ id, workspaceId: w.workspaceId, url: 'https://hooks.example.com/in', events, active, createdBy: w.ownerId, createHash: Buffer.alloc(32) }));
+      return id;
+    };
+    const id = await publish('lead_created', null, [step({ kind: 'tell_webhooks' })]);
+    await addLead();
+    await runWorkflows(db);
+    const listening = await hook(['workflow.step']);
+    const others = [await hook(['lead.status_changed']), await hook(['workflow.step'], a, false), await hook(['workflow.step'], b)];
+    const lead = await addLead({ email: 'asha@x.test' });
+    await runWorkflows(db);
+    const runs = await runsOf(id);
+    expect((await Promise.all(runs.map((r) => logOf(r.id)))).flat().map((s) => [s.outcome, s.detail]).sort()).toEqual([['done', 'No webhook listens for workflows yet'], ['done', 'Told 1 webhook']]);
+    const sent = (await pg.query<{ webhook_id: string; event: string; data: object }>('select webhook_id, event, data from webhook_deliveries')).rows;
+    expect(sent).toMatchObject([{ webhook_id: listening, event: 'workflow.step', data: { workflow: { id }, record: { type: 'lead', id: lead, name: 'Asha', email: 'asha@x.test', status: 'new' } } }]);
+    expect(others).not.toContain(sent[0]!.webhook_id);
+    await expectDbError(as(a, (tx) => tx.execute(sql`select workflow_tell_webhooks(${runs[0]!.id}::uuid, 's', '{}'::jsonb)`)), /permission denied/);
+    await off(id);
   });
 
   it('finishes on the version it started with, and stops when its workflow is deleted', async () => {

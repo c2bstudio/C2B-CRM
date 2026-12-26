@@ -4,12 +4,13 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BarChart3, Bell, Briefcase, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
+  BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, MessageCircle, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
+import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
@@ -18,8 +19,9 @@ import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
 import { renewPush, turnOffPush } from '@/lib/push';
 import { api } from '@/lib/api';
+import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
-import { moveSession } from '@/lib/save';
+import { moveSession, useLeaveQuestion } from '@/lib/save';
 import { SessionProvider, useSession } from '@/lib/session';
 import { dueText, taskHref } from './task-list';
 
@@ -48,7 +50,7 @@ const SECTIONS: NavSection[] = [
     label: 'Work',
     items: [
       { href: '/projects', label: 'Projects', icon: FolderKanban, ready: true },
-      { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: false },
+      { href: '/meetings', label: 'Meetings', icon: CalendarDays, ready: true },
     ],
   },
   {
@@ -72,6 +74,8 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
       { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
       { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
+      { href: '/settings/pages', label: 'Landing pages', icon: PanelsTopLeft, ready: true },
+      { href: '/settings/booking', label: 'Booking pages', icon: CalendarClock, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
@@ -100,7 +104,8 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   const nav = useRef<HTMLElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const wasOpen = useRef(false);
-  const bell = useNotifications(me.workspace.id);
+  const { chats, ...bell } = useNotifications(me.workspace.id);
+  useLeaveQuestion();
   useEffect(() => { void renewPush(me.user.id).catch(() => {}); }, [me.user.id]); // the profile page tells when this goes wrong
 
   // The page changed some other way than a drawer link (Back, a link in the
@@ -194,6 +199,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
                           active && 'bg-brand/10 font-medium text-brand-strong hover:bg-brand/10 hover:text-brand-strong',
                         )}>
                         <Icon className="size-4" aria-hidden /> {label}
+                        {href === '/inbox' && chats > 0 && <Badge variant="brand" className="ml-auto">{chats > 99 ? '99+' : chats}<span className="sr-only"> unread</span></Badge>}
                       </Link>
                     </li>
                   );
@@ -239,7 +245,8 @@ function useNotifications(workspaceId: string) {
     const refresh = () => { if (document.visibilityState === 'visible') load(); };
     const t = setInterval(refresh, 60_000);
     document.addEventListener('visibilitychange', refresh);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', refresh); };
+    window.addEventListener(NOTICES_CHANGED, refresh);
+    return () => { clearInterval(t); window.removeEventListener(NOTICES_CHANGED, refresh); document.removeEventListener('visibilitychange', refresh); };
   }, [load]);
   /** Opening the list reads what it shows; the marks stay until it is next loaded. */
   const markRead = () => {
@@ -247,19 +254,23 @@ function useNotifications(workspaceId: string) {
     if (!ids.length) return;
     api('/v1/notifications/read', { method: 'POST', body: { ids, asOf: list!.asOf } }).then(load, () => {}); // still unread: opening it again retries
   };
-  return { list, markRead };
+  return { list, markRead, chats: list?.chats ?? 0 };
 }
 
 function notice(n: Notification): { title: string; text: string; href: string } {
   switch (n.kind) {
     case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
     case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
+    case 'booking_new': case 'booking_moved': case 'booking_cancelled': return {
+      title: n.booking.name, href: '/meetings',
+      text: `${{ booking_new: 'Booked a meeting', booking_moved: 'Moved the meeting', booking_cancelled: 'Meeting cancelled' }[n.kind]} · ${new Date(n.booking.startsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
+    };
     case 'support_reply': return { title: 'Your question was answered', text: 'Help and feedback', href: '/help' };
     case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
   }
 }
 
-function NotificationBell({ list, markRead, className }: ReturnType<typeof useNotifications> & { className?: string }) {
+function NotificationBell({ list, markRead, className }: Omit<ReturnType<typeof useNotifications>, 'chats'> & { className?: string }) {
   const unread = list?.unread ?? 0;
   return (
     <DropdownMenu onOpenChange={(open) => { if (!open) markRead(); }}>
@@ -272,7 +283,7 @@ function NotificationBell({ list, markRead, className }: ReturnType<typeof useNo
       <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
         <DropdownMenuLabel>Notifications</DropdownMenuLabel>
         {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
-        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in or a visitor writes.</p>}
+        {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in, or a visitor writes or books a meeting.</p>}
         {list?.items.map((n) => (
           <DropdownMenuItem key={n.id} asChild>
             <Link href={notice(n).href} className="grid gap-0.5">
@@ -349,7 +360,7 @@ function UserMenu() {
   const router = useRouter();
   const install = useInstall();
   async function signOut() {
-    await turnOffPush().catch(() => {}); // this device is no longer mine
+    await turnOffPush(me.user.id).catch(() => {}); // this device is no longer mine
     await api('/v1/auth/sign-out', { method: 'POST' });
     router.replace('/sign-in');
   }

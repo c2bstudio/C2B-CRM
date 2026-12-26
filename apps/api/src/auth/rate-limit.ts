@@ -70,6 +70,16 @@ const perIpFormSends = new RateLimiterMemory({ keyPrefix: 'form_send_ip', points
 const perForm = new RateLimiterMemory({ keyPrefix: 'form', points: 60, duration: 60 });
 export const limitFormRead = (ip: string) => guard(() => perIpFormReads.consume(ip));
 export const limitFormSend = (ip: string) => guard(() => perIpFormSends.consume(ip));
+/** Pages are read by the web server for its visitors, so this is per page as well: someone calling us directly uses up only their own share. */
+const perLandingPage = new RateLimiterMemory({ keyPrefix: 'landing_page', points: 600, duration: 60 });
+const perIpVisits = new RateLimiterMemory({ keyPrefix: 'landing_visit_ip', points: 60, duration: 15 * 60 });
+export const limitLandingRead = (pageId: string, ip: string) => guard(() => perLandingPage.consume(`${ip}/${pageId}`));
+export const limitVisit = (ip: string) => guard(() => perIpVisits.consume(ip));
+/** Looking at free times while choosing one; each look is a database search. */
+const perIpBookingReads = new RateLimiterMemory({ keyPrefix: 'booking_read_ip', points: 300, duration: 15 * 60 });
+export const limitBookingRead = (ip: string) => guard(() => perIpBookingReads.consume(ip));
+const perIpBookingSends = new RateLimiterMemory({ keyPrefix: 'booking_send_ip', points: 20, duration: 10 * 60 });
+export const limitBookingSend = (ip: string) => guard(() => perIpBookingSends.consume(ip));
 export const limitForm = (formId: string) => guard(() => perForm.consume(formId));
 
 /** Web chat: per address, per conversation, and new conversations per widget, so a flood cannot fill an inbox. */

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useEffect, useState, type FormEvent } from 'react';
-import { ArrowDown, ArrowLeft, ArrowUp, Check, Copy, ExternalLink, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Trash2 } from 'lucide-react';
 import { FORM_CHOICE_TARGETS, FORM_TARGETS, updateFormInput, type CustomField, type Form, type FormField } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
@@ -15,6 +15,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useDirtyGuard } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { PutOnSite } from '../../put-on-site';
 
 export default function FormPage() {
   const { me } = useSession();
@@ -108,7 +109,7 @@ function Builder({ form, custom, canManage, onSaved }: { form: Form; custom: Cus
         {canManage && <Button variant="outline" disabled={busy} onClick={archive}>{form.archived ? 'Open again' : 'Archive'}</Button>}
       </header>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      {!form.archived && <PutOnSite form={form} />}
+      {!form.archived && <PutOnSite what="form" name={form.name} link={`/f/${form.id}`} code={`data-form="${form.id}"`} />}
       <form onSubmit={save} noValidate className="grid gap-6">
         <Card>
           <CardHeader><CardTitle className="text-base">Questions</CardTitle><CardDescription>Each answer is kept in the lead field it is for.</CardDescription></CardHeader>
@@ -166,38 +167,5 @@ function Builder({ form, custom, canManage, onSaved }: { form: Form; custom: Cus
         {canManage && <div className="flex items-center justify-end gap-3"><SavedNote show={saved} /><Button type="submit" disabled={busy || !dirty}>{busy ? 'Saving…' : 'Save form'}</Button></div>}
       </form>
     </>
-  );
-}
-
-function PutOnSite({ form }: { form: Form }) {
-  const [copied, setCopied] = useState<string | null>(null);
-  const origin = window.location.origin;
-  const link = `${origin}/f/${form.id}`;
-  const quoted = form.name.replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;');
-  const items = [
-    { key: 'embed', label: 'Code for your website', text: `<script src="${origin}/embed.js" data-form="${form.id}" data-title="${quoted}" async></script>` },
-    { key: 'link', label: 'Or share the form’s own page', text: link },
-  ];
-  async function copy(key: string, text: string) {
-    (document.getElementById(`copy-${key}`) as HTMLInputElement | null)?.select();
-    // Without clipboard access the text stays selected, ready to copy by hand.
-    await navigator.clipboard?.writeText(text).then(() => setCopied(key), () => {});
-  }
-  return (
-    <Card>
-      <CardHeader>
-        <CardTitle className="text-base">Put it on your website</CardTitle>
-        <CardDescription>Paste the code where the form should appear. A site with a strict content policy must allow {origin} for scripts and frames.</CardDescription>
-      </CardHeader>
-      <CardContent className="grid gap-4">
-        {items.map((i) => (
-          <div key={i.key} className="flex items-end gap-2">
-            <Field label={i.label} htmlFor={`copy-${i.key}`} className="min-w-0 flex-1"><Input id={`copy-${i.key}`} readOnly value={i.text} onFocus={(e) => e.target.select()} className="font-mono text-xs" /></Field>
-            <Button variant="outline" size="icon" aria-label={`Copy: ${i.label}`} onClick={() => void copy(i.key, i.text)}>{copied === i.key ? <Check /> : <Copy />}</Button>
-          </div>
-        ))}
-        <Button asChild variant="outline" className="w-fit"><a href={link} target="_blank" rel="noreferrer"><ExternalLink /> Open the form</a></Button>
-      </CardContent>
-    </Card>
   );
 }

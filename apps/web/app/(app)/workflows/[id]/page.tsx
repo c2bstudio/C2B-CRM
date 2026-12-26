@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowLeft, FlaskConical, Power, PowerOff, Trash2 } from 'lucide-react';
 import {
   createWorkflowInput, leadStatus, updateWorkflowInput, WORKFLOW_TEMPLATES, WORKFLOW_TRIGGERS,
-  type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type Workflow, type WorkflowTemplate, type WorkflowTest, type WorkflowTriggerKind,
+  type BookingPage, type CreateWorkflowInput, type Form, type Member, type Pipeline, type Tag, type UpdateWorkflowInput, type Workflow, type WorkflowTemplate, type WorkflowTest, type WorkflowTriggerKind,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Badge } from '@c2b/ui/badge';
@@ -176,7 +176,8 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
       : kind === 'lead_tagged' || kind === 'contact_tagged' ? { label: 'Which tag', any: 'Any tag', options: lists.tags.map((t) => [t.id, t.name]) }
         : kind === 'deal_stage' ? { label: 'Which stage', any: 'Any stage', options: lists.pipelines.flatMap((p) => p.stages.filter((s) => !s.archivedAt).map((s): [string, string] => [s.id, lists.pipelines.length > 1 ? `${p.name}: ${s.name}` : s.name])) }
           : kind === 'form_submitted' ? { label: 'Which form', any: 'Any form', options: lists.forms.filter((f) => !f.archived).map((f) => [f.id, f.name]) }
-            : null;
+            : kind === 'lead_booked' ? { label: 'Which booking page', any: 'Any booking page', options: lists.bookings.filter((b) => !b.archived).map((b) => [b.id, b.name]) }
+              : null;
   return (
     <Card>
       <CardHeader>
@@ -185,7 +186,7 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
       </CardHeader>
       <CardContent>
         <form method="post" noValidate onSubmit={(e) => { e.preventDefault(); if (!off) save(); }} className="grid min-w-0 gap-5">
-          {lists.failed && <Alert variant="destructive"><AlertTitle>Some of your tags, people, stages or forms did not load, so they cannot be picked. Reload the page to try again.</AlertTitle></Alert>}
+          {lists.failed && <Alert variant="destructive"><AlertTitle>Some of your tags, people, stages, forms or booking pages did not load, so they cannot be picked. Reload the page to try again.</AlertTitle></Alert>}
           <Field label="Name" htmlFor="w-name"><Input id="w-name" autoComplete="off" maxLength={100} placeholder="Call new leads" disabled={off} value={name} onChange={(e) => { setName(e.target.value); touch(); }} /></Field>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Starts when" htmlFor="w-kind">
@@ -222,13 +223,13 @@ function Editor({ workflow: w, template, canManage = true, locked = false, onDir
 
 /** What the pickers offer. One that fails leaves the others usable. */
 function useLists() {
-  const [lists, setLists] = useState({ tags: [] as Tag[], members: [] as Member[], pipelines: [] as Pipeline[], forms: [] as Form[], failed: false, loading: true });
+  const [lists, setLists] = useState({ tags: [] as Tag[], members: [] as Member[], pipelines: [] as Pipeline[], forms: [] as Form[], bookings: [] as BookingPage[], failed: false, loading: true });
   useEffect(() => {
     let live = true;
-    void Promise.allSettled([api<Tag[]>('/v1/tags'), api<Member[]>('/v1/members'), api<Pipeline[]>('/v1/pipelines'), api<Form[]>('/v1/forms')]).then(([t, m, p, f]) => {
+    void Promise.allSettled([api<Tag[]>('/v1/tags'), api<Member[]>('/v1/members'), api<Pipeline[]>('/v1/pipelines'), api<Form[]>('/v1/forms'), api<BookingPage[]>('/v1/booking-pages')]).then(([t, m, p, f, b]) => {
       if (!live) return;
       const value = <T,>(r: PromiseSettledResult<T[]>) => (r.status === 'fulfilled' ? r.value : []);
-      setLists({ tags: value(t), members: value(m), pipelines: value(p), forms: value(f), failed: [t, m, p, f].some((r) => r.status === 'rejected'), loading: false });
+      setLists({ tags: value(t), members: value(m), pipelines: value(p), forms: value(f), bookings: value(b), failed: [t, m, p, f, b].some((r) => r.status === 'rejected'), loading: false });
     });
     return () => { live = false; };
   }, []);

@@ -3,7 +3,7 @@
 import type { ReactNode } from 'react';
 import { ArrowDown, ArrowUp, Trash2 } from 'lucide-react';
 import {
-  WORKFLOW_ACTIONS, WORKFLOW_FIELDS, WORKFLOW_OPS, workingLeadStatus,
+  WEBHOOK_EVENTS, WORKFLOW_ACTIONS, WORKFLOW_FIELDS, WORKFLOW_OPS, workingLeadStatus,
   type Member, type Tag, type WorkflowOp, type WorkflowStepInput, type WorkflowSubject,
 } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
@@ -11,7 +11,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { STATUS_LABEL } from '../../leads/status';
-import { FIELD, OP, STEP } from '../words';
+import { FIELD, OP, STEP, SUBJECT } from '../words';
 
 type Kind = WorkflowStepInput['kind'];
 const UNITS = { minutes: 1, hours: 60, days: 1440 } as const;
@@ -53,6 +53,7 @@ export function toInput(d: Draft): unknown {
     case 'set_status': return { id, kind, status: d.status };
     case 'add_tag': return { id, kind, tagId: d.tagId };
     case 'assign_owner': return { id, kind, ownerId: d.ownerId };
+    case 'tell_webhooks': return { id, kind };
     case 'if': return { id, kind, field: d.field, op: d.op, value: d.op === 'set' || d.op === 'not_set' ? '' : d.value, then: d.then.map(toInput), else: d.else.map(toInput) };
   }
 }
@@ -123,6 +124,7 @@ function StepFields({ step: s, set, depth, ...shared }: Shared & { step: Draft; 
     case 'assign_owner': return row(<Field label="Owner" htmlFor={id('o')}><NativeSelect id={id('o')} value={s.ownerId} onChange={(e) => set({ ownerId: e.target.value })}>
       <option value="" disabled>Pick a person</option>{s.ownerId && !members.some((m) => m.userId === s.ownerId) && <option value={s.ownerId}>Someone not in the team</option>}{members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}
     </NativeSelect></Field>);
+    case 'tell_webhooks': return <p className="text-sm text-muted-foreground">Every webhook that listens for “{WEBHOOK_EVENTS['workflow.step'].label}” gets this {SUBJECT[subject].one}. Add one in Settings, API and webhooks.</p>;
     case 'if': {
       const fields = WORKFLOW_FIELDS[subject];
       const ops = WORKFLOW_OPS.filter((o) => fields[s.field] === 'number' || (o !== 'more' && o !== 'less'));

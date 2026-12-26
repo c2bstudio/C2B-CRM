@@ -3,6 +3,7 @@ import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, 
 import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, ListContactsQuery, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
 import { readContactRow, type ReadyContact } from './record-import.js';
 import { readCells } from '../leads/lead-import.js';
+import { savedRules, segmentWhere } from '../segments/segment-where.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
 import { DB } from '../tokens.js';
@@ -51,11 +52,16 @@ export class ContactsService {
     }
     const found = await this.inTenant(ctx, async (tx) => {
       const custom = await customFilter(tx, 'contact', contacts.custom, query.field, query.value);
-      return tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      const rules = query.segment ? await savedRules(tx, query.segment) : null;
+      if (rules) where.push(await segmentWhere(tx, rules));
+      const page = await tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
         .from(contacts)
         .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(contacts.createdAt), desc(contacts.id))
         .limit(query.limit + 1);
+      // A tag of the segment deleted just now would look like the end of the list.
+      if (rules && page.length <= query.limit) await segmentWhere(tx, rules);
+      return page;
     });
     const page = found.slice(0, query.limit);
     const last = page.at(-1);

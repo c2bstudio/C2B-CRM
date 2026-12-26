@@ -11,6 +11,7 @@ import { cn } from '@c2b/ui/utils';
 import { api } from '@/lib/api';
 import { initials } from '@/lib/initials';
 import { formatMoney } from '@/lib/money';
+import { useNow } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { TaskList, useTasks } from './task-list';
 
@@ -38,7 +39,7 @@ export default function Home() {
   // then never shown, and late answers for it are dropped.
   const [state, setState] = useState<{ ws: string; data: Data }>({ ws, data: {} });
   const data = state.ws === ws ? state.data : {};
-  const [now] = useState(() => new Date());
+  const now = new Date(useNow());
   const [attempt, setAttempt] = useState(0);
   /** Asks again for everything; what failed shows as loading meanwhile. */
   const retry = () => { setState({ ws, data: {} }); setAttempt((a) => a + 1); };

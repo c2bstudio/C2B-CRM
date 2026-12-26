@@ -30,7 +30,8 @@ function when(iso: string): string {
 
 /** "edited this contact: email, phone", "added a quote". */
 function describe(item: TimelineItem, entity: CustomEntity, recordId: string): string {
-  const [, verb = ''] = (item.action ?? '').split('.');
+  const [thing, verb = ''] = (item.action ?? '').split('.');
+  if (thing === 'meeting') return verb === 'missed' ? 'marked a meeting as missed' : `${verb} a meeting`;
   const type = item.subject?.type ?? entity;
   const self = type === entity && item.subject?.id === recordId;
   const what = self ? `this ${NOUN[type] ?? type}` : `a ${NOUN[type] ?? type}`;

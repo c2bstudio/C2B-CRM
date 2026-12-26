@@ -18,10 +18,14 @@ self.addEventListener('fetch', (event) => {
 // A push carries nothing: what is new comes from our own API, as the person signed in here.
 const API = new URL(location.href).searchParams.get('api');
 
-/** Never a name or a message: the next person at this device, or anyone near a locked phone, could read it. */
+/** Never a name, a time or a message: the next person at this device, or anyone near a locked phone, could read it. */
 function describe(n) {
   if (n.kind === 'lead_new') return { title: 'New lead', body: 'Open the app to see it.', url: `/leads/${n.lead.id}` };
   if (n.kind === 'message_new') return { title: 'New message', body: 'Open the app to read it.', url: `/inbox?c=${n.conversation.id}` };
+  if (n.booking) {
+    const title = { booking_new: 'New meeting', booking_moved: 'Meeting moved', booking_cancelled: 'Meeting cancelled' }[n.kind];
+    return { title, body: 'Open the app to see it.', url: '/meetings' };
+  }
   if (n.kind === 'support_reply') return { title: 'Your question was answered', body: 'Open the app to read it.', url: '/help' };
   if (n.kind !== 'task_due') throw new Error('newer than this worker');
   return { title: 'Task due', body: 'Open the app to see it.', url: '/tasks' };

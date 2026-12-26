@@ -185,6 +185,8 @@ export const listContactsQuery = z.object({
   /** One custom-field filter: the field's key and the value to match (text matches from the start). */
   field: z.optional(customKey),
   value: z.optional(z.string().check(z.trim(), z.minLength(1), z.maxLength(200))),
+  /** A saved segment: only the contacts in it now. */
+  segment: z.optional(z.uuid({ error: 'Invalid segment' })),
   /** Comma-separated tag ids (at most 20): records with any of them. */
   tags: z.optional(z.pipe(
     z.string().check(z.regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}){0,19}$/i, 'Up to 20 tag ids, separated by commas')),
@@ -1252,8 +1254,15 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'task_due'; task: Task }
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
+  | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
   | { kind: 'support_reply' });
-export interface NotificationList { unread: number; items: Notification[]; /** When this was looked up. */ asOf: string }
+export interface NotificationList {
+  unread: number; items: Notification[];
+  /** Open conversations with something I have not read, counted up to 100. */
+  chats: number;
+  /** When this was looked up. */
+  asOf: string;
+}
 /** `all` is said by a page that copes with kinds it does not know. One still open from before that gets the tasks only. */
 export const listNotificationsQuery = z.strictObject({ all: z.optional(z.literal('1')) });
 export type ListNotificationsQuery = z.infer<typeof listNotificationsQuery>;
@@ -1372,13 +1381,15 @@ const formFields = z.array(formField).check(
   z.refine((f) => new Set(f.map((x) => x.target)).size === f.length, 'Each field can be on a form once'),
   z.refine((f) => f.some((x) => x.target === 'name' && x.required), 'A form always asks for a name'),
 );
+/** A link visitors follow. The parser also takes `https:shop.in`, which a browser reads as a page of ours, so the slashes are asked for. */
+const webAddress = z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.regex(/^https:\/\//i, 'Enter a full address starting with https://'), z.maxLength(500));
 const formShape = {
   name: z.string().check(z.trim(), z.minLength(1, 'Name the form'), z.maxLength(100)),
   fields: formFields,
   buttonLabel: z.string().check(z.trim(), z.minLength(1, 'Enter the button text'), z.maxLength(40)),
   thankYou: z.string().check(z.trim(), z.minLength(1, 'Enter a thank-you message'), z.maxLength(500)),
   /** Where a visitor goes after sending, instead of the message. */
-  redirectUrl: nullable(z.url({ protocol: /^https$/, error: 'Enter a full address starting with https://' }).check(z.maxLength(500))),
+  redirectUrl: nullable(webAddress),
 };
 export const createFormInput = z.strictObject({ id: z.optional(z.uuid({ version: 'v7', error: 'Invalid id' })), name: formShape.name });
 export type CreateFormInput = z.infer<typeof createFormInput>;
@@ -1547,7 +1558,7 @@ export interface ExpensePage { items: Expense[]; nextCursor: string | null; tota
 // Workflows ---------------------------------------------------------------------
 /** What starts a workflow, and the kind of record it is then about. */
 export const WORKFLOW_TRIGGERS = {
-  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
+  lead_created: 'lead', form_submitted: 'lead', lead_status: 'lead', lead_tagged: 'lead', lead_booked: 'lead', contact_tagged: 'contact', deal_stage: 'deal', deal_won: 'deal',
   quote_sent: 'quote', project_done: 'project', invoice_overdue: 'invoice',
 } as const;
 export type WorkflowTriggerKind = keyof typeof WORKFLOW_TRIGGERS;
@@ -1563,12 +1574,12 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
 export const WORKFLOW_ACTIONS = {
-  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner'],
-  contact: ['create_task', 'add_tag', 'assign_owner'],
-  deal: ['create_task', 'assign_owner'],
-  quote: ['create_task'],
-  project: ['create_task'],
-  invoice: ['create_task'],
+  lead: ['create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  contact: ['create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  deal: ['create_task', 'assign_owner', 'tell_webhooks'],
+  quote: ['create_task', 'tell_webhooks'],
+  project: ['create_task', 'tell_webhooks'],
+  invoice: ['create_task', 'tell_webhooks'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
 
@@ -1585,6 +1596,7 @@ const simpleSteps = [
   z.strictObject({ id: stepId, kind: z.literal('set_status'), status: workingLeadStatus }),
   z.strictObject({ id: stepId, kind: z.literal('add_tag'), tagId: z.uuid({ version: 'v7', error: 'Pick a tag' }) }),
   z.strictObject({ id: stepId, kind: z.literal('assign_owner'), ownerId: z.uuid({ version: 'v7', error: 'Pick a person' }) }),
+  z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
 ] as const;
 type SimpleStep = z.infer<(typeof simpleSteps)[number]>;
 interface Condition<T> { id: string; kind: 'if'; field: string; op: WorkflowOp; value: string; then: T[]; else: T[] }
@@ -1605,7 +1617,7 @@ export const allWorkflowSteps = (steps: readonly WorkflowStepInput[]): WorkflowS
 
 const workflowTrigger = z.strictObject({
   kind: z.enum(Object.keys(WORKFLOW_TRIGGERS) as [WorkflowTriggerKind, ...WorkflowTriggerKind[]]),
-  /** Only this status, tag, stage or form; any when null. */
+  /** Only this status, tag, stage, form or booking page; any when null. */
   match: z.nullable(z.string().check(z.minLength(1), z.maxLength(100))),
 });
 export type WorkflowTrigger = z.infer<typeof workflowTrigger>;
@@ -1617,7 +1629,7 @@ export function workflowProblem(trigger: WorkflowTrigger, steps: readonly Workfl
   if (all.length > MAX_WORKFLOW_STEPS) return `Use at most ${MAX_WORKFLOW_STEPS} steps`;
   if (new Set(all.map((s) => s.id)).size !== all.length) return 'Two steps have the same id';
   if (trigger.match !== null) {
-    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'deal_stage'];
+    const byId: WorkflowTriggerKind[] = ['form_submitted', 'lead_tagged', 'contact_tagged', 'lead_booked', 'deal_stage'];
     if (trigger.kind === 'lead_status' ? !leadStatus.safeParse(trigger.match).success : !byId.includes(trigger.kind) || !z.uuid().safeParse(trigger.match).success) return 'Pick what starts it from the list';
   }
   for (const s of all) {
@@ -1703,8 +1715,8 @@ export const WORKFLOW_TEMPLATES: WorkflowTemplate[] = [
     trigger: { kind: 'project_done', match: null }, steps: [waitDays('wait', 3), taskStep('ask', 'Ask the client of {name} for a review', 1)],
   },
   { key: 'lead-reply', name: 'Reply to new leads', about: 'An email back to each new lead within a minute.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
-  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'booking calendars', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'booking-reminder', name: 'Remind people of their booking', about: 'A message the day before and an hour before.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
+  { key: 'no-show', name: 'Follow up on no-shows', about: 'A message with a link to book again when someone misses a meeting.', needs: 'email sending', trigger: { kind: 'lead_created', match: null }, steps: [] },
 ];
 
 export type WorkflowRunStatus = 'waiting' | 'done' | 'failed' | 'stopped';
@@ -1864,6 +1876,157 @@ export type ApplyStarterInput = z.infer<typeof applyStarterInput>;
 export interface StarterResult { pipelines: number; fields: number; tags: number; workflows: number }
 export interface SetupState { business: boolean; leads: boolean; workflow: boolean; sample: boolean }
 
+// Segments -------------------------------------------------------------------------------
+const days = z.number({ error: 'Enter a number of days' }).check(z.int(), z.minimum(1, 'At least 1 day'), z.maximum(3650, 'At most 3650 days'));
+const segmentCondition = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('tag'), op: z.enum(['is', 'is_not']), tagId: z.uuid({ error: 'Pick a tag' }) }),
+  z.strictObject({ kind: z.literal('owner'), op: z.enum(['is', 'is_not']), ownerId: z.nullable(z.uuid({ error: 'Pick a person' })) }),
+  z.strictObject({ kind: z.literal('filled'), op: z.enum(['is', 'is_not']), field: z.enum(['email', 'phone', 'company', 'source']) }),
+  z.strictObject({ kind: z.literal('source'), op: z.enum(['is', 'is_not']), value: z.string().check(z.trim(), z.minLength(1, 'Enter a source'), z.maxLength(100)) }),
+  z.strictObject({ kind: z.literal('custom'), op: z.enum(['is', 'is_not']), field: customKey, value: z.string().check(z.trim(), z.minLength(1, 'Enter a value'), z.maxLength(200)) }),
+  /** Added, or with anything in their history, in the last so many days. */
+  z.strictObject({ kind: z.enum(['added', 'active']), op: z.enum(['is', 'is_not']), days }),
+]);
+export type SegmentCondition = z.infer<typeof segmentCondition>;
+export const segmentRules = z.strictObject({ match: z.enum(['all', 'any']), conditions: z.array(segmentCondition).check(z.minLength(1, 'Add a condition'), z.maxLength(10, 'At most 10 conditions')) });
+export type SegmentRules = z.infer<typeof segmentRules>;
+const segmentName = z.string().check(z.trim(), z.minLength(1, 'Name the segment'), z.maxLength(100));
+export const createSegmentInput = z.strictObject({ id: v7Id, name: segmentName, rules: segmentRules });
+export type CreateSegmentInput = z.infer<typeof createSegmentInput>;
+export const updateSegmentInput = z.strictObject({ name: segmentName, rules: segmentRules, expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type UpdateSegmentInput = z.infer<typeof updateSegmentInput>;
+/** Deleting names what was on the screen, so nobody's change since goes with it. */
+export const deleteSeenQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type DeleteSeenQuery = z.infer<typeof deleteSeenQuery>;
+export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
+/** Who the rules match now: how many, and the newest few. */
+export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
+
+// Landing pages ------------------------------------------------------------------------
+const blockText = (max: number, message: string) => z.string().check(z.trim(), z.minLength(1, message), z.maxLength(max));
+const landingBlock = z.discriminatedUnion('kind', [
+  z.strictObject({ kind: z.literal('heading'), text: blockText(150, 'A heading is empty') }),
+  z.strictObject({ kind: z.literal('text'), text: blockText(3000, 'A text block is empty') }),
+  z.strictObject({ kind: z.literal('points'), items: z.array(blockText(200, 'A point is empty')).check(z.minLength(1, 'A list needs a point'), z.maxLength(12, 'At most 12 points in a list')) }),
+  z.strictObject({ kind: z.literal('quote'), text: blockText(600, 'A quote is empty'), by: z.string().check(z.trim(), z.maxLength(100)) }),
+  /** Goes to another landing page when `pageId` is set, else to `url`. */
+  z.strictObject({
+    kind: z.literal('button'), label: blockText(40, 'A button needs a label'), pageId: z.nullable(z.uuid({ error: 'Pick a page' })),
+    url: z.nullable(webAddress),
+  }).check(z.refine((b) => (b.pageId === null) !== (b.url === null), 'Say where the button goes')),
+  /** After sending, the visitor goes to `nextPageId`, or sees the form's own thank-you. */
+  z.strictObject({ kind: z.literal('form'), formId: z.uuid({ error: 'Pick a form' }), nextPageId: z.nullable(z.uuid({ error: 'Pick a page' })) }),
+  z.strictObject({ kind: z.literal('booking'), bookingPageId: z.uuid({ error: 'Pick a booking page' }) }),
+]);
+export type LandingBlock = z.infer<typeof landingBlock>;
+const landingTitle = blockText(100, 'Name the page');
+export const createLandingPageInput = z.strictObject({ id: v7Id, title: landingTitle });
+export type CreateLandingPageInput = z.infer<typeof createLandingPageInput>;
+export const updateLandingPageInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  title: z.optional(landingTitle),
+  description: z.optional(z.string().check(z.trim(), z.maxLength(200))),
+  blocks: z.optional(z.array(landingBlock).check(z.maxLength(40, 'At most 40 blocks'))),
+  /** true puts the saved page in front of visitors, false takes it away. */
+  published: z.optional(z.boolean()),
+});
+export type UpdateLandingPageInput = z.infer<typeof updateLandingPageInput>;
+export interface LandingPageSummary {
+  id: string; title: string; publishedAt: string | null;
+  /** In the last 30 days: visits, and leads that came from the page. */
+  visits: number; leads: number;
+}
+export interface LandingPage extends LandingPageSummary {
+  description: string; blocks: LandingBlock[]; revision: number;
+  /** Published, but edited since. */
+  changed: boolean;
+}
+export interface PublicLandingPage { id: string; businessName: string; title: string; description: string; blocks: LandingBlock[] }
+
+// Booking pages and meetings -------------------------------------------------------------
+const dayHours = z.array(z.tuple([z.number().check(z.int(), z.minimum(0), z.maximum(1440)), z.number().check(z.int(), z.minimum(0), z.maximum(1440))])).check(
+  z.maxLength(5, 'At most 5 spells a day'),
+  z.refine((d) => d.every(([from, to], i) => from < to && (i === 0 || from >= d[i - 1]![1])), 'Each spell must end after it starts, and start after the one before ends'),
+);
+const bookingQuestion = z.strictObject({ label: z.string().check(z.trim(), z.minLength(1, 'Enter the question'), z.maxLength(200)), required: z.boolean() });
+export type BookingQuestion = z.infer<typeof bookingQuestion>;
+const minutes = (min: number, max: number, what: string) => z.number({ error: what }).check(z.int(what), z.minimum(min, what), z.maximum(max, what));
+const bookingPageName = z.string().check(z.trim(), z.minLength(1, 'Name the page'), z.maxLength(100));
+export const createBookingPageInput = z.strictObject({ id: v7Id, name: bookingPageName });
+export type CreateBookingPageInput = z.infer<typeof createBookingPageInput>;
+export const updateBookingPageInput = z.strictObject({
+  expectedRevision: z.number().check(z.int(), z.minimum(0)),
+  name: z.optional(bookingPageName),
+  description: nullable(z.string().check(z.maxLength(1000))),
+  ownerId: z.optional(z.uuid({ error: 'Pick a person' })),
+  durationMin: z.optional(minutes(5, 480, 'A meeting lasts 5 minutes to 8 hours')),
+  bufferMin: z.optional(minutes(0, 240, 'The gap is at most 4 hours')),
+  noticeMin: z.optional(minutes(0, 43200, 'Notice is at most 30 days')),
+  daysAhead: z.optional(minutes(1, 180, 'Between 1 and 180 days ahead')),
+  maxPerDay: z.optional(z.nullable(minutes(1, 50, 'Between 1 and 50 meetings a day'))),
+  timeZone: z.optional(z.string().check(z.refine(isTimeZone, 'Pick a time zone from the list'))),
+  /** Monday to Sunday, in minutes of the day. */
+  hours: z.optional(z.array(dayHours).check(z.length(7))),
+  questions: z.optional(z.array(bookingQuestion).check(z.maxLength(10, 'At most 10 questions'))),
+  location: nullable(z.string().check(z.maxLength(500))),
+  archived: z.optional(z.boolean()),
+});
+export type UpdateBookingPageInput = z.infer<typeof updateBookingPageInput>;
+export interface BookingPage {
+  id: string; name: string; description: string | null; ownerId: string | null; ownerName: string | null;
+  durationMin: number; bufferMin: number; noticeMin: number; daysAhead: number; maxPerDay: number | null;
+  timeZone: string; hours: [number, number][][]; questions: BookingQuestion[]; location: string | null;
+  revision: number; archived: boolean; upcoming: number;
+}
+export type BookingStatus = 'booked' | 'cancelled' | 'no_show';
+/** A meeting as the team sees it. */
+export interface Booking {
+  id: string; pageName: string; startsAt: string; endsAt: string; status: BookingStatus; cancelledBy: 'visitor' | 'team' | null;
+  name: string; email: string; phone: string | null; answers: { question: string; answer: string }[]; timeZone: string;
+  /** The same person has another meeting in this time, which can happen when someone left and theirs were passed on. */
+  overlaps: boolean;
+  ownerName: string | null; link: { entity: 'contact' | 'lead'; id: string }; revision: number;
+}
+export interface BookingList { items: Booking[]; nextCursor: string | null }
+export const listBookingsQuery = z.strictObject({ when: z._default(z.enum(['upcoming', 'past']), 'upcoming'), cursor: z.optional(z.string().check(z.maxLength(200))) });
+export type ListBookingsQuery = z.infer<typeof listBookingsQuery>;
+export const setBookingStatusInput = z.strictObject({ status: z.enum(['cancelled', 'no_show']), expectedRevision: z.number().check(z.int(), z.minimum(0)) });
+export type SetBookingStatusInput = z.infer<typeof setBookingStatusInput>;
+
+/** A booking page as its visitor sees it. */
+export interface PublicBookingPage {
+  id: string; name: string; businessName: string; host: string | null; description: string | null;
+  durationMin: number; daysAhead: number; timeZone: string; questions: BookingQuestion[]; started: string;
+}
+export const bookingTimesQuery = z.strictObject({ from: isoDate, to: isoDate });
+export type BookingTimesQuery = z.infer<typeof bookingTimesQuery>;
+export interface BookingTimes { times: string[] }
+export const makeBookingInput = z.strictObject({
+  /** Made by the page for this booking, so sending twice books once. */
+  id: v7Id,
+  started: z.string().check(z.maxLength(100)),
+  homepage: z.optional(z.string().check(z.maxLength(500))),
+  startsAt: z.iso.datetime({ error: 'Pick a time' }),
+  name: intakeLeadInput.shape.name,
+  email,
+  phone: intakeLeadInput.shape.phone,
+  answers: z.array(z.string().check(z.maxLength(1000, 'Keep each answer under 1000 characters'))).check(z.maxLength(10)),
+  timeZone: z.string().check(z.refine(isTimeZone, 'Unknown time zone')),
+  attribution: intakeLeadInput.shape.attribution,
+});
+export type MakeBookingInput = z.infer<typeof makeBookingInput>;
+/** Whoever has the token may see, move and cancel the meeting. */
+const bookingToken = { id: z.uuid({ error: 'Invalid id' }), token: z.string().check(z.maxLength(100)) };
+export const openBookingInput = z.strictObject(bookingToken);
+export type OpenBookingInput = z.infer<typeof openBookingInput>;
+export const moveBookingInput = z.strictObject({ ...bookingToken, startsAt: z.iso.datetime({ error: 'Pick a time' }) });
+export type MoveBookingInput = z.infer<typeof moveBookingInput>;
+/** A meeting as its visitor sees it. */
+export interface BookingReceipt {
+  id: string; token: string; startsAt: string; endsAt: string; status: BookingStatus; name: string; location: string | null;
+  pageId: string; pageName: string; businessName: string; host: string | null;
+}
+
 // Agency mode --------------------------------------------------------------------------
 /** What a snapshot holds: how a workspace is set up, never its records. */
 export interface SetupContent {
@@ -1974,8 +2137,9 @@ export const WEBHOOK_EVENTS = {
   'invoice.void': { label: 'Invoice voided', resource: 'invoices' },
   'task.created': { label: 'New task', resource: 'tasks' },
   'task.completed': { label: 'Task done', resource: 'tasks' },
-  // Conversations are not in the API, so a key cannot ask for these.
+  // Conversations and workflows are not in the API, so a key cannot ask for these.
   'message.received': { label: 'New chat message from a visitor', resource: null },
+  'workflow.step': { label: 'A workflow tells your webhooks', resource: null },
 } as const satisfies Record<string, { label: string; resource: ApiResource | null }>;
 export type WebhookEvent = keyof typeof WEBHOOK_EVENTS;
 

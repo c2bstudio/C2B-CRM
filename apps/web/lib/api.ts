@@ -44,7 +44,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
 }
 
 /** Creates a record under the id we made. When an earlier try with other values was saved but its answer was lost, gives that one. */
-export async function create<T>(path: string, body: { id?: string }): Promise<T> {
+export async function create<T>(path: string, body: { id?: string; [field: string]: unknown }): Promise<T> {
   try {
     return await api<T>(path, { method: 'POST', body });
   } catch (err) {

@@ -3,6 +3,9 @@
 import { useEffect, useRef } from 'react';
 import { follow } from './api';
 
+/** Sent on the window when something was read or came in, so the bell and the menu count again. */
+export const NOTICES_CHANGED = 'c2b-notices';
+
 /**
  * Calls onChange whenever the server says something changed, and once on every
  * (re)connect, so nothing missed while away stays missed. Only while the tab is
