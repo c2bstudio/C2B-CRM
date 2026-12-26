@@ -146,7 +146,8 @@ create function file_claim(p_limit integer) returns table (id uuid, workspace_id
   set search_path = public, pg_temp
   as $$
     with given_up as (
-      update files f set status = 'blocked', blocked_for = 'unchecked' where f.status = 'checking' and f.deleted_at is null and f.next_at <= now() and f.attempts >= 8
+      update files f set status = 'blocked', blocked_for = 'unchecked' where f.id in (
+        select x.id from files x where x.status = 'checking' and x.deleted_at is null and x.next_at <= now() and x.attempts >= 8 order by x.next_at limit 20 for update skip locked)
     ), due as (
       select x.id from files x where x.status = 'checking' and x.deleted_at is null and x.next_at <= now() and x.attempts < 8 order by x.next_at limit least(p_limit, 20) for update skip locked
     )

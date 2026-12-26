@@ -4,9 +4,9 @@ import { readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
 import { asJobRunner, type Db, type Tx } from './tenant.js';
 
-/** Why one more email may not go out today, or null when it may (migration 0052). */
-export async function emailLimit(tx: Tx, kind: 'workflow' | 'hand', to: string): Promise<'address' | 'day' | null> {
-  const { rows: [r] } = (await tx.execute(sql`select email_limit(${kind === 'workflow'}, ${to}::citext) as why`)) as unknown as { rows: { why: 'address' | 'day' | null }[] };
+/** Why one more email may not go out today, or null when it may (migration 0052). `own` leaves out what others sent, for a preview. */
+export async function emailLimit(tx: Tx, kind: 'workflow' | 'hand', to: string, own = false): Promise<'address' | 'day' | null> {
+  const { rows: [r] } = (await tx.execute(sql`select email_limit(${kind === 'workflow'}, ${to}::citext, ${own}) as why`)) as unknown as { rows: { why: 'address' | 'day' | null }[] };
   return r!.why;
 }
 

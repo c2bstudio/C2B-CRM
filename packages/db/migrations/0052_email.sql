@@ -232,7 +232,7 @@ begin
   -- A meeting within a day was confirmed just now; a reminder would say the same again.
   if p_reminder is not null and b.status = 'booked' and b.starts_at > now() + interval '25 hours'
     -- Ten a day as well, counted on the day they go out.
-    and (select count(*) filter (where e.workspace_id = b.workspace_id) < 10 and count(*) < 30 from emails e where e.to_email = b.email and e.kind = 'booking_reminder' and e.status = 'pending'
+    and (select count(*) filter (where e.workspace_id = b.workspace_id) < 10 and count(*) < 30 from emails e where e.to_email = b.email and e.kind = 'booking_reminder' and e.status in ('pending', 'sent')
       and e.next_at > b.starts_at - interval '2 days' and e.next_at < b.starts_at) then
     insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, next_at)
       values (md5(b.id::text || '.' || b.revision || '.reminder')::uuid, b.workspace_id, 'booking_reminder', b.email, p_reminder_subject, p_reminder, b.id, b.starts_at - interval '24 hours') on conflict (id) do nothing;
@@ -299,9 +299,10 @@ end $$;
  * so one stranger with a free workspace cannot use up what a business may send its own client), 200 a day written by hand,
  * 500 a day by workflows. All workspaces share one sender, and anyone may sign up or type an address into a form.
  * Counted for the workspace and for the person, who may have many or have left one; one at a time until the caller's transaction ends.
- * Meetings count their own (booking_email).
+ * Meetings count their own (booking_email). With p_own only what this workspace and person sent counts: a look that sends
+ * nothing must not tell what others wrote to the address.
  */
-create function email_limit(p_workflow boolean, p_to citext) returns text
+create function email_limit(p_workflow boolean, p_to citext, p_own boolean) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -312,7 +313,7 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('emails:' || ws::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('emails-by:' || me::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('emails-to:' || lower(p_to::text), 0));
-  if (select count(*) filter (where e.workspace_id = ws or e.sent_by = me) >= 10 or count(*) >= 30 from emails e where e.to_email = p_to and e.created_at > now() - interval '1 day'
+  if (select count(*) filter (where e.workspace_id = ws or e.sent_by = me) >= 10 or (not p_own and count(*) >= 30) from emails e where e.to_email = p_to and e.created_at > now() - interval '1 day'
       and e.sent_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow) then return 'address'; end if;
   if greatest(
     (select count(*) from emails e where e.workspace_id = ws and e.created_at > now() - interval '1 day' and e.sent_by is not null and e.kind <> 'campaign' and (e.kind = 'workflow') = p_workflow),
@@ -397,7 +398,7 @@ alter function email_stopped(uuid, citext, boolean) owner to auth_definer;
 alter function email_expire() owner to auth_definer;
 alter function email_claim(integer) owner to auth_definer;
 alter function email_finish(uuid, integer, text, text, boolean) owner to auth_definer;
-alter function email_limit(boolean, citext) owner to auth_definer;
+alter function email_limit(boolean, citext, boolean) owner to auth_definer;
 alter function portal_link_mail_follow() owner to auth_definer;
 alter function email_feedback(text, citext, text, uuid) owner to auth_definer;
 alter function email_unsubscribe(uuid) owner to auth_definer;
@@ -409,9 +410,9 @@ alter function auth_reset_open(text) owner to auth_definer;
 alter function auth_reset_password(text, text, inet) owner to auth_definer;
 alter function email_sweep() owner to auth_definer;
 alter function lock_pages_of_leaver() owner to auth_definer;
-revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), email_limit(boolean, citext), portal_link_mail_follow(),
+revoke all on function email_stopped(uuid, citext, boolean), email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), email_limit(boolean, citext, boolean), portal_link_mail_follow(),
   booking_email(uuid, text, jsonb, text, jsonb), booking_emails_follow(), workflows_on_missed(), auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text),
   auth_reset_password(text, text, inet), email_sweep(), lock_pages_of_leaver() from public;
 grant execute on function email_expire(), email_claim(integer), email_finish(uuid, integer, text, text, boolean), email_sweep() to job_runner;
-grant execute on function email_limit(boolean, citext), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
+grant execute on function email_limit(boolean, citext, boolean), email_feedback(text, citext, text, uuid), email_unsubscribe(uuid), booking_email(uuid, text, jsonb, text, jsonb),
   auth_forgot_password(citext, text, uuid, uuid, text, jsonb), auth_reset_open(text), auth_reset_password(text, text, inet) to app_user;

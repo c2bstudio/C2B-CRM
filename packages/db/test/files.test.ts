@@ -169,6 +169,13 @@ describe('checking', () => {
     }, go));
     expect(await state(id)).toMatchObject({ status: 'ready', attempts: 4 });
     expect([...bucket]).toEqual([[`files/${a.workspaceId}/${id}-4`, other]]);
+    // A try that stopped right after storing its copy: the next one takes it away.
+    const left = await upload(PNG);
+    await asJobRunner(db, (tx) => tx.execute(sql`select * from file_claim(1)`));
+    bucket.set(`files/${a.workspaceId}/${left}-1`, PNG);
+    await pg.query('update files set next_at = now() where id = $1', [left]);
+    await checkFiles(db, storage, clean, go);
+    expect([...bucket.keys()]).toEqual([`files/${a.workspaceId}/${id}-4`, `files/${a.workspaceId}/${left}-2`]);
   });
 
   it('stores nothing after its turn, and blocks a file that stopped eight workers', async () => {

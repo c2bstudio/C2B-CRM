@@ -46,9 +46,14 @@ jobs:
       S3_BUCKET: ${{ vars.S3_BUCKET }}
       S3_ACCESS_KEY_ID: ${{ secrets.S3_ACCESS_KEY_ID }}
       S3_SECRET_ACCESS_KEY: ${{ secrets.S3_SECRET_ACCESS_KEY }}
+      S3_API_ACCESS_KEY_ID: ${{ secrets.S3_API_ACCESS_KEY_ID }}
+      S3_API_SECRET_ACCESS_KEY: ${{ secrets.S3_API_SECRET_ACCESS_KEY }}
       SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
       GIT_SHA: ${{ github.sha }}
     steps:
+      - name: The API and the worker each have a storage key of their own
+        if: vars.S3_BUCKET != ''
+        run: test -n "$S3_API_SECRET_ACCESS_KEY" && test -n "$S3_API_ACCESS_KEY_ID" && test "$S3_API_ACCESS_KEY_ID" != "$S3_ACCESS_KEY_ID"
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4

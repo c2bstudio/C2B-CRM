@@ -72,11 +72,15 @@ Both regions belong to one AWS account. Should Amazon pause the whole account, p
 
 Files on records go to a private bucket: Amazon S3, or anything that speaks it, such as Cloudflare R2. They are off until `S3_BUCKET` is set, and the Files panel then stays hidden.
 
-1. Make a private bucket (block all public access) **without versioning**, with encryption at rest, and a key that may only read, write and delete objects in it (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`). `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`. A bucket with versioning keeps a copy of everything that is deleted; if it ever had it on, add a lifecycle rule that expires noncurrent versions after one day.
-2. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
-3. Add a lifecycle rule that deletes everything under `incoming/` after one day.
-4. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.
-5. Deploy the web app again: its security policy names the bucket's address.
+1. Make a private bucket (block all public access) **without versioning**, with encryption at rest. `S3_ENDPOINT` is the address without the bucket, like `https://s3.ap-south-1.amazonaws.com` or `https://<account>.r2.cloudflarestorage.com`; `S3_REGION` is `ap-south-1` or, for R2, `auto`. A bucket with versioning keeps a copy of everything that is deleted; if it ever had it on, add a lifecycle rule that expires noncurrent versions after one day.
+2. Make two keys, so that whoever got hold of the API could not swap or delete files that were checked. The deploy stops when they are the same.
+   - The worker's (`S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`): `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on `arn:aws:s3:::<bucket>/*`, and `s3:ListBucket` on `arn:aws:s3:::<bucket>` (without it, S3 does not say that an upload is missing).
+   - The API's (`S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY`): only `s3:PutObject` on `arn:aws:s3:::<bucket>/incoming/*` and `s3:GetObject` on `arn:aws:s3:::<bucket>/files/*`.
+   - Use Amazon S3 for real client files: a lasting key of Cloudflare R2 is limited to a bucket, not to a folder or to writing only.
+3. Allow the web app in the bucket's CORS rules: origin `WEB_ORIGIN`, method `PUT`, header `content-type`.
+4. Add a lifecycle rule that deletes everything under `incoming/` after one day.
+5. Start ClamAV (`kamal accessory boot clamav`) and wait until it is ready before setting `S3_BUCKET`: `kamal accessory logs clamav` ends with `clamd started`, and `kamal app exec --roles job --reuse "getent hosts c2b-crm-api-clamav"` prints an address. In production the worker opens no file without it.
+6. Deploy the web app again: its security policy names the bucket's address.
 
 The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
@@ -123,7 +127,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

@@ -122,7 +122,7 @@ export class WorkflowsService {
       const record = await loadWorkflowRecord(tx, WORKFLOW_TRIGGERS[workflow.trigger.kind], recordId);
       if (!record) throw notFound('Record');
       const person = await workflowPerson(tx, record);
-      if (person?.email && !person.stopped) person.full = await emailLimit(tx, 'workflow', person.email);
+      if (person?.email && !person.stopped) person.full = await emailLimit(tx, 'workflow', person.email, true);
       return { recordName: record.name, steps: previewWorkflow(workflow.steps, record, person) };
     });
   }

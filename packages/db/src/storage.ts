@@ -140,19 +140,24 @@ export async function checkFiles(db: Db, s: StorageSetup, scan: VirusScan | null
     const drop = (url: URL) => call(s, go, 'DELETE', url).then((x) => x.body?.cancel(), () => {});
     // A blocked or copied upload is not needed any more, unless another try has taken over and still reads it; if this fails, the bucket's own rule clears incoming/ after a day.
     if (r!.counted && result !== 'retry') await drop(incomingUrl(s, f.workspace_id, f.id));
-    // A copy nobody will open. If this fails, it goes with the file.
+    // Copies nobody will open: its own when it does not count, and those of tries that stopped before. If this fails, they go with the file.
     if (result === 'retry' || (result === 'ready' && !r!.counted)) await drop(copyUrl(s, f.workspace_id, f.id, f.attempt));
+    else if (result === 'ready') for (let n = 1; n < f.attempt; n++) await drop(copyUrl(s, f.workspace_id, f.id, n));
   }
   return due.length;
 }
 
 /** Takes deleted files out of the bucket. Answers how many it tried. */
 export async function removeFiles(db: Db, s: StorageSetup, go: StorageFetch = fetch): Promise<number> {
+  const began = Date.now();
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from file_removal_claim(20)`))) as unknown as { rows: { file_id: string; workspace_id: string; copies: number; attempt: number }[] };
   await Promise.all(due.map(async (f) => {
     try {
       const urls = [incomingUrl(s, f.workspace_id, f.file_id), ...Array.from({ length: f.copies }, (_, i) => copyUrl(s, f.workspace_id, f.file_id, i + 1))];
-      const answers = await Promise.all(urls.map((url) => call(s, go, 'DELETE', url)));
+      // Not after its turn: another worker may have finished, and a new upload have the same id by now.
+      const at = new Date();
+      if (at.getTime() - began > 5 * 60_000) return;
+      const answers = await Promise.all(urls.map((url) => call(s, go, 'DELETE', url, undefined, undefined, at)));
       if (answers.every((r) => r.ok || r.status === 404)) await asJobRunner(db, (tx) => tx.execute(sql`select file_removed(${f.file_id}::uuid, ${f.attempt})`));
     } catch { /* it stays queued and is tried again later */ }
   }));

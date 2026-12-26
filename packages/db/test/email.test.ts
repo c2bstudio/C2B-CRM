@@ -372,6 +372,8 @@ it('stops at ten a day to one address, and at a number a day for the workspace, 
     await pg.query(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_by) select gen_random_uuid(), $1, 'document', 'all@client.test', 'x', '{}', $2 from generate_series(1, 10)`, [w.workspaceId, w.ownerId]);
   }
   expect([await limit('hand', 'All@client.test', b), await limit('workflow', 'all@client.test', b)]).toEqual(['address', null]);
+  // A preview says nothing of what others sent.
+  expect(await as(b.ownerId, (tx) => emailLimit(tx, 'hand', 'all@client.test', true), b)).toBeNull();
   await pg.query(`update emails set status = 'cancelled', content = null where status = 'pending'`);
 });
 
