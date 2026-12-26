@@ -2008,6 +2008,12 @@ export const plans = pgTable('plans', {
   check('plans_workspaces_check', sql`workspaces > 0`),
 ]);
 
+/** From when people have to confirm their address (migration 0057). */
+export const signUpState = pgTable('sign_up_state', {
+  onlyOne: boolean('only_one').primaryKey().default(true),
+  confirmFrom: ts('confirm_from'),
+}, () => [check('sign_up_state_only_one_check', sql`only_one`)]);
+
 export const billingState = pgTable('billing_state', {
   onlyOne: boolean('only_one').primaryKey().default(true),
   enforcedUntil: ts('enforced_until'),
@@ -2177,5 +2183,5 @@ export const tables = {
   webhooks, webhookDeliveries, pushSubscriptions, productOperator,
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
-  plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
+  plans, signUpState, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
 };

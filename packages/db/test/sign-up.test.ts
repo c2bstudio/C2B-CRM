@@ -107,6 +107,17 @@ it('switches off what only the trial allowed, also for someone who pays for a sm
   expect((await pg.query<{ n: number }>('select count(*)::int as n from workflows where workspace_id = $1 and live_version is not null', [b.workspaceId])).rows[0]!.n).toBe(5);
 });
 
+it('asks for a confirmed address from the first sign-up that can send a link', async () => {
+  const { db: own, pg: fresh } = await testDb();
+  const early = await seedWorkspaceWithOwner(own, 'Early');
+  const mail = async (w: typeof a) => (await fresh.query<{ status: string }>(`insert into emails (id, workspace_id, kind, to_email, subject, content) values (gen_random_uuid(), $1, 'document', 'c@client.test', 'Hi', '{}') returning status`, [w.workspaceId])).rows[0]!.status;
+  expect(await mail(early)).toBe('pending');
+  await fresh.query("update users set created_at = created_at - interval '5 minutes'");
+  const [first, same] = [await seedWorkspaceWithOwner(own, 'First'), await seedWorkspaceWithOwner(own, 'Same')];
+  await withTenant(own, { workspaceId: first.workspaceId, actorId: first.ownerId }, (tx) => tx.execute(sql`select verify_email_start(${'1'.repeat(64)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm', '{}'::jsonb)`));
+  expect([await mail(early), await mail(first), await mail(same)]).toEqual(['pending', 'suppressed', 'suppressed']);
+});
+
 it('gives up a link to confirm an address once it no longer works', async () => {
   const add = async (minutes: number) => (await pg.query<{ id: string }>(`insert into emails (id, workspace_id, kind, to_email, subject, content, created_at, next_at) values (gen_random_uuid(), $1, 'verify_email', 'late@x.test', 'Confirm', '{}'::jsonb, now() - make_interval(mins => $2::int), now()) returning id`, [a.workspaceId, minutes])).rows[0]!.id;
   const [old, fresh] = [await add(61), await add(50)];

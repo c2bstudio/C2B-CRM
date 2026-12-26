@@ -11,6 +11,28 @@ drop policy users_insert_self on users;
 create policy users_insert_self on users for insert to app_user
   with check (id = app_actor_id() and email_verified_at is null);
 
+-- From when an address has to be confirmed: the first sign-up that asks for it. Until then the version before this one
+-- may still be serving people, who would be held to a link it never sends.
+create table sign_up_state (
+  only_one boolean primary key default true check (only_one),
+  confirm_from timestamptz
+);
+insert into sign_up_state default values;
+alter table sign_up_state enable row level security;
+alter table sign_up_state force row level security;
+grant select, update on sign_up_state to auth_definer;
+create policy auth_definer_all on sign_up_state to auth_definer using (true) with check (true);
+
+/** Whether a workspace has an owner who confirmed their address, or never had to. */
+create function owner_confirmed(p_workspace uuid) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from memberships m join users u on u.id = m.user_id cross join sign_up_state s
+      where m.workspace_id = p_workspace and m.role = 'owner' and u.deleted_at is null
+        and (u.email_verified_at is not null or s.confirm_from is null or u.created_at < s.confirm_from))
+  $$;
+
 alter table agencies add column trial_done boolean not null default false,
   add constraint ck_agencies_trial_done check (not trial_done or trial_plan is not null);
 create index idx_agencies_trial on agencies (trial_ends_at) where trial_plan is not null and not trial_done;
@@ -59,6 +81,8 @@ begin
   select x.* into u from users x where x.id = app_actor_id() and x.deleted_at is null for no key update;
   if not found or app_role() is null then return 'done'; end if;
   if u.email_verified_at is not null then return 'done'; end if;
+  -- A minute back, for whoever signed up at the same moment.
+  update sign_up_state s set confirm_from = now() - interval '1 minute' where s.confirm_from is null;
   delete from email_verifications v where v.user_id = u.id and v.expires_at <= now();
   if (select count(*) from email_verifications v where v.user_id = u.id) >= 3 then return 'wait'; end if;
   insert into email_verifications (id, workspace_id, user_id, token_hash, expires_at) values (p_id, app_workspace_id(), u.id, p_token_hash, now() + interval '1 hour');
@@ -101,9 +125,7 @@ create function emails_need_owner() returns trigger
 declare
   starts timestamptz;
 begin
-  if new.kind = any (array['password_reset', 'verify_email', 'billing']) or new.status <> 'pending' or exists (
-    select from memberships m join users u on u.id = m.user_id where m.workspace_id = new.workspace_id and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null
-  ) then return new; end if;
+  if new.kind = any (array['password_reset', 'verify_email', 'billing']) or new.status <> 'pending' or owner_confirmed(new.workspace_id) then return new; end if;
   if new.created_by is not null then
     raise exception using errcode = 'CP002', message = 'Confirm your own email address first. The link is in the email we sent you when you signed up.';
   end if;
@@ -126,7 +148,7 @@ create function emails_let_go(p_workspace uuid) returns void
   set search_path = public, pg_temp
   as $$
 begin
-  if not exists (select from memberships m join users u on u.id = m.user_id where m.workspace_id = p_workspace and m.role = 'owner' and u.email_verified_at is not null and u.deleted_at is null) then return; end if;
+  if not owner_confirmed(p_workspace) then return; end if;
   -- The confirmation goes out now; a reminder within a day would say the same again.
   update emails e set status = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then 'cancelled' else e.status end,
       content = case when e.kind = 'booking_reminder' and b.starts_at <= now() + interval '25 hours' then null else e.content end,
@@ -208,9 +230,10 @@ begin
   return gone;
 end $$;
 
-revoke all on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_owner_confirmed(), trials_end() from public;
+revoke all on function owner_confirmed(uuid), trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet), emails_need_owner(), emails_let_go(uuid), emails_owner_confirmed(), trials_end() from public;
 grant execute on function trial_begin(), verify_email_start(text, uuid, uuid, text, jsonb), verify_email(text, inet) to app_user, auth_definer;
 grant execute on function trials_end() to job_runner;
+alter function owner_confirmed(uuid) owner to auth_definer;
 alter function trial_begin() owner to auth_definer;
 alter function verify_email_start(text, uuid, uuid, text, jsonb) owner to auth_definer;
 alter function verify_email(text, inet) owner to auth_definer;
