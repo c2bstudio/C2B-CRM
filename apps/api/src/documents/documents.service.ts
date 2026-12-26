@@ -81,8 +81,13 @@ export class DocumentsService {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
       const table = kind === 'invoice' ? invoices : quotes;
-      const [row] = await tx.update(table).set({ template }).where(and(eq(table.id, id), isNull(table.deletedAt))).returning({ id: table.id });
-      if (!row) throw notFound();
+      const it = and(eq(table.id, id), isNull(table.deletedAt));
+      const [row] = await tx.update(table).set({ template }).where(and(it, sql`${table.template} is distinct from ${template}`)).returning({ id: table.id });
+      if (!row) {
+        // The same layout again writes nothing, so an open page is not made stale by it.
+        if (!(await tx.select({ id: table.id }).from(table).where(it)).length) throw notFound();
+        return;
+      }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.updated`, meta, { type: kind, id, diff: { fields: ['template'] } });
     });
   }
@@ -144,15 +149,14 @@ export class DocumentsService {
       throw new ConflictException({ error: { code: 'check_address', address: to.email,
         message: `This ${what} was made out to ${doc.buyer?.name ?? 'nobody'}${then ? ` at ${then}` : ', without an email address'}. The contact's address is ${to.email} now. Send it there?` } });
     }
-    const queued = await this.email.queue(tx, ctx, {
+    // False when too many went out today: the link is still made, to send by hand.
+    return this.email.queue(tx, ctx, {
       kind: 'document', to: to.email, aboutId: link.id, subject: `Your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}`,
       content: {
         heading: doc.title, lines: [`Hi ${to.name},`, `Here is your ${what}${doc.number ? ` ${doc.number}` : ''} from ${doc.seller.name}. You can read, print or save it from the link below.`],
         button: { label: `Open the ${what}`, url }, note: `The link works until ${link.expiresAt.toLocaleDateString('en-IN', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'Asia/Kolkata' })}.`,
       },
     });
-    if (!queued) throw new ConflictException({ error: { code: 'email_limit', message: 'Too many emails went out today. Make a link without emailing it, and send it yourself.' } });
-    return true;
   }
 
   /** Turning off a link that is already off changes nothing. */

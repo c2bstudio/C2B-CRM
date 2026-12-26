@@ -37,12 +37,19 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
   const [busy, setBusy] = useState(false);
   const now = useNow();
   const gen = useRef(0);
-  const load = useCallback(async (after: string | null) => {
+  /** After a cursor, or from the start: then on until as many are there as were on the screen. */
+  const load = useCallback(async (after: string | null, atLeast = 0) => {
     const mine = ++gen.current;
     try {
-      const page = await api<BookingList>(`/v1/bookings?when=${when}${after ? `&cursor=${encodeURIComponent(after)}` : ''}`);
+      const read = (from: string | null) => api<BookingList>(`/v1/bookings?when=${when}${from ? `&cursor=${encodeURIComponent(from)}` : ''}`);
+      let page = await read(after);
+      const found = [...page.items];
+      while (page.nextCursor && found.length < atLeast && mine === gen.current) {
+        page = await read(page.nextCursor);
+        found.push(...page.items);
+      }
       if (mine !== gen.current) return;
-      setItems((had) => (after ? [...(had ?? []), ...page.items] : page.items));
+      setItems((had) => (after ? [...(had ?? []), ...found] : found));
       setCursor(page.nextCursor);
       setError(null);
     } catch (err) {
@@ -52,14 +59,14 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
   useEffect(() => { void load(null); return () => { gen.current++; }; }, [load]);
 
   async function set(b: Booking, status: 'cancelled' | 'no_show') {
-    if (busy || (status === 'cancelled' && !confirm(`Cancel the meeting with ${b.name}? Tell them yourself: the CRM does not send emails yet.`))) return;
+    if (busy || (status === 'cancelled' && !confirm(`Cancel the meeting with ${b.name}? They get an email about it if email is set up for this CRM.`))) return;
     gen.current++; // a list still on its way is older than this
     setBusy(true);
     setError(null);
     try {
       const next = await api<Booking>(`/v1/bookings/${b.id}`, { method: 'PATCH', body: { status, expectedRevision: b.revision } });
       setItems((had) => had?.flatMap((x) => (x.id !== b.id ? [x] : when === 'upcoming' ? [] : [next])) ?? null);
-      if (b.overlaps) await load(null); // the other one may be the only one in that time now
+      if (b.overlaps) await load(null, (items?.length ?? 1) - 1); // the other one may be the only one in that time now
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -92,7 +99,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
           })}
         </ul>
       )}
-      {cursor && <Button variant="ghost" className="m-2" onClick={() => void load(cursor)}>Show more</Button>}
+      {cursor && <Button variant="ghost" className="m-2" disabled={busy} onClick={() => void load(cursor)}>Show more</Button>}
     </Card>
   );
 }

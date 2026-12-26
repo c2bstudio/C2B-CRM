@@ -205,6 +205,13 @@ describe('how documents look', () => {
     expect((await call('PUT', '/v1/document-settings', input(), owner)).json().revision).toBe(1); // a retry
     expect((await call('PUT', '/v1/document-settings', input({ template: 'bold' }), owner)).json().error.code).toBe('stale');
     expect((await call('PUT', '/v1/document-settings', input({ template: 'bold', expectedRevision: 1 }), owner)).json()).toMatchObject({ template: 'bold', revision: 2 });
+    // Two at once from the same page: one is kept, the other is told.
+    const both = await Promise.all(['#111111', '#0a7d5a'].map((color) => call('PUT', '/v1/document-settings', input({ template: 'bold', color, expectedRevision: 2 }), owner)));
+    expect(both.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+    const won = both.find((r) => r.statusCode === 200)!.json();
+    expect(both.find((r) => r.statusCode === 409)!.json().error.code).toBe('stale');
+    expect((await call('GET', '/v1/document-settings', undefined, owner)).json()).toMatchObject({ color: won.color, revision: 3 });
+    expect((await call('PUT', '/v1/document-settings', input({ template: 'bold', expectedRevision: 3 }), owner)).statusCode).toBe(200);
   });
 
   it('lets one document have its own layout', async () => {
@@ -222,7 +229,9 @@ describe('how documents look', () => {
     expect((await call('PATCH', `/v1/invoices/${id}/look`, { template: null }, owner)).statusCode).toBe(204);
     expect((await seen()).template).toBe('bold');
     const quote = (await call('POST', '/v1/quotes', { id: newId(), title: 'Look at me too', contactId, items: ITEMS }, owner)).json();
-    expect((await call('PATCH', `/v1/quotes/${quote.id}/look`, { template: 'minimal' }, owner)).statusCode).toBe(204);
+    // Chosen twice, from two tabs or a retry: the proposal is as it was for whoever has it open.
+    for (let i = 0; i < 2; i++) expect((await call('PATCH', `/v1/quotes/${quote.id}/look`, { template: 'minimal' }, owner)).statusCode).toBe(204);
+    expect((await call('GET', `/v1/quotes/${quote.id}`, undefined, owner)).json().revision).toBe(quote.revision);
     expect((await call('GET', `/v1/quotes/${quote.id}`, undefined, owner)).json()).toMatchObject({ template: 'minimal', revision: quote.revision });
   });
 

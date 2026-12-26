@@ -23,6 +23,8 @@ export function DocumentCard({ kind, id, sentAt, draft, template, canWrite, lock
   const [settled, setSettled] = useState(false);
   const [days, setDays] = useState('30');
   const [made, setMade] = useState<IssuedDocumentLink | null>(null);
+  /** An email was asked for with the link on the screen, and too many went out today. */
+  const [unsent, setUnsent] = useState(false);
   const [copied, setCopied] = useState(false);
   const canEmail = useFeatures()?.email;
   const [busy, setBusy] = useState(false);
@@ -67,6 +69,7 @@ export function DocumentCard({ kind, id, sentAt, draft, template, canWrite, lock
     if (!next) return;
     if (now !== sending.current) return; // that link ended when the proposal was opened again
     setMade(next);
+    setUnsent(email && !next.emailed);
     setCopied(false);
     setLinks((had) => [next.link, ...(had ?? [])]);
   });
@@ -116,7 +119,7 @@ export function DocumentCard({ kind, id, sentAt, draft, template, canWrite, lock
               <Input ref={url} readOnly aria-label="Link for the client" value={made.url} onFocus={(e) => e.target.select()} />
               <Button variant="outline" size="icon" aria-label="Copy the link" onClick={() => void copy()}><Copy /></Button>
             </div>
-            <p role="status" className="text-xs text-muted-foreground">{made.emailed ? 'On its way to the client by email. ' : ''}{copied ? 'Copied.' : 'Copy it now: it is not shown again.'}</p>
+            <p role="status" className="text-xs text-muted-foreground">{made.emailed ? 'On its way to the client by email. ' : unsent ? 'Not emailed: too many emails went out today. Send them the link yourself. ' : ''}{copied ? 'Copied.' : 'Copy it now: it is not shown again.'}</p>
           </div>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

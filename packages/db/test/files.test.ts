@@ -115,6 +115,13 @@ describe('the table', () => {
     await refused(insert(a.ownerId, { name: '../a.png' }), /files_name_check/);
     await refused(insert(a.ownerId, { name: ' ' }), /files_name_check/);
     await refused(insert(a.ownerId, { size: 26214401 }), /files_size_bytes_check/);
+    await refused(insert(a.ownerId, { size: 0 }), /files_size_bytes_check/);
+    await refused(insert(a.ownerId, { type: 'ab' }), /files_content_type_check/);
+    const one = await insert(a.ownerId);
+    for (const [set, rule] of [['deleted_at = now()', 'ck_files_name'], ['name = null', 'ck_files_name'], ["status = 'blocked'", 'ck_files_blocked'], ["blocked_for = 'virus'", 'ck_files_blocked'], ["status = 'other'", 'files_status_check'],
+      ["status = 'blocked', blocked_for = 'other'", 'files_blocked_for_check'], ['attempts = -1', 'files_attempts_check']] as const) await refused(pg.query(`update files set ${set} where id = $1`, [one]), new RegExp(rule));
+    await refused(pg.query('insert into file_removals (file_id, workspace_id, attempts) values (gen_random_uuid(), $1, -1)', [a.workspaceId]), /file_removals_attempts_check/);
+    await pg.query('delete from files where id = $1', [one]);
     await refused(as(a.ownerId, (tx) => tx.execute(sql`update files set status = 'ready'`)), /permission denied/);
     await refused(as(a.ownerId, (tx) => tx.execute(sql`select * from file_removals`)), /permission denied/);
   });

@@ -26,15 +26,18 @@ beforeAll(async () => {
 });
 
 it('lets owners and admins of the workspace set it, within bounds', async () => {
-  const member = newId();
+  const [member, viewer] = [newId(), newId()];
   await pg.query(`insert into users (id, email, name) values ($1, 'm@alpha.test', 'M')`, [member]);
   await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), a.workspaceId, member]);
+  await pg.query(`insert into users (id, email, name) values ($1, 'v@alpha.test', 'V')`, [viewer]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')`, [newId(), a.workspaceId, viewer]);
+  await refused(as(viewer, (tx) => tx.insert(documentSettings).values({ workspaceId: a.workspaceId })), /row-level security/);
   await refused(as(member, (tx) => tx.insert(documentSettings).values({ workspaceId: a.workspaceId })), /row-level security/);
   await refused(as(b.ownerId, (tx) => tx.insert(documentSettings).values({ workspaceId: a.workspaceId }), b), /row-level security/);
   await as(a.ownerId, (tx) => tx.insert(documentSettings).values({ workspaceId: a.workspaceId, invoiceTerms: 'Old terms', proposalTerms: 'Old offer terms', bankDetails: 'Bank 1' }));
   expect(await as(b.ownerId, (tx) => tx.select().from(documentSettings), b)).toEqual([]);
-  expect(await as(member, (tx) => tx.update(documentSettings).set({ color: '#ffffff' }).returning())).toEqual([]);
-  for (const [set, name] of [[{ color: 'red' }, /color_check/], [{ logo: 'https://x.test/a.png' }, /logo_check/], [{ logo: 'data:image/svg+xml;base64,AAAA' }, /logo_check/], [{ invoiceTerms: ' ' }, /invoice_terms_check/], [{ template: 'fancy' as 'bold' }, /template_check/]] as const) {
+  for (const who of [member, viewer]) expect(await as(who, (tx) => tx.update(documentSettings).set({ color: '#ffffff' }).returning())).toEqual([]);
+  for (const [set, name] of [[{ color: 'red' }, /color_check/], [{ logo: 'https://x.test/a.png' }, /logo_check/], [{ logo: 'data:image/svg+xml;base64,AAAA' }, /logo_check/], [{ invoiceTerms: ' ' }, /invoice_terms_check/], [{ proposalTerms: 'x'.repeat(5001) }, /proposal_terms_check/], [{ bankDetails: 'x'.repeat(1001) }, /bank_details_check/], [{ template: 'fancy' as 'bold' }, /template_check/]] as const) {
     await refused(as(a.ownerId, (tx) => tx.update(documentSettings).set(set)), name);
   }
 });
@@ -47,6 +50,9 @@ it('keeps the words of what was issued or sent, and changes only its looks', asy
     await tx.insert(invoices).values({ id: invoice, workspaceId: a.workspaceId, title: 'Bill', contactId: client, items, subtotalPaise: 1000, totalPaise: 1000 });
     await tx.insert(quotes).values({ id: quote, workspaceId: a.workspaceId, number: 1, title: 'Offer', contactId: client, items, subtotalPaise: 1000, totalPaise: 1000 });
   });
+  await refused(pg.query(`update invoices set template = 'other' where id = $1`, [invoice]), /invoices_template_check/);
+  await refused(pg.query(`update quotes set template = 'other' where id = $1`, [quote]), /quotes_template_check/);
+  await refused(pg.query(`insert into quotes (id, workspace_id, number, title, contact_id, items, subtotal_paise, total_paise, terms) select gen_random_uuid(), workspace_id, 2, title, contact_id, items, subtotal_paise, total_paise, repeat('x', 5001) from quotes where id = $1`, [quote]), /quotes_terms_check/);
   expect(await doc(invoice, null)).toMatchObject({ terms: 'Old terms', bank: 'Bank 1', template: 'classic' });
   expect(await doc(null, quote)).toMatchObject({ terms: 'Old offer terms', bank: null });
   await as(a.ownerId, async (tx) => {
