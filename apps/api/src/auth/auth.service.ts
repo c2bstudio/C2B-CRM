@@ -64,7 +64,6 @@ export class AuthService {
 
   /** Tests answer for the web app. */
   fetcher: typeof fetch = (...args) => fetch(...args);
-  private webConfirms = false;
 
   /** Creates the agency, its first workspace, the owner and a session in one transaction. */
   async signUp(input: SignUpInput, meta: RequestMeta): Promise<IssuedSession> {
@@ -244,9 +243,7 @@ export class AuthService {
    */
   private async canConfirm(): Promise<boolean> {
     if (!this.config.EMAIL_FROM) return false;
-    if (this.webConfirms) return true;
     const said = await this.fetcher(`${this.config.WEB_ORIGIN}/verify-email`, { method: 'HEAD', redirect: 'manual', signal: AbortSignal.timeout(2000) }).catch(() => null);
-    this.webConfirms = said?.status === 200;
     return said?.status !== 404;
   }
 

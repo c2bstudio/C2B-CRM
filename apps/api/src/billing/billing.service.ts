@@ -132,8 +132,9 @@ export class BillingService {
     if (row.gateway_id) return { payUrl: row.pay_url };
     const { keyId } = this.need();
     const began = Date.now();
+    // The page runs out soon: once another plan is paid, nothing else closes it.
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
-    const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(30) });
+    const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(2) });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
     await noteSale(this.run, keyId, said.status, began);
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();

@@ -311,8 +311,8 @@ create function billing_sells(p_key text, p_ok boolean, p_took interval) returns
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then now() + interval '1 day' end
-      where app_actor_id() is null and b.key_id = p_key and not (p_ok and coalesce(b.refused_at >= now() - p_took, false))
+    update billing_state b set refused_at = case when not p_ok then clock_timestamp() end, enforced_until = case when p_ok then now() + interval '1 day' end
+      where app_actor_id() is null and b.key_id = p_key and not (p_ok and coalesce(b.refused_at >= clock_timestamp() - p_took, false))
   $$;
 
 -- Telling the agency ---------------------------------------------------------
@@ -458,9 +458,8 @@ create function subscription_replaced(p_id uuid) returns table (id uuid, gateway
     select o.id, o.gateway, o.gateway_id, o.status from subscriptions n join subscriptions o on o.agency_id = n.agency_id and o.id <> n.id
       join plans pn on pn.key = n.plan join plans po on po.key = o.plan
     where app_actor_id() is null and n.id = p_id and n.status = any (array['active', 'past_due']) and o.status <> 'ended' and not o.kept and o.gateway_id is not null
-      -- Razorpay's times are whole seconds.
-      and case when o.started_at is null then o.created_at < n.started_at + interval '1 second'
-        else (o.started_at, o.created_at, o.id) < (n.started_at, n.created_at, n.id) and (not n.kept or pn.position >= po.position) end
+      -- One that nobody paid is left to run out: it may be paid at the very moment it is cancelled, and is the later choice then.
+      and o.started_at is not null and (o.started_at, o.created_at, o.id) < (n.started_at, n.created_at, n.id) and (not n.kept or pn.position >= po.position)
   $$;
 
 -- Money ------------------------------------------------------------------------

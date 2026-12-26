@@ -7,10 +7,13 @@ import {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
-import { assertCan } from '../permissions.js';
+import { assertCan, can } from '../permissions.js';
 import { contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
+class RefundUnconfirmed extends ConflictException {
+  constructor() { super({ error: { code: 'refund_unconfirmed', message: 'Razorpay has not confirmed a refund that was written down here. Connect the Razorpay account it was made in, and void the invoice once the money has gone back.' } }); }
+}
 const locked = () => new ConflictException({ error: { code: 'invoice_locked', message: 'An issued invoice cannot be changed. Void it and make a new one.' } });
 const quoteNotFound = () => new BadRequestException({ error: { code: 'quote_not_found', message: 'That proposal is not in this workspace' } });
 
@@ -197,8 +200,7 @@ export class InvoicesService {
     assertCan(ctx.role, 'contacts.write');
     const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateInvoiceInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
-    if (changes.status === 'void') await this.payments.confirmRefunds(ctx, id);
-    return this.inTenant(ctx, async (tx) => {
+    const change = () => this.inTenant(ctx, async (tx) => {
       const [current] = await tx.select(columns).from(invoices)
         .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
       if (!current) throw notFound();
@@ -229,7 +231,7 @@ export class InvoicesService {
       }
       if (from !== to && to === 'void' && (await tx.select({ id: paymentRefunds.id }).from(paymentRefunds).innerJoin(payments, and(eq(payments.workspaceId, paymentRefunds.workspaceId), eq(payments.id, paymentRefunds.paymentId)))
         .where(and(eq(payments.invoiceId, id), isNotNull(paymentRefunds.providerId), eq(paymentRefunds.verified, false))).limit(1)).length) {
-        throw new ConflictException({ error: { code: 'refund_unconfirmed', message: 'Razorpay has not confirmed a refund that was written down here. Connect the Razorpay account it was made in, and void the invoice once the money has gone back.' } });
+        throw new RefundUnconfirmed();
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
       if (changes.contactId) await lockContact(tx, changes.contactId);
@@ -262,6 +264,12 @@ export class InvoicesService {
       const action = to === from ? 'invoice.updated' : from === 'paid' && to === 'sent' ? 'invoice.unpaid' : AUDIT[to];
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(edits) } });
       return toInvoice(row!);
+    });
+    return change().catch(async (err: unknown) => {
+      // Only that keeps it from being voided. Correcting refunds is not for an API key, which may change invoices alone.
+      if (!(err instanceof RefundUnconfirmed) || ctx.keyId || !can(ctx.role, 'payments.write')) throw err;
+      await this.payments.confirmRefunds(ctx, id);
+      return change();
     });
   }
 

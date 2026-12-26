@@ -32,6 +32,8 @@ const plansThere: { id: string; period: string; item: { amount: number } }[] = [
 let subs: Sub[] = [];
 let bills: { subscription_id: string; payment_id: string; amount_paid: number; currency: string; paid_at: number; billing_end: number; status: string }[] = [];
 let made = 0;
+let asked = false; // the customer drops a page
+let unasked = 0; // pages closed that nobody asked for: each could be paid at that very moment
 let racing = false; // the customer pays while Razorpay is asked to cancel
 let fixed = false; // a UPI or bank mandate, which cannot be changed
 const razorpay = (async (input: string, init: RequestInit) => {
@@ -60,6 +62,7 @@ const razorpay = (async (input: string, init: RequestInit) => {
     delete s.atEnd;
   } else if (verb === 'cancel') {
     if (['cancelled', 'expired'].includes(s.status)) return no('Subscription is not cancellable in cancelled status.');
+    if (s.status === 'created' && !asked && s.notes.subscription_id) unasked++; // not our daily try, which nobody sees
     if (racing && s.status === 'created') charge(s);
     if (body.cancel_at_cycle_end) s.atEnd = 'cancel'; else s.status = 'cancelled';
   }
@@ -124,9 +127,9 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
       } else if (e === 'pays as it is dropped') {
         const { waiting } = await overview();
         if (waiting) {
-          racing = true;
+          [racing, asked] = [true, true];
           const res = await call('DELETE', `/v1/billing/subscription?id=${waiting.id}&status=made`);
-          racing = false;
+          [racing, asked] = [false, false];
           if (![204, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`);
           if (res.statusCode === 204) raced++;
         }
@@ -136,7 +139,7 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
       } else if (e === 'cancels') {
         const { subscription, waiting } = await overview();
         const s = subscription ?? waiting;
-        if (s) { const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
+        if (s) { asked = true; const res = await call('DELETE', `/v1/billing/subscription?id=${s.id}&status=${s.status}`); asked = false; if (![200, 204, 404, 409].includes(res.statusCode)) say(e, `answers ${res.statusCode} ${res.body}`); }
       } else if (e === 'period ends') {
         for (const s of subs) if (s.status === 'cancelled') periodOver(s);
         for (const s of live()) {
@@ -157,7 +160,7 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     // Cancelled while it was paid for: theirs until it ends, also beside another one.
     const ahead = (x: Sub) => bills.some((b) => b.subscription_id === x.id && b.billing_end * 1000 > Date.now());
     const kept = subs.filter((x) => x.status === 'cancelled' && ahead(x));
-    // Of those paid for, the last one goes on, unless its owner stopped it: a page from before it cannot be paid any more.
+    // Of those paid for, the last one goes on, unless its owner stopped it.
     const since = (x: Sub) => Math.min(...bills.filter((b) => b.subscription_id === x.id).map((b) => b.paid_at));
     if (run[0] && kept.some((x) => since(x) > since(run[0]!) && monthly(x) >= monthly(run[0]!))) say('the end', 'goes on with a plan that another one replaced');
     if (kept.length) {
@@ -182,5 +185,6 @@ it('gives what is paid for, once, whatever is chosen and told in whatever order'
     if (noted.length !== bills.length) say('the end', `${bills.length} payments, ${noted.length} invoices`);
   }
   expect(raced).toBeGreaterThan(0);
+  expect(unasked).toBe(0);
   expect(wrong).toEqual([]);
 }, 600_000);

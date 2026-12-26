@@ -168,7 +168,8 @@ it('lets the plan paid last take the place of the others, whichever was begun fi
   await pg.query(`update subscriptions set created_at = now() - interval '1 minute' where id = any ($1)`, [[first, second]]);
   // The cheaper one is paid, then the page begun before it: the latter counts. A page opened after that is a new choice.
   await paidAgo(second, 30);
-  expect(await replaced(second)).toEqual([first]);
+  // One nobody paid is left alone: it could be paid while it is being cancelled.
+  expect(await replaced(second)).toEqual([]);
   await paidAgo(first, 20);
   expect([await replaced(second), await replaced(first)]).toEqual([[], [second]]);
   // One that is only kept until it ends takes no larger one with it, and needs no cancelling itself.

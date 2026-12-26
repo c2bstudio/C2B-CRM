@@ -54,7 +54,6 @@ it('holds nobody to confirming while the web app has no page for it', async () =
   const had = auth.fetcher;
   const looked: string[] = [];
   const web = async (say: () => Response) => {
-    Object.assign(auth, { webConfirms: false });
     auth.fetcher = (async (url: string) => { looked.push(url); return say(); }) as unknown as typeof fetch;
     const before = (await links()).length;
     const token = (await signUp()).json().token as string;
@@ -67,10 +66,8 @@ it('holds nobody to confirming while the web app has no page for it', async () =
   expect(await web(() => new Response(null, { status: 503 }))).toEqual([1, 403, 'free']);
   expect(await web(() => { throw new TypeError('fetch failed'); })).toEqual([1, 403, 'free']);
   expect(await web(() => new Response(null))).toEqual([1, 403, 'free']);
-  // Once seen, it is not looked for again.
-  auth.fetcher = async () => new Response(null, { status: 404 });
-  const token = (await signUp()).json().token as string;
-  expect((await call('GET', '/v1/auth/me', undefined, token)).json().confirmEmail).toBe(true);
+  // The web app was rolled back.
+  expect(await web(() => new Response(null, { status: 404 }))).toEqual([0, 201, 'growth']);
   auth.fetcher = had;
 });
 

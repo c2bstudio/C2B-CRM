@@ -378,6 +378,15 @@ it('disconnects', async () => {
   expect((await voids()).statusCode).toBe(502);
   razorpaySays = 200;
   atRazorpay = { pay_1: { id: 'pay_1' }, ...there1 };
+  // An API key that may change invoices changes no refund, nor does a request that is refused for another reason.
+  const unsure = async () => (await pg.query('select 1 from payment_refunds where payment_id = $1 and not verified', [old.id])).rows.length;
+  const { secret } = (await call('POST', '/v1/api-keys', { id: newId(), name: 'Books', scopes: ['invoices:read', 'invoices:write'] })).json();
+  const at = (await call('GET', `/v1/invoices/${inv}`)).json().revision as number;
+  const before = await unsure();
+  expect(before).toBeGreaterThan(0);
+  expect(await code(call('PATCH', `/v1/invoices/${inv}`, { status: 'void', expectedRevision: at }, secret))).toBe('409 refund_unconfirmed');
+  expect(await code(call('PATCH', `/v1/invoices/${inv}`, { status: 'void', expectedRevision: at - 1 }))).toBe('409 invoice_changed');
+  expect(await unsure()).toBe(before);
   expect((await voids()).json()).toMatchObject({ status: 'void', refundedPaise: 10_000 });
   atRazorpay = null;
 });
