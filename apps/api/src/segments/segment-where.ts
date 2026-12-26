@@ -1,5 +1,5 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { and, contacts, eq, inArray, isNull, memberships, or, segments, sql, tags, type SQL, type Tx } from '@c2b/db';
+import { and, contacts, customFields, eq, inArray, isNull, memberships, or, segments, sql, tags, type SQL, type Tx } from '@c2b/db';
 import type { SegmentCondition, SegmentRules } from '@c2b/schemas';
 import { customFilter } from '../custom-fields/custom-values.js';
 import { likeLiteral } from '../paging.js';
@@ -14,6 +14,9 @@ export async function segmentWhere(tx: Tx, rules: SegmentRules): Promise<SQL> {
   if (tagIds.length && (await tx.select({ id: tags.id }).from(tags).where(inArray(tags.id, tagIds))).length < tagIds.length) throw gone('tag');
   const people = [...new Set(rules.conditions.flatMap((c) => (c.kind === 'owner' && c.ownerId ? c.ownerId.toLowerCase() : [])))];
   if (people.length && (await tx.select({ id: memberships.userId }).from(memberships).where(inArray(memberships.userId, people))).length < people.length) throw gone('person');
+  const fields = [...new Set(rules.conditions.flatMap((c) => (c.kind === 'custom' ? c.field : [])))];
+  if (fields.length && (await tx.select({ key: customFields.key }).from(customFields)
+    .where(and(eq(customFields.entity, 'contact'), inArray(customFields.key, fields), isNull(customFields.archivedAt)))).length < fields.length) throw gone('field');
   // Looked at again within the query itself: a tag deleted since the look above would turn "is not" into everyone.
   const still = rules.conditions.flatMap((c) => (c.kind === 'tag' ? sql`exists (select from tags t where t.id = ${c.tagId})`
     : c.kind === 'owner' && c.ownerId ? sql`exists (select from memberships m where m.user_id = ${c.ownerId})`

@@ -116,6 +116,28 @@ it('saves a segment, filters the contacts by it, and refuses one that points at 
   expect((await listed()).statusCode).toBe(404);
 });
 
+it('says so when the person or the field it looks for is gone, instead of showing nobody', async () => {
+  const { workspace } = (await call('GET', '/v1/auth/me')).json() as Me;
+  const mate = newId();
+  await pg.query(`insert into users (id, email, name) values ($1, 'mate@seg.test', 'Mate')`, [mate]);
+  await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')`, [newId(), workspace.id, mate]);
+  await call('POST', '/v1/custom-fields', { entity: 'contact', key: 'plan', label: 'Plan', type: 'text' });
+  const cases: [SegmentCondition, string][] = [
+    [{ kind: 'owner', op: 'is_not', ownerId: mate }, `delete from memberships where user_id = '${mate}'`],
+    [{ kind: 'custom', op: 'is_not', field: 'plan', value: 'gold' }, `update custom_fields set archived_at = now() where key = 'plan'`],
+  ];
+  for (const [condition, lose] of cases) {
+    const rules = { match: 'all', conditions: [condition] };
+    const id = newId();
+    expect((await call('POST', '/v1/segments', { id, name: condition.kind, rules })).statusCode).toBe(201);
+    expect(((await call('GET', `/v1/contacts?segment=${id}`)).json() as ContactPage).items.length).toBeGreaterThan(0);
+    await pg.query(lose);
+    for (const res of [await call('GET', `/v1/contacts?segment=${id}`), await call('POST', '/v1/segments/preview', rules)]) {
+      expect([res.statusCode, res.json().error.code]).toEqual([400, 'segment_broken']);
+    }
+  }
+});
+
 it('matches nobody, instead of everybody, when a tag goes between the check and the search', async () => {
   const { workspace } = (await call('GET', '/v1/auth/me')).json() as Me;
   const tag = (await call('POST', '/v1/tags', { name: 'Passing', colour: 'red' })).json() as Tag;
