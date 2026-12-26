@@ -55,20 +55,22 @@ export async function syncSubscription(run: Run, keys: BillingKeys, id: string, 
   const seen = first<{ t: string }>(await run((tx) => tx.execute(sql`select now()::text as t`)))!.t;
   const s = await ask(keys, go, 'GET', path);
   if ((s.notes as { subscription_id?: unknown } | undefined)?.subscription_id !== id) return false;
-  const status = STATUS[String(s.status)];
-  if (!status) throw new BillingTrouble('Razorpay said something new about a subscription');
+  const said = STATUS[String(s.status)];
+  if (!said) throw new BillingTrouble('Razorpay said something new about a subscription');
   if (s.status === 'halted') {
     const a = await razorpayCall(keys.keyId, keys.secret, 'POST', `${path}/cancel`, { cancel_at_cycle_end: false }, go);
     if (a.status !== 200 && a.status !== 400) throw new BillingTrouble(`Razorpay answered ${a.status}`);
   }
   const all: Invoice[] = [];
-  for (let more = status !== 'made'; more;) {
+  for (let more = said !== 'made'; more;) {
     const items = ((await ask(keys, go, 'GET', `invoices?subscription_id=${encodeURIComponent(gatewayId)}&count=100&skip=${all.length}`)).items as Invoice[] | undefined) ?? [];
     all.push(...items);
     more = items.length === 100;
   }
   // Oldest first, so the numbers follow the days.
   const paid = all.filter((x) => x.status === 'paid' && x.payment_id && x.amount_paid).sort((x, y) => (x.paid_at ?? 0) - (y.paid_at ?? 0));
+  // A first payment that failed buys nothing, and takes the place of nothing.
+  const status = said === 'ended' || paid.length ? said : 'made';
   const kept = status === 'ended' ? await paidUntil(keys, go, paid) : null;
   const known = await run(async (tx) => {
     const plan = first<{ plan: string; period: string }>(await tx.execute(sql`select * from gateway_plan_is(${keys.keyId}, ${String(s.plan_id)})`));

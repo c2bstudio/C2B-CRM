@@ -282,20 +282,13 @@ export class PaymentsService {
     });
   }
 
-  async cancelLink(ctx: AuthContext, invoiceId: string, linkId: string, cancelledThere: boolean, meta: RequestMeta): Promise<void> {
+  async cancelLink(ctx: AuthContext, invoiceId: string, linkId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'payments.write');
     await this.inTenant(ctx, async (tx) => {
       await this.lockInvoice(tx, invoiceId);
       const mine = and(eq(paymentLinks.id, linkId), eq(paymentLinks.invoiceId, invoiceId));
-      const [had] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(mine);
+      const [had] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(mine);
       if (!had) throw notFound('Payment link');
-      if (had.state === 'stuck' && !cancelledThere) throw refuse('link_stuck', 'We no longer have the keys to cancel this link. Cancel it in Razorpay, then say so here.');
-      // Only one we cannot cancel is taken on someone's word.
-      if (cancelledThere) {
-        const { rows: [done] } = await tx.execute(sql`select payment_link_cancelled_there(${linkId}::uuid) as ok`) as unknown as { rows: { ok: boolean }[] };
-        if (done!.ok) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_link_cancelled_there', meta, { type: 'invoice', id: invoiceId });
-        return;
-      }
       // One a worker may be making right now keeps its turn, so it is not looked for before it exists.
       const [gone] = await tx.update(paymentLinks).set({ state: 'cancelling', tries: 0, nextAt: sql`case when ${paymentLinks.state} = 'open' then now() else ${paymentLinks.nextAt} end` })
         .where(and(mine, sql`${paymentLinks.state} = any (array['making', 'open'])`)).returning({ id: paymentLinks.id });
@@ -409,7 +402,7 @@ export class PaymentsService {
 
   private async latestLink(tx: Tx, invoiceId: string): Promise<PaymentLink | null> {
     const [l] = await tx.select(linkColumns).from(paymentLinks).where(eq(paymentLinks.invoiceId, invoiceId))
-      // One that works first, then one someone has to cancel in Razorpay, however old.
+      // One that works first, then one Razorpay did not cancel, however old.
       .orderBy(sql`${paymentLinks.state} in ('making', 'open') desc, ${paymentLinks.state} = 'stuck' desc`, desc(paymentLinks.createdAt), desc(paymentLinks.id)).limit(1);
     return l ? toLink(l) : null;
   }

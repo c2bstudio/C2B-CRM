@@ -142,16 +142,12 @@ it('voids nothing while the client can still pay by a link', async () => {
   await call('DELETE', `/v1/invoices/${id}/payment-link/${link}`);
   const second = (await voids()).json().error;
   expect([second.code, second.message]).toEqual(['link_open', expect.stringContaining('still closing')]);
-  // The keys were refused for good: only a person can say that it is cancelled.
-  await pg.query("update payment_links set state = 'stuck', error = 'Cancel it in Razorpay.' where id = $1", [link]);
-  expect((await voids()).json().error.message).toContain('Cancel it in Razorpay');
-  const drop = (query = '', as?: string) => call('DELETE', `/v1/invoices/${id}/payment-link/${link}${query}`, undefined, as);
-  // A page from before does not say so by accident.
-  expect(await code(drop())).toBe('409 link_stuck');
-  expect(await code(drop('?cancelledThere=yes'))).toBe('400 invalid_input');
-  expect(await code(drop('?cancelledThere=true', viewer))).toBe('403 forbidden');
-  expect(await code(drop('?cancelledThere=true', other))).toBe('404 not_found');
-  for (let i = 0; i < 2; i++) expect((await drop('?cancelledThere=true')).statusCode).toBe(204);
+  // Razorpay did not cancel it: pressing the button again changes nothing about that.
+  await pg.query("update payment_links set state = 'stuck', error = 'Connect it again.', stuck_at = now() where id = $1", [link]);
+  await call('DELETE', `/v1/invoices/${id}/payment-link/${link}`);
+  expect((await voids()).json().error.message).toContain('did not let us cancel');
+  expect((await call('GET', `/v1/invoices/${id}/payments`)).json().link).toMatchObject({ id: link, state: 'stuck', error: 'Connect it again.' });
+  await pg.query("update payment_links set state = 'closed', error = null, stuck_at = null where id = $1", [link]);
   expect((await voids()).json()).toMatchObject({ status: 'void' });
 });
 

@@ -1631,9 +1631,6 @@ export type AddRefundInput = z.infer<typeof addRefundInput>;
 export const removePaymentQuery = z.strictObject({ refundedPaise: z.coerce.number().check(z.int(), z.minimum(0)) });
 export type RemovePaymentQuery = z.infer<typeof removePaymentQuery>;
 export const createPaymentLinkInput = z.strictObject({ id: z.uuid({ version: 'v7', error: 'Invalid id' }), amountPaise: paise.check(z.minimum(100, 'A payment link is for at least 1.00')) });
-/** `cancelledThere`: the person cancelled it in Razorpay, for a link that we no longer have the keys to cancel. */
-export const cancelPaymentLinkQuery = z.strictObject({ cancelledThere: z.optional(z.literal('true')) });
-export type CancelPaymentLinkQuery = z.infer<typeof cancelPaymentLinkQuery>;
 export type CreatePaymentLinkInput = z.infer<typeof createPaymentLinkInput>;
 export const savePaymentAccountInput = z.strictObject({
   keyId: z.string().check(z.trim(), z.regex(/^rzp_(test|live)_[A-Za-z0-9]{6,40}$/, 'A key id looks like rzp_live_ and then letters and digits')),

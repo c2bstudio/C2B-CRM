@@ -256,6 +256,23 @@ it('leaves a page nobody paid to run out, and takes the one paid last though its
   expect(await planNow()).toBe('free');
 });
 
+it('lets a plan whose first payment failed take the place of nothing', async () => {
+  await pick('starter');
+  const first = subs.at(-1)!;
+  await pick('growth');
+  const second = subs.at(-1)!;
+  await paysFor(first);
+  second.status = 'pending';
+  await tell(about(second, 'subscription.pending'));
+  await tell(about(first, 'subscription.charged'));
+  expect([first.status, await planNow()]).toEqual(['active', 'starter']);
+  // It goes through on the next try.
+  await paysFor(second);
+  expect([first.status, await planNow()]).toEqual(['cancelled', 'growth']);
+  for (const s of [first, second]) { s.status = 'cancelled'; periodOver(s); await tell(about(s, 'subscription.cancelled')); }
+  expect(await planNow()).toBe('free');
+});
+
 it('keeps what was paid when Razorpay ended the plan, until it ends or is refunded', async () => {
   await pick('starter');
   const { waiting } = await overview();

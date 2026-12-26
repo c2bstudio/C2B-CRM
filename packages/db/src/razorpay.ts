@@ -49,9 +49,11 @@ export async function razorpayCall(keyId: string, secret: string, method: 'GET' 
 interface Due {
   id: string; account_id: string; state: 'making' | 'open' | 'cancelling'; amount_paise: string | number; currency: string; provider_id: string | null; key_id: string; key_secret: Uint8Array;
   workspace_id: string; lease: number; title: string; fy: number; seq: number; business: string; client: string | null; email: string | null;
+  /** The keys are of the connection it was made with. */
+  own: boolean;
 }
 interface Link { id: string; reference_id?: string; short_url?: string; status?: string; payments?: { payment_id?: string; amount?: number | string; method?: string; status?: string; created_at?: number }[] | null }
-interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'refused' | 'retry'; provider?: string; url?: string; error?: string }
+interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'lost' | 'refused' | 'retry'; provider?: string; url?: string; error?: string }
 
 export const razorpaySays = (a: RazorpayAnswer) => String((a.body.error as { description?: unknown } | undefined)?.description ?? '');
 
@@ -88,12 +90,13 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
   let link: Link | null = null;
   if (due.provider_id) {
     const a = await call('GET', `payment_links/${encodeURIComponent(due.provider_id)}`);
-    // Not there with these keys: they belong to another account now.
-    if (a.status !== 200) return trouble(a) ?? { result: 'closed' };
+    // Not there with these keys: they belong to another account, where it may still be paid.
+    if (a.status !== 200) return trouble(a) ?? { result: 'lost' };
     link = a.body as unknown as Link;
   } else if (due.state === 'cancelling' || due.lease > 1) {
     const found = await lookUp();
     if (found && 'result' in found) return found;
+    if (!found && !due.own) return { result: 'lost' };
     link = found;
   }
   // Nothing there, but a worker that stands still may yet ask for it, even after these keys are forgotten.
@@ -101,7 +104,8 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
   if (!link && (due.state === 'making' || due.lease > 1)) {
     if (Date.now() - taken > MAKE_WITHIN) return { result: 'retry' };
     const a = await call('POST', 'payment_links/', {
-      amount: Number(due.amount_paise), currency: due.currency, reference_id: due.id, accept_partial: false,
+      // To use up the reference any amount does: the smallest is never too much for the account.
+      amount: due.state === 'making' ? Number(due.amount_paise) : 100, currency: due.currency, reference_id: due.id, accept_partial: false,
       // Razorpay lets a link live for six months at most.
       expire_by: Math.floor(Date.now() / 1000) + 175 * 86_400,
       description: `${due.title} (invoice ${due.fy % 100}-${(due.fy + 1) % 100}/${due.seq}), ${due.business}`.slice(0, 2048),

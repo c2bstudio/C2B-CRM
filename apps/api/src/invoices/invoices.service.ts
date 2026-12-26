@@ -238,9 +238,9 @@ export class InvoicesService {
         const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), inArray(paymentLinks.state, ['making', 'open', 'cancelling', 'stuck']))).orderBy(sql`array_position(array['making', 'open', 'stuck', 'cancelling'], ${paymentLinks.state})`).limit(1);
         if (live) {
           throw new ConflictException({ error: { code: 'link_open', message: live.state === 'cancelling'
-            ? 'Razorpay is still closing the payment link of this invoice. Void it once the link is closed, usually within a minute.'
+            ? 'Razorpay is still closing the payment link of this invoice. Void it once the link is closed, usually within a minute. If it takes long, look in Settings whether Razorpay still accepts your keys.'
             : live.state === 'stuck'
-              ? 'We could not cancel the payment link of this invoice, so the client can still pay it. Cancel it in Razorpay, say so on this invoice, then void it.'
+              ? 'Razorpay did not let us cancel a payment link of this invoice, so the client may still be able to pay it. Its card below says what to do.'
               : 'The client can still pay this invoice by its payment link. Cancel the link first, then void the invoice.' } });
         }
       }
