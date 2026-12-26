@@ -146,6 +146,7 @@ Kamal also needs the three values the workflow fills in itself:
 
 Release rules:
 
+- **Plan limits.** They hold only while Razorpay sells plans with the `BILLING_RAZORPAY_*` keys. The worker tries it once a day: it opens a subscription for the largest plan and cancels it at once, so your Razorpay dashboard shows one cancelled subscription a day that nobody was charged for. When Razorpay refuses, limits are off, the worker's log says so, and it is tried again a day later, or at once with other keys.
 - **Turnstile.** To turn the check for bots on, deploy the web with `NEXT_PUBLIC_TURNSTILE_SITE_KEY` first, then the API with `TURNSTILE_SECRET_KEY`: an API that asks for proof while the pages give none refuses every sign-up. A page someone opened before the web was deployed has no check either: they are told to reload it, so leave an hour between the two. To turn it off, take them away the other way round.
 - **Rolling back.** Migrations run before the new image and are not undone. Roll back only to an image built after the last migration, never past one. In particular, an image older than migration 0004 would sign 2FA users in with only a password.
 - **Migration windows.** While a migration has run and the old image is still serving, the old code must still work. Write migrations to be backward compatible with the image before them, and change the order of inserts or checks in a separate release when they are not.

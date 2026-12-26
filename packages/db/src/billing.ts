@@ -29,6 +29,8 @@ const STATUS: Record<string, Status> = {
 const first = <T>(res: unknown): T | undefined => (res as { rows: T[] }).rows[0];
 const time = (seconds: unknown): string | null => (typeof seconds === 'number' && seconds > 0 ? new Date(seconds * 1000).toISOString() : null);
 
+export const gatewayId = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9_]{1,100}$/.test(v) ? v : null);
+
 export class BillingTrouble extends Error {}
 /** A call that must be answered with 200. */
 async function ask(keys: BillingKeys, go: typeof fetch, method: 'GET' | 'POST', path: string, body?: object): Promise<RazorpayAnswer['body']> {
@@ -133,20 +135,53 @@ export async function runBillingRefunds(db: Db, keys: BillingKeys, go: typeof fe
   return payments.length;
 }
 
+/** Razorpay's id for a plan at this price, made there the first time it is needed; or what it answered instead. */
+export async function gatewayPlanId(run: Run, keys: BillingKeys, plan: string, period: 'monthly' | 'yearly', amount: number, go: typeof fetch): Promise<{ id: string } | { status: number }> {
+  const had = await run(async (tx) => first<{ id: string | null }>(await tx.execute(sql`select gateway_plan(${keys.keyId}, ${plan}, ${period}, ${amount}) as id`)));
+  if (had?.id) return { id: had.id };
+  const said = await razorpayCall(keys.keyId, keys.secret, 'POST', 'plans', { period, interval: 1, item: { name: `C2B CRM ${plan[0]!.toUpperCase()}${plan.slice(1)}, ${period}`, amount, currency: 'INR' } }, go);
+  const id = gatewayId(said.body.id);
+  // A 200 without an id is no answer.
+  if (said.status !== 200 || !id) return { status: said.status === 200 ? 502 : said.status };
+  return run(async (tx) => first<{ id: string }>(await tx.execute(sql`select gateway_plan_made(${keys.keyId}, ${plan}, ${period}, ${amount}, ${id}) as id`))!);
+}
+
+/** What we ask for a new plan or subscription is ours alone, so a refusal is a fault in our setup: nobody can buy a larger plan until it is mended. */
+export async function noteSale(run: Run, status: number): Promise<boolean> {
+  const refused = status >= 400 && status < 500 && status !== 429;
+  if (status === 200 || refused) await run((tx) => tx.execute(sql`select billing_sells(${status === 200})`));
+  return !refused;
+}
+
+/** Opens a subscription as a customer would and cancels it, when it is time for that. Nobody sees its page, so nobody is charged. False when Razorpay would not sell. */
+async function trySelling(run: Run, keys: BillingKeys, go: typeof fetch): Promise<boolean> {
+  const due = await run(async (tx) => first<{ plan: string; amount: string | number }>(await tx.execute(sql`select * from billing_proof_due(${keys.keyId})`)));
+  if (!due) return true;
+  const plan = await gatewayPlanId(run, keys, due.plan, 'monthly', Number(due.amount), go);
+  if (!('id' in plan)) return noteSale(run, plan.status);
+  const said = await razorpayCall(keys.keyId, keys.secret, 'POST', 'subscriptions', { plan_id: plan.id, total_count: 12, notes: { purpose: 'Daily check that plans can be bought' }, expire_by: Math.floor(Date.now() / 1000) + 86_400 }, go);
+  const id = gatewayId(said.body.id);
+  // Should this be lost, it runs out in a day.
+  if (id) await razorpayCall(keys.keyId, keys.secret, 'POST', `subscriptions/${id}/cancel`, { cancel_at_cycle_end: false }, go).catch(() => null);
+  return noteSale(run, said.status === 200 && !id ? 502 : said.status);
+}
+
 /** Looks again at whatever an event may have been lost for. Also what turns the plan limits on, once billing is set up. */
 export async function runBilling(db: Db, keys: BillingKeys | null, go: typeof fetch = fetch): Promise<number> {
   const run: Run = (fn) => asJobRunner(db, fn);
   const enforce = (on: boolean) => run((tx) => tx.execute(sql`select billing_enforce(${on})`));
   if (!keys) { await enforce(false); return 0; }
-  // Limits hold only while a larger plan can be bought. Without an answer from Razorpay the last proof still counts for a day.
+  // Limits hold only while a larger plan can be bought. Keys that are refused end them at once; without an answer the last proof still counts for a day.
   const { status: said } = await razorpayCall(keys.keyId, keys.secret, 'GET', 'plans?count=1', undefined, go);
-  if (said === 200 || said === 401) await enforce(said === 200);
+  if (said === 401) await enforce(false);
   if (said !== 200) throw new BillingTrouble(said === 401 ? 'Razorpay does not accept BILLING_RAZORPAY_KEY_ID and BILLING_RAZORPAY_KEY_SECRET, so plan limits are off' : `Razorpay answered ${said}`);
+  const sold = await trySelling(run, keys, go).catch(() => true); // no answer: tried again on the next run
   await run((tx) => tx.execute(sql`select trials_end()`));
   const claim = async (q: ReturnType<typeof sql>) => ((await run((tx) => tx.execute(q))) as unknown as { rows: { id: string; gateway_id: string }[] }).rows;
   const subs = await claim(sql`select * from subscription_claim(20)`);
   const tops = await claim(sql`select * from top_up_claim(20)`);
   // One that fails is claimed again later; the others go on.
   const done = await Promise.allSettled([...subs.map((s) => syncSubscription(run, keys, s.id, s.gateway_id, go)), ...tops.map((t) => syncTopUp(run, keys, t.id, t.gateway_id, go))]);
+  if (!sold) throw new BillingTrouble('Razorpay will not sell a plan with BILLING_RAZORPAY_KEY_ID, so plan limits are off. It is tried again in a day, or at once with other keys');
   return done.filter((d) => d.status === 'fulfilled').length;
 }

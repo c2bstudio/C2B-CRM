@@ -142,6 +142,8 @@ create table payment_refunds (
   amount_paise bigint not null check (amount_paise > 0),
   provider_id  text check (char_length(provider_id) >= 1 and char_length(provider_id) <= 60),
   refunded_on  date not null check (refunded_on >= '2000-01-01' and refunded_on < '2100-01-01'),
+  -- Razorpay told us of it. One written down by hand is looked up once an account that knows its payment is connected.
+  verified     boolean not null default false,
   created_by   uuid,
   created_at   timestamptz not null default now(),
   constraint uq_payment_refunds_ws_id unique (workspace_id, id),
@@ -504,7 +506,7 @@ begin
   -- One at a time with word of a refund of it.
   perform pg_advisory_xact_lock(hashtextextended('razorpay_payment:' || p_payment, 0));
   perform from invoices i where i.workspace_id = l.workspace_id and i.id = l.invoice_id for update;
-  if not p_verified and not payment_told(l.workspace_id, p_account) then
+  if (not p_verified or l.account_id <> p_account) and not payment_told(l.workspace_id, p_account) then
     -- Whoever knew the secret of a connection that was replaced could sign this, so Razorpay is asked.
     update payment_links x set next_at = now() where x.id = l.id and x.state = 'cancelling' and x.account_id = p_account;
     return exists (select from payments p where p.workspace_id = l.workspace_id and p.provider_id = p_payment);
@@ -520,8 +522,8 @@ begin
   with early as (
     delete from payment_refunds_early e where e.workspace_id = l.workspace_id and e.payment_provider_id = p_payment and (e.verified or e.account_id = l.account_id) returning e.*
   ), noted as (
-    insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on)
-      select gen_random_uuid(), e.workspace_id, p_id, e.amount_paise, e.provider_id, (e.refunded_at at time zone known_time_zone(w.timezone))::date
+    insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, verified)
+      select gen_random_uuid(), e.workspace_id, p_id, e.amount_paise, e.provider_id, (e.refunded_at at time zone known_time_zone(w.timezone))::date, true
         from early e join workspaces w on w.id = e.workspace_id on conflict (workspace_id, provider_id) do nothing returning workspace_id
   )
   insert into audit_logs (id, workspace_id, actor_type, action, entity_type, entity_id)
@@ -532,7 +534,8 @@ end $$;
 /**
  * A refund made at Razorpay. False for a payment we do not know: it may still be told, or the account sells elsewhere too.
  * Null when it is of a payment another connection took, or may be: whoever holds the secret of now may have another Razorpay
- * account, so that one has to be asked first (then again with p_verified).
+ * account, so that one has to be asked first (then again with p_verified). Null too while a refund written down by hand may be
+ * this one with a slip in it: payment_refund_checked settles that first, or the same money would count twice.
  */
 create function payment_refunded(p_account uuid, p_payment text, p_refund text, p_amount bigint, p_at timestamptz, p_verified boolean default false) returns boolean
   language plpgsql volatile security definer
@@ -549,6 +552,7 @@ begin
   select x.* into p from payments x where x.workspace_id = w and x.provider_id = p_payment;
   if found then perform from invoices i where i.workspace_id = p.workspace_id and i.id = p.invoice_id for update; end if;
   if not payment_told(w, p_account) then return false; end if;
+  if exists (select from payment_refunds r where r.workspace_id = w and r.provider_id is not null and not r.verified and (r.payment_id = p.id or r.provider_id = p_refund)) then return null; end if;
   if exists (select from payment_refunds r where r.workspace_id = w and r.provider_id = p_refund) then return true; end if;
   if p.id is null then
     -- With the keys gone nobody can be asked: it counts later only for a payment of this same connection.
@@ -559,9 +563,9 @@ begin
     return false;
   end if;
   if not p_verified and not exists (select from payment_links l where l.workspace_id = w and l.id = p.link_id and l.account_id = p_account) then return null; end if;
-  insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on)
+  insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, verified)
     values (gen_random_uuid(), p.workspace_id, p.id, p_amount, p_refund,
-      (select (p_at at time zone known_time_zone(w.timezone))::date from workspaces w where w.id = p.workspace_id))
+      (select (p_at at time zone known_time_zone(w.timezone))::date from workspaces w where w.id = p.workspace_id), true)
     on conflict (workspace_id, provider_id) do nothing;
   if found then
     insert into audit_logs (id, workspace_id, actor_type, action, entity_type, entity_id)
@@ -570,15 +574,59 @@ begin
   return true;
 end $$;
 
-/** Razorpay says a link was cancelled there, or ran out. */
-create function payment_link_closed(p_account uuid, p_link uuid) returns void
+/** Refunds written down by hand of this payment, or with this refund id, that Razorpay has not confirmed; of: the payment they were written down for. */
+create function payment_refunds_unsure(p_account uuid, p_payment text, p_refund text) returns table (refund text, of text)
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select r.provider_id, p.provider_id from payment_accounts a join payment_refunds r on r.workspace_id = a.workspace_id and r.provider_id is not null and not r.verified
+      join payments p on p.workspace_id = r.workspace_id and p.id = r.payment_id
+      where a.id = p_account and a.key_secret is not null and (p.provider_id = p_payment or r.provider_id = p_refund) and app_actor_id() is null
+  $$;
+
+/** What Razorpay has for one of those: its amount, or null when it has no such refund of that payment, so it was a slip and goes. Only from the connection of now, with its keys. */
+create function payment_refund_checked(p_account uuid, p_refund text, p_amount bigint) returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  w uuid;
+  p payments;
+  was bigint;
+begin
+  if app_actor_id() is not null or p_amount <= 0 then return; end if;
+  select a.workspace_id into w from payment_accounts a where a.id = p_account and a.key_secret is not null;
+  if not found then return; end if;
+  select x.* into p from payment_refunds r join payments x on x.workspace_id = r.workspace_id and x.id = r.payment_id where r.workspace_id = w and r.provider_id = p_refund and not r.verified;
+  if not found then return; end if;
+  -- In the order of payment_refunded.
+  perform pg_advisory_xact_lock(hashtextextended('razorpay_payment:' || p.provider_id, 0));
+  perform from invoices i where i.workspace_id = w and i.id = p.invoice_id for update;
+  if not payment_told(w, p_account) then return; end if;
+  select r.amount_paise into was from payment_refunds r where r.workspace_id = w and r.provider_id = p_refund and not r.verified for update;
+  if not found then return; end if;
+  if p_amount is null then
+    delete from payment_refunds r where r.workspace_id = w and r.provider_id = p_refund;
+  else
+    update payment_refunds r set verified = true, amount_paise = p_amount where r.workspace_id = w and r.provider_id = p_refund;
+  end if;
+  if was is distinct from p_amount then
+    perform invoice_add_up(w, p.invoice_id);
+    insert into audit_logs (id, workspace_id, actor_type, action, entity_type, entity_id)
+      values (gen_random_uuid(), w, 'system', 'invoice.refund_corrected', 'invoice', p.invoice_id);
+  end if;
+end $$;
+
+/**
+ * Razorpay says a link was cancelled there, or ran out. An owner knows the secret that signs this, so it closes nothing:
+ * the worker looks at that very link now, and closes it once Razorpay itself says so.
+ */
+create function payment_link_look(p_account uuid, p_link uuid, p_provider text) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update payment_links x set state = 'closed', key_id = null, key_secret = null
-      where x.id = p_link and x.account_id = p_account and x.state = any (array['making', 'open', 'cancelling']) and app_actor_id() is null
-        -- One of a connection that was replaced is closed by the worker, once Razorpay confirms it.
-        and exists (select from payment_accounts a where a.id = p_account)
+    update payment_links x set next_at = now()
+      where x.id = p_link and x.account_id = p_account and x.provider_id = p_provider and x.state = any (array['open', 'cancelling']) and app_actor_id() is null
   $$;
 
 /** Forgets the keys of accounts being disconnected, once none of their links needs them, and early refunds whose payment never came. */
@@ -630,11 +678,11 @@ create or replace function document_json(p_workspace uuid, p_invoice uuid, p_quo
 
 revoke all on function payment_links_need_account(), invoice_add_up(uuid, uuid), payments_follow(), payment_refunds_follow(), invoice_links_follow(), payment_link_claim(integer),
   payment_link_done(uuid, integer, text, bytea, text, text, text, text), payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean),
-  payment_refunded(uuid, text, text, bigint, timestamptz, boolean), payment_link_closed(uuid, uuid), payment_accounts_sweep(), payment_links_keep_keys(), payment_told(uuid, uuid), payment_account_keys(uuid) from public;
+  payment_refunded(uuid, text, text, bigint, timestamptz, boolean), payment_link_look(uuid, uuid, text), payment_refunds_unsure(uuid, text, text), payment_refund_checked(uuid, text, bigint), payment_accounts_sweep(), payment_links_keep_keys(), payment_told(uuid, uuid), payment_account_keys(uuid) from public;
 grant execute on function invoice_add_up(uuid, uuid) to auth_definer;
 grant execute on function payment_link_claim(integer), payment_link_done(uuid, integer, text, bytea, text, text, text, text), payment_accounts_sweep() to job_runner;
-grant execute on function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean), payment_link_closed(uuid, uuid) to app_user, job_runner;
-grant execute on function payment_refunded(uuid, text, text, bigint, timestamptz, boolean), payment_account_keys(uuid) to app_user;
+grant execute on function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean) to app_user, job_runner;
+grant execute on function payment_refunded(uuid, text, text, bigint, timestamptz, boolean), payment_account_keys(uuid), payment_link_look(uuid, uuid, text), payment_refunds_unsure(uuid, text, text), payment_refund_checked(uuid, text, bigint) to app_user;
 alter function payment_links_need_account() owner to auth_definer;
 alter function payments_follow() owner to auth_definer;
 alter function payment_refunds_follow() owner to auth_definer;
@@ -645,6 +693,8 @@ alter function payment_told(uuid, uuid) owner to auth_definer;
 alter function payment_received(uuid, uuid, uuid, text, text, bigint, text, text, timestamptz, boolean) owner to auth_definer;
 alter function payment_refunded(uuid, text, text, bigint, timestamptz, boolean) owner to auth_definer;
 alter function payment_account_keys(uuid) owner to auth_definer;
-alter function payment_link_closed(uuid, uuid) owner to auth_definer;
+alter function payment_link_look(uuid, uuid, text) owner to auth_definer;
+alter function payment_refunds_unsure(uuid, text, text) owner to auth_definer;
+alter function payment_refund_checked(uuid, text, bigint) owner to auth_definer;
 alter function payment_accounts_sweep() owner to auth_definer;
 alter function payment_links_keep_keys() owner to auth_definer;

@@ -226,6 +226,7 @@ export class PaymentsService {
         if (text(said.payment_id) !== first.p.of) throw wrong('In Razorpay this refund is of another payment. Check the refund id.');
         if (said.status !== 'processed') throw wrong('Razorpay has not given this money back yet. Try again once it has.');
         if (whole(said.amount) !== input.amountPaise) throw wrong('Razorpay says another amount was refunded. Check the amount and the refund id.');
+        await this.checkRefunds(first.account.id, first.p.of!, providerId);
       } else if (await this.ask(first.account.id, `payments/${encodeURIComponent(first.p.of!)}`)) throw wrong('Razorpay does not know this refund. Check the refund id.');
     }
     return this.inTenant(ctx, async (tx) => {
@@ -315,15 +316,33 @@ export class PaymentsService {
       // Razorpay writes this amount as text in some answers.
       if (there) await received(Number(there.amount), there.method, there.created_at, true);
     } else if ((e.event === 'payment_link.cancelled' || e.event === 'payment_link.expired') && linkId) {
-      await withoutTenant(this.db, (tx) => tx.execute(sql`select payment_link_closed(${accountId}::uuid, ${linkId}::uuid)`));
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select payment_link_look(${accountId}::uuid, ${linkId}::uuid, ${text(link?.id)})`));
     } else if (e.event === 'refund.processed' && text(back?.payment_id) && text(back?.id)) {
       const id = text(back?.id)!;
       const refunded = (r: { payment_id?: unknown; amount?: unknown; created_at?: unknown }, sure: boolean) =>
         tell(sql`payment_refunded(${accountId}::uuid, ${text(r.payment_id)}, ${id}, ${whole(r.amount)}, ${at(r.created_at)}::timestamptz, ${sure})`);
       if ((await refunded(back!, false)) !== null) return;
       const said = await this.ask(accountId, `refunds/${encodeURIComponent(id)}`);
-      if (said && said.payment_id === back!.payment_id && said.status === 'processed') await refunded(said, true);
+      if (said && said.payment_id === back!.payment_id && said.status === 'processed' && (await refunded(said, true)) === null) {
+        await this.checkRefunds(accountId, String(said.payment_id), id);
+        await refunded(said, true);
+      }
     }
+  }
+
+  /** Looks up at Razorpay what was written down by hand for a payment while nobody could be asked. A slip in it goes, or the same money counts twice. */
+  private async checkRefunds(accountId: string, payment: string, refund: string): Promise<void> {
+    const { rows: unsure } = (await withoutTenant(this.db, (tx) => tx.execute(sql`select * from payment_refunds_unsure(${accountId}::uuid, ${payment}, ${refund})`))) as unknown as { rows: { refund: string; of: string }[] };
+    const checked: { refund: string; amount: number | null }[] = [];
+    for (const u of unsure) {
+      const said = await this.ask(accountId, `refunds/${encodeURIComponent(u.refund)}`);
+      checked.push({ refund: u.refund, amount: said && said.payment_id === u.of && said.status !== 'failed' ? whole(said.amount) : null });
+    }
+    // Those that go make room for the others.
+    checked.sort((x, y) => Number(x.amount !== null) - Number(y.amount !== null));
+    await withoutTenant(this.db, async (tx) => {
+      for (const c of checked) await tx.execute(sql`select payment_refund_checked(${accountId}::uuid, ${c.refund}, ${c.amount}::bigint)`);
+    });
   }
 
   /** What Razorpay has at this address with the keys of now; null when that account does not have it. No answer is not a no: Razorpay calls again. */

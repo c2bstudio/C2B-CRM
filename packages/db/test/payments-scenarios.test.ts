@@ -109,6 +109,15 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     const cash: { id: string; amount: number }[] = [];
     const known = new Set<string>(); // online payments we must know of by now
     const refunds = new Map<string, string>(); // those we must know of, with their payment
+    const given = new Set<string>(); // refunds Razorpay has
+    /** As the API does before a refund counts: what was written down by hand is looked up. */
+    const lookUp = async (by: string, payment: string, refund: string) => withoutTenant(db, async (tx) => {
+      const { rows } = (await tx.execute(sql`select refund from payment_refunds_unsure(${by}::uuid, ${payment}, ${refund})`)) as unknown as { rows: { refund: string }[] };
+      for (const r of rows.sort((x, y) => Number(given.has(x.refund)) - Number(given.has(y.refund)))) {
+        await tx.execute(sql`select payment_refund_checked(${by}::uuid, ${r.refund}, ${given.has(r.refund) ? 1000 : null}::bigint)`);
+        if (!given.has(r.refund)) refunds.delete(r.refund);
+      }
+    });
     let voided = false;
     let closing = false;
     const paidAtRazorpay = () => [...links.values()].flatMap((l) => (l.payments ?? []).map((p) => ({ link: l, id: p.payment_id })));
@@ -145,14 +154,19 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
         for (const { link, id } of paidAtRazorpay()) for (let twice = 0; twice < 2; twice++) {
           const by = await present();
           const same = (await pg.query('select from payment_links where id = $1 and account_id = $2', [link.reference_id, by.id])).rows.length > 0;
-          await told((sure) => sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now(), ${sure})`, by.keys && by.of === link.of);
+          given.add(`rfnd_${id}`);
+          const refunded = (sure: boolean) => sql`payment_refunded(${by.id}::uuid, ${id}, ${`rfnd_${id}`}, 1000, now(), ${sure})`;
+          const answers = by.keys && by.of === link.of;
+          if (await told(refunded, answers) && answers) { await lookUp(by.id, id, `rfnd_${id}`); await told(refunded, answers); }
           if (same || (by.keys && by.of === link.of)) refunds.set(`rfnd_${id}`, id);
         }
       } else if (e === 'refunds are written down') {
-        // Two of the same amount, one of which Razorpay may tell as well. Only for what an earlier connection took.
+        // Two of the same amount: one that Razorpay may tell as well, and one with a slip in its id. Only for what an earlier connection took.
         for (const id of is.online) for (const r of [`rfnd_${id}`, `rfnd_2_${id}`]) {
           const by = await present();
           if ((await pg.query('select from payments p join payment_links l on l.id = p.link_id where p.provider_id = $1 and l.account_id = $2', [id, by.id])).rows.length) continue;
+          // Where the account knows the payment, the API takes only what Razorpay has.
+          if (by.keys && links.get(id.replace('pay_', ''))?.of === by.of) { if (!given.has(r)) continue; await lookUp(by.id, id, r); }
           await as((tx) => tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
             select ${newId()}, ${w.workspaceId}, p.id, 1000, ${r}, current_date, ${w.ownerId} from payments p where p.provider_id = ${id} on conflict (workspace_id, provider_id) do nothing`));
           refunds.set(r, id);

@@ -1964,6 +1964,7 @@ export const paymentRefunds = pgTable('payment_refunds', {
   amountPaise: bigint('amount_paise', { mode: 'number' }).notNull(),
   providerId: text('provider_id'),
   refundedOn: date('refunded_on').notNull(),
+  verified: boolean('verified').notNull().default(false),
   createdBy: uuid('created_by'),
   createdAt: created(),
 }, (t) => [
@@ -2014,6 +2015,7 @@ export const billingState = pgTable('billing_state', {
   onlyOne: boolean('only_one').primaryKey().default(true),
   enforcedUntil: ts('enforced_until'),
   refusedAt: ts('refused_at'),
+  keyId: text('key_id'),
 }, () => [check('billing_state_only_one_check', sql`only_one`)]);
 
 export const subscriptions = pgTable('subscriptions', {

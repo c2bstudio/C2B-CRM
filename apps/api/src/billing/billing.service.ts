@@ -1,6 +1,6 @@
 import { BadGatewayException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, billingCharges, billingKeys, creditLedger, desc, eq, inArray, newId, ne, plans, razorpayCall, razorpaySays, razorpaySigned, sql, subscriptions, syncRefund, syncSubscription, syncTopUp,
+  and, billingCharges, billingKeys, creditLedger, desc, eq, gatewayId, gatewayPlanId, inArray, newId, ne, noteSale, plans, razorpayCall, razorpaySays, razorpaySigned, sql, subscriptions, syncRefund, syncSubscription, syncTopUp,
   wallets, walletTopUps, withTenant, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -23,7 +23,6 @@ const COUNT: Record<BillingPeriod, number> = { monthly: 120, yearly: 10 };
 /** For Razorpay, which counts in seconds: when a page to pay on runs out. */
 const inDays = (n: number) => Math.floor(Date.now() / 1000) + n * 86_400;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-const gatewayId = (v: unknown): string | null => (typeof v === 'string' && /^[A-Za-z0-9_]{1,100}$/.test(v) ? v : null);
 
 const subColumns = {
   id: subscriptions.id, plan: subscriptions.plan, period: subscriptions.period, status: subscriptions.status, payUrl: subscriptions.payUrl, currentEnd: subscriptions.currentEnd,
@@ -84,7 +83,7 @@ export class BillingService {
    * new one is paid. Up is right away, down at the end of the period.
    */
   async subscribe(ctx: AuthContext, input: SubscribeInput, meta: RequestMeta): Promise<{ payUrl: string | null }> {
-    const keys = this.need();
+    this.need();
     const { now, all } = await this.asOwner(ctx, async (tx, agencyId) => ({ now: (await this.live(tx, agencyId)).find((s) => s.status !== 'made'), all: await tx.select().from(plans) }));
     const [to, from] = [input.plan, now?.plan].map((k) => all.find((p) => p.key === k));
     const price = (p: typeof to, period: BillingPeriod) => (period === 'yearly' ? p!.yearlyPaise : p!.monthlyPaise);
@@ -94,7 +93,7 @@ export class BillingService {
     const up = !now || to!.position > from!.position || (to!.position === from!.position && now.period === 'monthly' && input.period === 'yearly');
     // A new subscription is charged at once, so it may only cut a paid period short for a larger plan.
     if (now?.ends && !up && now.currentEnd && now.currentEnd > new Date()) throw refuse('ends_first', 'You have paid for your present plan until it ends. Choose this one after that, or a larger one now.');
-    const planId = await this.planId(keys, input.plan, input.period, price(to, input.period));
+    const planId = await this.planId(input.plan, input.period, price(to, input.period));
 
     // One that was told to stop cannot be changed any more; a new one takes its place.
     if (now?.gatewayId && !now.ends) {
@@ -134,7 +133,7 @@ export class BillingService {
     // Should the answer be lost, the next try makes another one. The lost one is never paid, so it costs nobody anything.
     const said = await this.call('POST', 'subscriptions', { plan_id: planId, total_count: COUNT[input.period], notes: { subscription_id: input.id }, expire_by: inDays(30) });
     const [id, url] = [gatewayId(said.body.id), said.body.short_url];
-    await this.sells(said.status);
+    await noteSale(this.run, said.status);
     if (said.status !== 200 || !id || typeof url !== 'string' || !url.startsWith('https://')) throw said.status === 400 ? refused() : noAnswer();
     const [kept] = await this.run(async (tx) => rowsOf<{ ok: boolean }>(await tx.execute(sql`select subscription_told(${input.id}::uuid, ${id}, 'made', null, null, null, ${url}) as ok`)));
     // Asked twice at the same moment: both get the page of the one that was stored, so nobody can pay for two.
@@ -303,20 +302,11 @@ export class BillingService {
     return razorpayCall(keys.keyId, keys.secret, method, path, body, this.fetcher).catch(() => { throw noAnswer(); });
   }
 
-  /** What we ask for a new plan or subscription is ours alone, so a refusal is a fault in our setup: nobody can buy a larger plan until it is mended. */
-  private async sells(status: number): Promise<void> {
-    if (status === 200 || (status >= 400 && status < 500 && status !== 429)) await this.run((tx) => tx.execute(sql`select billing_sells(${status === 200})`));
-  }
-
-  /** Razorpay's id for a plan at this price; made there the first time it is needed. */
-  private async planId(keys: { keyId: string }, plan: string, period: BillingPeriod, amount: number): Promise<string> {
-    const [had] = await this.run(async (tx) => rowsOf<{ id: string | null }>(await tx.execute(sql`select gateway_plan(${keys.keyId}, ${plan}, ${period}, ${amount}) as id`)));
-    if (had?.id) return had.id;
-    const said = await this.call('POST', 'plans', { period, interval: 1, item: { name: `C2B CRM ${plan[0]!.toUpperCase()}${plan.slice(1)}, ${period}`, amount, currency: 'INR' } });
-    const id = gatewayId(said.body.id);
-    if (said.status !== 200) await this.sells(said.status);
-    if (said.status !== 200 || !id) throw said.status === 400 ? refused() : noAnswer();
-    return this.run(async (tx) => rowsOf<{ id: string }>(await tx.execute(sql`select gateway_plan_made(${keys.keyId}, ${plan}, ${period}, ${amount}, ${id}) as id`))[0]!.id);
+  private async planId(plan: string, period: BillingPeriod, amount: number): Promise<string> {
+    const made = await gatewayPlanId(this.run, this.need(), plan, period, amount, this.fetcher).catch(() => { throw noAnswer(); });
+    if ('id' in made) return made.id;
+    await noteSale(this.run, made.status);
+    throw made.status === 400 ? refused() : noAnswer();
   }
 
   /** Without those that are over: the running one first, then one only kept until it ends, then pages never paid on, newest first. */

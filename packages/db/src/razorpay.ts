@@ -55,7 +55,10 @@ interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'refused' | '
 
 export const razorpaySays = (a: RazorpayAnswer) => String((a.body.error as { description?: unknown } | undefined)?.description ?? '');
 
-async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Result> {
+/** No link is asked for later than this after it was taken in hand: another worker may be giving it up by then (payment_link_claim leaves two minutes). */
+const MAKE_WITHIN = 60_000;
+
+async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: number): Promise<Result> {
   const secret = openCredential(key, due.workspace_id, due.key_secret);
   const call = (method: 'GET' | 'POST', path: string, body?: object) => razorpayCall(due.key_id, secret, method, path, body, go);
   /** Answers that say nothing about the link itself. */
@@ -74,7 +77,8 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
   const lookUp = async (): Promise<Link | Result | null> => {
     const a = await call('GET', `payment_links/?reference_id=${due.id}`);
     if (a.status !== 200) return trouble(a) ?? { result: 'retry' };
-    const found = (a.body.payment_links as Link[] | undefined)?.find((l) => l.reference_id === due.id);
+    const ours = ((a.body.payment_links as Link[] | undefined) ?? []).filter((l) => l.reference_id === due.id);
+    const found = ours.find((l) => l.status !== 'cancelled' && l.status !== 'expired') ?? ours[0];
     if (!found) return null;
     // A list leaves out the payments; the link itself has them.
     const whole = await call('GET', `payment_links/${encodeURIComponent(found.id)}`);
@@ -95,6 +99,7 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
   // Nothing there, but a worker that stands still may yet ask for it, even after these keys are forgotten.
   // Making it here uses up its reference, so Razorpay refuses that one; this one is cancelled below.
   if (!link && (due.state === 'making' || due.lease > 1)) {
+    if (Date.now() - taken > MAKE_WITHIN) return { result: 'retry' };
     const a = await call('POST', 'payment_links/', {
       amount: Number(due.amount_paise), currency: due.currency, reference_id: due.id, accept_partial: false,
       // Razorpay lets a link live for six months at most.
@@ -123,9 +128,10 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch): Promise<Re
 /** Makes, cancels and checks links, a batch at a time. Answers how many it went through. */
 export async function runPaymentLinks(db: Db, key: Buffer, go: typeof fetch = fetch): Promise<number> {
   await asJobRunner(db, (tx) => tx.execute(sql`select payment_accounts_sweep()`));
+  const taken = Date.now();
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from payment_link_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(due.map(async (d) => {
-    const r = await work(db, d, key, go).catch((): Result => ({ result: 'retry' }));
+    const r = await work(db, d, key, go, taken).catch((): Result => ({ result: 'retry' }));
     await asJobRunner(db, (tx) => tx.execute(sql`select payment_link_done(${d.id}::uuid, ${d.lease}, ${d.key_id}, ${d.key_secret}, ${r.result}, ${r.provider ?? null}, ${r.url ?? null}, ${r.error ?? null})`));
   }));
   return due.length;

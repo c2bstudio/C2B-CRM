@@ -35,6 +35,7 @@ let down = false;
 let paysJustBefore = false;
 let answersKeys = 200;
 let sells = 200;
+const tried: string[] = [];
 let busy = false;
 const razorpay = (async (input: string, init: RequestInit) => {
   if (down) throw new TypeError('fetch failed');
@@ -61,6 +62,9 @@ const razorpay = (async (input: string, init: RequestInit) => {
     }
     return id ? say(200, links.find((l) => l.id === id)) : say(200, { payment_links: links.filter((l) => l.reference_id === url.searchParams.get('reference_id')) });
   }
+  // The worker's own try, which it cancels again.
+  if (init.method === 'POST' && !id && body.notes.purpose) { tried.push('made'); return say(200, { id: 'sub_try' }); }
+  if (id === 'sub_try') { tried.push(verb!); return say(200, {}); }
   if (init.method === 'POST' && !id) {
     const s: Sub = { id: `sub_${subs.length + 1}`, status: 'created', short_url: `https://rzp.io/i/${subs.length + 1}`, current_end: null, ...body };
     subs.push(s);
@@ -304,6 +308,39 @@ it('limits nobody by keys that do not work, and changes nothing while Razorpay i
   answersKeys = 200;
   await runBilling(db, KEYS, razorpay);
   expect(await enforced()).toBe(true);
+});
+
+it('limits nobody by keys that read plans but sell none, and tries once a day', async () => {
+  const enforced = async () => ((await call('GET', '/v1/billing/plan')).json() as PlanStatus).enforced;
+  await pg.query('update billing_state set enforced_until = null, refused_at = null');
+  tried.length = 0;
+  sells = 403;
+  await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('will not sell');
+  await runBilling(db, KEYS, razorpay); // the keys read, and that proves nothing
+  expect(await enforced()).toBe(false);
+  // No answer to the try says nothing either way.
+  await pg.query('update billing_state set refused_at = null');
+  sells = 503;
+  await runBilling(db, KEYS, razorpay);
+  expect(await enforced()).toBe(false);
+  sells = 200;
+  for (let i = 0; i < 3; i++) await runBilling(db, KEYS, razorpay);
+  expect([await enforced(), tried]).toEqual([true, ['made', 'cancel']]);
+  // The proof is renewed before it runs out, and ends when the shop has closed meanwhile.
+  await pg.query("update billing_state set enforced_until = now() + interval '1 hour'");
+  sells = 403;
+  await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('will not sell');
+  expect(await enforced()).toBe(false);
+  // Other keys are tried at once, and what the old ones proved is gone.
+  sells = 200;
+  await runBilling(db, { ...KEYS, keyId: 'rzp_test_other1234' }, razorpay);
+  expect(await enforced()).toBe(true);
+  sells = 403;
+  await expect(runBilling(db, KEYS, razorpay)).rejects.toThrow('will not sell');
+  expect(await enforced()).toBe(false);
+  sells = 200;
+  await pg.query('update billing_state set refused_at = null');
+  await runBilling(db, KEYS, razorpay);
 });
 
 it('limits nobody while Razorpay will not sell a plan', async () => {

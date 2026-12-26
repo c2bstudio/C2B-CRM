@@ -24,13 +24,15 @@ insert into plans values
   ('pro',     3, 249900, 2499000, 25, 100000, null, null,  1),
   ('agency',  4, 499900, 4999000, 25, 100000, null, null, 10);
 
--- Limits count once billing is set up on the server: the worker proves it every few minutes. That proof runs out by
--- itself, so nobody is held to a limit for long while the worker stands still, Razorpay is away or its keys are gone.
+-- Limits count while a plan can be bought: the worker proves it once a day by opening a subscription at Razorpay and cancelling it,
+-- and every sale proves it too. That proof runs out by itself, so nobody is held to a limit for long while the worker stands still, Razorpay is away or its keys are gone.
 create table billing_state (
   only_one boolean primary key default true check (only_one),
   enforced_until timestamptz,
   -- Razorpay would not sell a plan the last time somebody tried, by a fault of our own setup.
-  refused_at timestamptz
+  refused_at timestamptz,
+  -- The keys this is about. What others proved says nothing.
+  key_id text
 );
 insert into billing_state default values;
 
@@ -283,21 +285,33 @@ create function plan_now() returns jsonb
     where w.id = app_workspace_id() and app_role() is not null
   $$;
 
+/** The plan to try selling now: the largest, once the proof is about to run out, a day after a refusal, or at once with other keys. Reading plans is no proof. */
+create function billing_proof_due(p_key text) returns table (plan text, amount bigint)
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update billing_state b set key_id = p_key, enforced_until = null, refused_at = null where b.key_id is distinct from p_key;
+  return query select p.key, p.monthly_paise::bigint from plans p, billing_state b
+    where (b.enforced_until is null or b.enforced_until < now() + interval '2 hours') and (b.refused_at is null or b.refused_at < now() - interval '1 day')
+    order by p.position desc limit 1;
+end $$;
+
 /** Turns limits on for a day, or off, for the whole server. */
 create function billing_enforce(p_on boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update billing_state b set enforced_until = case when p_on and (b.refused_at is null or b.refused_at < now() - interval '1 day') then now() + interval '1 day' end
+    update billing_state b set enforced_until = case when p_on then now() + interval '1 day' end
   $$;
 
-/** Whether Razorpay sold a plan just now. Keys that can only read prove nothing: while no larger plan can be bought, nobody is held to theirs. Tried again after a day. */
+/** Whether Razorpay sold a plan just now, to a customer or to try it. While no larger plan can be bought, nobody is held to theirs. */
 create function billing_sells(p_ok boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then b.enforced_until end
-      where app_actor_id() is null and (not p_ok or b.refused_at is not null)
+    update billing_state b set refused_at = case when not p_ok then now() end, enforced_until = case when p_ok then now() + interval '1 day' end
+      where app_actor_id() is null
   $$;
 
 -- Telling the agency ---------------------------------------------------------
@@ -643,9 +657,9 @@ create policy auth_definer_workflows_off on workflows for update to auth_definer
 do $$
 declare
   f regprocedure;
-  jobs text[] := array['billing_enforce', 'subscription_claim', 'top_up_claim', 'wallet_return'];
-  shared text[] := array['subscription_told', 'subscription_replaced', 'top_up_closed', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is'];
-  app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits', 'gateway_plan', 'gateway_plan_made', 'billing_sells'];
+  jobs text[] := array['billing_enforce', 'billing_proof_due', 'subscription_claim', 'top_up_claim', 'wallet_return'];
+  shared text[] := array['subscription_told', 'subscription_replaced', 'top_up_closed', 'billing_paid', 'billing_refunded', 'wallet_spend', 'gateway_plan_is', 'gateway_plan', 'gateway_plan_made', 'billing_sells'];
+  app  text[] := array['pays_for', 'plan_now', 'subscription_start', 'subscription_later', 'top_up_start', 'top_up_made', 'wallet_limits'];
   own  text[] := array['plan_of', 'limits_on', 'plan_check', 'plan_guard', 'plan_guard_row', 'plan_fit', 'billing_tell', 'wallet_low'];
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (jobs || shared || app || own) loop

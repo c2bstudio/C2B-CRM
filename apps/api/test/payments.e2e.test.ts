@@ -279,8 +279,24 @@ it('disconnects', async () => {
   const again1 = { event: 'refund.processed', payload: { refund: { entity: { id: 'rfnd_byhand1', payment_id: 'pay_1', amount: 300 } } } };
   expect((await razorpay(again1, { id: now.id, secret: now.webhookSecret! })).statusCode).toBe(204);
   expect((await pg.query("select 1 from payment_refunds where provider_id = 'rfnd_byhand1'")).rows).toHaveLength(1);
+  // Two slips made while nobody could tell. The account that knows the payment is connected, and the true one is told: they go, and it counts once.
+  const refunded = async () => ((await call('GET', '/v1/payments?method=razorpay')).json().items as Payment[]).find((p) => p.id === old.id)!.refundedPaise;
+  atRazorpay = {};
+  for (const slip of ['rfnd_slipped1', 'rfnd_slipped2']) expect((await write(back({ providerId: slip, amountPaise: 1000 }))).statusCode).toBe(200);
+  expect(await refunded()).toBe(5300);
+  const [meant, sign] = [{ id: 'rfnd_meant11', payment_id: 'pay_1', amount: 1000, status: 'processed' }, { id: now.id, secret: now.webhookSecret! }];
+  atRazorpay = { rfnd_meant11: meant, rfnd_slipped2: { payment_id: 'pay_other', amount: 1000, status: 'processed' } };
+  expect((await razorpay({ event: 'refund.processed', payload: { refund: { entity: meant } } }, sign)).statusCode).toBe(204);
+  expect(await refunded()).toBe(4300);
+  // The same when the true one is written down.
+  atRazorpay = {};
+  expect((await write(back({ providerId: 'rfnd_slipped3', amountPaise: 700 }))).statusCode).toBe(200);
+  atRazorpay = { rfnd_meant33: { payment_id: 'pay_1', amount: 700, status: 'processed' } };
+  expect((await write(back({ providerId: 'rfnd_meant33', amountPaise: 700 }))).statusCode).toBe(200);
+  expect(await refunded()).toBe(5000);
+  expect((await pg.query("select 1 from payment_refunds where provider_id like 'rfnd_slipped%'")).rows).toEqual([]);
   atRazorpay = null;
-  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=3300`))).toBe('409 from_razorpay');
+  expect(await code(call('DELETE', `/v1/payments/${old.id}?refundedPaise=5000`))).toBe('409 from_razorpay');
 });
 
 it('gives another Razorpay account another webhook address', async () => {

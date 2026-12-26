@@ -16,7 +16,7 @@ export {
   type StorageFetch, type StorageSetup, type VirusScan,
 } from './storage.js';
 export { credentialsKey, openCredential, razorpayCall, razorpaySays, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential, type RazorpayAnswer } from './razorpay.js';
-export { billingKeys, BillingTrouble, runBilling, runBillingRefunds, syncRefund, syncSubscription, syncTopUp, type BillingKeys, type Run } from './billing.js';
+export { billingKeys, BillingTrouble, gatewayId, gatewayPlanId, noteSale, runBilling, runBillingRefunds, syncRefund, syncSubscription, syncTopUp, type BillingKeys, type Run } from './billing.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';
