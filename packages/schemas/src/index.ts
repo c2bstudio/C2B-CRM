@@ -1983,6 +1983,8 @@ export type BookingStatus = 'booked' | 'cancelled' | 'no_show';
 export interface Booking {
   id: string; pageName: string; startsAt: string; endsAt: string; status: BookingStatus; cancelledBy: 'visitor' | 'team' | null;
   name: string; email: string; phone: string | null; answers: { question: string; answer: string }[]; timeZone: string;
+  /** The same person has another meeting in this time, which can happen when someone left and theirs were passed on. */
+  overlaps: boolean;
   ownerName: string | null; link: { entity: 'contact' | 'lead'; id: string }; revision: number;
 }
 export interface BookingList { items: Booking[]; nextCursor: string | null }

@@ -79,7 +79,8 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
               <li key={b.id} className="flex flex-wrap items-start justify-between gap-3 p-4">
                 <div className="grid min-w-0 gap-1">
                   <p className="flex flex-wrap items-center gap-2 font-medium">{time(b.startsAt)}
-                    {b.status !== 'booked' && <Badge variant="outline">{b.status === 'no_show' ? 'Missed' : b.cancelledBy === 'visitor' ? 'Cancelled by them' : 'Cancelled'}</Badge>}</p>
+                    {b.status !== 'booked' && <Badge variant="outline">{b.status === 'no_show' ? 'Missed' : b.cancelledBy === 'visitor' ? 'Cancelled by them' : 'Cancelled'}</Badge>}
+                    {b.overlaps && <Badge>At the same time as another</Badge>}</p>
                   <p className="text-sm break-words"><Link href={`/${b.link.entity}s/${b.link.id}`} className="font-medium hover:underline">{b.name}</Link> · {b.pageName}{b.ownerName ? ` · with ${b.ownerName}` : b.status === 'booked' && !began && ' · nobody to host it, as they left the team'}</p>
                   <p className="text-sm break-words text-muted-foreground">{[b.email, b.phone].filter(Boolean).join(' · ')}</p>
                   {b.answers.map((a, i) => <p key={i} className="text-sm break-words"><span className="text-muted-foreground">{a.question}{/[:?]$/.test(a.question) ? '' : ':'}</span> {a.answer}</p>)}

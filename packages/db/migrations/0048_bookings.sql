@@ -153,33 +153,53 @@ begin
 end $$;
 create trigger trg_bookings_follow after insert or update on bookings for each row execute function booking_follow();
 
+/** Whether someone has something else in this time. */
+create function host_busy(p_workspace uuid, p_user uuid, p_from timestamptz, p_to timestamptz) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select exists (select from bookings b where b.workspace_id = p_workspace and b.owner_id = p_user and b.status = 'booked'
+    and b.starts_at < p_to and b.starts_at > p_from - interval '8 hours' and b.ends_at > p_from) $$;
+
 /**
- * Someone leaves, or is removed: the visitors who booked them still come. Their meetings to come, with the tasks,
- * go to whoever has been an owner the longest, who can cancel them or give the task to someone else.
+ * Someone leaves, or is removed: the visitors who booked them still come. Each of their meetings to come, with its task,
+ * goes to someone who is free then: the page's present host, else whoever has been an owner the longest, else the next in
+ * the team. With nobody free the first of these gets it, and the list of meetings says that two are at once.
  */
 create function bookings_of_leaver() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
+  team uuid[];
   heir uuid;
+  b record;
 begin
-  if not exists (select from bookings b where b.workspace_id = old.workspace_id and b.owner_id = old.user_id and b.status = 'booked' and b.ends_at > now()) then return old; end if;
-  -- Someone else who is being removed right now is passed over; waited for only when there is nobody else.
-  select m.user_id into heir from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id and m.role = 'owner'
-    order by m.created_at, m.id limit 1 for key share skip locked;
-  if heir is null then
-    select m.user_id into heir from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id and m.role = 'owner'
-      order by m.created_at, m.id limit 1 for key share;
+  if not exists (select from bookings x where x.workspace_id = old.workspace_id and x.owner_id = old.user_id and x.status = 'booked' and x.ends_at > now())
+    or not exists (select from workspaces w where w.id = old.workspace_id) then return old; end if;
+  -- Everyone who stays, whatever their role: someone may be made owner at this very moment. Who is being removed too is passed over.
+  select array_agg(x.user_id) into team from (select m.user_id from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id
+    order by m.user_id for key share skip locked) x;
+  if team is null then
+    begin
+      select array_agg(x.user_id) into team from (select m.user_id from memberships m where m.workspace_id = old.workspace_id and m.user_id <> old.user_id
+        order by m.user_id for key share) x;
+    exception when deadlock_detected then null; -- the last two are both being removed: one of them stays
+    end;
   end if;
-  if heir is null then return old; end if; -- the workspace itself is going
-  with theirs as (
-    select b.id from bookings b where b.workspace_id = old.workspace_id and b.owner_id = old.user_id and b.status = 'booked' and b.ends_at > now() order by b.id for update
-  ), given as (
-    update bookings b set owner_id = heir from theirs where b.id = theirs.id returning b.task_id
-  )
-  update tasks t set assignee_id = heir, reminded_at = null, revision = t.revision + 1 from given
-    where t.workspace_id = old.workspace_id and t.id = given.task_id and t.assignee_id = old.user_id and t.deleted_at is null and t.done_at is null;
+  if team is null then raise exception 'A workspace needs at least one owner' using errcode = 'C2B01'; end if;
+  -- The lock a visitor's booking takes: nobody gets a time of theirs that a meeting is about to be put in.
+  for heir in select u from unnest(team) u order by u loop
+    perform pg_advisory_xact_lock(hashtextextended('booking:' || old.workspace_id::text || heir::text, 0));
+  end loop;
+  for b in select x.id, x.task_id, x.starts_at, x.ends_at, x.page_id from bookings x
+    where x.workspace_id = old.workspace_id and x.owner_id = old.user_id and x.status = 'booked' and x.ends_at > now() order by x.id for update loop
+    select m.user_id into heir from memberships m left join booking_pages p on p.workspace_id = m.workspace_id and p.id = b.page_id and p.owner_id = m.user_id
+      where m.workspace_id = old.workspace_id and m.user_id = any (team)
+      order by m.role = 'viewer', host_busy(m.workspace_id, m.user_id, b.starts_at, b.ends_at), p.id is null, array_position(array['owner', 'admin', 'member'], m.role), m.created_at, m.id limit 1;
+    update bookings x set owner_id = heir where x.id = b.id;
+    update tasks t set assignee_id = heir, reminded_at = null, revision = t.revision + 1
+      where t.workspace_id = old.workspace_id and t.id = b.task_id and t.assignee_id = old.user_id and t.deleted_at is null and t.done_at is null;
+  end loop;
   return old;
 end $$;
 create trigger trg_memberships_bookings before delete on memberships for each row execute function bookings_of_leaver();
@@ -349,6 +369,7 @@ create policy auth_definer_bookings on bookings for all to auth_definer using (t
 create policy auth_definer_notifications_booked on notifications for delete to auth_definer using (true);
 
 alter function booking_follow() owner to auth_definer;
+alter function host_busy(uuid, uuid, timestamptz, timestamptz) owner to auth_definer;
 alter function bookings_of_leaver() owner to auth_definer;
 alter function public_booking_page(uuid) owner to auth_definer;
 alter function booking_times(uuid, date, date, uuid) owner to auth_definer;
@@ -356,7 +377,7 @@ alter function booking_open(uuid) owner to auth_definer;
 alter function booking_known(uuid, bytea) owner to auth_definer;
 alter function booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer) owner to auth_definer;
 alter function booking_change(uuid, timestamptz, inet) owner to auth_definer;
-revoke all on function booking_follow(), bookings_of_leaver(), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
+revoke all on function booking_follow(), bookings_of_leaver(), host_busy(uuid, uuid, timestamptz, timestamptz), public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
   booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) from public;
 grant execute on function public_booking_page(uuid), booking_times(uuid, date, date, uuid), booking_open(uuid), booking_known(uuid, bytea),
   booking_make(uuid, uuid, timestamptz, text, citext, text, jsonb, text, uuid, uuid, text, jsonb, jsonb, inet, bytea, integer), booking_change(uuid, timestamptz, inet) to app_user;

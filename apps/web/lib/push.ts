@@ -39,7 +39,7 @@ async function check(userId: string, turn = turnNow()): Promise<PushState> {
   const sub = await subscription();
   if (!sub) return 'off';
   // Turned on or off meanwhile, perhaps by someone else in another tab: theirs to deal with.
-  if (turnNow() !== turn) return isMine(userId) ? 'on' : 'off';
+  if (turnNow() !== turn) return isMine(userId) && keyOf(sub) === publicKey ? 'on' : 'off';
   // Another person's, or made with an older key: nothing would come, or not what this person asked for.
   if (!isMine(userId) || keyOf(sub) !== publicKey) { await sub.unsubscribe(); return 'off'; }
   await api('/v1/push/subscriptions', { method: 'POST', body: { endpoint: sub.endpoint } });
@@ -52,6 +52,9 @@ export async function renewPush(userId: string): Promise<void> {
   if (await subscription()) await check(userId, turn);
 }
 
+/** The server sends nothing more to this person here. */
+const forget = (sub: PushSubscription) => api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {});
+
 /** `leaving`: who signs out here; nothing of theirs stays on, also when another tab just turned it on. Answers whether it stayed on after all. */
 export async function turnOffPush(leaving?: string): Promise<boolean> {
   const mine = newTurn();
@@ -59,12 +62,16 @@ export async function turnOffPush(leaving?: string): Promise<boolean> {
   try {
     const sub = await subscription();
     // Turned on again in another tab meanwhile: that one stays.
-    if (mine !== turnNow() && hasOwner() && !(leaving && isMine(leaving))) return true;
+    if (mine !== turnNow() && hasOwner() && !(leaving && isMine(leaving))) {
+      // Whoever leaves gets nothing more here, also when that other tab closes before it made its own.
+      if (leaving && sub) await within(3000, forget(sub));
+      return true;
+    }
     if (leaving) { newTurn(); setOwner(null); } // a turning on still under way in another tab stops there
     if (!sub) return false;
     await sub.unsubscribe();
     // Signing out waits for this, so not for long; if it fails, the push service tells the server later.
-    await within(3000, api('/v1/push/subscriptions/remove', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {}));
+    await within(3000, forget(sub));
     return false;
   } finally {
     // Those still on the screen are for someone who is leaving.

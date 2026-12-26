@@ -41,11 +41,12 @@ const toPage = (r: PageRow): BookingPage => ({
 
 interface BookingRow {
   id: string; page_name: string; starts_at: string | Date; ends_at: string | Date; status: Booking['status']; cancelled_by: Booking['cancelledBy']; name: string; email: string; phone: string | null;
-  answers: Booking['answers']; time_zone: string; owner_name: string | null; contact_id: string | null; lead_id: string | null; revision: number; key: string;
+  answers: Booking['answers']; time_zone: string; owner_name: string | null; contact_id: string | null; lead_id: string | null; revision: number; overlaps: boolean; key: string;
 }
 const toBooking = (r: BookingRow): Booking => ({
   id: r.id, pageName: r.page_name, startsAt: new Date(r.starts_at).toISOString(), endsAt: new Date(r.ends_at).toISOString(), status: r.status, cancelledBy: r.cancelled_by,
   name: r.name, email: r.email, phone: r.phone, answers: r.answers, timeZone: r.time_zone, ownerName: r.owner_name,
+  overlaps: r.overlaps,
   link: r.contact_id ? { entity: 'contact', id: r.contact_id } : { entity: 'lead', id: r.lead_id! }, revision: r.revision,
 });
 
@@ -223,7 +224,9 @@ export class BookingsService {
   }
   private async readBookings(tx: Tx, where: ReturnType<typeof sql>): Promise<BookingRow[]> {
     return rows<BookingRow>(await tx.execute(sql`select b.id, p.name as page_name, b.starts_at, b.ends_at, b.status, b.cancelled_by, b.name, b.email::text as email, b.phone, b.answers, b.time_zone,
-        u.name as owner_name, b.contact_id, b.lead_id, b.revision, to_char(b.starts_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as key
+        u.name as owner_name, b.contact_id, b.lead_id, b.revision,
+        b.status = 'booked' and exists (select from bookings o where o.workspace_id = b.workspace_id and o.owner_id = b.owner_id and o.status = 'booked' and o.id <> b.id
+          and o.starts_at < b.ends_at and o.starts_at > b.starts_at - interval '8 hours' and o.ends_at > b.starts_at) as overlaps, to_char(b.starts_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as key
       from bookings b join booking_pages p on p.workspace_id = b.workspace_id and p.id = b.page_id left join users u on u.id = b.owner_id where ${where}`));
   }
   private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {

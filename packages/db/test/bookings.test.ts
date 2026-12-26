@@ -177,6 +177,36 @@ it('gives the meetings to come of someone who leaves to an owner, who hears of i
   expect(await change(coming.id, null)).toBe('ok');
 });
 
+it('gives each meeting of someone who leaves to a person who is free then', async () => {
+  const w = await seedWorkspaceWithOwner(db, 'Gamma');
+  const join = async (role: string, email: string) => {
+    const id = newId();
+    await pg.query(`insert into users (id, email, name) values ($1, $2, 'X')`, [id, email]);
+    await pg.query(`insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, $4)`, [newId(), w.workspaceId, id, role]);
+    return id;
+  };
+  const [viewer, leaver, admin, host] = [await join('viewer', 'v@free.test'), await join('member', 'l@free.test'), await join('admin', 'ad@free.test'), await join('member', 'h@free.test')];
+  const at = (h: number) => `${day(9)}T${h}:00:00Z`;
+  const [theirs, passed] = [await page({ ownerId: leaver }, w), await page({ ownerId: leaver }, w)];
+  const [ten, eleven, twelve] = [await make(theirs, at(10)), await make(theirs, at(11)), await make(theirs, at(12))];
+  const thirteen = await make(passed, at(13));
+  await pg.query('update booking_pages set owner_id = $1 where id = $2', [host, passed]);
+  // At eleven the owner has a meeting; at twelve everyone who may host has one.
+  const busy = async (who: string, h: number) => expect((await make(await page({ ownerId: who }, w), at(h))).said).toBe('ok');
+  await busy(w.ownerId, 11);
+  for (const who of [w.ownerId, admin, host]) await busy(who, 12);
+  await pg.query(`delete from memberships where user_id = $1`, [leaver]);
+  const who = async (b: { id: string }) => (await pg.query<{ owner_id: string }>('select owner_id from bookings where id = $1', [b.id])).rows[0]!.owner_id;
+  expect(await Promise.all([ten, eleven, twelve, thirteen].map(who))).toEqual([w.ownerId, admin, w.ownerId, host]);
+  // With only someone who looks on left beside the owner, it is still somebody's: they may be made owner at that moment.
+  await pg.query(`delete from memberships where user_id = any ($1)`, [[admin, host]]);
+  await expect(pg.query('delete from memberships where user_id = $1', [w.ownerId])).rejects.toMatchObject({ code: 'C2B01' });
+  await pg.query(`update memberships set role = 'owner' where user_id = $1`, [viewer]);
+  await pg.query('delete from memberships where user_id = $1', [w.ownerId]);
+  expect(await Promise.all([ten, eleven, twelve, thirteen].map(who))).toEqual([viewer, viewer, viewer, viewer]);
+  await expect(pg.query('delete from memberships where user_id = $1', [viewer])).rejects.toMatchObject({ code: 'C2B01' });
+});
+
 it('changes nothing for a visitor once the workspace is deleted', async () => {
   await clear();
   const { id } = await make(await page(), `${day(9)}T10:00:00Z`);

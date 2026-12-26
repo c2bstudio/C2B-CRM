@@ -41,9 +41,9 @@ async function condition(tx: Tx, c: SegmentCondition): Promise<SQL> {
   }
 }
 
-/** The where clause of a saved segment. */
-export async function inSegment(tx: Tx, id: string): Promise<SQL> {
+/** The rules of a saved segment. */
+export async function savedRules(tx: Tx, id: string): Promise<SegmentRules> {
   const [found] = await tx.select({ rules: segments.rules }).from(segments).where(and(eq(segments.id, id), isNull(segments.deletedAt)));
   if (!found) throw new NotFoundException({ error: { code: 'not_found', message: 'Segment not found' } });
-  return segmentWhere(tx, found.rules as SegmentRules);
+  return found.rules as SegmentRules;
 }
