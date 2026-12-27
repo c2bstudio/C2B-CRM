@@ -9,7 +9,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
-import { MeetingDetails } from '../meeting-details';
+import { MeetingDetails, useMeetingLink } from '../meeting-details';
 import { browserZone, meetingTime, TimePicker } from '../time-picker';
 import { attribution } from './visitor';
 
@@ -40,7 +40,9 @@ export function Booker({ id, onPage }: { id: string; onPage?: boolean }) {
     api<PublicBookingPage>(`/v1/public-bookings/pages/${encodeURIComponent(id)}`).then((p) => { if (live) setPage(p); }, (err) => { if (live) setFailed(errorMessage(err)); });
     return () => { live = false; };
   }, [id]);
-  useEffect(() => { if (booked) done.current?.focus(); }, [booked]);
+  useMeetingLink(booked, setBooked);
+  const isBooked = booked !== null;
+  useEffect(() => { if (isBooked) done.current?.focus(); }, [isBooked]);
 
   async function onSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();

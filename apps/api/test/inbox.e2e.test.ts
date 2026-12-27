@@ -119,6 +119,15 @@ describe('the chat bubble', () => {
     expect((await thread(conversation!.id)).map((m) => m.direction)).toEqual(['note', 'out', 'in', 'in']);
   });
 
+  it('lets the team answer as many chats as there are', async () => {
+    const { token } = await start('Busy day');
+    const c = ((await call('GET', '/v1/inbox?status=all', undefined, owner)).json() as ConversationPage).items[0]!;
+    expect(token).toBeTruthy();
+    const codes = new Set<number>();
+    for (let i = 0; i < 105; i++) codes.add((await call('POST', `/v1/inbox/${c.id}/messages`, { id: newId(), kind: 'reply', body: `a${i}` }, owner)).statusCode);
+    expect([...codes]).toEqual([201]);
+  });
+
   it('keeps bots and floods out, with a made-up token too', async () => {
     const before = ((await call('GET', '/v1/inbox?status=all', undefined, owner)).json() as ConversationPage).items.length;
     expect((await say('Buy pills', undefined, { homepage: 'x' })).statusCode).toBe(200);

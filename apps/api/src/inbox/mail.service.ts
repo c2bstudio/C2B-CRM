@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, conversations, eq, googleAccounts, mailAddresses, messages, savedReplies, sql, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, conversations, eq, googleAccounts, isNull, mailAddresses, messages, savedReplies, sql, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
 import { MAX_SAVED_REPLIES, type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type SavedReply, type UpdateSavedReplyInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -16,6 +16,8 @@ const nameTaken = () => new ConflictException({ error: { code: 'name_taken', mes
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const replyColumns = { id: savedReplies.id, name: savedReplies.name, body: savedReplies.body, revision: savedReplies.revision };
+/** One that was not deleted. */
+const kept = (id: string) => and(eq(savedReplies.id, id), isNull(savedReplies.deletedAt));
 const stale = () => new ConflictException({ error: { code: 'stale', message: 'Someone changed this answer since you opened it' } });
 
 /** Email in the inbox: the workspace's address, new emails, and saved answers. */
@@ -33,7 +35,8 @@ export class MailService {
     assertCan(ctx.role, 'inbox.read');
     return this.inTenant(ctx, async (tx) => {
       const address = await this.address(tx);
-      return { address, from: { mine: (await this.mailbox(tx))?.email ?? null, team: this.email.on ? address : null } };
+      const [state] = rows<{ waiting: number }>(await tx.execute(sql`select mail_waiting() as waiting`));
+      return { address, receiving: await this.receiving(tx), waiting: state!.waiting, from: { mine: (await this.mailbox(tx))?.email ?? null, team: this.email.on ? address : null } };
     });
   }
 
@@ -44,6 +47,9 @@ export class MailService {
     // Nobody can guess it, so only those it was given to write to it.
     const local = Array.from({ length: 16 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
     await this.inTenant(ctx, async (tx) => {
+      // Mail to an address that nothing reads would be lost, and the sender not told.
+      if (!(await this.address(tx)) && !(await this.receiving(tx)))
+        throw new ConflictException({ error: { code: 'mail_not_ready', message: 'This server is still checking that email reaches it. Try again in a few minutes.' } });
       const made = rows(await tx.execute(sql`insert into mail_addresses (workspace_id, local) values (${ctx.workspaceId}, ${local}) on conflict (workspace_id) do nothing returning workspace_id`));
       if (made.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'mail_address.created', meta);
     });
@@ -70,8 +76,10 @@ export class MailService {
       const mailbox = input.from === 'mine' ? account?.email : this.email.on ? await this.address(tx) : null;
       if (!mailbox) throw new ConflictException({ error: { code: 'cannot_send', message: input.from === 'mine' ? 'Connect your Gmail first, in Settings.' : 'The workspace cannot send email yet.' } });
       await checkFiles(tx, input.fileIds);
-      const [contact] = rows<{ id: string }>(await tx.execute(sql`select id from contacts where email = ${input.to}::citext and deleted_at is null limit 1`));
-      const [lead] = contact ? [] : rows<{ id: string }>(await tx.execute(sql`select id from leads where email = ${input.to}::citext and deleted_at is null order by created_at desc, id desc limit 1`));
+      // The one it was begun from, when it is to them: several leads can have the same address.
+      const [contact] = input.leadId ? [] : rows<{ id: string }>(await tx.execute(sql`select id from contacts where email = ${input.to}::citext and deleted_at is null and (${input.contactId ?? null}::uuid is null or id = ${input.contactId ?? null}) limit 1`));
+      const [lead] = contact || input.contactId ? [] : rows<{ id: string }>(await tx.execute(sql`select id from leads where email = ${input.to}::citext and deleted_at is null and (${input.leadId ?? null}::uuid is null or id = ${input.leadId ?? null}) order by created_at desc, id desc limit 1`));
+      if ((input.contactId && !contact) || (input.leadId && !lead)) throw new NotFoundException({ error: { code: 'not_found', message: 'This person was deleted or has another email address now. Reload the page.' } });
       const preview = Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('');
       try {
         // Named columns only: the role may not write the rest, not even as defaults.
@@ -108,7 +116,7 @@ export class MailService {
   // Saved answers ------------------------------------------------------------------
   async replies(ctx: AuthContext): Promise<SavedReply[]> {
     assertCan(ctx.role, 'inbox.read');
-    return this.inTenant(ctx, (tx) => tx.select(replyColumns).from(savedReplies).orderBy(sql`lower(${savedReplies.name})`).limit(MAX_SAVED_REPLIES));
+    return this.inTenant(ctx, (tx) => tx.select(replyColumns).from(savedReplies).where(isNull(savedReplies.deletedAt)).orderBy(sql`lower(${savedReplies.name})`).limit(MAX_SAVED_REPLIES));
   }
 
   async createReply(ctx: AuthContext, input: CreateSavedReplyInput, meta: RequestMeta): Promise<{ reply: SavedReply; created: boolean }> {
@@ -116,13 +124,14 @@ export class MailService {
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
       const createHash = bodyHash(input);
-      const [had] = await tx.select({ ...replyColumns, hash: savedReplies.createHash }).from(savedReplies).where(eq(savedReplies.id, input.id));
+      const [had] = await tx.select({ ...replyColumns, hash: savedReplies.createHash, deletedAt: savedReplies.deletedAt }).from(savedReplies).where(eq(savedReplies.id, input.id));
       if (had) {
-        const { hash, ...reply } = had;
+        const { hash, deletedAt, ...reply } = had;
         if (!createHash.equals(hash)) throw idTaken();
+        if (deletedAt) throw new ConflictException({ error: { code: 'deleted', message: 'This saved answer was deleted meanwhile' } });
         return { reply, created: false };
       }
-      if ((await tx.$count(savedReplies)) >= MAX_SAVED_REPLIES) throw new ConflictException({ error: { code: 'too_many', message: `You can keep ${MAX_SAVED_REPLIES} saved answers. Delete some first.` } });
+      if ((await tx.$count(savedReplies, isNull(savedReplies.deletedAt))) >= MAX_SAVED_REPLIES) throw new ConflictException({ error: { code: 'too_many', message: `You can keep ${MAX_SAVED_REPLIES} saved answers. Delete some first.` } });
       const [made] = await this.unique(() => tx.transaction((sp) => sp.insert(savedReplies).values({ ...input, createHash, workspaceId: ctx.workspaceId, createdBy: ctx.userId }).returning(replyColumns)));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.created', meta, { type: 'saved_reply', id: input.id });
       return { reply: made!, created: true };
@@ -133,7 +142,7 @@ export class MailService {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
-      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(eq(savedReplies.id, id)).for('update');
+      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(kept(id)).for('update');
       if (!now) throw notFound();
       if (now.revision !== expectedRevision) throw stale();
       const [saved] = await this.unique(() => tx.transaction((sp) => sp.update(savedReplies).set({ ...input, revision: expectedRevision + 1 }).where(eq(savedReplies.id, id)).returning(replyColumns)));
@@ -145,10 +154,10 @@ export class MailService {
   async removeReply(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'inbox.write');
     await this.inTenant(ctx, async (tx) => {
-      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(eq(savedReplies.id, id)).for('update');
+      const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(kept(id)).for('update');
       if (!now) throw notFound();
       if (now.revision !== expectedRevision) throw stale();
-      await tx.delete(savedReplies).where(eq(savedReplies.id, id));
+      await tx.update(savedReplies).set({ deletedAt: new Date(), revision: expectedRevision + 1 }).where(eq(savedReplies.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.deleted', meta, { type: 'saved_reply', id });
     });
   }
@@ -160,6 +169,9 @@ export class MailService {
     if (!this.on) return null;
     const [a] = await tx.select({ local: mailAddresses.local }).from(mailAddresses);
     return a ? `${a.local}@${this.config.INBOUND_EMAIL_DOMAIN}` : null;
+  }
+  private async receiving(tx: Tx): Promise<boolean> {
+    return this.on && rows<{ ok: boolean }>(await tx.execute(sql`select mail_intake_works(${this.config.INBOUND_EMAIL_DOMAIN}) as ok`))[0]!.ok;
   }
   /** The person's own, if we may use it: row-level security shows them no other. */
   private async mailbox(tx: Tx): Promise<{ id: string; email: string } | undefined> {

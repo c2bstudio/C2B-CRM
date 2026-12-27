@@ -260,17 +260,19 @@ it('cancels a link that a worker made late, after it was given up', async () => 
   const again = async () => { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); };
   // The worker stands still before it asks for the link; it is given up, and another worker finds nothing to cancel.
   let still = true;
+  // Looked at afterwards: a test that fails in here would only look like trouble with Razorpay.
+  let meanwhile: { state: string; asked: Record<string, unknown> } | null = null;
   await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
     if (still && init.method === 'POST' && (JSON.parse(String(init.body)) as { reference_id: string }).reference_id === id) {
       still = false;
       await giveUp(invoice);
       await again();
-      expect((await link(invoice)).state).toBe('closed');
-      expect(asked.get(id)!.description).toBe('Not in use');
-      expect(asked.get(id)).not.toHaveProperty('customer');
+      meanwhile = { state: (await link(invoice)).state, asked: { ...asked.get(id)! } };
     }
     return go(input, init);
   }) as unknown as typeof fetch);
+  expect(meanwhile).toMatchObject({ state: 'closed', asked: { description: 'Not in use' } });
+  expect(meanwhile!.asked).not.toHaveProperty('customer');
   // The slow worker asked last, for the client; what used the reference up named nobody.
   expect(asked.get(id)!.customer).toBeDefined();
   // The second worker used the reference up, so Razorpay refuses the first one.

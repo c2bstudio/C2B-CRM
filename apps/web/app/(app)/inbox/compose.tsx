@@ -14,19 +14,22 @@ import { api } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
-export interface Draft { to?: string; subject?: string; body?: string; files?: MessageFile[] }
+/** `about`: the contact or lead whose page it was begun on. */
+export interface Draft { to?: string; subject?: string; body?: string; files?: MessageFile[]; about?: { contactId: string } | { leadId: string } }
 
-/** What the workspace and this person can send from; null until known. */
-export function useMailSettings(again = 0): MailSettings | null {
+/** What the workspace and this person can send from; settings are null until known. */
+export function useMailSettings(again = 0): { settings: MailSettings | null; error: string | null; retry: () => void } {
   const [settings, setSettings] = useState<MailSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [round, setRound] = useState(0);
   const known = settings !== null;
   useEffect(() => {
     if (known) return;
     let live = true;
-    api<MailSettings>('/v1/mail').then((s) => { if (live) setSettings(s); }, () => {}); // asked again when the inbox next looks for mail
+    api<MailSettings>('/v1/mail').then((s) => { if (live) { setSettings(s); setError(null); } }, (err: unknown) => { if (live) setError(errorMessage(err)); });
     return () => { live = false; };
-  }, [known, again]);
-  return settings;
+  }, [known, again, round]);
+  return { settings, error, retry: () => setRound((n) => n + 1) };
 }
 
 /** A new email, or one passed on. */
@@ -34,22 +37,17 @@ export function ComposeDialog({ start = {}, onClose, onSent }: { start?: Draft; 
   const guard = useDirtyGuard(onClose);
   const { error, busy, run } = useSave(composeEmailInput);
   const [ids] = useState(() => ({ id: uuidv7(), messageId: uuidv7() })); // the same on every try, so it is sent once
-  const [settings, setSettings] = useState<MailSettings | null>(null);
-  const [failed, setFailed] = useState<string | null>(null);
-  const [from, setFrom] = useState<'mine' | 'team'>('mine');
+  const { settings, error: failed, retry } = useMailSettings();
+  const [picked, setFrom] = useState<'mine' | 'team' | null>(null);
+  const from = picked ?? (settings?.from.mine ? 'mine' : 'team');
   const [v, setV] = useState({ to: start.to ?? '', subject: start.subject ?? '', body: start.body ?? '' });
   const [files, setFiles] = useState(start.files ?? []);
   const set = (patch: Partial<typeof v>) => { guard.touch(); setV((x) => ({ ...x, ...patch })); };
-  useEffect(() => {
-    let live = true;
-    api<MailSettings>('/v1/mail').then((s) => { if (live) { setSettings(s); setFrom(s.from.mine ? 'mine' : 'team'); } }, (err: unknown) => { if (live) setFailed(errorMessage(err)); });
-    return () => { live = false; };
-  }, []);
   const none = settings && !settings.from.mine && !settings.from.team;
 
   function submit(e: FormEvent) {
     e.preventDefault();
-    void run({ ...ids, from, ...v, fileIds: files.map((f) => f.id) }, async (data: ComposeEmailInput) => {
+    void run({ ...ids, from, ...v, fileIds: files.map((f) => f.id), ...(v.to.trim().toLowerCase() === start.to?.toLowerCase() && start.about) }, async (data: ComposeEmailInput) => {
       const c = await api<Conversation>('/v1/mail', { method: 'POST', body: data });
       guard.clean();
       onSent(c);
@@ -62,7 +60,7 @@ export function ComposeDialog({ start = {}, onClose, onSent }: { start?: Draft; 
           <DialogTitle>{start.files || start.body ? 'Forward' : 'New email'}</DialogTitle>
           <DialogDescription>The answer comes back to this inbox, where the whole team reads it.</DialogDescription>
         </DialogHeader>
-        {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}
+        {!settings && failed && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{failed}<Button type="button" size="sm" variant="outline" onClick={retry}>Try again</Button></div>}
         {!settings && !failed && <p className="text-sm text-muted-foreground">Loading…</p>}
         {none && <p className="text-sm">There is no mailbox to send from yet. <Link href="/settings/mail" className="underline">Set up email</Link></p>}
         {settings && !none && (

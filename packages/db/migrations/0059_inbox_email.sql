@@ -81,24 +81,27 @@ alter table messages
   add column file_ids    uuid[] not null default '{}' check (cardinality(file_ids) <= 10),
   -- Who it goes to, as it was when written: the conversation can turn to someone else before it is sent.
   add column to_email    citext check (char_length(to_email::text) <= 254),
-  -- A worker has it in hand. One that never said how it went may have sent it.
   -- Who had us send it from the workspace's address, for the limits of a day. Not a link: leaving does not start the count again.
   add column sent_by     uuid,
+  -- A worker has it in hand. One that never said how it went may have sent it.
   add column sending     boolean not null default false,
   add column lease       integer not null default 0 check (lease >= 0),
   add column tries       integer not null default 0 check (tries >= 0),
   add column next_at     timestamptz not null default now(),
+  -- For the limits of a day: when it was last asked for, and how often since a day before that. Trying again is asking again.
+  add column asked_at    timestamptz not null default now(),
+  add column asked       integer not null default 1 check (asked >= 1),
   add constraint ck_messages_delivery check (direction = 'out' or delivery is null),
-  add constraint ck_messages_error check (error is null or delivery = 'failed');
+  add constraint ck_messages_error check (error is null or delivery is not distinct from 'failed');
 create unique index uq_messages_external on messages (workspace_id, external_id) where external_id is not null;
 create index idx_messages_rfc on messages (workspace_id, rfc_id) where rfc_id is not null;
 create index idx_messages_queued on messages (next_at) where delivery = 'queued';
 -- A bounce names only the id SES gave.
 create index idx_messages_ses on messages (external_id) where direction = 'out' and external_id like 'ses:%';
 
-create index idx_messages_sent_day on messages (workspace_id, created_at) where sent_by is not null;
-create index idx_messages_sender_day on messages (sent_by, created_at) where sent_by is not null;
-create index idx_messages_sent_to on messages (to_email, created_at) where sent_by is not null;
+create index idx_messages_sent_day on messages (workspace_id, asked_at) where sent_by is not null;
+create index idx_messages_sender_day on messages (sent_by, asked_at) where sent_by is not null;
+create index idx_messages_sent_to on messages (to_email, asked_at) where sent_by is not null;
 
 /** Webhooks were set up for what website visitors write: a customer's question to us stays here, and so does people's email. */
 create or replace function support_stays_here() returns trigger
@@ -136,12 +139,13 @@ create table saved_replies (
   create_hash  bytea not null check (octet_length(create_hash) = 32),
   revision     integer not null default 0 check (revision >= 0),
   created_by   uuid,
+  deleted_at   timestamptz,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   constraint uq_saved_replies_ws_id unique (workspace_id, id),
   constraint fk_saved_replies_creator foreign key (workspace_id, created_by) references memberships (workspace_id, user_id) on delete set null (created_by)
 );
-create unique index uq_saved_replies_name on saved_replies (workspace_id, lower(name));
+create unique index uq_saved_replies_name on saved_replies (workspace_id, lower(name)) where deleted_at is null;
 create index idx_saved_replies_creator on saved_replies (workspace_id, created_by);
 create trigger trg_saved_replies_updated before update on saved_replies for each row execute function set_updated_at();
 
@@ -161,15 +165,32 @@ create table channel_events (
 );
 create index idx_channel_events_due on channel_events (kind, next_at);
 
+/**
+ * Whether mail for workspaces really gets here. Each part (Amazon taking it, the bucket, the notice, the worker's right to
+ * read) can be missing without the others knowing, so the worker mails itself once a day. No address is given out without.
+ */
+create table mail_intake (
+  only_one     boolean primary key default true check (only_one),
+  -- What was tried: another domain or bucket has to prove itself again.
+  setup        text not null default '' check (char_length(setup) <= 400),
+  domain       text not null default '' check (char_length(domain) <= 190),
+  -- The address of the last try, known to nobody else, and where Amazon put that mail.
+  local        text check (local ~ '^[a-z0-9]{32}$'),
+  object       text check (char_length(object) >= 1 and char_length(object) <= 1024),
+  asked_at     timestamptz,
+  proven_until timestamptz
+);
+insert into mail_intake default values;
+
 grant select on mail_addresses to app_user;
 grant insert (workspace_id, local) on mail_addresses to app_user;
-grant select, insert, update (name, body, revision), delete on saved_replies to app_user;
+grant select, insert, update (name, body, revision, deleted_at) on saved_replies to app_user;
 grant insert (id, workspace_id, channel, account_id, mailbox, thread_key, subject, email, name, contact_id, lead_id, assignee_id, assigned_at, status, preview, last_message_at) on conversations to app_user;
 grant update (delivery, error, tries, next_at) on messages to app_user;
 do $$
 declare t text;
 begin
-  foreach t in array array['mail_addresses', 'saved_replies', 'channel_events'] loop
+  foreach t in array array['mail_addresses', 'saved_replies', 'channel_events', 'mail_intake'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('grant select, insert, update, delete on %I to auth_definer', t);
@@ -187,8 +208,6 @@ create policy saved_replies_insert on saved_replies for insert to app_user
 create policy saved_replies_update on saved_replies for update to app_user
   using (workspace_id = (select app_workspace_id()) and (select app_role()) in ('owner', 'admin', 'member'))
   with check (workspace_id = (select app_workspace_id()));
-create policy saved_replies_delete on saved_replies for delete to app_user
-  using (workspace_id = (select app_workspace_id()) and (select app_role()) in ('owner', 'admin', 'member'));
 -- A new email someone writes: from their own mailbox, or from the workspace's address.
 create policy conversations_insert on conversations for insert to app_user
   with check (workspace_id = (select app_workspace_id()) and (select app_role()) in ('owner', 'admin', 'member') and channel = 'email'
@@ -236,7 +255,9 @@ create function mail_wanted(p_account uuid, p_messages jsonb) returns table (id 
     select m ->> 'id' from google_accounts g cross join jsonb_array_elements(p_messages) m
     where g.id = p_account and not exists (select from messages x where x.workspace_id = g.workspace_id and x.external_id = lower(g.email::text) || ':' || (m ->> 'id') and x.rfc_id is not null)
       and (g.mail_all or (m ->> 'ours')::boolean
-        or exists (select from conversations c where c.workspace_id = g.workspace_id and c.account_id = g.id and c.thread_key = m ->> 'thread')
+        -- An answer to what was written from here, by whom or to whom it was written: not the rest of that thread.
+        or exists (select from conversations c join messages x on x.workspace_id = c.workspace_id and x.conversation_id = c.id
+          where c.workspace_id = g.workspace_id and c.account_id = g.id and c.thread_key = m ->> 'thread' and x.to_email in (select p::citext from jsonb_array_elements_text(m -> 'people') p))
         or exists (select from contacts c where c.workspace_id = g.workspace_id and c.deleted_at is null and c.email in (select p::citext from jsonb_array_elements_text(m -> 'people') p))
         or exists (select from leads l where l.workspace_id = g.workspace_id and l.deleted_at is null and l.email in (select p::citext from jsonb_array_elements_text(m -> 'people') p)))
   $$;
@@ -411,6 +432,16 @@ create function mail_out_claim(p_limit integer) returns table (id uuid, workspac
       left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
   $$;
 
+/** Whether a try is still ours to make: asked right before the mail goes, as the mailbox may have been disconnected since. */
+create function mail_out_still(p_id uuid, p_lease integer, p_account uuid) returns boolean
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
+      left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
+      where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and c.account_id is not distinct from p_account and (p_account is null or (g.mail and not g.broken)))
+  $$;
+
 /** How it went: 'sent', 'failed' (for good) or 'retry' (for about an hour). Used by every channel. */
 create function message_out_done(p_id uuid, p_lease integer, p_result text, p_external text, p_rfc text, p_thread text, p_error text) returns void
   language plpgsql volatile security definer
@@ -436,6 +467,7 @@ end $$;
 /**
  * Mail from the workspace's own address goes out in our name, so an owner has to be known first, and a day has its limits
  * (as in email_limit): all workspaces share one sender, and anyone may sign up and write to any address. Also notes who it goes to.
+ * One that is tried again counts again.
  */
 create function mail_needs_owner() returns trigger
   language plpgsql volatile security definer
@@ -444,7 +476,8 @@ create function mail_needs_owner() returns trigger
 declare
   ours boolean;
 begin
-  select c.email, c.account_id is null into new.to_email, ours from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
+  select case when tg_op = 'INSERT' then c.email else new.to_email end, c.account_id is null into new.to_email, ours
+    from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
   new.sent_by := case when ours then app_actor_id() end;
   if ours is not true then return new; end if;
   if not owner_confirmed(new.workspace_id) then
@@ -453,14 +486,19 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('answers:' || new.workspace_id::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('answers-by:' || new.sent_by::text, 0));
   perform pg_advisory_xact_lock(hashtextextended('answers-to:' || lower(new.to_email::text), 0));
-  if (select count(*) filter (where m.workspace_id = new.workspace_id or m.sent_by = new.sent_by) >= 20 or count(*) >= 60 from messages m
-      where m.to_email = new.to_email and m.sent_by is not null and m.created_at > now() - interval '1 day')
-    or greatest((select count(*) from messages m where m.workspace_id = new.workspace_id and m.sent_by is not null and m.created_at > now() - interval '1 day'),
-      (select count(*) from messages m where m.sent_by = new.sent_by and m.created_at > now() - interval '1 day')) >= 200 then
+  if (select coalesce(sum(m.asked) filter (where m.workspace_id = new.workspace_id or m.sent_by = new.sent_by), 0) >= 20 or coalesce(sum(m.asked), 0) >= 60 from messages m
+      where m.to_email = new.to_email and m.sent_by is not null and m.asked_at > now() - interval '1 day')
+    or greatest((select sum(m.asked) from messages m where m.workspace_id = new.workspace_id and m.sent_by is not null and m.asked_at > now() - interval '1 day'),
+      (select sum(m.asked) from messages m where m.sent_by = new.sent_by and m.asked_at > now() - interval '1 day')) >= 200 then
     raise exception using errcode = 'CP003', message = 'A limit on emails in a day was reached. Try again tomorrow, or write from your own Gmail.';
+  end if;
+  if tg_op = 'UPDATE' then
+    new.asked := case when old.asked_at > now() - interval '1 day' then old.asked + 1 else 1 end;
+    new.asked_at := now();
   end if;
   return new;
 end $$;
+create trigger trg_messages_again before update of delivery on messages for each row when (old.delivery = 'failed' and new.delivery = 'queued') execute function mail_needs_owner();
 create trigger trg_messages_need_owner before insert on messages for each row when (new.delivery = 'queued') execute function mail_needs_owner();
 
 /** As before, and also for what was written in the inbox. */
@@ -488,12 +526,14 @@ begin
   return known;
 end $$;
 
-/** SES took mail for these addresses: one event for each workspace among them. Answers how many. */
+/** SES took mail for these addresses: one event for each workspace among them. Answers how many. Our own trial mail is noted apart. */
 create function ses_received(p_locals text[], p_key text, p_payload jsonb) returns integer
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    with made as (
+    with trial as (
+      update mail_intake i set object = p_payload ->> 'object' where i.local = any (p_locals)
+    ), made as (
       insert into channel_events (id, workspace_id, kind, key, payload)
         select gen_random_uuid(), a.workspace_id, 'ses', p_key, p_payload || jsonb_build_object('local', a.local) from mail_addresses a join workspaces w on w.id = a.workspace_id and w.deleted_at is null
         where a.local = any (p_locals) on conflict do nothing returning 1
@@ -510,7 +550,7 @@ create function channel_event_claim(p_kind text, p_limit integer) returns table 
     update channel_events e set lease = e.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(e.lease, 8)))
       from due where e.id = due.id returning e.id, e.workspace_id, e.payload, e.lease
   $$;
-/** Read. One that cannot be read is given up after some two days. */
+/** Read. One that cannot be read is tried for as long as the bucket keeps it: some thirty days. */
 create function channel_event_done(p_id uuid, p_lease integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -521,19 +561,52 @@ create function channel_event_sweep() returns integer
   as $$
 declare n integer;
 begin
-  delete from channel_events e where e.created_at < now() - interval '2 days';
+  delete from channel_events e where e.created_at < now() - interval '30 days';
   get diagnostics n = row_count;
+  -- Also when Google was turned off on this server: no token is kept for longer than it is of use.
+  delete from calendar_leftovers x where x.created_at < now() - interval '2 days';
   return n;
 end $$;
+/** How many emails to this workspace came in that we could not read yet. */
+create function mail_waiting() returns integer
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select count(*)::int from channel_events e where e.workspace_id = app_workspace_id() and app_role() is not null and e.kind = 'ses' and e.created_at < now() - interval '10 minutes' $$;
+
+/** The address to send the next trial mail to, when one is due: a proof counts for two days and is renewed after one. */
+create function mail_trial_due(p_setup text, p_domain text) returns text
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update mail_intake i set setup = p_setup, domain = p_domain, local = replace(gen_random_uuid()::text, '-', ''), object = null, asked_at = now(),
+        proven_until = case when i.setup = p_setup then i.proven_until end
+      where i.setup <> p_setup or ((i.proven_until is null or i.proven_until < now() + interval '1 day') and (i.asked_at is null or i.asked_at < now() - interval '15 minutes'))
+      returning i.local
+  $$;
+/** Where the trial mail is, once Amazon told us. One that cannot be read within the hour gives way to another. */
+create function mail_trial_there(p_setup text) returns table (local text, object text)
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select i.local, i.object from mail_intake i where i.setup = p_setup and i.object is not null and i.asked_at > now() - interval '1 hour' $$;
+/** The worker read it back: mail gets here. */
+create function mail_trial_done(p_local text) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ update mail_intake i set proven_until = now() + interval '2 days', local = null, object = null where i.local = p_local $$;
+create function mail_intake_works(p_domain text) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select coalesce((select i.domain = p_domain and i.proven_until > now() from mail_intake i), false) $$;
 
 do $$
 declare f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (array['mail_claim', 'mail_read', 'mail_wanted', 'mail_in', 'mail_out_claim', 'message_out_done', 'ses_received', 'channel_event_claim', 'channel_event_done', 'channel_event_sweep', 'mail_needs_owner', 'mail_again']) loop
+    and p.proname = any (array['mail_claim', 'mail_read', 'mail_wanted', 'mail_in', 'mail_out_claim', 'message_out_done', 'ses_received', 'channel_event_claim', 'channel_event_done', 'channel_event_sweep', 'mail_needs_owner', 'mail_again',
+      'mail_out_still', 'mail_waiting', 'mail_trial_due', 'mail_trial_there', 'mail_trial_done', 'mail_intake_works']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     continue when f::text like 'mail_needs_owner%' or f::text like 'mail_again%';
-    execute format('grant execute on function %s to %I', f, case when f::text like 'ses_received%' then 'app_user' else 'job_runner' end);
+    execute format('grant execute on function %s to %I', f, case when f::text ~ '^(ses_received|mail_waiting|mail_intake_works)' then 'app_user' else 'job_runner' end);
   end loop;
 end $$;

@@ -127,7 +127,7 @@ export class BookingsService {
     return this.inTenant(ctx, async (tx) => {
       // Whose meeting it is before the meeting: the order removing them takes both in.
       await tx.execute(sql`select from memberships m where m.user_id = (select b.owner_id from bookings b where b.id = ${id}) and m.workspace_id = app_workspace_id() for key share`);
-      const [b] = await tx.select().from(bookings).where(eq(bookings.id, id)).for('update');
+      const [b] = await tx.select().from(bookings).where(eq(bookings.id, id)).for('no key update'); // connecting a calendar points at it meanwhile
       if (!b) throw notFound('Meeting');
       if (b.status !== status) {
         if (b.revision !== expectedRevision) throw refused('stale', 'This meeting changed. Reload to see it.');

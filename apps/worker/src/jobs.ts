@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -114,7 +114,23 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const setup = mailSetup();
       if (!setup.google && !setup.inbound) return 'mail is not set up';
-      return `read ${await forMostOfAMinute(async () => (await readMailboxes(db, setup)) + (await readInbound(db, setup)))} mailboxes and emails`;
+      let failed = 0;
+      const read = await forMostOfAMinute(async () => {
+        const [boxes, mail] = [await readMailboxes(db, setup), await readInbound(db, setup)];
+        failed += mail.failed;
+        return boxes + mail.read;
+      });
+      // Amazon took these for us: nobody else will tell that they are not in the inbox.
+      if (failed) throw new Error(`${failed} times an email to a workspace could not be read; it is tried again for thirty days`);
+      return `read ${read} mailboxes and emails`;
+    },
+  },
+  {
+    // Once a day an email to ourselves, read back: addresses are given out only while that works.
+    name: 'mail.prove',
+    cron: '* * * * *',
+    async run(db) {
+      return (await proveInbound(db, mailSetup(), emailSetup(webhookKey()))) ? 'tried whether mail gets here' : 'nothing to do';
     },
   },
   {

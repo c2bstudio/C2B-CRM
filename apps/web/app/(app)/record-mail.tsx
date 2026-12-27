@@ -14,7 +14,7 @@ import { ComposeDialog, useMailSettings } from './inbox/compose';
 /** Emails with this person. Shows nothing while there are none and no way to write one. */
 export function RecordMail({ entity, recordId, email, canWrite }: { entity: 'contact' | 'lead'; recordId: string; email: string | null; canWrite: boolean }) {
   const router = useRouter();
-  const settings = useMailSettings();
+  const { settings, error: noSettings, retry } = useMailSettings();
   const [page, setPage] = useState<ConversationPage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [writing, setWriting] = useState(false);
@@ -34,7 +34,8 @@ export function RecordMail({ entity, recordId, email, canWrite }: { entity: 'con
     return () => { gen.current++; };
   }, [load]);
   const canSend = canWrite && email !== null && Boolean(settings?.from.mine || settings?.from.team);
-  if (!error && !page?.items.length && !canSend) return null;
+  const unknown = canWrite && email !== null && !settings ? noSettings : null; // whether they can write is not known
+  if (!error && !page?.items.length && !canSend && !unknown) return null;
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
@@ -42,6 +43,7 @@ export function RecordMail({ entity, recordId, email, canWrite }: { entity: 'con
         {canSend && <Button size="sm" variant="outline" onClick={() => setWriting(true)}><Mail /> Write an email</Button>}
       </CardHeader>
       <CardContent className="grid gap-3">
+        {unknown && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">We could not check whether you can write an email here: {unknown}<Button size="sm" variant="outline" onClick={retry}>Try again</Button></div>}
         {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}
         {!page ? !error && <p className="text-sm text-muted-foreground">Loading…</p> : page.items.length === 0 ? <p className="text-sm text-muted-foreground">Nothing here yet.</p> : (
           <ul className="divide-y rounded-lg border">
@@ -58,7 +60,7 @@ export function RecordMail({ entity, recordId, email, canWrite }: { entity: 'con
         )}
         {page?.nextCursor && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load(page.nextCursor!)}>Show more</Button>}
       </CardContent>
-      {writing && <ComposeDialog start={{ to: email ?? '' }} onClose={() => setWriting(false)} onSent={(c) => router.push(`/inbox?c=${c.id}`)} />}
+      {writing && <ComposeDialog start={{ to: email ?? '', about: entity === 'contact' ? { contactId: recordId } : { leadId: recordId } }} onClose={() => setWriting(false)} onSent={(c) => router.push(`/inbox?c=${c.id}`)} />}
     </Card>
   );
 }

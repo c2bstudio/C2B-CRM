@@ -36,9 +36,17 @@ function GoogleSettings() {
   const [want, setWant] = useState({ calendar: true, mail: false });
   const began = useRef(false);
 
-  const load = useCallback(async () => {
-    setError(null);
-    try { setAccount((await api<Mine>('/v1/google')).account); } catch (err) { setError(errorMessage(err)); }
+  /** Goes up with each question and each change, so an older answer never replaces a newer one. */
+  const gen = useRef(0);
+  const load = useCallback(async (quiet = false) => {
+    const g = ++gen.current;
+    if (!quiet) setError(null);
+    try {
+      const { account: now } = await api<Mine>('/v1/google');
+      if (g === gen.current) setAccount(now);
+    } catch (err) {
+      if (g === gen.current && !quiet) setError(errorMessage(err));
+    }
   }, []);
 
   useEffect(() => {
@@ -66,6 +74,21 @@ function GoogleSettings() {
     })();
   }, [load]);
 
+  // The first reading takes a while, and Google can end a connection while this page is open.
+  const known = account !== undefined;
+  const reading = Boolean(account?.mail && !account.broken && account.reading);
+  useEffect(() => {
+    if (busy || !known) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let live = true;
+    // The next look starts after the last answer.
+    const look = () => { timer = setTimeout(() => void load(true).then(() => { if (live) look(); }), 10_000); };
+    if (reading) look();
+    const back = () => { if (document.visibilityState === 'visible') void load(true); };
+    document.addEventListener('visibilitychange', back);
+    return () => { live = false; clearTimeout(timer); document.removeEventListener('visibilitychange', back); };
+  }, [reading, busy, known, load]);
+
   async function connect(uses: { calendar: boolean; mail: boolean }) {
     setBusy(true);
     setError(null);
@@ -79,12 +102,13 @@ function GoogleSettings() {
   }
   async function change(ask: string | null, work: () => Promise<GoogleConnection | null>) {
     if (ask && !confirm(ask)) return;
+    gen.current++;
     setBusy(true);
     setError(null);
     try { setAccount(await work()); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const update = (body: UpdateGoogleInput, ask: string | null = null) => change(ask, async () => (await api<Mine>('/v1/google', { method: 'PATCH', body })).account);
-  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
+  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Meetings that are still on stay in your calendar, but later changes do not reach it. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
   const off = busy || !features?.google;
 
   return (
@@ -129,6 +153,7 @@ function GoogleSettings() {
               <ul className="grid list-disc gap-1 pl-5 text-sm">
                 <li>When you are busy in your main calendar, your booking pages do not offer that time. We only read when you are busy, not with what.</li>
                 <li>Meetings booked with you are added, moved and removed there, and your visitor gets Google’s invitation.</li>
+                <li>If you connect another account, your coming meetings move to its calendar and leave this one.</li>
                 <li>If a booking page has nothing under “Where”, the meeting gets a Google Meet link.</li>
               </ul>
               {!account.calendar ? <Button className="w-fit" disabled={off} onClick={() => void connect({ calendar: true, mail: account.mail })}>Turn on</Button>
@@ -149,7 +174,7 @@ function GoogleSettings() {
                 <>
                   <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={account.mailAll} disabled={busy}
                     onChange={(e) => void update({ mailAll: e.target.checked }, e.target.checked ? 'Bring in mail with anyone? Everyone in this workspace can then read all of it, private mail too.' : null)} />
-                    <span><span className="font-medium">Bring in mail with anyone</span><br /><span className="text-muted-foreground">Otherwise only mail with people who are contacts or leads here.</span></span></label>
+                    <span><span className="font-medium">Bring in mail with anyone</span><br /><span className="text-muted-foreground">Otherwise only mail with people who are contacts or leads here, and answers from people you wrote to from the inbox.</span></span></label>
                   {account.calendar && <Button className="w-fit" variant="outline" disabled={busy} onClick={() => void update({ mail: false }, 'Turn Gmail off? New mail stops coming in. What is in the inbox stays.')}>Turn off</Button>}
                 </>
               ) : <Button className="w-fit" disabled={off} onClick={() => void connect({ calendar: account.calendar, mail: true })}>Turn on</Button>}

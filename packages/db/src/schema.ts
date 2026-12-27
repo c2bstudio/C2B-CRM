@@ -1472,6 +1472,8 @@ export const messages = pgTable('messages', {
   lease: integer('lease').notNull().default(0),
   tries: integer('tries').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
+  askedAt: ts('asked_at').notNull().defaultNow(),
+  asked: integer('asked').notNull().default(1),
 }, (t) => [
   foreignKey({ name: 'messages_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_messages_conversation', columns: [t.workspaceId, t.conversationId], foreignColumns: [conversations.workspaceId, conversations.id] }).onDelete('cascade'),
@@ -1489,13 +1491,14 @@ export const messages = pgTable('messages', {
   check('messages_lease_check', sql`lease >= 0`),
   check('messages_tries_check', sql`tries >= 0`),
   check('ck_messages_delivery', sql`direction = 'out' or delivery is null`),
-  check('ck_messages_error', sql`error is null or delivery = 'failed'`),
+  check('ck_messages_error', sql`error is null or not (delivery is distinct from 'failed')`),
+  check('messages_asked_check', sql`asked >= 1`),
   uniqueIndex('uq_messages_external').on(t.workspaceId, t.externalId).where(sql`external_id is not null`),
   index('idx_messages_rfc').on(t.workspaceId, t.rfcId).where(sql`rfc_id is not null`),
   index('idx_messages_queued').on(t.nextAt).where(sql`delivery = 'queued'`),
-  index('idx_messages_sent_day').on(t.workspaceId, t.createdAt).where(sql`sent_by is not null`),
-  index('idx_messages_sender_day').on(t.sentBy, t.createdAt).where(sql`sent_by is not null`),
-  index('idx_messages_sent_to').on(t.toEmail, t.createdAt).where(sql`sent_by is not null`),
+  index('idx_messages_sent_day').on(t.workspaceId, t.askedAt).where(sql`sent_by is not null`),
+  index('idx_messages_sender_day').on(t.sentBy, t.askedAt).where(sql`sent_by is not null`),
+  index('idx_messages_sent_to').on(t.toEmail, t.askedAt).where(sql`sent_by is not null`),
   index('idx_messages_ses').on(t.externalId).where(sql`direction = 'out' and external_id like 'ses:%'`),
   check('messages_mentions_check', sql`cardinality(mentions) <= 20`),
   check('ck_messages_author', sql`direction <> 'in' or author_id is null`),
@@ -2239,6 +2242,7 @@ export const googleAccounts = pgTable('google_accounts', {
   calendar: boolean('calendar').notNull().default(true),
   broken: boolean('broken').notNull().default(false),
   busyAt: ts('busy_at'),
+  busyUntil: ts('busy_until'),
   checkingAt: ts('checking_at'),
   createdAt: created(),
   updatedAt: updated(),
@@ -2302,6 +2306,31 @@ export const calendarEvents = pgTable('calendar_events', {
   index('idx_calendar_events_account').on(t.workspaceId, t.accountId),
 ]);
 
+/** Meetings to take out of a calendar that is no longer connected; app_user cannot see them. */
+export const calendarLeftovers = pgTable('calendar_leftovers', {
+  workspaceId: uuid('workspace_id').notNull(),
+  bookingId: uuid('booking_id').notNull(),
+  accountId: uuid('account_id').notNull(),
+  userId: uuid('user_id').notNull(),
+  email: citext('email').notNull(),
+  refreshToken: bytea('refresh_token').notNull(),
+  meetUrl: text('meet_url'),
+  lease: integer('lease').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  createdAt: created(),
+}, (t) => [
+  primaryKey({ name: 'calendar_leftovers_pkey', columns: [t.bookingId, t.accountId] }),
+  foreignKey({ name: 'calendar_leftovers_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_calendar_leftovers_booking', columns: [t.workspaceId, t.bookingId], foreignColumns: [bookings.workspaceId, bookings.id] }).onDelete('cascade'),
+  check('calendar_leftovers_email_check', sql`char_length(email::text) >= 3 and char_length(email::text) <= 254`),
+  check('calendar_leftovers_refresh_token_check', sql`octet_length(refresh_token) >= 29 and octet_length(refresh_token) <= 2100`),
+  check('calendar_leftovers_meet_url_check', sql`meet_url ~ '^https://meet\\.google\\.com/' and char_length(meet_url) <= 300`),
+  check('calendar_leftovers_lease_check', sql`lease >= 0`),
+  index('idx_calendar_leftovers_due').on(t.nextAt),
+  index('idx_calendar_leftovers_booking').on(t.workspaceId, t.bookingId),
+  index('idx_calendar_leftovers_account').on(t.accountId),
+]);
+
 /** The address a workspace's mail is forwarded to. */
 export const mailAddresses = pgTable('mail_addresses', {
   workspaceId: uuid('workspace_id').primaryKey(),
@@ -2322,6 +2351,7 @@ export const savedReplies = pgTable('saved_replies', {
   createHash: bytea('create_hash').notNull(),
   revision: integer('revision').notNull().default(0),
   createdBy: uuid('created_by'),
+  deletedAt: ts('deleted_at'),
   createdAt: created(),
   updatedAt: updated(),
 }, (t) => [
@@ -2332,8 +2362,25 @@ export const savedReplies = pgTable('saved_replies', {
   check('saved_replies_body_check', sql`btrim(body) <> '' and char_length(body) <= 5000`),
   check('saved_replies_create_hash_check', sql`octet_length(create_hash) = 32`),
   check('saved_replies_revision_check', sql`revision >= 0`),
-  uniqueIndex('uq_saved_replies_name').on(t.workspaceId, sql`lower(name)`),
+  uniqueIndex('uq_saved_replies_name').on(t.workspaceId, sql`lower(name)`).where(sql`deleted_at is null`),
   index('idx_saved_replies_creator').on(t.workspaceId, t.createdBy),
+]);
+
+/** One row: whether mail for workspaces really gets here. */
+export const mailIntake = pgTable('mail_intake', {
+  onlyOne: boolean('only_one').primaryKey().default(true),
+  setup: text('setup').notNull().default(''),
+  domain: text('domain').notNull().default(''),
+  local: text('local'),
+  object: text('object'),
+  askedAt: ts('asked_at'),
+  provenUntil: ts('proven_until'),
+}, () => [
+  check('mail_intake_only_one_check', sql`only_one`),
+  check('mail_intake_setup_check', sql`char_length(setup) <= 400`),
+  check('mail_intake_domain_check', sql`char_length(domain) <= 190`),
+  check('mail_intake_local_check', sql`local ~ '^[a-z0-9]{32}$'`),
+  check('mail_intake_object_check', sql`char_length(object) >= 1 and char_length(object) <= 1024`),
 ]);
 
 /** News from other services that the worker still has to read. */
@@ -2358,7 +2405,7 @@ export const channelEvents = pgTable('channel_events', {
 ]);
 
 export const tables = {
-  mailAddresses, savedReplies, channelEvents,
+  mailAddresses, savedReplies, channelEvents, mailIntake,
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
@@ -2368,5 +2415,5 @@ export const tables = {
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
-  googleAccounts, calendarBusy, calendarEvents,
+  googleAccounts, calendarBusy, calendarEvents, calendarLeftovers,
 };

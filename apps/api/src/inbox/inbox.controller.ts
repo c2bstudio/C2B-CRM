@@ -61,7 +61,6 @@ export class InboxController {
   @Post(':id/messages')
   async send(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(sendMessageInput)) body: SendMessageInput,
     @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<Message> {
-    if (body.kind === 'reply') await limitMail(auth.userId);
     const { message, created } = await this.inbox.send(auth, id, body, requestMeta(req));
     res.status(created ? 201 : 200);
     return message;

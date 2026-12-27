@@ -1929,7 +1929,7 @@ export const updateConversationInput = z.strictObject({
   z.refine((v) => v.status !== undefined || v.assigneeId !== undefined, 'Nothing to change'));
 export type UpdateConversationInput = z.infer<typeof updateConversationInput>;
 const mailBody = z.string().check(z.trim(), z.minLength(1, 'Write a message'), z.maxLength(20_000, 'Keep a message under 20,000 characters'));
-const mailFiles = z.array(z.uuid({ error: 'Invalid file' })).check(z.maxLength(10, 'Add at most 10 files'));
+const mailFiles = z.array(z.uuid({ error: 'Invalid file' })).check(z.maxLength(10, 'Add at most 10 files'), z.refine((v) => new Set(v.map((id) => id.toLowerCase())).size === v.length, 'A file is in it twice'));
 export const sendMessageInput = z.strictObject({
   /** Made by the client (UUIDv7) so a retried send is saved once. */
   id: v7Id,
@@ -1983,12 +1983,19 @@ export const composeEmailInput = z.strictObject({
   body: mailBody,
   /** Files from other conversations, to pass on. */
   fileIds: z._default(mailFiles, []),
-});
+  /** Whose page it was begun on: it goes with that one, also when others have the same address. */
+  contactId: z.optional(z.uuid({ error: 'Invalid id' })),
+  leadId: z.optional(z.uuid({ error: 'Invalid id' })),
+}).check(z.refine((v) => !(v.contactId && v.leadId), 'A contact or a lead, not both'));
 export type ComposeEmailInput = z.infer<typeof composeEmailInput>;
 /** The ways this workspace and you can use email here. */
 export interface MailSettings {
   /** The address to forward mail to; null until an owner or admin makes one. */
   address: string | null;
+  /** Whether email to workspaces reaches this server; tried once a day. */
+  receiving: boolean;
+  /** Emails to the address that came in and could not be read yet. */
+  waiting: number;
   /** What you can send from now. */
   from: { mine: string | null; team: string | null };
 }

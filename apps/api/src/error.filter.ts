@@ -36,7 +36,7 @@ export class SafeErrorFilter implements ExceptionFilter {
       return;
     }
 
-    // A plan's limit an unconfirmed address or the emails of a day, refused by the database (migrations 0056, 0057, 0059), whose words are written for the user.
+    // A plan's limit, an unconfirmed address or the emails of a day, refused by the database (migrations 0056, 0057, 0059), whose words are written for the user.
     const limit = (err as { cause?: { code?: string; message?: string } }).cause;
     const said = limit?.code === 'CP001' ? 'plan_limit' : limit?.code === 'CP002' ? 'confirm_email' : limit?.code === 'CP003' ? 'email_limit' : null;
     if (said && limit?.message) {

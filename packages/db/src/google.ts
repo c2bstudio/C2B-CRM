@@ -144,26 +144,36 @@ interface CalendarEvent { hangoutLink?: string; conferenceData?: { entryPoints?:
 /** Nothing is put in later than this after it was taken in hand: another worker may have settled it by then (calendar_claim leaves two minutes). */
 const WRITE_WITHIN = 60_000;
 
-async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch, taken: number): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
+// Ours to choose (a-v and 0-9), so a lost answer never makes a second event.
+const eventId = (booking: string) => booking.replaceAll('-', '');
+
+/** Takes a meeting out of a calendar; its visitor hears so from Google. False: try again. */
+async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'booking_id' | 'account_id' | 'refresh_token'>, there: boolean, go: typeof fetch): Promise<boolean> {
   const account = { id: d.account_id, refresh_token: d.refresh_token };
-  // Ours to choose (a-v and 0-9), so a lost answer never makes a second event.
-  const id = d.booking_id.replaceAll('-', '');
+  const at = `calendars/primary/events/${eventId(d.booking_id)}`;
+  if (!there) {
+    // Never written as far as we know, but an answer may have been lost.
+    const seen = await call(setup, key, account, 'GET', at, undefined, go);
+    if (seen.status === 404 || seen.body.status === 'cancelled') return true;
+  }
+  return [200, 204, 404, 410].includes((await call(setup, key, account, 'DELETE', `${at}?sendUpdates=all`, undefined, go)).status);
+}
+
+async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch, taken: number, still: () => Promise<boolean>): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
+  const account = { id: d.account_id, refresh_token: d.refresh_token };
+  const id = eventId(d.booking_id);
   const at = `calendars/primary/events/${id}`;
+  // Disconnected or turned off since it was taken in hand: what should happen now is worked out anew.
+  if (!(await still())) return { result: 'retry', there: d.there, meet: null };
   if (!d.wanted) {
-    if (!d.there) {
-      // Never written as far as we know, but an answer may have been lost.
-      const seen = await call(setup, key, account, 'GET', at, undefined, go);
-      if (seen.status === 404 || seen.body.status === 'cancelled') return { result: 'done', there: false, meet: null };
-    }
-    const gone = await call(setup, key, account, 'DELETE', `${at}?sendUpdates=all`, undefined, go);
-    return [200, 204, 404, 410].includes(gone.status) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
+    return (await removeEvent(setup, key, d, d.there, go)) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
   }
   if (Date.now() - taken > WRITE_WITHIN) return { result: 'retry', there: d.there, meet: null };
   // Google mails this to an address a visitor typed, which may be anyone's: only the name of what they wrote goes along, and no link in it.
   const name = plainName(d.name);
   const event = {
     status: 'confirmed', summary: `${d.title}: ${name}`, start: { dateTime: new Date(d.starts_at).toISOString() }, end: { dateTime: new Date(d.ends_at).toISOString() },
-    ...(d.location && { location: d.location }), attendees: [{ email: d.email, displayName: name }],
+    location: d.location ?? '', attendees: [{ email: d.email, displayName: name }],
     ...(d.meet && { conferenceData: { createRequest: { requestId: id, conferenceSolutionKey: { type: 'hangoutsMeet' } } } }),
   };
   const query = 'conferenceDataVersion=1&sendUpdates=all';
@@ -185,11 +195,22 @@ export async function runCalendar(db: Db, setup: GoogleSetup, key: Buffer, go: t
   const taken = Date.now();
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_claim(10)`))) as unknown as { rows: Due[] };
   await Promise.all(rows.map(async (d) => {
-    const r = await writeEvent(setup, key, d, go, taken).catch(async (err: unknown) => {
+    const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select calendar_still(${d.booking_id}::uuid, ${d.account_id}::uuid, ${d.lease}, ${d.wanted}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+    const r = await writeEvent(setup, key, d, go, taken, still).catch(async (err: unknown) => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${d.account_id}::uuid, ${d.refresh_token})`));
       return { result: 'retry' as const, there: d.there, meet: null };
     });
     await asJobRunner(db, (tx) => tx.execute(sql`select calendar_done(${d.booking_id}::uuid, ${d.account_id}::uuid, ${d.lease}, ${r.result}, ${r.there}, ${r.meet})`));
+  }));
+  return rows.length + (await clearCalendars(db, setup, key, go));
+}
+
+/** Takes meetings out of calendars that were disconnected while something still had to come out. */
+async function clearCalendars(db: Db, setup: GoogleSetup, key: Buffer, go: typeof fetch): Promise<number> {
+  const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_leftover_claim(10)`))) as unknown as { rows: Pick<Due, 'booking_id' | 'account_id' | 'workspace_id' | 'refresh_token' | 'lease'>[] };
+  await Promise.all(rows.map(async (l) => {
+    const result = await removeEvent(setup, key, l, false, go).then((gone) => (gone ? 'done' : 'retry'), (err: unknown) => (err instanceof GoogleRefused ? 'refused' : 'retry'));
+    await asJobRunner(db, (tx) => tx.execute(sql`select calendar_leftover_done(${l.booking_id}::uuid, ${l.account_id}::uuid, ${l.lease}, ${result})`));
   }));
   return rows.length;
 }

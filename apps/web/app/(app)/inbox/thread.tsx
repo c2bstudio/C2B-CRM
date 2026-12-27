@@ -142,8 +142,14 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     setError(null);
     try { await work(); } catch (err) { setError({ text: errorMessage(err) }); } finally { setBusy(false); }
   }
+  /** Uploaded for this answer only, so it goes from the workspace's space as well. Not after a try that failed: the answer may have gone with it. */
+  const takeOut = (f: StoredFile) => act(async () => {
+    if (!tried.current.key.includes(f.id)) await api(`/v1/files/${f.id}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
+    setAttached((had) => had.filter((x) => x.id !== f.id));
+  });
   const retry = (m: Message) => act(async () => {
     const now = await api<Message>(`/v1/inbox/${id}/messages/${m.id}/retry`, { method: 'POST' });
+    gen.current++; // what was asked before this still says it failed
     setMessages((had) => had?.map((x) => (x.id === now.id ? now : x)) ?? null);
   });
 
@@ -333,7 +339,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
                 <li key={f.id} className="flex items-center gap-2">
                   {f.status === 'ready' ? <Paperclip className="size-4 shrink-0" aria-hidden /> : f.status !== 'blocked' && <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />}
                   <span className="min-w-0 break-words">{f.name} <span className={`text-xs ${f.status === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`}>{f.status === 'ready' ? fileSize(f.size) : f.status === 'blocked' ? BLOCKED[f.blockedFor!] : 'Checking for viruses…'}</span></span>
-                  <Button type="button" size="icon" variant="ghost" disabled={busy} aria-label={`Take out ${f.name}`} onClick={() => setAttached((had) => had.filter((x) => x.id !== f.id))}><X /></Button>
+                  <Button type="button" size="icon" variant="ghost" disabled={busy} aria-label={`Take out ${f.name}`} onClick={() => void takeOut(f)}><X /></Button>
                 </li>
               ))}
             </ul>
@@ -347,7 +353,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
               </>
             )}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
-            <Button type="submit" className="ml-auto" disabled={busy || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || sending !== null || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
+            <Button type="submit" className="ml-auto" disabled={busy || sending !== null || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>
         </form>
       )}

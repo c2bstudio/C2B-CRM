@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import {
-  and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db,
+  and, credentialsKey, eq, googleAccounts, googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, newId, sealCredential, sql, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { FinishGoogleInput, GoogleConnection, StartGoogleInput, UpdateGoogleInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -70,7 +70,7 @@ export class GoogleService {
     if ((calendar && !grant.allowed.includes('calendar')) || (mail && !grant.allowed.includes('mail')))
       throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick every box on Google’s page: each is needed for what you picked.' } });
     await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('google:' || app_workspace_id()::text || ${ctx.userId}, 0))`);
+      await this.hold(tx, ctx);
       const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email, mail: googleAccounts.mail }).from(googleAccounts).for('update');
       // The same account keeps its place, and with it what is linked to it.
       if (had && had.email.toLowerCase() === grant.email.toLowerCase()) {
@@ -110,6 +110,7 @@ export class GoogleService {
   async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'google.connect');
     await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+      await this.hold(tx, ctx);
       const gone = await tx.delete(googleAccounts).where(and(eq(googleAccounts.workspaceId, ctx.workspaceId), eq(googleAccounts.userId, ctx.userId))).returning({ id: googleAccounts.id });
       if (gone.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.disconnected', meta, { type: 'google_account', id: gone[0]!.id });
     });
@@ -122,11 +123,17 @@ export class GoogleService {
     if (!due) return;
     try {
       const busy = await googleBusy(this.setup, this.key, due, new Date(due.until));
-      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${due.claim}, ${JSON.stringify(busy)}::jsonb)`));
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${due.claim}, ${new Date(due.until).toISOString()}::timestamptz, ${JSON.stringify(busy)}::jsonb)`));
     } catch (err) {
       if (err instanceof GoogleRefused) await withoutTenant(this.db, (tx) => tx.execute(sql`select google_refused(${due.id}::uuid, ${due.refresh_token})`));
       this.log.warn(`calendar not read: ${err instanceof Error ? err.message.split('\n')[0] : 'unknown'}`);
     }
+  }
+
+  /** The person, then their diary: nobody books them while their calendar comes or goes, or one of the two would not hear of the other. The locks booking takes, in its order. */
+  private async hold(tx: Tx, ctx: AuthContext): Promise<void> {
+    await tx.execute(sql`select member_lock(${ctx.userId}::uuid)`);
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('booking:' || app_workspace_id()::text || ${ctx.userId}, 0))`);
   }
 
   private stateText(ctx: AuthContext, part: string): string {

@@ -6,7 +6,7 @@ import type { BookingReceipt, PublicBookingPage } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { api, ApiFailure } from '@/lib/api';
 import { errorMessage, useNow } from '@/lib/save';
-import { MeetingDetails } from '../../meeting-details';
+import { MeetingDetails, useMeetingLink } from '../../meeting-details';
 import { browserZone, meetingTime, TimePicker } from '../../time-picker';
 
 /** /meeting/:id#token, where a visitor moves or cancels what they booked. The token stays out of requests' addresses. */
@@ -26,6 +26,7 @@ function Meeting({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const now = useNow();
+  useMeetingLink(meeting, setMeeting);
 
   useEffect(() => {
     let live = true;

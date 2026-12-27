@@ -7,7 +7,7 @@ import { withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { googleOwner } from '../src/google.js';
 import type { EmailSetup } from '../src/email.js';
-import { inboundSetup, readInbound, readMailboxes, sendAnswers, type MailSetup } from '../src/mail.js';
+import { inboundSetup, proveInbound, readInbound, readMailboxes, sendAnswers, type MailSetup } from '../src/mail.js';
 import { readMail } from '../src/mime.js';
 import { storageSetup } from '../src/storage.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
@@ -287,7 +287,7 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   const head = ['From: Vic <vic@new.test>', 'Subject: Price?', 'Message-ID: <v1@new.test>'];
   expect(await arrive('o1', head, 'How much?')).toBe(1);
   expect(await arrive('o1', head, 'How much?')).toBe(0);
-  expect(await readInbound(db, setup)).toBe(1);
+  expect(await readInbound(db, setup)).toEqual({ read: 1, failed: 0 });
   expect(await all('select id from channel_events')).toEqual([]);
   const [conversation] = await all<{ id: string }>("select id, mailbox::text, email::text, status from conversations where subject = 'Price?'");
   expect(conversation).toMatchObject({ mailbox: 'alpha123456789@in.crm.test', email: 'vic@new.test', status: 'open' });
@@ -313,8 +313,21 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   // One that is not in the bucket yet waits.
   bucket.delete('raw/o3');
   await as(b, (tx) => tx.execute(sql`select ses_received(array['alpha123456789'], 'o3', '{"object":"o3","at":"2026-12-01T00:00:00Z"}'::jsonb)`));
-  await readInbound(db, setup);
+  expect(await readInbound(db, setup)).toEqual({ read: 0, failed: 1 });
   expect(await all('select lease from channel_events')).toEqual([{ lease: 1 }]);
+  // The team is told, and it stays for as long as the bucket keeps it.
+  const waiting = async (w: typeof a) => ((await as(w, (tx) => tx.execute(sql`select mail_waiting() as n`))) as unknown as { rows: { n: number }[] }).rows[0]!.n;
+  expect(await waiting(a)).toBe(0);
+  await pg.query("update channel_events set created_at = now() - interval '29 days'");
+  await pg.query('select channel_event_sweep()');
+  expect([await waiting(a), await waiting(b)]).toEqual([1, 0]);
+  await pg.query("update channel_events set created_at = now() - interval '31 days'");
+  await pg.query('select channel_event_sweep()');
+  expect(await waiting(a)).toBe(0);
+  // The Message-ID is the sender's to choose: another email with one we had is another email.
+  await arrive('o5', ['From: eve@new.test', 'Subject: Same id', 'Message-ID: <v1@new.test>'], 'Not the first');
+  await readInbound(db, setup);
+  expect(await all("select body from messages where body = 'Not the first'")).toHaveLength(1);
 
   // Taken, but the answer cannot be read; and trouble after it may have been taken. Neither goes out twice.
   for (const [says, went] of [[{ status: 200, body: 'not json' }, 'sent'], [{ status: 200, body: '{}' }, 'sent'], [{ status: 500, body: '' }, 'failed']] as const) {
@@ -410,4 +423,118 @@ it('brings in nobody a person has just left out, though a worker was reading', a
   expect(await there()).toEqual([]);
   await sync();
   expect(await there()).toEqual([{ subject: 'After the statement' }]);
+});
+
+it('brings in answers from people we wrote to, and not the rest of their thread', async () => {
+  const at = (await all<{ id: string }>('select id from google_accounts where workspace_id = $1 and mail', [a.workspaceId]))[0]!.id;
+  await sync();
+  const id = newId();
+  await as(a, (tx) => tx.execute(sql`insert into conversations (id, workspace_id, channel, account_id, mailbox, subject, email) values (${id}, ${a.workspaceId}, 'email', ${at}, 'me@g.test', 'Hello Nina', 'nina@else.test')`));
+  await answer(id, 'Are you there?');
+  await send();
+  const thread = (await all<{ t: string }>('select thread_key as t from conversations where id = $1', [id]))[0]!.t;
+  put('n1', { thread, from: 'Nina <NINA@else.test>', subject: 'Re: Hello Nina' });
+  put('n2', { thread, from: 'Her lawyer <law@else.test>', subject: 'Re: Hello Nina' });
+  put('n3', { from: 'nina@else.test', subject: 'Another matter' });
+  await sync(3);
+  expect(await all("select external_id from messages where external_id = any (array['me@g.test:n1', 'me@g.test:n2', 'me@g.test:n3'])")).toEqual([{ external_id: 'me@g.test:n1' }]);
+});
+
+it('does not send what was in hand when the mailbox was turned off', async () => {
+  const [{ id }] = await all<{ id: string }>("select id from conversations where subject = 'Hello Nina'") as [{ id: string }];
+  const still = async (m: string, lease: number, account: string | null) => (await all<{ ok: boolean }>('select mail_out_still($1, $2, $3) as ok', [m, lease, account]))[0]!.ok;
+  const m = await answer(id, 'Just in time');
+  await pg.query("update messages set next_at = now() - interval '1 second' where id = $1", [m]);
+  const [taken] = (await all<{ id: string; lease: number; account_id: string }>('select id, lease, account_id from mail_out_claim(3)')).filter((x) => x.id === m);
+  expect(await still(m, taken!.lease, taken!.account_id)).toBe(true);
+  expect(await still(m, taken!.lease - 1, taken!.account_id)).toBe(false);
+  await pg.query('update google_accounts set calendar = true, mail = false');
+  expect(await still(m, taken!.lease, taken!.account_id)).toBe(false);
+  await pg.query('update google_accounts set mail = true');
+  await pg.query('delete from google_accounts');
+  expect(await still(m, taken!.lease, taken!.account_id)).toBe(false);
+  // Put back, it says why it did not go.
+  await pg.query("select message_out_done($1, $2, 'retry', null, null, null, 'x')", [m, taken!.lease]);
+  const before = sent.length;
+  await send();
+  expect(await message(m)).toMatchObject({ delivery: 'failed', error: 'That mailbox is no longer connected.' });
+  expect(sent).toHaveLength(before);
+});
+
+it('counts trying again as another email of that day', async () => {
+  await pg.query('update users set email_verified_at = now()');
+  await pg.query('delete from email_suppressions');
+  const id = newId();
+  await as(a, (tx) => tx.execute(sql`insert into conversations (id, workspace_id, channel, mailbox, subject, email) values (${id}, ${a.workspaceId}, 'email', 'alpha123456789@in.crm.test', 'Often', 'often@else.test')`));
+  const m = await answer(id, 'Once more');
+  const again = async () => {
+    await pg.query("update messages set delivery = 'failed' where id = $1", [m]);
+    await as(a, (tx) => tx.execute(sql`update messages set delivery = 'queued', error = null where id = ${m}`));
+  };
+  for (let i = 1; i < 20; i++) await again();
+  await refused(again(), /limit on emails/);
+  await refused(answer(id, 'A new one'), /limit on emails/);
+  await pg.query("update messages set asked_at = now() - interval '25 hours' where id = $1", [m]);
+  await again();
+  expect(await all('select asked, to_email::text from messages where id = $1', [m])).toEqual([{ asked: 1, to_email: 'often@else.test' }]);
+});
+
+it('gives out addresses only while an email to ourselves arrives', async () => {
+  const works = async (domain = 'in.crm.test') => ((await as(a, (tx) => tx.execute(sql`select mail_intake_works(${domain}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+  const trials: ReturnType<typeof readMail>[] = [];
+  const take = async (_u: string, _h: Record<string, string>, body: string) => { trials.push(readMail(Buffer.from(JSON.parse(body).Content.Raw.Data, 'base64'))); return { status: 200, body: '{}' }; };
+  const prove = () => proveInbound(db, setup, ses, take);
+  const local = () => trials.at(-1)!.to[0]!.email.split('@')[0]!;
+  const told = (l: string, object: string) => as(b, (tx) => tx.execute(sql`select ses_received(array[${l}]::text[], ${object}, ${JSON.stringify({ object })}::jsonb)`));
+  expect(await proveInbound(db, setup, null, take)).toBe(false);
+  expect(await prove()).toBe(true);
+  expect(trials[0]!.to[0]!.email).toMatch(/^[0-9a-f]{32}@in\.crm\.test$/);
+  expect([await works(), await prove(), trials.length]).toEqual([false, false, 1]); // on its way
+  // Told of it, but it cannot be read: no proof. Nor is somebody else's mail.
+  await told(local(), 'trial');
+  await expect(prove()).rejects.toThrow(/storage/);
+  bucket.set('raw/trial', Buffer.from('Subject: something else\r\n\r\nx'));
+  expect([await prove(), await works()]).toEqual([false, false]);
+  bucket.set('raw/trial', Buffer.from(`Subject: ${local()}\r\n\r\nx`));
+  expect([await prove(), await works(), await works('other.test')]).toEqual([true, true, false]);
+  expect(await all('select 1 from channel_events')).toEqual([]);
+  // Renewed after a day, and an older one that comes late proves nothing.
+  expect(await prove()).toBe(false);
+  await pg.query("update mail_intake set asked_at = now() - interval '25 hours', proven_until = now() + interval '23 hours'");
+  await prove();
+  const first = local();
+  expect([trials.length, await works()]).toEqual([2, true]);
+  await pg.query("update mail_intake set asked_at = now() - interval '16 minutes', proven_until = now() - interval '1 minute'");
+  await prove();
+  await told(first, 'late');
+  expect([trials.length, await works(), await prove()]).toEqual([3, false, false]);
+  // One that Amazon told of but that cannot be read is not waited for longer than an hour.
+  await told(local(), 'lost');
+  await expect(prove()).rejects.toThrow(/storage/);
+  await pg.query("update mail_intake set asked_at = now() - interval '61 minutes'");
+  expect([await prove(), trials.length]).toEqual([true, 4]);
+  // Another bucket has to show it for itself.
+  await pg.query("update mail_intake set proven_until = now() + interval '2 days'");
+  await proveInbound(db, { ...setup, inbound: { ...inbound, bucket: 'other-bucket' } }, ses, take);
+  expect(await works()).toBe(false);
+  await refused(as(a, (tx) => tx.execute(sql`select 1 from mail_intake`)), /permission denied/);
+});
+
+it('refuses saved answers and messages that cannot be right', async () => {
+  const good: Record<string, unknown> = { id: newId(), workspace_id: a.workspaceId, name: 'Good', body: 'Words', create_hash: Buffer.alloc(32), revision: 0 };
+  const add = (over: object = {}) => { const r = { ...good, id: newId(), name: `N${newId()}`, ...over }; return pg.query(`insert into saved_replies (${Object.keys(r).join()}) values ($1, $2, $3, $4, $5, $6)`, Object.values(r)); };
+  const no = (over: object, constraint: string) => expect(add(over), JSON.stringify(over)).rejects.toMatchObject({ constraint });
+  for (const name of ['', ' x', 'x ', 'x'.repeat(101)]) await no({ name }, 'saved_replies_name_check');
+  for (const body of ['', '  ', 'x'.repeat(5001)]) await no({ body }, 'saved_replies_body_check');
+  for (const n of [31, 33]) await no({ create_hash: Buffer.alloc(n) }, 'saved_replies_create_hash_check');
+  await no({ revision: -1 }, 'saved_replies_revision_check');
+  await add({ name: 'x'.repeat(100), body: 'x'.repeat(5000) });
+  await add({ name: 'Prices' });
+  await no({ name: 'PRICES' }, 'uq_saved_replies_name');
+  await pg.query("update saved_replies set deleted_at = now() where name = 'Prices'");
+  await add({ name: 'PRICES' });
+  await refused(as(a, (tx) => tx.execute(sql`delete from saved_replies`)), /permission denied/);
+  // An error belongs to one that failed, also when nothing is known of its delivery.
+  await expect(pg.query("update messages set error = 'x' where direction = 'in'")).rejects.toMatchObject({ constraint: 'ck_messages_error' });
+  await expect(pg.query("update messages set asked = 0")).rejects.toMatchObject({ constraint: 'messages_asked_check' });
 });

@@ -9,7 +9,7 @@ import type {
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
-import { limitChat, limitChatRead, limitChatSend, limitChatStart } from '../auth/rate-limit.js';
+import { limitChat, limitChatRead, limitChatSend, limitChatStart, limitMail } from '../auth/rate-limit.js';
 import { assertCan } from '../permissions.js';
 import { decodeCursor, encodeCursor } from '../paging.js';
 import { LiveHub } from './live.js';
@@ -138,15 +138,16 @@ export class InboxService {
       if (!conversation) throw notFound();
       const mail = direction === 'out' && conversation.channel === 'email';
       if (input.fileIds.length && !mail) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email' } });
-      const [had] = await tx.select(messageColumns).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
+      const [had] = await tx.select({ ...messageColumns, to: messages.toEmail }).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
       if (had) {
         if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.fileIds.join() !== input.fileIds.join()
-          || had.mentions.toSorted().join() !== mentions.toSorted().join()) throw idTaken();
+          || had.mentions.toSorted().join() !== mentions.toSorted().join() || (mail && had.to?.toLowerCase() !== input.to?.toLowerCase())) throw idTaken();
         return { message: (await toMessages(tx, [had]))[0]!, created: false };
       }
       if (mentions.length) await this.checkMembers(tx, mentions);
       if (mail) {
         assertReply(conversation.reply);
+        await limitMail(ctx.userId); // website chats have no such limit
         await checkFiles(tx, input.fileIds);
         if (conversation.channel === 'email' && input.to?.toLowerCase() !== conversation.email?.toLowerCase())
           throw new ConflictException({ error: { code: 'stale', message: 'Someone else in this conversation wrote meanwhile, so your answer would go to them. Check the address, then send it again.' } });

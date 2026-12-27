@@ -196,28 +196,60 @@ export function inboundSetup(env: NodeJS.ProcessEnv = process.env): InboundSetup
   return { domain, bucket, region: get('AWS_REGION') ?? 'ap-south-1', key: { id, secret } };
 }
 
-export async function readInbound(db: Db, setup: MailSetup): Promise<number> {
+/** An email as Amazon left it in the bucket. */
+async function readTaken(inbound: InboundSetup, object: string, go: typeof fetch): Promise<ReturnType<typeof readMail>> {
+  const url = new URL(`https://${inbound.bucket}.s3.${inbound.region}.amazonaws.com/${object.split('/').map(encodeURIComponent).join('/')}`);
+  const res = await go(url, { headers: signAws(inbound.key, inbound.region, 's3', 'GET', url, {}, ''), signal: AbortSignal.timeout(60_000), redirect: 'error' });
+  if (!res.ok) throw new Error(`storage answered ${res.status}`);
+  return readMail(await readBytes(res, 50_000_000)); // SES takes 40 MB at most
+}
+
+/** Reads emails to the workspaces' own addresses. The ones that failed are tried again later. */
+export async function readInbound(db: Db, setup: MailSetup): Promise<{ read: number; failed: number }> {
   const { inbound } = setup;
-  if (!inbound) return 0;
+  if (!inbound) return { read: 0, failed: 0 };
+  let failed = 0;
   const go = setup.go ?? fetch;
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from channel_event_claim('ses', 3)`))) as unknown as { rows: { id: string; workspace_id: string; lease: number; payload: { object: string; local: string; at: string } }[] };
   for (const e of rows) {
     try {
-      const url = new URL(`https://${inbound.bucket}.s3.${inbound.region}.amazonaws.com/${e.payload.object.split('/').map(encodeURIComponent).join('/')}`);
-      const res = await go(url, { headers: signAws(inbound.key, inbound.region, 's3', 'GET', url, {}, ''), signal: AbortSignal.timeout(60_000), redirect: 'error' });
-      if (!res.ok) throw new Error(`storage answered ${res.status}`);
-      const m = readMail(await readBytes(res, 50_000_000)); // SES takes 40 MB at most
+      const m = await readTaken(inbound, e.payload.object, go);
       const who = m.replyTo ?? m.from;
-      const external = `ses:${m.messageId ?? e.payload.object}`.slice(0, 300);
+      // Amazon's name for this delivery. The Message-ID is the sender's to choose: one used twice would hide the second email.
+      const external = `ses-in:${createHash('sha256').update(e.payload.object).digest('hex')}`;
       const { kept, left } = await keepFiles(setup, e.workspace_id, external, m.files.map((f) => ({ name: f.name, size: f.body.length, type: f.type, read: async () => f.body })));
       await save(db, e.workspace_id, null, {
-        external, thread: external.slice(0, 200), rfc: m.messageId, refs: m.refs, mine: false, name: m.replyTo?.name ?? m.from?.name ?? null, email: who?.email ?? null, sender: m.from && (m.from.name ?? m.from.email),
+        external, thread: external, rfc: m.messageId, refs: m.refs, mine: false, name: m.replyTo?.name ?? m.from?.name ?? null, email: who?.email ?? null, sender: m.from && (m.from.name ?? m.from.email),
         subject: m.subject, body: leftOut(m.text, left), at: e.payload.at, marker: null, files: kept, box: `${e.payload.local}@${inbound.domain}`,
       });
       await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_done(${e.id}::uuid, ${e.lease})`));
-    } catch { /* it stays queued and is read again later */ }
+    } catch { failed++; /* it stays queued and is read again later */ }
   }
-  return rows.length;
+  return { read: rows.length - failed, failed };
+}
+
+/**
+ * Sends ourselves an email once a day and reads it back the way any other comes in: only then are addresses given out.
+ * Answers whether one was sent or read.
+ */
+export async function proveInbound(db: Db, setup: MailSetup, email: EmailSetup | null, post: EmailPost = postAws): Promise<boolean> {
+  const { inbound } = setup;
+  if (!inbound || !email) return false;
+  const what = `${inbound.domain}/${inbound.bucket}/${inbound.region}`;
+  const [there] = ((await asJobRunner(db, (tx) => tx.execute(sql`select * from mail_trial_there(${what})`))) as unknown as { rows: { local: string; object: string }[] }).rows;
+  if (there) {
+    const m = await readTaken(inbound, there.object, setup.go ?? fetch);
+    if (m.subject !== there.local) return false;
+    await asJobRunner(db, (tx) => tx.execute(sql`select mail_trial_done(${there.local})`));
+    return true;
+  }
+  const [due] = ((await asJobRunner(db, (tx) => tx.execute(sql`select mail_trial_due(${what}, ${inbound.domain}) as local`))) as unknown as { rows: { local: string | null }[] }).rows;
+  if (!due?.local) return false;
+  const to = `${due.local}@${inbound.domain}`;
+  const raw = writeMail({ from: { name: null, email: email.from }, to: { name: null, email: to }, subject: due.local, refs: [], text: 'A check that email arrives.', files: [], headers: {}, messageId: `<${due.local}@${email.from.split('@')[1]}>` });
+  const res = await postMail(email, to, raw, null, post);
+  if (res.status !== 200) throw new Error(`The trial mail was not taken: ${res.status}`);
+  return true;
 }
 
 // Answers -----------------------------------------------------------------------------
@@ -227,9 +259,11 @@ interface Out {
 }
 interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; rfc?: string; thread?: string; error?: string }
 const UNSURE = 'We do not know whether this was sent. Look in your sent mail before trying again.';
+/** The mailbox was disconnected since this was taken in hand: the next look says so to the person. */
+const GONE: Sent = { result: 'retry', error: 'That mailbox is no longer connected.' };
 const ASK = 'We do not know whether this was sent. Ask before sending it again.';
 
-async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post: EmailPost): Promise<Sent> {
+async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post: EmailPost, still: () => Promise<boolean>): Promise<Sent> {
   if (!m.to_email) return { result: 'failed', error: 'There is no address to answer to.' };
   if (m.stopped) return { result: 'failed', error: 'Mail to this address came back before, so it was not sent.' };
   if (m.files.length !== m.wanted) return { result: 'failed', error: 'A file that goes with it was deleted.' };
@@ -246,6 +280,7 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
     const account: GoogleAccount = { id: m.account_id, refresh_token: m.refresh_token };
     const raw = writeMail({ ...common, from: { name: m.author, email: m.mailbox }, messageId: `<${m.id}@${m.mailbox.split('@')[1]}>` });
     const thread = m.thread ? { threadId: m.thread } : {};
+    if (!(await still())) return GONE;
     // Files go by the way that takes 35 MB; the plain one takes far less.
     const a = await googleCall(setup.google, setup.key, account, 'POST', files.length ? `${GMAIL.replace('/gmail/', '/upload/gmail/')}/messages/send?uploadType=multipart` : `${GMAIL}/messages/send`,
       files.length ? { type: `multipart/related; boundary=${m.id}`, bytes: Buffer.concat([
@@ -259,11 +294,10 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
   }
   if (m.account_id || !email || !setup.inbound) return { result: 'retry', error: 'Email is not set up on this server.' };
   const raw = writeMail({ ...common, from: { name: m.author ? `${m.author}, ${m.business}` : m.business, email: email.from }, replyTo: m.mailbox, messageId: `<${m.id}@${email.from.split('@')[1]}>` });
-  const url = `https://email.${email.region}.amazonaws.com/v2/email/outbound-emails`;
-  const body = JSON.stringify({ Destination: { ToAddresses: [m.to_email] }, ...(email.configurationSet && { ConfigurationSetName: email.configurationSet }), EmailTags: [{ Name: 'email_id', Value: m.id }], Content: { Raw: { Data: raw.toString('base64') } } });
+  if (!(await still())) return GONE;
   let res: { status: number; body: string };
   try {
-    res = await post(url, signAws(email.key, email.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
+    res = await postMail(email, m.to_email, raw, m.id, post);
   } catch {
     return { result: 'failed', error: ASK };
   }
@@ -283,11 +317,19 @@ const postAws: EmailPost = async (url, headers, body) => {
   return { status: res.status, body: await readText(res) };
 };
 
+/** Has SES send a mail as it is. With its id its bounces are told to us. */
+async function postMail(email: EmailSetup, to: string, raw: Buffer, id: string | null, post: EmailPost): Promise<{ status: number; body: string }> {
+  const url = `https://email.${email.region}.amazonaws.com/v2/email/outbound-emails`;
+  const body = JSON.stringify({ Destination: { ToAddresses: [to] }, ...(id && { ...(email.configurationSet && { ConfigurationSetName: email.configurationSet }), EmailTags: [{ Name: 'email_id', Value: id }] }), Content: { Raw: { Data: raw.toString('base64') } } });
+  return post(url, signAws(email.key, email.region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
+}
+
 /** Sends the answers that wait. Answers how many it tried. */
 export async function sendAnswers(db: Db, setup: MailSetup, email: EmailSetup | null, post: EmailPost = postAws): Promise<number> {
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from mail_out_claim(3)`))) as unknown as { rows: Out[] };
   await Promise.all(rows.map(async (m) => {
-    const r = await sendOne(setup, email, m, post).catch(async (err: unknown): Promise<Sent> => {
+    const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select mail_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+    const r = await sendOne(setup, email, m, post, still).catch(async (err: unknown): Promise<Sent> => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${m.account_id}::uuid, ${m.refresh_token})`));
       // Never twice: when it may have gone, a person decides. If it did, Gmail tells us and it turns to sent by itself.
       if (err instanceof GoogleTrouble && err.unsure) return { result: 'failed', error: UNSURE };

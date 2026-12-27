@@ -14,6 +14,12 @@ it('reads nested parts, old alphabets and long file names', () => {
   expect(m.files.map((f) => [f.name, f.type, f.body.toString()])).toEqual([['long name.pdf', 'application/pdf', '%PDF-']]);
 });
 
+it('ends a part only at a whole boundary line', () => {
+  const m = readMail(mail('Content-Type: multipart/mixed; boundary=b', '', '--b', 'Content-Type: text/plain', '', 'One', '--b-extra', '--bb', 'Two', '--b \t', 'Content-Type: text/plain; name=x.txt', 'Content-Disposition: attachment; filename=x.txt', '', 'file', '--b--', 'after'));
+  expect(m.text).toBe('One\n--b-extra\n--bb\nTwo');
+  expect(m.files.map((f) => [f.name, f.body.toString()])).toEqual([['x.txt', 'file']]);
+});
+
 it('keeps only the words of HTML', () => {
   const html = `<html><head><title>T</title><style>p{}</style></head><body onload="x()"><!-- <p>hid</p> --><p>Hi &amp; <b>bye</b>&nbsp;&#8377;5</p><script>alert(1)</script>
     <ul><li>one<li>two</ul><a href="https://a.test/x">Here</a> <a href="https://b.test">b.test</a> <a href="javascript:x()">bad</a> 1 < 2 <img src=x onerror=alert(1)></body>`;

@@ -68,6 +68,8 @@ it('connects only in the session that started it', async () => {
   expect(res.body).not.toContain('rt"');
   expect((await call('GET', '/v1/google', undefined, other)).json()).toEqual({ account: null });
   expect((await call('GET', '/v1/google', undefined, viewer)).statusCode).toBe(403);
+  expect((await call('POST', '/v1/google/finish', { code: 'c', state }, viewer)).statusCode).toBe(403);
+  expect((await call('DELETE', '/v1/google', undefined, viewer)).statusCode).toBe(403);
   expect((await call('GET', '/v1/features', undefined, '')).json().google).toBe(true);
 });
 

@@ -98,6 +98,9 @@ function splitParts(body: Buffer, boundary: string): Buffer[] {
   let from = -1;
   for (let at = body.indexOf(mark); at >= 0 && parts.length < MAX_PARTS; at = body.indexOf(mark, at + mark.length)) {
     if (at > 0 && body[at - 1] !== 10) continue;
+    // The whole line, or it is text that happens to begin like one.
+    const end = body.indexOf(10, at);
+    if (!/^(--)?[ \t]*\r?$/.test(body.subarray(at + mark.length, end < 0 ? undefined : end).toString('latin1'))) continue;
     if (from >= 0) parts.push(body.subarray(from, Math.max(from, at - (body[at - 2] === 13 ? 2 : 1))));
     const after = at + mark.length;
     if (body[after] === 45 && body[after + 1] === 45) return parts;

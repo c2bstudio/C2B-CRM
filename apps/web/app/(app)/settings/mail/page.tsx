@@ -45,6 +45,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
   }, []);
   useEffect(() => { void load(); }, [load]);
   async function makeAddress() {
+    gen.current++; // what is still being loaded does not know the address yet
     setBusy(true);
     setError(null);
     try { setSettings(await api<MailSettings>('/v1/mail/address', { method: 'POST' })); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
@@ -63,9 +64,12 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
             <CardTitle className="text-base">An address for the workspace</CardTitle>
             <CardDescription>Forward mail such as info@ or hello@ to it, in the settings of your mail service. The whole team can answer; answers go out in your workspace’s name.</CardDescription>
           </CardHeader>
-          <CardContent>
+          <CardContent className="grid gap-3">
+            {features?.mailIn && settings.address && !settings.receiving && <Alert variant="destructive"><AlertTitle>Email to this address may not be coming in right now. We keep checking. If this stays, tell whoever runs this server.</AlertTitle></Alert>}
+            {settings.waiting > 0 && <Alert variant="destructive"><AlertTitle>{settings.waiting === 1 ? 'One email came' : `${settings.waiting} emails came`} in that we could not read yet. We keep trying for thirty days.</AlertTitle></Alert>}
             {features && !features.mailIn ? <Alert><AlertTitle>Receiving email is not set up on this server yet.</AlertTitle></Alert>
               : settings.address ? <Address address={settings.address} />
+                : !settings.receiving ? <div className="grid gap-2 text-sm"><p>This server is still checking that email reaches it. That takes a few minutes.</p><Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Check again</Button></div>
                 : canManage ? <Button disabled={busy || !features} onClick={() => void makeAddress()}>{busy ? 'One moment…' : 'Make the address'}</Button>
                   : <p className="text-sm text-muted-foreground">There is none yet. An owner or admin can make it.</p>}
           </CardContent>
@@ -88,7 +92,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
           </CardHeader>
           <CardContent className="grid gap-6">
             {replies.length === 0 && <p className="text-sm text-muted-foreground">None yet.</p>}
-            {replies.map((r) => <Reply key={r.id} reply={r} canWrite={canWrite} onChanged={load} />)}
+            {replies.map((r) => <Reply key={r.id} reply={r} canWrite={canWrite} onChanged={load} onSaved={(now) => { gen.current++; setReplies((had) => had?.map((x) => (x.id === now.id && now.revision > x.revision ? now : x)) ?? null); }} />)}
             {canWrite && <NewReply key={added} onAdded={async () => { await load(); setAdded((n) => n + 1); }} />}
           </CardContent>
         </Card>
@@ -112,7 +116,7 @@ function Address({ address }: { address: string }) {
   );
 }
 
-function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: boolean; onChanged: () => Promise<void> }) {
+function Reply({ reply, canWrite, onChanged, onSaved }: { reply: SavedReply; canWrite: boolean; onChanged: () => Promise<void>; onSaved: (now: SavedReply) => void }) {
   const { error, busy, done, run } = useSave(updateSavedReplyInput);
   /** What the fields started from. */
   const [base, setBase] = useState(reply);
@@ -123,7 +127,7 @@ function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: bo
   const dirty = name !== base.name || body !== base.body;
   const take = (r: SavedReply) => { setBase(r); setName(r.name); setBody(r.body); };
   // A newer version fills the fields, but never over what is being typed: then it is shown next to it.
-  const newer = reply.revision !== base.revision;
+  const newer = reply.revision > base.revision;
   if (newer && !dirty && !busy) take(reply);
   useUnloadWarning(dirty);
   const off = busy || deleting || !canWrite;
@@ -146,7 +150,11 @@ function Reply({ reply, canWrite, onChanged }: { reply: SavedReply; canWrite: bo
       e.preventDefault();
       setNote(null);
       void run({ name, body, expectedRevision: reply.revision }, async (data: UpdateSavedReplyInput) => {
-        try { take(await api<SavedReply>(`/v1/saved-replies/${reply.id}`, { method: 'PATCH', body: data })); } catch (err) {
+        try {
+          const now = await api<SavedReply>(`/v1/saved-replies/${reply.id}`, { method: 'PATCH', body: data });
+          take(now);
+          onSaved(now); // also when the list cannot be loaded again
+        } catch (err) {
           if (err instanceof ApiFailure && err.status === 409) await onChanged();
           throw err;
         }

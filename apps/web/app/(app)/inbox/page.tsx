@@ -36,7 +36,7 @@ function Inbox() {
   const [members, setMembers] = useState<Member[]>([]);
   /** Bumped on every change, so the open conversation reloads too. */
   const [tick, setTick] = useState(0);
-  const mail = useMailSettings(tick);
+  const { settings: mail } = useMailSettings(tick); // asked again when the inbox next looks for mail
   const [draft, setDraft] = useState<Draft | null>(null);
   const gen = useRef(0);
   /** Goes up when another list is shown: a page being added outlives a refresh, but not that. */
