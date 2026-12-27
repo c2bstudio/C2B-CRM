@@ -77,7 +77,10 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
   const of = createHash('sha256').update(account.refresh_token).digest('hex');
   const had = tokens.get(account.id);
   if (had && had.of === of && had.until > Date.now()) return had.token;
-  const { status, body } = await tokenCall(setup, { grant_type: 'refresh_token', refresh_token: openCredential(key, googleOwner(account.id), account.refresh_token) }, go);
+  let refresh: string;
+  // Sealed with a server key we no longer have: trying again never helps, connecting again does.
+  try { refresh = openCredential(key, googleOwner(account.id), account.refresh_token); } catch { throw new GoogleRefused('This token cannot be read any more'); }
+  const { status, body } = await tokenCall(setup, { grant_type: 'refresh_token', refresh_token: refresh }, go);
   if (body.error === 'invalid_grant') throw new GoogleRefused('Google no longer takes this token');
   if (status !== 200 || typeof body.access_token !== 'string') throw new GoogleTrouble(`Google answered ${status}`);
   if (tokens.size > 5000) tokens.clear();

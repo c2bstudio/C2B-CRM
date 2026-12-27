@@ -240,6 +240,8 @@ it('tries again while Google is down, and says so once when it no longer lets us
   const again = newId();
   const sealed = { id: again, refresh_token: sealCredential(KEY, googleOwner(again), 'refresh-1') };
   await expect(googleBusy(setup, KEY, sealed, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
+  // Sealed with a server key we no longer have: only connecting again helps.
+  await expect(googleBusy(setup, Buffer.alloc(32, 9), sealed, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
   await visitor(sql`select google_refused(${account}::uuid, ${Buffer.alloc(40)})`); // a token from before
   expect(await one('select broken from google_accounts')).toEqual({ broken: false });
   const { refresh_token: token } = await one<{ refresh_token: Uint8Array }>('select refresh_token from google_accounts');
