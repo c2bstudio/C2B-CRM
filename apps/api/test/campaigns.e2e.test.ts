@@ -47,9 +47,10 @@ it('saves a draft, once, and only what fits', async () => {
   const body = input();
   expect((await call('POST', '/v1/campaigns', body, '')).statusCode).toBe(401);
   expect((await call('POST', '/v1/campaigns', body, member)).statusCode).toBe(403);
-  for (const bad of [{ steps: [] }, { steps: [{ ...mail, waitDays: 1 }] }, { steps: [{ ...mail, subject: 'a\nb' }] }, { steps: Array(11).fill(mail) }, { name: ' ' }, { status: 'running' }, { segmentId: newId() }]) expect((await call('POST', '/v1/campaigns', input(bad))).statusCode).toBe(400);
+  for (const bad of [{ steps: [] }, { steps: [{ ...mail, waitDays: 1 }] }, { steps: [{ ...mail, subject: 'a\nb' }] }, { steps: Array(11).fill(mail) }, { name: ' ' }, { status: 'running' }]) expect((await call('POST', '/v1/campaigns', input(bad))).statusCode).toBe(400);
   // Another workspace's segment is not there.
-  expect((await call('POST', '/v1/campaigns', body, other)).statusCode).toBe(400);
+  expect((await call('POST', '/v1/campaigns', body, other)).statusCode).toBe(404);
+  expect((await call('POST', '/v1/campaigns', input({ segmentId: newId() }))).statusCode).toBe(404);
   const made = await call('POST', '/v1/campaigns', body);
   expect(made.statusCode).toBe(201);
   expect(made.json()).toMatchObject({ status: 'draft', length: 2, people: 0, startsAt: null, segment: { name: 'Expo', deleted: false }, now: { active: 0 }, report: [{ sent: 0 }, { sent: 0 }] });

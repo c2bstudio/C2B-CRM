@@ -124,8 +124,10 @@ export class CampaignsService {
   /** Says now what the worker would stop at. */
   private async canSend(tx: Tx, c: Row): Promise<void> {
     if (!c.started_at) {
-      if (c.segment_gone) throw refused('segment_gone', 'The segment was deleted. Pick another one.');
-      await segmentWhere(tx, c.rules);
+      // Held, so that it is not deleted while this is being started.
+      const [s] = rows<{ rules: SegmentRules }>(await tx.execute(sql`select rules from segments where id = ${c.segment_id} and deleted_at is null for key share`));
+      if (!s) throw refused('segment_gone', 'The segment was deleted. Pick another one.');
+      await segmentWhere(tx, s.rules);
     }
     const of = (channel: string) => c.steps.flatMap((s) => (s.channel === channel && 'templateId' in s ? [s] : []));
     if (c.steps.some((s) => s.channel === 'email') && !this.email.on) throw refused('email_off', 'Email is not set up on this server yet.');
@@ -145,7 +147,7 @@ export class CampaignsService {
 
   private async segment(tx: Tx, id: string): Promise<void> {
     const [s] = rows(await tx.execute(sql`select 1 from segments where id = ${id} and deleted_at is null for key share`));
-    if (!s) throw invalid('segmentId: That segment is not in this workspace');
+    if (!s) throw new NotFoundException({ error: { code: 'not_found', message: 'Segment not found' } });
   }
 
   private async lock(tx: Tx, id: string, expectedRevision?: number): Promise<Row> {

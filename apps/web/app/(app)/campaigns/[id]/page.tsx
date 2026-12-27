@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Pause, Play, Square, Trash2 } from 'lucide-react';
+import { ArrowLeft, Pause, Play, RotateCw, Square, Trash2 } from 'lucide-react';
 import type { Campaign, CampaignActionInput, CampaignSkip, SegmentPreview, Segment } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -43,6 +43,9 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
   const [dirty, setDirty] = useState(false);
   /** The editor writes to the same campaign. */
   const [saving, setSaving] = useState(false);
+  /** The latest is being fetched on request; what is typed until then would be lost. */
+  const [reading, setReading] = useState(false);
+  const reload = async () => { setReading(true); await load(); setReading(false); };
   const gen = useRef(0);
   /** A new editor each time: what is on screen is always what "saved" means. */
   const [version, setVersion] = useState(0);
@@ -112,11 +115,11 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
           </div>
         )}
       </header>
-      {(refused ?? error) && <Alert variant="destructive"><AlertTitle>{refused ?? error?.text}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy} onClick={() => { if (dirty && !confirm('Load the latest without your changes?')) return; setRefused(null); void load(); }}>Load the latest</Button></Alert>}
+      {(refused ?? error) && <Alert variant="destructive"><AlertTitle>{refused ?? error?.text}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" disabled={busy || reading || saving} onClick={() => { if (dirty && !confirm('Load the latest without your changes?')) return; setRefused(null); void reload(); }}>Load the latest</Button></Alert>}
       {why && <Alert><AlertTitle className="line-clamp-none">{why.text} {why.href && <Link href={why.href} className="underline">{why.link}</Link>}</AlertTitle></Alert>}
       {c.status === 'draft' && canManage
-        ? <><Editor key={version} campaign={c} locked={busy} onBusy={setSaving} onDirty={() => setDirty(true)} onSaved={show} /><Start campaign={c} busy={busy} dirty={dirty} onStart={(at) => void start(at)} /></>
-        : <Report campaign={c} />}
+        ? <><Editor key={version} campaign={c} locked={busy || reading} onBusy={setSaving} onDirty={() => setDirty(true)} onSaved={show} /><Start key={c.segment.id} campaign={c} busy={busy || reading || saving} dirty={dirty} onStart={(at) => void start(at)} /></>
+        : <><Report campaign={c} /><Button variant="outline" size="sm" className="w-fit" disabled={busy || reading} onClick={() => void reload()}><RotateCw /> {reading ? 'Loading…' : 'Load the latest numbers'}</Button></>}
       {canManage && ['draft', 'done', 'stopped'].includes(c.status) && <Button variant="ghost" className="w-fit" disabled={busy || saving} onClick={remove}><Trash2 /> Delete campaign</Button>}
     </div>
   );

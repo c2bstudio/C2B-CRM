@@ -343,7 +343,7 @@ create function campaign_claim() returns table (id uuid, workspace_id uuid, laun
     update campaigns c set held_until = now() + interval '5 minutes' from due where c.id = due.id returning c.id, c.workspace_id, c.launched_by, c.revision
   $$;
 
-/** The worker is done with it for now, or for p_minutes when today's emails are used up. */
+/** The worker is done with it for now, or for p_minutes when there was nothing to do. */
 create function campaign_release(p_id uuid, p_minutes integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp

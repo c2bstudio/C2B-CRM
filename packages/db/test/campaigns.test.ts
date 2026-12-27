@@ -37,6 +37,12 @@ const run = () => runCampaigns(db, setup);
 const state = async (id: string) => (await all<{ status: string; pause_reason: string | null; people: number }>('select status, pause_reason, people from campaigns where id = $1', [id]))[0]!;
 const sends = (id: string) => all<{ name: string; step: number; address: string | null; skipped: string | null }>('select c.name, s.step, s.address, s.skipped from campaign_sends s join contacts c on c.id = s.contact_id where campaign_id = $1 order by s.step, c.name', [id]);
 const people = async (id: string) => Object.fromEntries((await all<{ name: string; state: string }>('select c.name, p.state from campaign_people p join contacts c on c.id = p.contact_id where campaign_id = $1', [id])).map((r) => [r.name, r.state]));
+/** Everything of it that waited went out, and the worker looks again. */
+const settle = async (id: string) => {
+  await pg.exec("update emails set status = 'sent', sent_at = now(), content = null where status = 'pending'; update sms_messages set status = 'sent' where status = 'queued'; update messages set delivery = 'sent' where delivery = 'queued'");
+  await all('update campaigns set held_until = null where id = $1', [id]);
+  await run();
+};
 const later = (id: string) => all(`update campaign_people set due_at = now() where campaign_id = $1`, [id]);
 
 beforeAll(async () => {
@@ -78,7 +84,7 @@ it('reaches exactly who is in the segment when it starts, each once', async () =
   await person('Late');
   await run();
   expect(await sends(id)).toEqual([{ name: 'Asha Rao', step: 0, address: 'asha@people.test', skipped: null }, { name: 'Bina Shah', step: 0, address: 'bina@people.test', skipped: null }]);
-  expect(await state(id)).toEqual({ status: 'done', pause_reason: null, people: 2 });
+  expect(await state(id)).toEqual({ status: 'running', pause_reason: null, people: 2 }); // the emails still wait
   const [first] = await all('select kind, optional, subject, content, status from emails order by subject');
   expect(first).toEqual({ kind: 'campaign', optional: true, subject: 'Hello Asha', status: 'pending', content: { heading: 'Hello Asha', lines: ['Dear Asha Rao,', expect.stringMatching(/^News from /)] } });
 });
@@ -120,6 +126,7 @@ it('waits between messages, and stops for someone who opts out half way', async 
   await later(id); await run();
   expect((await sends(id)).map((s) => `${s.step} ${s.name}`)).toEqual(['0 Asha', '0 Bina', '1 Bina', '2 Bina']);
   expect(await people(id)).toEqual({ Asha: 'opted_out', Bina: 'done' });
+  await settle(id);
   expect((await state(id)).status).toBe('done');
 });
 
@@ -140,6 +147,7 @@ it('pays for each SMS, sends advertising only to who agreed, and pauses when the
   await all(`update campaigns set status = 'running', pause_reason = null where id = $1`, [id]);
   await run(); await run();
   expect(await all('select from sms_messages')).toHaveLength(3);
+  await settle(id);
   expect((await state(id)).status).toBe('done');
 });
 
@@ -168,6 +176,7 @@ it('pauses when the segment, the channel or the person who started it is gone', 
   await pg.exec('update segments set deleted_at = null; delete from campaigns');
   const two = await campaign([mail()]);
   await run();
+  await settle(two);
   const three = await campaign([mail()]);
   for (let i = 0; i < 3; i++) await runCampaigns(db, { ...setup, email: false });
   expect((await state(two)).status).toBe('done');
@@ -215,9 +224,9 @@ it('queues no more emails a day than the agency may, over all its workspaces, an
     expect(await sends(id)).toHaveLength(5);
     expect(await waiting()).toHaveLength(3);
     expect(await state(id)).toMatchObject({ status: 'running', pause_reason: null });
-    // It rests, so that it does not keep the worker from the others.
+    // The rest are looked at again in an hour, so that they do not keep the worker from the others.
     expect(await worker('select id from campaign_claim()')).toEqual([]);
-    const again = () => all('update campaigns set held_until = null where id = $1', [id]);
+    const again = async () => { await all('update campaigns set held_until = null where id = $1', [id]); await later(id); };
     // Trying a bigger plan is not paying for it.
     await all(`update agencies set trial_plan = 'agency', trial_ends_at = now() + interval '5 days' where id = $1`, [mine]);
     await again(); await run();
@@ -226,6 +235,7 @@ it('queues no more emails a day than the agency may, over all its workspaces, an
     await all(`update emails set created_at = created_at - interval '25 hours' where workspace_id = $1 and subject = 'Old'`, [a.workspaceId]);
     await again(); await run(); await run();
     expect(await sends(id)).toHaveLength(8);
+    await settle(id);
     expect((await state(id)).status).toBe('done');
     await old(a, 400);
     await person('Paying');
@@ -239,12 +249,55 @@ it('queues no more emails a day than the agency may, over all its workspaces, an
   }
 });
 
+it('can be paused and stopped while something of it still waits to go out', async () => {
+  await person('Asha', { phone: '+919800000001' });
+  const id = await campaign([{ waitDays: 0, channel: 'sms', templateId: text, params: ['{first_name}'] }]);
+  const again = async () => { await all('update campaigns set held_until = null where id = $1', [id]); await run(); };
+  await run(); await again();
+  expect(await people(id)).toEqual({ Asha: 'done' });
+  expect((await state(id)).status).toBe('running');
+  expect(await worker('select id from campaign_claim()')).toEqual([]); // once a minute is enough
+  await all("update sms_messages set status = 'failed', error = 'No'");
+  await again();
+  expect((await state(id)).status).toBe('done');
+});
+
+it('lets those who need no email pass when the emails of today are used up', async () => {
+  await all(`insert into emails (id, workspace_id, kind, to_email, subject, optional, status, sent_at) select gen_random_uuid(), $1, 'campaign', 'o' || n || '@people.test', 'Old', true, 'sent', now() from generate_series(1, 500) n`, [a.workspaceId]);
+  await all(`insert into contacts (id, workspace_id, name, email, source) select gen_random_uuid(), $1, 'P' || n, 'p' || n || '@people.test', 'expo' from generate_series(1, 120) n`, [a.workspaceId]);
+  await person('Phone', { email: null, phone: '+919800000001' });
+  await person('Bounced');
+  await all(`insert into email_suppressions (id, workspace_id, email, reason) values (gen_random_uuid(), $1, 'bounced@people.test', 'bounce')`, [a.workspaceId]);
+  const id = await campaign([mail(), { waitDays: 0, channel: 'sms', templateId: text, params: ['{first_name}'] }]);
+  await run(); await run();
+  expect((await sends(id)).map((s) => [s.name, s.step, s.skipped]).sort()).toEqual([['Bounced', 0, 'bounced'], ['Bounced', 1, 'no_address'], ['Phone', 0, 'no_address'], ['Phone', 1, null]]);
+  expect(await all(`select from campaign_people where campaign_id = $1 and state = 'active' and step = 0 and due_at > now() + interval '50 minutes'`, [id])).toHaveLength(120);
+});
+
+it('leaves a campaign alone that someone planned anew after it was taken', async () => {
+  await person('Asha');
+  const id = await campaign([mail()]);
+  // The person acts between the claim and the work.
+  const real = db.transaction.bind(db);
+  let first = true;
+  const between = new Proxy(db, { get: (t, k) => (k === 'transaction' ? async (...args: Parameters<typeof real>) => {
+    const done = await real(...args);
+    if (first) { first = false; await all(`update campaigns set starts_at = now() + interval '1 day', revision = revision + 2 where id = $1`, [id]); }
+    return done;
+  } : Reflect.get(t, k, t)) });
+  await runCampaigns(between as typeof db, setup);
+  expect(first).toBe(false);
+  expect((await state(id)).status).toBe('scheduled');
+  expect(await sends(id)).toEqual([]);
+});
+
 it('gets through a big segment in batches, nobody twice', async () => {
   await all(`insert into contacts (id, workspace_id, name, email, source) select gen_random_uuid(), $1, 'P' || n, 'p' || n || '@people.test', 'expo' from generate_series(1, 450) n`, [a.workspaceId]);
   const id = await campaign([mail()]);
   await run(); await run();
   expect((await all<{ n: number }>('select count(distinct address)::int as n from campaign_sends where campaign_id = $1', [id]))[0]!.n).toBe(450);
   expect(await all('select from emails')).toHaveLength(450);
+  await settle(id);
   expect((await state(id)).status).toBe('done');
 });
 
@@ -337,4 +390,45 @@ it('sends no SMS to someone deleted while it waited, also when the campaign is p
   await all(`update campaigns set status = 'paused', pause_reason = 'person' where id = $1`, [id]);
   await pg.exec(`update contacts set deleted_at = now() where name = 'Bina'`);
   expect(await worker('select phone, may from sms_claim(10)')).toEqual([{ phone: '+919800000002', may: 'halted' }]);
+});
+
+it('refuses what a campaign may not hold, and viewers', async () => {
+  const contact = await person('Asha');
+  const make = (over: Record<string, unknown> = {}) => {
+    const row = { id: newId(), workspace_id: a.workspaceId, name: 'News', segment_id: segment, steps: '[{}]', ...over };
+    return all(`insert into campaigns (${Object.keys(row).join()}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join()})`, Object.values(row)).then(() => row.id);
+  };
+  const now = new Date();
+  for (const bad of [
+    { name: '' }, { name: ' x' }, { name: 'x'.repeat(101) }, { steps: '{}' }, { steps: '[]' }, { steps: JSON.stringify(Array(11).fill({})) }, { steps: JSON.stringify(['x'.repeat(200_001)]) }, { status: 'gone' }, { people: -1 }, { revision: -1 },
+    { create_hash: Buffer.from('x') }, { pause_reason: 'person' }, { status: 'paused', starts_at: now }, { status: 'paused', starts_at: now, pause_reason: 'mood' }, { starts_at: now }, { status: 'scheduled' },
+    { status: 'scheduled', starts_at: now, started_at: now }, { status: 'running', starts_at: now }, { finished_at: now }, { status: 'done', starts_at: now, started_at: now }, { status: 'scheduled', starts_at: now, deleted_at: now },
+  ]) expect([bad, await failsWith(make(bad))]).toEqual([bad, '23514']);
+  const id = await make();
+  const at = (table: string, over: Record<string, unknown>) => {
+    const row = { id: newId(), workspace_id: a.workspaceId, campaign_id: id, contact_id: contact, ...over };
+    return all(`insert into ${table} (${Object.keys(row).join()}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join()})`, Object.values(row));
+  };
+  for (const bad of [{ step: -1 }, { step: 11 }, { state: 'lost' }]) expect([bad, await failsWith(at('campaign_people', bad))]).toEqual([bad, '23514']);
+  for (const bad of [{ step: -1, address: 'x' }, { step: 10, address: 'x' }, { step: 0, address: '' }, { step: 0, address: 'x'.repeat(255) }, { step: 0, skipped: 'mood' }, { step: 0 }, { step: 0, address: 'x', skipped: 'blank' },
+    { step: 0, skipped: 'blank', email_id: newId() }, { step: 0, address: 'x', email_id: newId(), sms_id: newId() }]) expect([bad, await failsWith(at('campaign_sends', bad))]).toEqual([bad, '23514']);
+  // Nor anything of another workspace.
+  const theirs = await person('Bina', { w: b });
+  for (const [table, bad] of [['campaign_people', { contact_id: theirs }], ['campaign_people', { campaign_id: newId() }], ['campaign_sends', { step: 0, address: 'x', contact_id: theirs }], ['campaign_sends', { step: 0, address: 'x', campaign_id: newId() }],
+    ['campaign_sends', { step: 0, address: 'x', email_id: newId() }], ['campaign_sends', { step: 0, address: 'x', message_id: newId() }], ['campaign_sends', { step: 0, address: 'x', sms_id: newId() }]] as const) {
+    expect([table, bad, await failsWith(at(table, bad))]).toEqual([table, bad, '23503']);
+  }
+
+  await at('campaign_people', {});
+  const viewer = newId();
+  await all(`insert into users (id, email, name) values ($1, $2, 'V')`, [viewer, `${viewer}@v.test`]);
+  await all(`insert into memberships (id, workspace_id, user_id, role) values (gen_random_uuid(), $1, $2, 'viewer')`, [a.workspaceId, viewer]);
+  const put = (q: ReturnType<typeof sql>) => failsWith(as(a, (tx) => tx.execute(q), viewer));
+  expect(await put(sql`insert into campaigns (id, workspace_id, name, segment_id, steps) values (${newId()}, ${a.workspaceId}, 'X', ${segment}, '[{}]')`)).toBe('42501');
+  expect(await put(sql`insert into campaign_people (id, workspace_id, campaign_id, contact_id) values (${newId()}, ${a.workspaceId}, ${id}, ${contact})`)).toBe('42501');
+  expect(await put(sql`insert into campaign_sends (id, workspace_id, campaign_id, contact_id, step, address) values (${newId()}, ${a.workspaceId}, ${id}, ${contact}, 0, 'x')`)).toBe('42501');
+  await put(sql`update campaigns set name = 'Mine'`);
+  await put(sql`update campaign_people set state = 'done'`);
+  expect(await all('select name from campaigns where id = $1', [id])).toEqual([{ name: 'News' }]);
+  expect(await people(id)).toEqual({ Asha: 'active' });
 });

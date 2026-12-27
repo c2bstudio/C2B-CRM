@@ -325,6 +325,7 @@ export const leads = pgTable('leads', {
   // Also includes source and status (migration 0038), which Drizzle cannot express.
   index('idx_leads_ws_report').on(t.workspaceId, t.createdAt).where(sql`deleted_at is null`),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_leads_ws_phone').on(t.workspaceId, t.phone, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   unique('uq_leads_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'fk_leads_form', columns: [t.workspaceId, t.formId], foreignColumns: [forms.workspaceId, forms.id] }).onDelete('restrict'),
   check('ck_leads_form_ref', sql`(form_id is null) = (form_ref is null)`),

@@ -34,6 +34,8 @@ create table whatsapp_accounts (
 );
 create index idx_whatsapp_accounts_creator on whatsapp_accounts (workspace_id, created_by);
 create index idx_whatsapp_accounts_waba on whatsapp_accounts (waba_id);
+-- Whose number a message comes from, when it is nobody's yet.
+create index idx_leads_ws_phone on leads (workspace_id, phone, created_at desc, id desc) where deleted_at is null;
 create index idx_whatsapp_accounts_sync on whatsapp_accounts (sync_next_at) where not broken;
 create trigger trg_whatsapp_accounts_updated before update on whatsapp_accounts for each row execute function set_updated_at();
 
@@ -172,6 +174,12 @@ begin
   return found;
 end $$;
 
+/** Keeps the number of this workspace as it is until the caller is done writing down what goes from it. Taken before the lock on a phone number. */
+create function whatsapp_hold() returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ select from whatsapp_accounts a where a.workspace_id = app_workspace_id() and app_role() is not null for share $$;
+
 /** Whether no other workspace has a number in this account at Meta, so Meta may stop telling us about it. */
 create function whatsapp_waba_free(p_waba text) returns boolean
   language sql stable security definer
@@ -202,7 +210,7 @@ create function whatsapp_received(p_events jsonb, p_wabas text[]) returns void
     insert into channel_events (id, workspace_id, kind, key, payload)
       select gen_random_uuid(), a.workspace_id, 'whatsapp', e ->> 'key',
           -- The order they were told in: Meta's own times are whole seconds.
-          (e -> 'payload') || jsonb_build_object('seq', (extract(epoch from clock_timestamp()) * 1000000)::bigint + n)
+          (e -> 'payload') || jsonb_build_object('number', e ->> 'number', 'seq', (extract(epoch from clock_timestamp()) * 1000000)::bigint + n)
         from jsonb_array_elements(p_events) with ordinality t (e, n)
         join whatsapp_accounts a on a.number_id = e ->> 'number' join workspaces w on w.id = a.workspace_id and w.deleted_at is null
       on conflict do nothing;
@@ -294,7 +302,7 @@ create function message_known(p_workspace uuid, p_external text) returns boolean
   as $$ select exists (select from messages m where m.workspace_id = p_workspace and m.external_id = p_external) $$;
 
 /**
- * Saves one message that came in. p_message: {external, phone, name, body, at,
+ * Saves one message that came in. p_message: {number, external, phone, name, body, at,
  * word: 'stop' | 'start' | null, files: [{id, name, type, size}]}.
  */
 create function whatsapp_in(p_workspace uuid, p_message jsonb) returns text
@@ -307,9 +315,13 @@ declare
   at timestamptz := least((p_message ->> 'at')::timestamptz, now());
   words text := p_message ->> 'body';
   room boolean;
+  ours boolean;
   contact uuid;
   lead uuid;
 begin
+  -- One written to the number before gives no 24 hours to answer from the present one. Held first, as sending does.
+  perform 1 from whatsapp_accounts a where a.workspace_id = p_workspace and a.number_id = p_message ->> 'number' for share;
+  ours := found;
   perform pg_advisory_xact_lock(hashtextextended('whatsapp:' || p_workspace::text || who, 0));
   if exists (select from messages m where m.workspace_id = p_workspace and m.external_id = p_message ->> 'external') then return 'had'; end if;
   select * into conv from conversations c where c.workspace_id = p_workspace and c.phone = who for update;
@@ -346,7 +358,7 @@ begin
       preview = case when at >= c.last_message_at then left(regexp_replace(words, '\s+', ' ', 'g'), 200) else c.preview end,
       last_message_at = greatest(c.last_message_at, at), last_inbound_at = greatest(c.last_inbound_at, at),
       -- They asked us to stop: not even an answer, until they write again.
-      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null else greatest(c.answer_until, at + interval '24 hours') end,
+      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null when not ours then c.answer_until else greatest(c.answer_until, at + interval '24 hours') end,
       status = 'open', snoozed_until = null, name = coalesce(c.name, nullif(btrim(left(p_message ->> 'name', 100)), '')),
       contact_id = coalesce(c.contact_id, case when c.lead_id is null then contact end), lead_id = coalesce(c.lead_id, case when c.contact_id is null then lead end),
       revision = c.revision + 1
@@ -356,10 +368,11 @@ end $$;
 
 /**
  * How far one of ours got. It only ever goes forward, as Meta may tell it out of
- * order. p_marker is our own id, which finds one whose sending we were unsure of.
+ * order. p_marker is our own id with the try it was, which finds one whose sending we
+ * were unsure of; news of an earlier try says nothing about the present one.
  * False when it is not known (yet).
  */
-create function whatsapp_status(p_workspace uuid, p_external text, p_marker uuid, p_status text, p_error text, p_stop boolean) returns boolean
+create function whatsapp_status(p_workspace uuid, p_external text, p_marker uuid, p_try integer, p_status text, p_error text, p_stop boolean) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -368,7 +381,7 @@ declare
   steps text[] := array['queued', 'sent', 'delivered', 'read'];
 begin
   select x.* into m from messages x join conversations c on c.workspace_id = x.workspace_id and c.id = x.conversation_id and c.channel = 'whatsapp'
-    where x.workspace_id = p_workspace and x.direction = 'out' and (x.external_id = p_external or (x.id = p_marker and x.external_id is null)) limit 1 for update of x;
+    where x.workspace_id = p_workspace and x.direction = 'out' and (x.external_id = p_external or (x.id = p_marker and x.lease = p_try and x.external_id is null)) limit 1 for update of x;
   if not found then return false; end if;
   if p_status = 'failed' then
     if m.delivery in ('queued', 'sent') then
@@ -487,7 +500,7 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_calls_out'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_calls_out', 'whatsapp_hold'];
   own text[] := array['whatsapp_alert', 'consent_note'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace

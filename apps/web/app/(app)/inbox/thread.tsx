@@ -301,7 +301,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {c.channel !== 'chat' && m.direction !== 'note' && (c.channel === 'email' || m.delivery) && (
               <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {m.delivery && <span className={m.delivery === 'failed' ? 'text-destructive' : ''}>{DELIVERY[m.delivery]}{m.error && `: ${m.error}`}</span>}
-                {canWrite && m.delivery === 'failed' && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
+                {canWrite && m.delivery === 'failed' && (c.reply === 'yes' || (c.reply === 'late' && m.template)) && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
                 {canWrite && c.channel === 'email' && <Button type="button" size="sm" variant="ghost" onClick={() => onForward(forward(c, m, authorOf(m)))}><Forward /> Forward</Button>}
               </span>
             )}

@@ -111,6 +111,7 @@ export class WhatsappService {
     });
     return this.inTenant(ctx, async (tx) => {
       // Made in the account of a moment ago: it does not go under another one connected since.
+      await tx.execute(sql`select whatsapp_hold()`);
       const [now] = await tx.select({ wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts).where(eq(whatsappAccounts.id, access.id));
       if (now?.wabaId !== access.wabaId) throw refuse('stale', 'Another number was connected meanwhile. Reload to see it.');
       const [t] = await tx.insert(whatsappTemplates).values({
@@ -149,8 +150,12 @@ export class WhatsappService {
         if (had.authorId !== ctx.userId || !had.hash || !hash.equals(had.hash)) throw refuse('id_taken', 'This id is already used');
         return { id: had.conversationId, created: false };
       }
+      // Whoever sends, before the rest, as removing them does.
+      await tx.execute(sql`select member_lock(${ctx.userId}::uuid)`);
       const who = await this.person(tx, input.to);
       if ((input.phone ?? (input.agreed ? null : who.phone)) !== who.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');
+      // Written for the number that is connected now, so no other takes its place meanwhile.
+      await tx.execute(sql`select whatsapp_hold()`);
       // The worker's lock for incoming ones.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('whatsapp:' || ${ctx.workspaceId} || ${who.phone}, 0))`);
       const [account] = await tx.select({ broken: whatsappAccounts.broken }).from(whatsappAccounts);
@@ -198,7 +203,7 @@ export class WhatsappService {
   async setConsent(ctx: AuthContext, entity: ConsentEntity, id: string, input: SetConsentInput, meta: RequestMeta): Promise<Consents> {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
-      const { phone } = await this.record(tx, entity, id);
+      const { phone } = await this.record(tx, entity, id, true);
       if (!phone) throw refuse('no_phone', 'There is no phone number on this record.');
       if (phone !== input.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');
       const noted = { state: input.state, source: 'team' as const, notedBy: ctx.userId };
@@ -257,9 +262,11 @@ export class WhatsappService {
     };
     return { phone, whatsapp: of('whatsapp'), sms: of('sms') };
   }
-  private async record(tx: Tx, entity: ConsentEntity, id: string): Promise<{ phone: string | null; name: string }> {
+  /** `hold`: their number stays as it is until the caller is done. */
+  private async record(tx: Tx, entity: ConsentEntity, id: string, hold = false): Promise<{ phone: string | null; name: string }> {
     const t = entity === 'contact' ? contacts : leads;
-    const [r] = await tx.select({ phone: t.phone, name: t.name }).from(t).where(and(eq(t.id, id), isNull(t.deletedAt)));
+    const found = tx.select({ phone: t.phone, name: t.name }).from(t).where(and(eq(t.id, id), isNull(t.deletedAt)));
+    const [r] = await (hold ? found.for('share') : found);
     if (!r) throw notFound(entity === 'contact' ? 'Contact' : 'Lead');
     return r;
   }
@@ -270,7 +277,7 @@ export class WhatsappService {
       return { phone: c.phone, name: c.name, contactId: null, leadId: null };
     }
     const contact = 'contactId' in to;
-    const r = await this.record(tx, contact ? 'contact' : 'lead', contact ? to.contactId : to.leadId);
+    const r = await this.record(tx, contact ? 'contact' : 'lead', contact ? to.contactId : to.leadId, true);
     if (!r.phone) throw refuse('no_phone', 'There is no phone number on this record.');
     return { phone: r.phone, name: r.name, contactId: contact ? to.contactId : null, leadId: contact ? null : to.leadId };
   }

@@ -216,7 +216,7 @@ interface Incoming {
 }
 interface Media { id?: string; mime_type?: string; caption?: string; filename?: string }
 interface Status { id: string; status?: string; biz_opaque_callback_data?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] }
-type Told = { message: Incoming; name: string | null } | { status: Status };
+type Told = { message: Incoming; name: string | null; number?: string } | { status: Status };
 
 /** Takes a webhook apart: one event for each message and status, and the accounts to read again. */
 export function splitWebhook(body: unknown): { events: { number: string; key: string; payload: Told }[]; wabas: string[] } {
@@ -244,7 +244,7 @@ const MEDIA = { image: ['photo', 'Photo'], document: ['document', 'Document'], a
 /** Where Meta keeps files for five minutes. Nothing else is fetched with the token. */
 const metaHost = (url: URL) => url.protocol === 'https:' && !url.port && /(^|\.)(fbsbx\.com|fbcdn\.net|facebook\.com|whatsapp\.net)$/.test(url.hostname);
 
-async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m: Incoming, name: string | null): Promise<void> {
+async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m: Incoming, name: string | null, number: string | null): Promise<void> {
   const go = setup.go ?? fetch;
   const phone = e164(m.from);
   // shortcut: someone who hides their number (WhatsApp usernames) is skipped, keep Meta's user id when those are common.
@@ -301,13 +301,14 @@ async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m:
   const words = tidyText(text).trim() || (kind ? MEDIA[kind][1] : '[Empty message]');
   const said = oneLine(m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? '', 60);
   const row = {
-    external, phone, name: name && oneLine(name, 100), body: left.length ? `${words}\n\n[Not kept: ${left.join(', ')}]` : words, at: new Date(Number(m.timestamp) * 1000 || Date.now()).toISOString(),
+    number, external, phone, name: name && oneLine(name, 100), body: left.length ? `${words}\n\n[Not kept: ${left.join(', ')}]` : words, at: new Date(Number(m.timestamp) * 1000 || Date.now()).toISOString(),
     word: STOP.test(said) ? 'stop' : START.test(said) ? 'start' : null, files: kept,
   };
   await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_in(${workspaceId}::uuid, ${JSON.stringify(row)}::jsonb)`));
 }
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Our id of a message, and which try it was. */
+const MARKER = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}):(\d{1,9})$/i;
 /** In words a person can act on. */
 const WHY: Record<number, string> = {
   131026: 'This number is not on WhatsApp, or cannot get messages from businesses.', 131047: 'More than 24 hours passed since they last wrote. Send a template.', 131050: 'They asked WhatsApp not to get marketing from you.',
@@ -324,14 +325,14 @@ export async function readWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
   let fault: unknown;
   for (const e of rows) {
     try {
-      if ('message' in e.payload) await readMessage(db, setup, e.workspace_id, e.payload.message, e.payload.name);
+      if ('message' in e.payload) await readMessage(db, setup, e.workspace_id, e.payload.message, e.payload.name, e.payload.number ?? null);
       else {
         const s = e.payload.status;
         if (s.status && ['sent', 'delivered', 'read', 'failed'].includes(s.status)) {
           const code = Number(s.errors?.[0]?.code) || 0;
           const text = s.errors?.[0] && why(code, s.errors[0].error_data?.details ?? s.errors[0].message ?? s.errors[0].title ?? String(code));
-          const marker = UUID.test(s.biz_opaque_callback_data ?? '') ? s.biz_opaque_callback_data! : null;
-          const { rows: [r] } = (await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_status(${e.workspace_id}::uuid, ${`wa:${s.id}`}, ${marker}::uuid, ${s.status}, ${text ?? null}, ${code === 131050}) as known`))) as unknown as { rows: { known: boolean }[] };
+          const [, marker = null, tried = null] = MARKER.exec(String(s.biz_opaque_callback_data ?? '')) ?? [];
+          const { rows: [r] } = (await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_status(${e.workspace_id}::uuid, ${`wa:${s.id}`}, ${marker}::uuid, ${tried}::int, ${s.status}, ${text ?? null}, ${code === 131050}) as known`))) as unknown as { rows: { known: boolean }[] };
           // Told before our own sending was written down: once more in two minutes. After that it is not one of ours.
           if (!r?.known && e.lease < 2) continue;
         }
@@ -380,7 +381,7 @@ async function sendOne(setup: WhatsappSetup, m: Out, still: Still): Promise<Sent
     const image = ['image/jpeg', 'image/png'].includes(f.type) && Number(f.size) <= 5 * 1024 * 1024;
     content = image ? { type: 'image', image: { id, caption: m.body } } : { type: 'document', document: { id, caption: m.body, filename: f.name } };
   }
-  const a = await graph(token, 'POST', `${m.number_id}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to: m.phone.slice(1), biz_opaque_callback_data: m.id, ...content }, go, 30_000, still);
+  const a = await graph(token, 'POST', `${m.number_id}/messages`, { messaging_product: 'whatsapp', recipient_type: 'individual', to: m.phone.slice(1), biz_opaque_callback_data: `${m.id}:${m.lease}`, ...content }, go, 30_000, still);
   const id = (a.messages as { id?: string }[] | undefined)?.[0]?.id;
   if (!id) throw new MetaTrouble('Meta answered something else', true);
   return { result: 'sent', external: `wa:${id}` };

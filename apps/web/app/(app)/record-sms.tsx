@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Smartphone } from 'lucide-react';
-import { SMS_BLANK, sendSmsInput, type Consents, type SendSmsInput, type SmsMessage, type SmsPage, type SmsSettings, type SmsTemplate } from '@c2b/schemas';
+import { SMS_BLANK, sendSmsInput, type SendSmsInput, type SmsMessage, type SmsPage, type SmsSettings, type SmsTemplate } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
@@ -14,6 +14,7 @@ import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { MOVED, useConsents } from './record-consents';
 
 const STATUS = { queued: 'Waiting', sent: 'Sent', delivered: 'Delivered', failed: 'Not delivered' };
 const SAID = { team: 'your team noted it', person: 'they said so', provider: 'their operator told us' };
@@ -62,52 +63,35 @@ export function SmsList({ query, version }: { query: string; version: number }) 
   );
 }
 
+const smsPrice = async () => { const s = await api<SmsSettings>('/v1/sms'); return s.on && s.sender?.ready ? s.pricePaise : null; };
+
 /** SMS with this person. Shows nothing until the workspace can send them. */
 export function RecordSms({ entity, recordId, name, phone, canWrite }: { entity: 'contact' | 'lead'; recordId: string; name: string; phone: string | null; canWrite: boolean }) {
-  const [consents, setConsents] = useState<Consents | null>(null);
-  const [price, setPrice] = useState(0);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const mobile = /^\+91[6-9]\d{9}$/.test(phone ?? '');
+  const { consents, channel: price, moved, failed, error, busy, reload, note } = useConsents('sms', entity, recordId, mobile ? phone : null, smsPrice);
   const [writing, setWriting] = useState(false);
   const [version, setVersion] = useState(0);
-  const noted = useRef(0);
-  const mobile = /^\+91[6-9]\d{9}$/.test(phone ?? '');
-  useEffect(() => {
-    if (!mobile) { setConsents(null); return; }
-    let live = true;
-    const n = noted.current;
-    api<SmsSettings>('/v1/sms').then((s) => { if (live) setPrice(s.pricePaise); return s.on && s.sender?.ready ? api<Consents>(`/v1/consents/${entity}/${recordId}`) : null; })
-      .then((c) => { if (live && n === noted.current) setConsents(c); }, () => {}); // SMS is then not offered
-    return () => { live = false; };
-  }, [entity, recordId, mobile, phone, version]);
-  async function note(state: 'in' | 'out') {
-    noted.current++; // what is being read now is older than this
-    setBusy(true);
-    setError(null);
-    const url = `/v1/consents/${entity}/${recordId}`;
-    try { setConsents(await api<Consents>(url, { method: 'PUT', body: { channel: 'sms', state, seen: consents?.sms?.state, phone: consents?.phone } })); } catch (err) {
-      setError(errorMessage(err));
-      await api<Consents>(url).then(setConsents, () => {}); // they may have said something since
-    } finally { setBusy(false); }
-  }
-  if (!consents) return null;
-  const { sms } = consents;
+  if (!consents && !failed) return null;
+  const sms = consents?.sms ?? null;
+  const ready = canWrite && consents !== null && !moved;
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
         <CardTitle className="text-base">SMS</CardTitle>
-        {canWrite && sms?.state !== 'out' && <Button size="sm" variant="outline" onClick={() => setWriting(true)}><Smartphone /> Send an SMS</Button>}
+        {ready && sms?.state !== 'out' && <Button size="sm" variant="outline" onClick={() => setWriting(true)}><Smartphone /> Send an SMS</Button>}
       </CardHeader>
       <CardContent className="grid gap-3">
-        <div className="flex flex-wrap items-center gap-2 text-sm">
+        {failed && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">We could not check SMS for this person: {failed}<Button size="sm" variant="outline" onClick={() => void reload()}>Try again</Button></div>}
+        {moved && <p role="alert" className="text-sm text-destructive">{MOVED}</p>}
+        {consents && !moved && <div className="flex flex-wrap items-center gap-2 text-sm">
           <span>Advertising by SMS: {sms ? `${sms.state === 'in' ? 'agreed' : 'wants no SMS at all'} (${SAID[sms.source]}, ${new Date(sms.at).toLocaleDateString(undefined, { dateStyle: 'medium' })})` : 'not asked yet'}</span>
-          {canWrite && sms?.state !== 'in' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (!sms || confirm('They said they do not want SMS. Did they agree again?')) void note('in'); }}>They agreed</Button>}
-          {canWrite && sms?.state !== 'out' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void note('out')}>They want no SMS</Button>}
-        </div>
+          {ready && sms?.state !== 'in' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => { if (!sms || confirm('They said they do not want SMS. Did they agree again?')) void note('in'); }}>They agreed</Button>}
+          {ready && sms?.state !== 'out' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void note('out')}>They want no SMS</Button>}
+        </div>}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
         <SmsList query={`&${entity}Id=${recordId}`} version={version} />
       </CardContent>
-      {writing && <SmsDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} phone={consents.phone ?? undefined} asked={sms !== null} pricePaise={price} onClose={() => setWriting(false)} onSent={() => { setWriting(false); setVersion((v) => v + 1); }} />}
+      {writing && consents && <SmsDialog to={entity === 'contact' ? { contactId: recordId } : { leadId: recordId }} name={name} phone={phone ?? undefined} asked={sms !== null} pricePaise={price ?? 0} onClose={() => setWriting(false)} onSent={() => { setWriting(false); setVersion((v) => v + 1); void reload(); }} />}
     </Card>
   );
 }

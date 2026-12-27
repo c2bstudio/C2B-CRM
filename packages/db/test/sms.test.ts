@@ -106,6 +106,35 @@ it('keeps bad rows and other people out', async () => {
   expect(await failsWith(as(a, (tx) => tx.execute(sql`select sms_claim(1)`)))).toBe('42501');
 });
 
+it('refuses what the tables may not hold', async () => {
+  const [mine] = (await pg.query<{ sender_id: string }>('select sender_id from sms_templates where id = $1', [text])).rows;
+  const people = { contacts: newId(), leads: newId() };
+  const [contact, lead] = [newId(), newId()];
+  for (const [table, id, w] of [['contacts', people.contacts, b], ['leads', people.leads, b], ['contacts', contact, a], ['leads', lead, a]] as const) {
+    await pg.query(`insert into ${table} (id, workspace_id, name) values ($1, $2, 'Asha')`, [id, w.workspaceId]);
+  }
+  const good = {
+    sms_senders: { workspace_id: a.workspaceId, header: 'ALPHAC', entity_id: '1201160000000000009' },
+    sms_templates: { workspace_id: a.workspaceId, sender_id: mine!.sender_id, name: 'T', kind: 'service', dlt_id: '1207160000000000099', provider_id: 'p', body: 'Hi', blanks: 0 },
+    sms_messages: { workspace_id: a.workspaceId, phone: '+919800000001', body: 'Hi', parts: 1, cost_paise: 30 },
+  };
+  const put = (table: keyof typeof good, over: object) => {
+    const row = { id: newId(), ...good[table], ...over };
+    return failsWith(pg.query(`insert into ${table} (${Object.keys(row).join()}) values (${Object.keys(row).map((_, i) => `$${i + 1}`).join()})`, Object.values(row)));
+  };
+  for (const [table, bad] of [
+    ['sms_senders', { header: 'Alpha1' }], ['sms_senders', { header: 'ABCDE' }], ['sms_senders', { entity_id: '12' }], ['sms_senders', { entity_id: 'x'.repeat(19) }],
+    ['sms_templates', { name: ' ' }], ['sms_templates', { name: 'x'.repeat(101) }], ['sms_templates', { kind: 'other' }], ['sms_templates', { dlt_id: '12' }], ['sms_templates', { provider_id: ' ' }], ['sms_templates', { provider_id: 'x'.repeat(101) }],
+    ['sms_templates', { body: ' ' }], ['sms_templates', { body: 'x'.repeat(1001) }], ['sms_templates', { blanks: -1 }], ['sms_templates', { blanks: 21 }],
+    ['sms_messages', { phone: '+911234567890' }], ['sms_messages', { body: ' ' }], ['sms_messages', { body: 'x'.repeat(2001) }], ['sms_messages', { params: Array(21).fill('x') }], ['sms_messages', { parts: 0 }], ['sms_messages', { parts: 31 }],
+    ['sms_messages', { cost_paise: 0 }], ['sms_messages', { status: 'lost' }], ['sms_messages', { status: 'failed' }], ['sms_messages', { error: 'x' }], ['sms_messages', { status: 'failed', error: ' ' }], ['sms_messages', { status: 'failed', error: 'x'.repeat(301) }],
+    ['sms_messages', { request_id: 'x'.repeat(101) }], ['sms_messages', { tries: -1 }], ['sms_messages', { unsure: true }], ['sms_messages', { contact_id: contact, lead_id: lead }],
+  ] as const) expect([table, bad, await put(table, bad)]).toEqual([table, bad, '23514']);
+  for (const [table, bad] of [['sms_templates', { workspace_id: b.workspaceId }], ['sms_messages', { contact_id: people.contacts }], ['sms_messages', { lead_id: people.leads }], ['sms_messages', { template_id: text, workspace_id: b.workspaceId }]] as const) {
+    expect([table, bad, await put(table, bad)]).toEqual([table, bad, '23503']);
+  }
+});
+
 it('adds a text at the provider', async () => {
   answer = () => new Response(JSON.stringify({ status: 'success', hasError: false, data: { template_id: 'p9' } }));
   const t = { name: 'Order', header: 'ALPHAA', dltId: '1207160000000000001', body: 'Hi {#var#}, order {#var#} नमस्ते' };
@@ -250,4 +279,13 @@ it('reads reports only with our key', () => {
   expect(report({ text: 'Start date please' })).toEqual([]);
   expect(report({ text: 'Stop it now' })).toEqual([{ kind: 'word', phone: ASHA, state: 'out' }]);
   expect(report({ text: 'When do you stop?' })).toEqual([]);
+});
+
+it('takes nothing but a plain yes as sent', async () => {
+  for (const body of ['{}', '[]', '{"ok":true}', '{"type":"queued"}']) {
+    const id = await queue();
+    answer = () => new Response(body);
+    await sendSms(db, setup, go);
+    expect((await pg.query('select status, unsure from sms_messages where id = $1', [id])).rows).toEqual([{ status: 'failed', unsure: true }]);
+  }
 });

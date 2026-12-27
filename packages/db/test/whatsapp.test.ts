@@ -208,7 +208,7 @@ it('answers in order, and follows how far each got', async () => {
   await send();
   expect([(await message(one)).delivery, (await message(two)).delivery]).toEqual(['sent', 'queued']);
   await send();
-  expect(calls.at(-1)!.body).toMatchObject({ to: ASHA, type: 'text', text: { body: 'Second' }, biz_opaque_callback_data: two });
+  expect(calls.at(-1)!.body).toMatchObject({ to: ASHA, type: 'text', text: { body: 'Second' }, biz_opaque_callback_data: `${two}:1` });
   const id = (await message(one)).external_id!.slice(3);
   await status(id, 'read');
   await status(id, 'delivered'); // late news changes nothing
@@ -223,7 +223,9 @@ it('answers in order, and follows how far each got', async () => {
   await send();
   expect(await message(lost)).toMatchObject({ delivery: 'failed', error: expect.stringContaining('do not know') });
   trouble = null;
-  await status('late1', 'delivered', { biz_opaque_callback_data: lost });
+  await status('late0', 'delivered', { biz_opaque_callback_data: `${lost}:0` }); // of another try
+  expect((await message(lost)).delivery).toBe('failed');
+  await status('late1', 'delivered', { biz_opaque_callback_data: `${lost}:1` });
   expect(await message(lost)).toMatchObject({ delivery: 'delivered', error: null, external_id: 'wa:late1' });
   // Nor when the worker itself was lost on the way.
   const cut = await answer('Cut off');
@@ -446,4 +448,16 @@ it('sends nothing that waited for more than a day, or was written for the number
   const kept = await answer('Hello', { template });
   await connect(a, { number: '1000010' });
   expect((await message(kept)).delivery).toBe('queued');
+});
+
+it('does not let a message to the number before open the 24 hours for the new one', async () => {
+  await connect();
+  const seconds = String(Math.floor(Date.now() / 1000));
+  await told(hook({ messages: [{ id: 'before1', from: ASHA, timestamp: seconds, type: 'text', text: { body: 'To the old one' } }] }));
+  await connect(a, { number: '1000011' });
+  await read();
+  expect(await conv()).toMatchObject({ preview: 'To the old one', answer_until: null });
+  await connect();
+  await wrote({ text: { body: 'To this one' } });
+  expect((await conv()).answer_until).not.toBeNull();
 });

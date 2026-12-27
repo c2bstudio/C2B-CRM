@@ -1969,6 +1969,8 @@ export interface Message {
   id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string;
   /** Who wrote it, by the email itself. */
   sender: string | null;
+  /** A WhatsApp template, which may go at any time. */
+  template: boolean;
   /** How far an answer got; null in the website chat. */
   delivery: Delivery | null; error: string | null;
   files: MessageFile[];

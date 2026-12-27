@@ -150,7 +150,7 @@ export class SmsService {
         if ((had.templateId !== null && had.templateId !== input.templateId) || had.authorId !== ctx.userId || (contact ? had.contactId : had.leadId) !== recordId || JSON.stringify(had.params) !== JSON.stringify(params)) throw refuse('id_taken', 'This id is already used');
         return { message: await this.one(tx, input.id), created: false };
       }
-      const [person] = await tx.select({ phone: table.phone }).from(table).where(and(eq(table.id, recordId), isNull(table.deletedAt)));
+      const [person] = await tx.select({ phone: table.phone }).from(table).where(and(eq(table.id, recordId), isNull(table.deletedAt))).for('share'); // their number stays as it is
       if (!person) throw notFound(contact ? 'Contact' : 'Lead');
       if (!person.phone) throw refuse('no_phone', 'There is no phone number on this record.');
       if ((input.phone ?? (input.agreed ? null : person.phone)) !== person.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');

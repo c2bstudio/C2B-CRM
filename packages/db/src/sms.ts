@@ -131,6 +131,8 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
       if (m.may !== 'yes') [result, error] = [m.may === 'unsure' ? 'unsure' : 'failed', MAY[m.may]];
       else {
         const said = await ask(setup, 'flow', { template_id: m.template, short_url: '0', recipients: [{ mobiles: m.phone.slice(1), CRQID: m.id, ...Object.fromEntries(m.params.map((p, i) => [`VAR${i + 1}`, p])) }] }, go);
+        // Anything but a plain yes may be either: the report, or three days without one, decides.
+        if (said.type !== 'success') throw new SmsTrouble('MSG91 answered something else', true);
         request = typeof said.message === 'string' ? said.message.slice(0, 100) : null;
       }
     } catch (err) {

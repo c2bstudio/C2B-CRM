@@ -40,7 +40,7 @@ const baseColumns = {
 };
 const messageColumns = {
   id: messages.id, direction: messages.direction, authorId: messages.authorId, body: messages.body, mentions: messages.mentions, createdAt: messages.createdAt,
-  sender: messages.sender, delivery: messages.delivery, error: messages.error, fileIds: messages.fileIds,
+  sender: messages.sender, template: sql<boolean>`messages.template is not null`, delivery: messages.delivery, error: messages.error, fileIds: messages.fileIds,
 };
 const widgetColumns = { id: chatWidgets.id, enabled: chatWidgets.enabled, greeting: chatWidgets.greeting, assign: chatWidgets.assign, revision: chatWidgets.revision };
 type MessageRow = Omit<Message, 'createdAt' | 'files'> & { createdAt: Date; fileIds: string[] };

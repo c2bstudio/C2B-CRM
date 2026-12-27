@@ -62,8 +62,12 @@ function SmsSenders() {
   const [waiting, setWaiting] = useState<WaitingSmsSender[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const load = useCallback(() => api<WaitingSmsSender[]>('/v1/sms/senders').then(setWaiting, (err) => setError(errorMessage(err))), []);
-  useEffect(() => { void load(); }, [load]);
+  const gen = useRef(0);
+  const load = useCallback(() => {
+    const g = ++gen.current;
+    return api<WaitingSmsSender[]>('/v1/sms/senders').then((all) => { if (g === gen.current) setWaiting(all); }, (err) => { if (g === gen.current) setError(errorMessage(err)); });
+  }, []);
+  useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
   async function ready(w: WaitingSmsSender) {
     if (!confirm(`Is ${w.header} added at the SMS provider, with entity id ${w.entityId}? ${w.workspace} can send from it at once.`)) return;
     setBusy(true);

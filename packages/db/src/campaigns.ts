@@ -13,8 +13,6 @@ import { fillTemplate, queueWhatsapp } from './whatsapp.js';
 const BATCH = 100;
 /** No more are queued while this many wait. Those of a paused campaign do not count: they would hold up the others. */
 const BACKLOG = 500;
-/** How long a campaign rests when its agency has used up today's emails. */
-const FULL_MINUTES = 15;
 
 /** campaignSteps in @c2b/schemas checks them before they are saved. */
 export type CampaignStep = { waitDays: number } & (
@@ -35,7 +33,7 @@ export interface CampaignPerson { name: string; company: string | null; business
 export const campaignFill = (text: string, p: CampaignPerson): string =>
   text.replace(/\{(name|first_name|company|business)\}/g, (_, k: string) => ({ name: p.name, first_name: p.name.trim().split(/\s+/)[0]!, company: p.company ?? '', business: p.business })[k]!);
 
-interface Campaign { id: string; status: string; steps: CampaignStep[]; rules: SegmentWhereRules; segment_gone: boolean; business: string }
+interface Campaign { id: string; status: string; revision: number; steps: CampaignStep[]; rules: SegmentWhereRules; segment_gone: boolean; business: string }
 interface Person { id: string; contact_id: string; step: number; name: string | null; email: string | null; phone: string | null; company: string | null; gone: boolean }
 interface Text { id: string; name: string; language: string; category: string; kind: string; body: string; footer: string | null; params: string[]; blanks: number; ready: boolean }
 type Skip = 'no_address' | 'no_consent' | 'same_address' | 'blank' | 'bounced';
@@ -57,12 +55,13 @@ async function begin(tx: Tx, c: Campaign): Promise<number> {
 }
 
 /** The next hundred people. Answers how many; 0 when there is nothing to do now. */
-async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId: string, campaignId: string): Promise<{ n: number; halt: CampaignPause | null; full?: boolean }> {
+async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId: string, campaignId: string, taken: number): Promise<{ n: number; halt: CampaignPause | null }> {
   // The person before the campaign, as removing them does.
   await tx.execute(sql`select member_lock(${actorId}::uuid)`);
-  const [c] = rows<Campaign>(await tx.execute(sql`select c.id, c.status, c.steps, s.rules, s.deleted_at is not null as segment_gone, w.name as business
+  const [c] = rows<Campaign>(await tx.execute(sql`select c.id, c.status, c.revision, c.steps, s.rules, s.deleted_at is not null as segment_gone, w.name as business
     from campaigns c join segments s on s.workspace_id = c.workspace_id and s.id = c.segment_id join workspaces w on w.id = c.workspace_id where c.id = ${campaignId} for update of c`));
-  if (!c || (c.status !== 'scheduled' && c.status !== 'running')) return { n: 0, halt: null };
+  // Someone who acted on it since it was taken (another day, another person who starts it) has the last word.
+  if (!c || c.revision !== taken || (c.status !== 'scheduled' && c.status !== 'running')) return { n: 0, halt: null };
   const [me] = rows<{ role: string | null }>(await tx.execute(sql`select app_role() as role`));
   if (me?.role !== 'owner' && me?.role !== 'admin') throw new Halt('sender');
   if (c.status === 'scheduled') return { n: await begin(tx, c), halt: null };
@@ -72,8 +71,11 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
       left join companies co on co.workspace_id = ct.workspace_id and co.id = ct.company_id and co.deleted_at is null
     where p.campaign_id = ${campaignId} and p.state = 'active' and p.due_at <= now() order by p.due_at, p.id limit ${BATCH} for update of p skip locked`));
   if (!due.length) {
-    await tx.execute(sql`update campaigns set status = 'done', finished_at = now(), revision = revision + 1 where id = ${campaignId}
-      and not exists (select from campaign_people p where p.campaign_id = ${campaignId} and p.state = 'active')`);
+    // While something of it still waits to go out, it can be paused and stopped.
+    await tx.execute(sql`update campaigns c set status = 'done', finished_at = now(), revision = c.revision + 1 where c.id = ${campaignId}
+      and not exists (select from campaign_people p where p.campaign_id = c.id and p.state = 'active')
+      and not exists (select from campaign_sends s left join emails e on e.workspace_id = s.workspace_id and e.id = s.email_id left join messages m on m.workspace_id = s.workspace_id and m.id = s.message_id
+        left join sms_messages x on x.workspace_id = s.workspace_id and x.id = s.sms_id where s.workspace_id = c.workspace_id and s.campaign_id = c.id and (e.status = 'pending' or m.delivery = 'queued' or x.status = 'queued'))`);
     return { n: 0, halt: null };
   }
 
@@ -81,9 +83,11 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
   const list = (all: (string | null)[]) => sql`(select jsonb_array_elements_text(${JSON.stringify([...new Set(all.filter((x) => x !== null))])}::jsonb))`;
   const stopped = new Map(rows<{ email: string; reason: string }>(await tx.execute(sql`select lower(email::text) as email, reason from email_suppressions where email::text in ${list(due.map((p) => p.email))} order by reason <> 'bounce'`)).map((r) => [r.email, r.reason]));
   const said = new Map(rows<{ channel: string; phone: string; state: 'in' | 'out' }>(await tx.execute(sql`select channel, phone, state from channel_consents where phone in ${list(due.map((p) => p.phone))}`)).map((r) => [`${r.channel}:${r.phone}`, r.state]));
-  const taken = new Set(rows<{ step: number; address: string }>(await tx.execute(sql`select step, address from campaign_sends where campaign_id = ${campaignId} and address in ${list(due.flatMap((p) => [p.email, p.phone]))}`)).map((r) => `${r.step}:${r.address}`));
+  const had = new Set(rows<{ step: number; address: string }>(await tx.execute(sql`select step, address from campaign_sends where campaign_id = ${campaignId} and address in ${list(due.flatMap((p) => [p.email, p.phone]))}`)).map((r) => `${r.step}:${r.address}`));
   const texts = new Map<string, Text>();
   if (used.some((s) => s.channel === 'whatsapp')) {
+    // No other number takes its place until these are written down: they are for this one.
+    await tx.execute(sql`select whatsapp_hold()`);
     for (const t of rows<Text>(await tx.execute(sql`select t.id, t.name, t.language, t.category, t.body, t.footer, t.params, t.status = 'approved' and t.usable and not a.broken as ready
       from whatsapp_templates t join whatsapp_accounts a on a.workspace_id = t.workspace_id and a.id = t.account_id`))) texts.set(t.id, t);
   }
@@ -100,15 +104,14 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
   if (waiting!.n >= BACKLOG) return { n: 0, halt: null };
 
   let room = used.some((s) => s.channel === 'email') ? rows<{ n: number }>(await tx.execute(sql`select campaign_mail_room() as n`))[0]!.n : 0;
-  let full = false;
 
   const sends: Sent[] = [];
   const mails: { id: string; to_email: string; subject: string; content: object; about_id: string }[] = [];
-  const moved: { id: string; step: number; state: string; days: number }[] = [];
+  const moved: { id: string; step: number; state: string; hours: number }[] = [];
   let halt = null as CampaignPause | null;
 
-  /** Queues one message. Answers why not, 'out' when they want no more, or what it was. */
-  const send = async (p: Person, s: CampaignStep): Promise<Skip | 'out' | Partial<Sent>> => {
+  /** Queues one message. Answers why not, 'out' when they want no more, 'full' when today's emails are used up, or what it was. */
+  const send = async (p: Person, s: CampaignStep): Promise<Skip | 'out' | 'full' | Partial<Sent>> => {
     const who = { name: p.name ?? '', company: p.company, business: c.business };
     const address = s.channel === 'email' ? p.email : p.phone;
     if (!address || (s.channel === 'sms' && !/^\+91[6-9]\d{9}$/.test(address))) return 'no_address';
@@ -116,11 +119,13 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
       const stop = stopped.get(address);
       if (stop) return stop === 'bounce' ? 'bounced' : 'out';
     } else if (said.get(`${s.channel}:${address}`) === 'out') return 'out';
-    if (taken.has(`${p.step}:${address}`)) return 'same_address';
+    if (had.has(`${p.step}:${address}`)) return 'same_address';
     const id = newId();
     if (s.channel === 'email') {
       const subject = line(campaignFill(s.subject, who)).slice(0, 200).trim();
       if (!subject) return 'blank';
+      if (room <= 0) return 'full';
+      room--;
       mails.push({ id, to_email: address, subject, content: { heading: subject, lines: campaignFill(s.body, who).split(/\n{2,}/) }, about_id: p.contact_id });
       return { address, email_id: id };
     }
@@ -147,28 +152,27 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
 
   // Always in the order of the numbers: an incoming WhatsApp message takes the same lock.
   for (const p of due.sort((x, y) => ((x.phone ?? '') < (y.phone ?? '') ? -1 : 1))) {
-    if (p.gone) { moved.push({ id: p.id, step: p.step, state: 'deleted', days: 0 }); continue; }
-    // They keep their turn, and get it tomorrow.
-    if (c.steps[p.step]!.channel === 'email' && room <= 0) { full = true; continue; }
+    if (p.gone) { moved.push({ id: p.id, step: p.step, state: 'deleted', hours: 0 }); continue; }
     const done = await send(p, c.steps[p.step]!);
     if (halt) break;
-    if (done === 'out') { moved.push({ id: p.id, step: p.step, state: 'opted_out', days: 0 }); continue; }
+    if (done === 'out') { moved.push({ id: p.id, step: p.step, state: 'opted_out', hours: 0 }); continue; }
+    // Later, and out of the way of those behind them who need no email.
+    if (done === 'full') { moved.push({ id: p.id, step: p.step, state: 'active', hours: 1 }); continue; }
     const skipped = typeof done === 'string' ? done : null;
     const what = typeof done === 'string' ? {} : done;
-    if (what.email_id) room--;
-    if (what.address) taken.add(`${p.step}:${what.address}`);
+    if (what.address) had.add(`${p.step}:${what.address}`);
     sends.push({ id: newId(), contact_id: p.contact_id, step: p.step, address: null, email_id: null, message_id: null, sms_id: null, ...what, skipped });
     const next = c.steps[p.step + 1];
-    moved.push({ id: p.id, step: p.step + 1, state: next ? 'active' : 'done', days: next?.waitDays ?? 0 });
+    moved.push({ id: p.id, step: p.step + 1, state: next ? 'active' : 'done', hours: (next?.waitDays ?? 0) * 24 });
   }
   if (mails.length) await tx.execute(sql`insert into emails (id, workspace_id, kind, to_email, subject, content, about_id, optional, created_by)
     select x.id, ${workspaceId}, 'campaign', x.to_email, x.subject, x.content, x.about_id, true, ${actorId} from jsonb_to_recordset(${JSON.stringify(mails)}::jsonb) as x(id uuid, to_email text, subject text, content jsonb, about_id uuid)`);
   if (sends.length) await tx.execute(sql`insert into campaign_sends (id, workspace_id, campaign_id, contact_id, step, address, skipped, email_id, message_id, sms_id)
     select x.id, ${workspaceId}, ${campaignId}, x.contact_id, x.step, x.address, x.skipped, x.email_id, x.message_id, x.sms_id
       from jsonb_to_recordset(${JSON.stringify(sends)}::jsonb) as x(id uuid, contact_id uuid, step int, address text, skipped text, email_id uuid, message_id uuid, sms_id uuid)`);
-  if (moved.length) await tx.execute(sql`update campaign_people p set step = x.step, state = x.state, due_at = now() + make_interval(days => x.days)
-    from jsonb_to_recordset(${JSON.stringify(moved)}::jsonb) as x(id uuid, step int, state text, days int) where p.id = x.id`);
-  return { n: moved.length, halt, full };
+  if (moved.length) await tx.execute(sql`update campaign_people p set step = x.step, state = x.state, due_at = now() + make_interval(hours => x.hours)
+    from jsonb_to_recordset(${JSON.stringify(moved)}::jsonb) as x(id uuid, step int, state text, hours int) where p.id = x.id`);
+  return { n: moved.length, halt };
 }
 
 /** Takes one campaign with something to do, and works on it for a while. Answers how many people it dealt with. */
@@ -179,14 +183,12 @@ export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): P
   const until = Date.now() + ms;
   let total = 0;
   let halt: CampaignPause | null = null;
-  let full = false;
-  while (Date.now() < until && !halt && !full) {
+  while (Date.now() < until && !halt) {
     try {
       if (!actorId) throw new Halt('sender');
-      const did = await withTenant(db, { workspaceId, actorId }, (tx) => batch(tx, setup, workspaceId, actorId, id));
+      const did = await withTenant(db, { workspaceId, actorId }, (tx) => batch(tx, setup, workspaceId, actorId, id, claim.revision));
       total += did.n;
       halt = did.halt;
-      full = did.full === true;
       if (!did.n) break;
     } catch (err) {
       const code = (err as { cause?: { code?: string } }).cause?.code;
@@ -198,7 +200,8 @@ export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): P
   }
   await asJobRunner(db, async (tx) => {
     if (halt) await tx.execute(sql`select campaign_halt(${id}::uuid, ${halt}, ${claim.revision})`);
-    await tx.execute(sql`select campaign_release(${id}::uuid, ${full ? FULL_MINUTES : 0}::int)`);
+    // One that only waits for its messages to go out is looked at once a minute.
+    await tx.execute(sql`select campaign_release(${id}::uuid, ${total ? 0 : 1}::int)`);
   });
   return total;
 }
