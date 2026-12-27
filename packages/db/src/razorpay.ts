@@ -30,8 +30,6 @@ export function openCredential(key: Buffer, owner: string, sealed: Uint8Array): 
 
 /** What a workspace pastes into Razorpay as the webhook secret: worked out each time, so none is stored. */
 export const razorpayWebhookSecret = (key: Buffer, accountId: string): string => createHmac('sha256', key).update(`razorpay.${accountId}`).digest('base64url');
-/** Goes along with a link we make: only this server can write it, so one found by our reference in another account is known to be ours. */
-const linkMark = (key: Buffer, linkId: string): string => createHmac('sha256', key).update(`razorpay.link.${linkId}`).digest('base64url');
 export function razorpaySigned(secret: string, body: Buffer, signature: string): boolean {
   if (!/^[0-9a-f]{64}$/i.test(signature)) return false;
   return timingSafeEqual(createHmac('sha256', secret).update(body).digest(), Buffer.from(signature, 'hex'));
@@ -55,6 +53,7 @@ interface Due {
   own: boolean;
   /** It brought its keys along from an earlier connection. */
   kept: boolean;
+  mark: string;
 }
 interface Link { id: string; reference_id?: string; notes?: { mark?: unknown } | null; short_url?: string; status?: string; payments?: { payment_id?: string; amount?: number | string; method?: string; status?: string; created_at?: number }[] | null }
 interface Result { result: 'made' | 'open' | 'closed' | 'failed' | 'lost' | 'refused' | 'retry'; provider?: string; url?: string; error?: string }
@@ -93,7 +92,7 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
     if (whole.status !== 200) return trouble(whole) ?? { result: 'retry' };
     const link = whole.body as unknown as Link;
     // Anyone can use our reference in an account of their own.
-    return due.own || link.notes?.mark === linkMark(key, due.id) ? link : null;
+    return due.own || link.notes?.mark === due.mark ? link : null;
   };
 
   let link: Link | null = null;
@@ -114,7 +113,7 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
     if (Date.now() - taken > MAKE_WITHIN) return { result: 'retry' };
     const a = await call('POST', 'payment_links/', {
       // To use up the reference any amount does: the smallest is never too much for the account.
-      amount: due.state === 'making' ? Number(due.amount_paise) : 100, currency: due.currency, reference_id: due.id, accept_partial: false, notes: { mark: linkMark(key, due.id) },
+      amount: due.state === 'making' ? Number(due.amount_paise) : 100, currency: due.currency, reference_id: due.id, accept_partial: false, notes: { mark: due.mark },
       // Razorpay lets a link live for six months at most.
       expire_by: Math.floor(Date.now() / 1000) + 175 * 86_400,
       description: `${due.title} (invoice ${due.fy % 100}-${(due.fy + 1) % 100}/${due.seq}), ${due.business}`.slice(0, 2048),

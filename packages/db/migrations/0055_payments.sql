@@ -50,6 +50,8 @@ create table payment_links (
   -- The keys it was made with (the secret sealed), only while it waits to be cancelled after the workspace let go of them.
   key_id       text check (key_id ~ '^rzp_(test|live)_[A-Za-z0-9]{6,40}$'),
   key_secret   bytea check (octet_length(key_secret) >= 29 and octet_length(key_secret) <= 300),
+  -- Goes along to Razorpay and nowhere else: a link found by our reference in another account is ours only with it.
+  mark         uuid not null default gen_random_uuid(),
   -- Times it was taken by a worker; a slow one cannot write over a newer one.
   lease        integer not null default 0 check (lease >= 0),
   -- Workers Razorpay plainly told that it made nothing. Fewer than took it before: one may have made it without an answer.
@@ -417,7 +419,7 @@ create trigger trg_invoices_links after update on invoices for each row
  * cancel, or to see whether they were paid in case its call to us was lost.
  */
 create function payment_link_claim(p_limit integer) returns table (id uuid, account_id uuid, state text, amount_paise bigint, currency text, provider_id text,
-    key_id text, key_secret bytea, workspace_id uuid, lease integer, title text, fy integer, seq integer, business text, client text, email text, created_at timestamptz, own boolean, kept boolean)
+    key_id text, key_secret bytea, workspace_id uuid, lease integer, title text, fy integer, seq integer, business text, client text, email text, created_at timestamptz, own boolean, kept boolean, mark uuid)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -429,7 +431,7 @@ create function payment_link_claim(p_limit integer) returns table (id uuid, acco
       update payment_links l set lease = l.lease + 1, next_at = now() + interval '2 minutes' from due where l.id = due.id returning l.*
     )
     select l.id, l.account_id, l.state, l.amount_paise, l.currency, l.provider_id, coalesce(l.key_id, a.key_id), coalesce(l.key_secret, a.key_secret), l.workspace_id, l.lease,
-        i.title, i.fy::int, i.seq, w.name, c.name, c.email::text, l.created_at, l.key_secret is not null or l.account_id = a.id, l.key_secret is not null
+        i.title, i.fy::int, i.seq, w.name, c.name, c.email::text, l.created_at, l.key_secret is not null or l.account_id = a.id, l.key_secret is not null, l.mark
       from taken l
       join payment_accounts a on a.workspace_id = l.workspace_id
       join invoices i on i.workspace_id = l.workspace_id and i.id = l.invoice_id

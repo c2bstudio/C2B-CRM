@@ -1862,6 +1862,7 @@ export const paymentLinks = pgTable('payment_links', {
   /** Not for requests: the keys it still has to be cancelled with. */
   keyId: text('key_id'),
   keySecret: bytea('key_secret'),
+  mark: uuid('mark').notNull().defaultRandom(),
   lease: integer('lease').notNull().default(0),
   answered: integer('answered').notNull().default(0),
   tries: integer('tries').notNull().default(0),

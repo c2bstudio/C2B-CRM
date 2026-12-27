@@ -309,7 +309,13 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   kept.set(id, real);
   await pg.query("update payment_links set state = 'cancelling', error = null where id = $1", [id]);
   const before = real.status;
-  expect([await again(), real.status]).toEqual(['closed', 'cancelled']);
+  // Also after the server got another key to seal with, and the account was connected again.
+  const other = Buffer.alloc(32, 7);
+  await pg.query('update payment_accounts set key_secret = $1', [sealCredential(other, a.workspaceId, 'shhh')]);
+  await pg.query('update payment_links set next_at = now() where id = $1', [id]);
+  await runPaymentLinks(db, other, go);
+  expect([(await link(invoice)).state, real.status]).toEqual(['closed', 'cancelled']);
+  await pg.query('update payment_accounts set key_secret = $1', [had!.key_secret]);
   real.status = before;
   await pg.query("update payment_links set state = 'cancelling' where id = $1", [id]);
 
