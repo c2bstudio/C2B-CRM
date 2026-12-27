@@ -476,9 +476,9 @@ begin
     update payment_links x set answered = x.answered + 1 where x.id = p_id returning * into l;
   end if;
   if p_result = 'refused' and l.key_secret is not null then
-    -- The keys it took along were replaced: those the same connection has now can cancel it too.
+    -- The keys it took along were replaced: those the same connection has now can cancel it too. Refused for good, it is tried with whatever is connected now: often the same account.
     update payment_links x set key_id = null, key_secret = null, next_at = now()
-      from payment_accounts a where x.id = p_id and a.workspace_id = l.workspace_id and a.id = l.account_id and a.key_secret is not null;
+      from payment_accounts a where x.id = p_id and a.workspace_id = l.workspace_id and (a.id = l.account_id or l.tries >= cardinality(waits)) and a.key_secret is not null;
     if found then return; end if;
   end if;
   -- New keys were saved meanwhile: what Razorpay thinks of the old ones says nothing about them.

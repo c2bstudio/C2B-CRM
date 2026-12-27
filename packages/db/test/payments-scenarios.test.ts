@@ -89,6 +89,8 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
   const paid: Event[] = ['worker runs', 'client pays online', 'Razorpay tells us', 'account is disconnected', 'another account is connected', 'refunds are written down'];
   const back: Event[] = ['account is disconnected', 'another account is connected'];
   const long: Event[][] = [
+    // The keys a link took along are refused for good, while the same account is connected again.
+    ['worker runs', 'account is disconnected', 'account is connected again', 'worker is refused for good'],
     [...paid, ...back, 'Razorpay refunds part'],
     [...paid, 'Razorpay refunds part', ...back, 'Razorpay refunds part'],
     [...paid, ...back, 'Razorpay refunds part', 'refunds are written down', 'Razorpay refunds part'],
@@ -228,4 +230,4 @@ it('agrees with Razorpay on what was paid and what can still be paid, whatever h
     if (closing && end.links.some((l) => l.state === 'open')) say('the end', 'can be paid through a disconnected account');
   }
   expect(wrong).toEqual([]);
-}, 600_000);
+}, 1_800_000);
