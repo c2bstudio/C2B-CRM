@@ -116,8 +116,9 @@ async function work(db: Db, due: Due, key: Buffer, go: typeof fetch, taken: numb
       amount: due.state === 'making' ? Number(due.amount_paise) : 100, currency: due.currency, reference_id: due.id, accept_partial: false, notes: { mark: due.mark },
       // Razorpay lets a link live for six months at most.
       expire_by: Math.floor(Date.now() / 1000) + 175 * 86_400,
-      description: `${due.title} (invoice ${due.fy % 100}-${(due.fy + 1) % 100}/${due.seq}), ${due.business}`.slice(0, 2048),
-      ...(due.client && { customer: { name: due.client.slice(0, 100), ...(due.email && { email: due.email }) } }),
+      // One that only uses up the reference is for nobody: the account it is made in may not even be the one of the invoice.
+      description: due.state === 'making' ? `${due.title} (invoice ${due.fy % 100}-${(due.fy + 1) % 100}/${due.seq}), ${due.business}`.slice(0, 2048) : 'Not in use',
+      ...(due.state === 'making' && due.client && { customer: { name: due.client.slice(0, 100), ...(due.email && { email: due.email }) } }),
       // The agency sends the invoice; the client gets nothing more from Razorpay.
       notify: { sms: false, email: false }, reminder_enable: false,
     });

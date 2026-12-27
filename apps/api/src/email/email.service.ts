@@ -47,15 +47,10 @@ export class EmailService {
 
   /** Bounces and complaints, as SES reports them through SNS. */
   async feedback(body: unknown): Promise<void> {
-    const topic = this.config.SES_TOPIC_ARN;
-    const m = topic ? await openSns(body, topic, (url) => this.cert(url)) : null;
-    if (!m) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
-    if (m.Type === 'SubscriptionConfirmation') {
-      await this.fetchText(m.SubscribeURL!);
-      return;
-    }
+    const message = await this.hear(body, this.config.SES_TOPIC_ARN);
+    if (message === null) return;
     let event: { eventType?: string; notificationType?: string; mail?: { messageId?: string; timestamp?: string; tags?: { email_id?: string[] } }; bounce?: { bounceType?: string; bouncedRecipients?: { emailAddress?: string }[] }; complaint?: { complainedRecipients?: { emailAddress?: string }[] } };
-    try { event = JSON.parse(m.Message); } catch { return; }
+    try { event = JSON.parse(message); } catch { return; }
     const kind = event.eventType ?? event.notificationType;
     const provider = event.mail?.messageId;
     // Any uuid: the ids of booking emails are worked out, and carry no version.
@@ -76,6 +71,15 @@ export class EmailService {
     });
     // It can come before the worker has saved the email's id; Amazon says it again after an error.
     if (!known && Date.now() - Date.parse(event.mail!.timestamp ?? '') < 10 * 60_000) throw new ServiceUnavailableException({ error: { code: 'not_known_yet', message: 'Try again later' } });
+  }
+
+  /** What Amazon says on one of our topics; null once it only asked to be heard. Anything else is refused. */
+  async hear(body: unknown, topic: string | undefined): Promise<string | null> {
+    const m = topic ? await openSns(body, topic, (url) => this.cert(url)) : null;
+    if (!m) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    if (m.Type !== 'SubscriptionConfirmation') return m.Message;
+    await this.fetchText(m.SubscribeURL!);
+    return null;
   }
 
   private async cert(url: string): Promise<string> {

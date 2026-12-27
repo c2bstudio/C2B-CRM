@@ -2,21 +2,30 @@
 
 import Link from 'next/link';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
-import { ArrowLeft, Send, StickyNote, Target } from 'lucide-react';
-import type { Conversation, ConversationStatus, Lead, Member, Message, MessagePage } from '@c2b/schemas';
+import { ArrowLeft, Forward, Loader2, Paperclip, RotateCcw, Send, StickyNote, Target, X } from 'lucide-react';
+import type { Conversation, ConversationStatus, Delivery, Lead, Member, Message, MessageFile, MessagePage, SavedReply, StoredFile } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure, create } from '@/lib/api';
+import { useFeatures } from '@/lib/features';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { ACCEPT, BLOCKED, fileSize, openFile, uploadError, uploadFile } from '../files-panel';
+import type { Draft } from './compose';
 import { nameOf } from './names';
 
 const SNOOZES: [string, number][] = [['For an hour', 1], ['For 4 hours', 4], ['Until tomorrow', 24], ['For 3 days', 72], ['For a week', 168]];
 
+const DELIVERY: Record<Delivery, string> = { queued: 'Sending…', sent: 'Sent', delivered: 'Delivered', read: 'Read', failed: 'Not sent' };
+const CANNOT: Record<Exclude<Conversation['reply'], 'yes'>, string> = {
+  not_yours: 'This came to a colleague’s own mailbox, so only they can answer it. You can leave a note.', broken: 'Google no longer lets us in, so this cannot be answered. Connect it again in Settings.',
+  gone: 'The mailbox this came to is no longer connected, so it cannot be answered here.', off: 'Sending email is not set up on this server yet.',
+};
+
 /** One conversation: what was said, an answer or a note, and who looks after it. */
-export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: string; tick: number; members: Member[]; onChanged: () => void; onRead: () => void; onBack: () => void }) {
+export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward }: { id: string; tick: number; members: Member[]; onChanged: () => void; onRead: () => void; onBack: () => void; onForward: (draft: Draft) => void }) {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [conversation, setConversation] = useState<Conversation | null>(null);
@@ -29,12 +38,30 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
   const [kind, setKind] = useState<'reply' | 'note'>('reply');
   const [body, setBody] = useState('');
   const [mentions, setMentions] = useState<string[]>([]);
+  const features = useFeatures();
+  const [saved, setSaved] = useState<SavedReply[]>([]);
+  /** Files added to the answer being written. */
+  const [attached, setAttached] = useState<StoredFile[]>([]);
+  const [sending, setSending] = useState<string | null>(null);
+  const picker = useRef<HTMLInputElement>(null);
   /** The same words sent again keep their id, so a lost answer never sends them twice. */
   const tried = useRef({ key: '', id: '' });
+  /** Files of replies we got no good answer for: any of those may have been saved, also when something else was sent since. */
+  const maybeSent = useRef(new Set<string>());
+  /** Who the answer is for: the address on screen when it was begun, until the person was told it changed. */
+  const writtenTo = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (!body.trim() || writtenTo.current === undefined) writtenTo.current = conversation?.email;
+  }, [body, conversation]);
   const gen = useRef(0);
   const box = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
-  useUnloadWarning(body.trim() !== '');
+  useUnloadWarning(body.trim() !== '' || sending !== null || attached.length > 0);
+  useEffect(() => {
+    let live = true;
+    api<SavedReply[]>('/v1/saved-replies').then((r) => { if (live) setSaved(r); }, () => {}); // answering works without
+    return () => { live = false; };
+  }, []);
 
   const load = useCallback(async () => {
     const g = ++gen.current;
@@ -84,17 +111,68 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     }
   }
 
+  // The virus check takes a few seconds; look again until every file has been through it.
+  const checking = attached.some((f) => f.status === 'checking' || f.status === 'uploading');
+  useEffect(() => {
+    if (!checking) return;
+    let live = true;
+    let asking = false; // one question at a time, so slow answers are not thrown away for ever
+    const timer = setInterval(() => {
+      if (asking) return;
+      asking = true;
+      api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {}).finally(() => { asking = false; });
+    }, 3000);
+    return () => { live = false; clearInterval(timer); };
+  }, [checking, id]);
+
+  async function attach(chosen: File[]) {
+    setError(null);
+    for (const file of chosen.slice(0, 10 - attached.length)) {
+      setSending(file.name);
+      try {
+        const fileId = await uploadFile('conversation', id, file);
+        setAttached((had) => [...had, { id: fileId, name: file.name, size: file.size, status: 'checking', blockedFor: null, clientVisible: false, uploadedBy: me.user.id, createdAt: new Date().toISOString() }]);
+      } catch (err) {
+        setError({ text: `${file.name}: ${uploadError(err)}` });
+      }
+    }
+    setSending(null);
+    if (chosen.length > 10 - attached.length) setError({ text: 'An answer takes 10 files. The others were not added.' });
+  }
+  async function act(work: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try { await work(); } catch (err) { setError({ text: errorMessage(err) }); } finally { setBusy(false); }
+  }
+  /** Uploaded for this answer only, so it goes from the workspace's space as well. Not after a try that failed: the answer may have gone with it. */
+  const takeOut = (f: StoredFile) => act(async () => {
+    if (!maybeSent.current.has(f.id)) await api(`/v1/files/${f.id}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
+    setAttached((had) => had.filter((x) => x.id !== f.id));
+  });
+  const retry = (m: Message) => act(async () => {
+    const now = await api<Message>(`/v1/inbox/${id}/messages/${m.id}/retry`, { method: 'POST' });
+    gen.current++; // what was asked before this still says it failed
+    setMessages((had) => had?.map((x) => (x.id === now.id ? now : x)) ?? null);
+  });
+
   async function send(e: FormEvent) {
     e.preventDefault();
     const text = body.trim();
-    if (!text || busy) return;
+    // Ctrl + Enter comes here also while the button is off.
+    if (!text || busy || sending || (kind === 'reply' && (conversation?.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))) return;
     const named = kind === 'note' ? mentions.filter((m) => text.includes(`@${members.find((x) => x.userId === m)?.name}`)) : [];
-    const key = `${kind}:${text}:${named.join()}`;
+    const fileIds = kind === 'reply' ? attached.map((f) => f.id) : [];
+    const key = `${kind}:${text}:${named.join()}:${fileIds.join()}`;
     if (tried.current.key !== key) tried.current = { key, id: uuidv7() };
+    for (const f of fileIds) maybeSent.current.add(f);
     setBusy(true);
     setError(null);
     try {
-      const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named } });
+      const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named, fileIds, ...(kind === 'reply' && conversation?.channel === 'email' && writtenTo.current && { to: writtenTo.current }) } });
+      if (kind === 'reply') {
+        setAttached([]);
+        maybeSent.current.clear();
+      }
       tried.current = { key: '', id: '' };
       atEnd.current = true;
       setMessages((had) => (had?.some((m) => m.id === message.id) ? had : [...(had ?? []), message]));
@@ -102,6 +180,10 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
       setMentions([]);
       onChanged();
     } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') {
+        writtenTo.current = undefined;
+        await load(); // the new address, with the reason above it
+      }
       setError({ text: errorMessage(err) });
     } finally {
       setBusy(false);
@@ -131,7 +213,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     setError(null);
     try {
       setLead(await create<Lead>('/v1/leads', {
-        id: conversation.id, name: nameOf(conversation).slice(0, 200), source: 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
+        id: conversation.id, name: nameOf(conversation).slice(0, 200), source: conversation.channel === 'email' ? 'Email' : 'Website chat', ...(conversation.email && { email: conversation.email }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
       }));
     } catch (err) {
       setError({ text: errorMessage(err) });
@@ -152,7 +234,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
     );
   }
   const c = conversation;
-  const authorOf = (m: Message) => (m.direction === 'in' ? nameOf(c) : m.authorId === me.user.id ? 'You' : members.find((x) => x.userId === m.authorId)?.name ?? 'Someone who left');
+  const authorOf = (m: Message) => (m.direction === 'in' ? m.sender ?? nameOf(c) : m.authorId === me.user.id ? 'You' : members.find((x) => x.userId === m.authorId)?.name ?? 'Someone who left');
   const snoozed = c.snoozedUntil && new Date(c.snoozedUntil).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
   return (
     <section aria-label={`Conversation with ${nameOf(c)}`} className="grid min-w-0 rounded-lg border bg-card">
@@ -160,10 +242,13 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
         {back}
         <div className="flex flex-wrap items-start justify-between gap-2">
           <div className="min-w-0">
-            <h2 className="truncate font-semibold">{nameOf(c)}</h2>
-            <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
+            <h2 className="font-semibold break-words">{c.channel === 'email' ? c.subject || '(no subject)' : nameOf(c)}</h2>
+            <p className="truncate text-sm text-muted-foreground">{[c.customerWorkspace, c.channel === 'email' && c.name, c.email ?? 'No email yet', c.rating && (c.rating === 'good' ? 'rated helpful' : 'rated not helpful')].filter(Boolean).join(' · ')}{snoozed && ` · comes back ${snoozed}`}</p>
+            {c.mailbox && <p className="truncate text-xs text-muted-foreground">To {c.mailbox}</p>}
           </div>
-          {lead ? <Button asChild size="sm" variant="outline"><Link href={`/leads/${lead.id}`}><Target /> Open the lead</Link></Button>
+          {c.contact ? <Button asChild size="sm" variant="outline"><Link href={`/contacts/${c.contact.id}`}>{c.contact.name}</Link></Button>
+            : c.lead ? <Button asChild size="sm" variant="outline"><Link href={`/leads/${c.lead.id}`}><Target /> {c.lead.name}</Link></Button>
+            : lead ? <Button asChild size="sm" variant="outline"><Link href={`/leads/${lead.id}`}><Target /> Open the lead</Link></Button>
             : canWrite && <Button size="sm" variant="outline" disabled={busy} onClick={() => void makeLead()}><Target /> Make a lead</Button>}
         </div>
         {canWrite && (
@@ -197,10 +282,29 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
               {authorOf(m)} · {new Date(m.createdAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}
             </span>
             <p className={`rounded-md border px-3 py-2 text-sm break-words whitespace-pre-wrap ${m.direction === 'in' ? 'bg-muted' : m.direction === 'note' ? 'border-dashed' : 'bg-brand/10'}`}>{m.body}</p>
+            {m.files.length > 0 && (
+              <ul className="flex flex-wrap gap-2">
+                {m.files.map((f) => (
+                  <li key={f.id}>
+                    <Button type="button" size="sm" variant="outline" className="h-auto max-w-full py-1 whitespace-normal" disabled={busy || f.status !== 'ready'} onClick={() => void act(() => openFile(`/v1/files/${f.id}/link`))}>
+                      <Paperclip /> <span className="min-w-0 text-left break-words">{f.name} <span className="text-xs text-muted-foreground">{f.status === 'ready' ? fileSize(f.size) : f.status === 'blocked' ? 'blocked: not safe to open' : 'being checked'}</span></span>
+                    </Button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {c.channel === 'email' && m.direction !== 'note' && (
+              <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                {m.delivery && <span className={m.delivery === 'failed' ? 'text-destructive' : ''}>{DELIVERY[m.delivery]}{m.error && `: ${m.error}`}</span>}
+                {canWrite && m.delivery === 'failed' && c.reply === 'yes' && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
+                {canWrite && <Button type="button" size="sm" variant="ghost" onClick={() => onForward(forward(c, m, authorOf(m)))}><Forward /> Forward</Button>}
+              </span>
+            )}
           </li>
         ))}
       </ol>
       {error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{error.text}</p>}
+      {canWrite && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{CANNOT[c.reply]}</p>}
       {canWrite && (
         <form onSubmit={(e) => void send(e)} className="grid gap-2 border-t p-4">
           <div className="grid gap-2 sm:grid-cols-2">
@@ -208,6 +312,18 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
               <option value="reply">Answer</option>
               <option value="note">Team note</option>
             </NativeSelect>
+            {kind === 'reply' && saved.length > 0 && (
+              <NativeSelect aria-label="Use a saved answer" value="" disabled={busy || c.reply !== 'yes'} onChange={(e) => {
+                const r = saved.find((x) => x.id === e.target.value);
+                if (!r) return;
+                const text = body.trim() ? `${body.trimEnd()}\n\n${r.body}` : r.body;
+                if (text.length > 20_000) setError({ text: 'With that saved answer the text gets too long.' });
+                else setBody(text);
+              }}>
+                <option value="" disabled>Use a saved answer…</option>
+                {saved.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+              </NativeSelect>
+            )}
             {kind === 'note' && (
               <NativeSelect aria-label="Mention someone" value="" disabled={busy} onChange={(e) => {
                 const m = members.find((x) => x.userId === e.target.value);
@@ -220,15 +336,43 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack }: { id: s
               </NativeSelect>
             )}
           </div>
-          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={3} maxLength={5000} value={body} readOnly={busy} onChange={(e) => setBody(e.target.value)}
+          <Textarea aria-label={kind === 'reply' ? 'Your answer' : 'Your note'} rows={c.channel === 'email' ? 6 : 3} maxLength={20_000} value={body} readOnly={busy} disabled={kind === 'reply' && c.reply !== 'yes'} onChange={(e) => setBody(e.target.value)}
             placeholder={kind === 'reply' ? 'Write an answer…' : 'Only the team sees this…'}
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); e.currentTarget.form?.requestSubmit(); } }} />
+          {kind === 'reply' && attached.length > 0 && (
+            <ul aria-label="Files to send" className="grid gap-1 text-sm">
+              {attached.map((f) => (
+                <li key={f.id} className="flex items-center gap-2">
+                  {f.status === 'ready' ? <Paperclip className="size-4 shrink-0" aria-hidden /> : f.status !== 'blocked' && <Loader2 className="size-4 shrink-0 animate-spin" aria-hidden />}
+                  <span className="min-w-0 break-words">{f.name} <span className={`text-xs ${f.status === 'blocked' ? 'text-destructive' : 'text-muted-foreground'}`}>{f.status === 'ready' ? fileSize(f.size) : f.status === 'blocked' ? BLOCKED[f.blockedFor!] : 'Checking for viruses…'}</span></span>
+                  <Button type="button" size="icon" variant="ghost" disabled={busy} aria-label={`Take out ${f.name}`} onClick={() => void takeOut(f)}><X /></Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {sending && <p role="status" className="text-sm break-words text-muted-foreground">Sending {sending}…</p>}
           <div className="flex items-center justify-between gap-2">
+            {kind === 'reply' && c.channel === 'email' && features?.files && (
+              <>
+                <input ref={picker} type="file" multiple accept={ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => { const chosen = [...(e.target.files ?? [])]; e.target.value = ''; void attach(chosen); }} />
+                <Button type="button" variant="outline" disabled={busy || sending !== null || c.reply !== 'yes' || attached.length >= 10} onClick={() => picker.current?.click()}><Paperclip /> Add files</Button>
+              </>
+            )}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
-            <Button type="submit" className="ml-auto" disabled={busy || !body.trim()}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
+            <Button type="submit" className="ml-auto" disabled={busy || sending !== null || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>
         </form>
       )}
     </section>
   );
+}
+
+/** The email as it was, under a line saying whose it is. */
+function forward(c: Conversation, m: Message, from: string): Draft {
+  const subject = c.subject ?? '';
+  const files: MessageFile[] = m.files.filter((f) => f.status === 'ready');
+  return {
+    subject: (/^fwd?:/i.test(subject) ? subject : `Fwd: ${subject}`).slice(0, 200), files,
+    body: `\n\n---------- Forwarded message ----------\nFrom: ${from}\nDate: ${new Date(m.createdAt).toLocaleString()}\nSubject: ${subject}\n\n${m.body}`.slice(0, 20_000),
+  };
 }

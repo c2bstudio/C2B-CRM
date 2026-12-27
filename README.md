@@ -58,15 +58,34 @@ Then use `crm_app` in `DATABASE_URL` and `crm_worker` in `WORKER_DATABASE_URL`. 
 Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is set, and everything else works without it: links are then copied by hand.
 
 1. In SES (Mumbai, `ap-south-1`), verify the sending domain (SPF, DKIM, DMARC) and ask for production access. Do the same in a second region, Singapore (`ap-southeast-1`) unless `ACCOUNT_EMAIL_REGION` names another: password resets go through it, because SES counts each region's sending limit apart, so nothing workspaces send can use up theirs.
-2. Give an IAM user only `ses:SendEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
+2. Give an IAM user only `ses:SendEmail` and `ses:SendRawEmail` on that identity, in both regions; put its keys in `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` for the worker.
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
 4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it. Do the same in the second region: its configuration set goes into `ACCOUNT_SES_CONFIGURATION_SET`, and its topic into `SES_TOPIC_ARN` after the first one and a comma.
 
-An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
+An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. What people write in the inbox from the workspace's own address has limits of its own: 20 a day to one address (60 from everyone together), and 200 a day for a workspace and for a person; mail from their own Gmail does not count. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
 
 Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
 
  The text of an email is wiped from the database once it is sent. Its subject and address stay for a year.
+
+**Mail coming in.** Each workspace can make one address to forward mail to, and answer from it. Off until `INBOUND_EMAIL_DOMAIN` is set.
+
+1. Pick a subdomain used for nothing else, such as `in.example.com`, verify it in SES and point its MX record at `inbound-smtp.<region>.amazonaws.com`. The region must be one where SES receives mail, and the same as `AWS_REGION`.
+2. Make a private bucket (`INBOUND_EMAIL_BUCKET`, worker) that SES may write to, with a rule that deletes objects after 31 days: until then an email that could not be read is tried again, at least every six hours. The IAM user above may only read it (`s3:GetObject`).
+3. Make another SNS topic with signature version 2 (`SES_INBOUND_TOPIC_ARN`, API) and an active SES receipt rule for the whole domain: spam and virus scanning on, action "Deliver to S3" with that bucket and topic. Subscribe `https://<api>/v1/email/inbound` to the topic with raw message delivery off.
+4. Sending (above) has to work too. Once a day the worker mails a made-up address of that domain and reads it back from the bucket. Until that worked, and when it has not for two days, no workspace can make an address, and Settings, Inbox email says so. If it stays that way, look at the `mail.prove` and `mail.read` jobs in the worker's log.
+
+### Google
+
+People connect their own Google account for their calendar (booking pages) and their Gmail (inbox). Off until `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `CREDENTIALS_KEY` are set.
+
+1. In Google Cloud, turn on the Calendar and Gmail APIs and make an OAuth client of type "Web application" with the redirect address `<WEB_ORIGIN>/settings/google`.
+2. On the consent screen, add the scopes `calendar.freebusy`, `calendar.events.owned`, `gmail.readonly` and `gmail.send`.
+3. `gmail.readonly` is a restricted scope: before people outside your test list can connect, Google must verify the app, with a yearly security assessment.
+
+The worker looks for new mail about every 25 seconds. Only mail with people who are contacts or leads comes in, and answers from people someone wrote to from the inbox, unless the owner of the mailbox chooses all of it. The rest of a thread stays in Gmail, also when such a person is in copy.
+
+When someone disconnects Google, becomes a viewer or leaves, new mail and busy times stop at once. What was being asked of Google at that moment is waited for, up to twelve seconds; a large email or file that takes longer is cut off. An email Gmail had already taken by then cannot be called back. For two days (and at most an hour more) the token is kept to take meetings out of that calendar that are cancelled, passed to someone else, or moved because the person connected another account. After that the old events stay. The coming meetings go into the new calendar; connected within those two days they get a new Meet link, later they keep the one they had. We do not revoke our access at Google, as that would end it in the person's other workspaces too: they can at `myaccount.google.com/connections`.
 
 ### Files
 
@@ -129,7 +148,7 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

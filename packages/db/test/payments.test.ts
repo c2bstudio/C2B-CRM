@@ -28,6 +28,8 @@ interface Kept { id: string; reference_id: string; notes?: object; amount: numbe
 const kept = new Map<string, Kept>();
 let trouble: 'none' | 'down' | 'keys' | 'lost' | 'refuse' = 'none';
 let calls: string[] = [];
+/** What was last asked for under each reference. */
+const asked = new Map<string, { description: string; customer?: object }>();
 const go = (async (input: string, init: RequestInit) => {
   const url = new URL(input);
   calls.push(`${init.method} ${url.pathname.replace('/v1/', '')}`);
@@ -38,7 +40,8 @@ const go = (async (input: string, init: RequestInit) => {
   const [, , , id, verb] = url.pathname.split('/');
   if (init.method === 'POST' && !id) {
     if (trouble === 'refuse') return say(400, { error: { description: 'amount exceeds maximum amount allowed' } });
-    const body = JSON.parse(String(init.body)) as { reference_id: string; amount: number; notes: object };
+    const body = JSON.parse(String(init.body)) as { reference_id: string; amount: number; notes: object; description: string; customer?: object };
+    asked.set(body.reference_id, body);
     if (kept.has(body.reference_id)) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
     const link: Kept = { id: `plink_${kept.size + 1}`, short_url: `https://rzp.io/i/${kept.size + 1}`, status: 'created', payments: null, reference_id: body.reference_id, amount: body.amount, notes: body.notes };
     kept.set(body.reference_id, link);
@@ -257,15 +260,21 @@ it('cancels a link that a worker made late, after it was given up', async () => 
   const again = async () => { await pg.query('update payment_links set next_at = now() where id = $1', [id]); await runPaymentLinks(db, key, go); };
   // The worker stands still before it asks for the link; it is given up, and another worker finds nothing to cancel.
   let still = true;
+  // Looked at afterwards: a test that fails in here would only look like trouble with Razorpay.
+  let meanwhile: { state: string; asked: Record<string, unknown> } | null = null;
   await runPaymentLinks(db, key, (async (input: string, init: RequestInit) => {
     if (still && init.method === 'POST' && (JSON.parse(String(init.body)) as { reference_id: string }).reference_id === id) {
       still = false;
       await giveUp(invoice);
       await again();
-      expect((await link(invoice)).state).toBe('closed');
+      meanwhile = { state: (await link(invoice)).state, asked: { ...asked.get(id)! } };
     }
     return go(input, init);
   }) as unknown as typeof fetch);
+  expect(meanwhile).toMatchObject({ state: 'closed', asked: { description: 'Not in use' } });
+  expect(meanwhile!.asked).not.toHaveProperty('customer');
+  // The slow worker asked last, for the client; what used the reference up named nobody.
+  expect(asked.get(id)!.customer).toBeDefined();
   // The second worker used the reference up, so Razorpay refuses the first one.
   expect([(await link(invoice)).state, kept.get(id)!.status]).toEqual(['closed', 'cancelled']);
 });

@@ -126,7 +126,7 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
   });
   try {
     const res = await post(url, signAws(setup.key, region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
-    if (res.status === 200) return { id: String((JSON.parse(res.body) as { MessageId?: unknown }).MessageId ?? '') || null, error: null, final: false };
+    if (res.status === 200) return { id: sesId(res.body), error: null, final: false };
     // These two are this email (a bad address); a paused account or a limit answers 400 as well, and passes.
     // So does a sender not verified yet, which is our setup and not this email.
     return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') && !/not verified/i.test(res.body) };
@@ -135,6 +135,11 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
     return { id: null, error: 'connection', final: false };
   }
 }
+
+/** SES's own id for a mail it took. Null when the answer cannot be read: the mail went all the same, and is not sent again for it. */
+export const sesId = (body: string): string | null => {
+  try { return String((JSON.parse(body) as { MessageId?: unknown } | null)?.MessageId ?? '') || null; } catch { return null; }
+};
 
 /** Sends what is due, a batch at a time. Answers how many it tried. */
 export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): Promise<number> {

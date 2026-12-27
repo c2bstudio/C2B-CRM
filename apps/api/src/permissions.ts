@@ -21,6 +21,8 @@ const RULES = {
   'bookings.read': ['owner', 'admin', 'member', 'viewer'],
   'bookings.write': ['owner', 'admin', 'member'],
   'booking_pages.manage': ['owner', 'admin'],
+  // One's own Google account.
+  'google.connect': ['owner', 'admin', 'member'],
   'forms.read': ['owner', 'admin', 'member', 'viewer'],
   'forms.manage': ['owner', 'admin'],
   'leads.import': ['owner', 'admin'],
@@ -50,6 +52,7 @@ const RULES = {
   // Help from the people who make the product, and what they may see of its use (migration 0046).
   'support.use': ['owner', 'admin', 'member', 'viewer'],
   'product.metrics': ['owner', 'admin'],
+  'mail_address.create': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.
   'payments.read': ['owner', 'admin', 'member', 'viewer'],
   'payments.write': ['owner', 'admin', 'member'],

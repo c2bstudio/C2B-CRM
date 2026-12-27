@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, newId, pushKey, removeFiles, runBilling, runBillingRefunds, runPaymentLinks, runWorkflows, scannerSetup, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -23,6 +23,8 @@ async function forMostOfAMinute(work: () => Promise<number>): Promise<number> {
   if (trouble) throw trouble;
   return done;
 }
+
+const mailSetup = (): MailSetup => ({ google: googleSetup(), key: credentialsKey(), storage: storageSetup(), inbound: inboundSetup() });
 
 export const scheduledJobs: ScheduledJob[] = [
   {
@@ -93,6 +95,60 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const key = credentialsKey();
       return key ? `went through ${await forMostOfAMinute(() => runPaymentLinks(db, key))} payment links` : 'payments are not set up';
+    },
+  },
+  {
+    // Writes booked, moved and cancelled meetings to Google calendars.
+    name: 'calendar.write',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      const google = googleSetup();
+      return key && google ? `went through ${await forMostOfAMinute(() => runCalendar(db, google, key))} calendar changes` : 'Google is not set up';
+    },
+  },
+  {
+    // Brings in new mail from connected mailboxes and from the workspaces' own addresses.
+    name: 'mail.read',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = mailSetup();
+      if (!setup.google && !setup.inbound) return 'mail is not set up';
+      let failed = 0;
+      const read = await forMostOfAMinute(async () => {
+        const [boxes, mail] = [await readMailboxes(db, setup), await readInbound(db, setup)];
+        failed += mail.failed;
+        return boxes + mail.read;
+      });
+      // Amazon took these for us: nobody else will tell that they are not in the inbox.
+      if (failed) throw new Error(`${failed} times an email to a workspace could not be read; it is tried again for as long as the bucket keeps it`);
+      return `read ${read} mailboxes and emails`;
+    },
+  },
+  {
+    // Once a day an email to ourselves, read back: addresses are given out only while that works.
+    name: 'mail.prove',
+    cron: '* * * * *',
+    async run(db) {
+      return (await proveInbound(db, mailSetup(), emailSetup(webhookKey()))) ? 'tried whether mail gets here' : 'nothing to do';
+    },
+  },
+  {
+    name: 'mail.send',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = mailSetup();
+      const email = emailSetup(webhookKey());
+      return setup.google || email ? `tried ${await forMostOfAMinute(() => sendAnswers(db, setup, email))} answers` : 'mail is not set up';
+    },
+  },
+  {
+    // Every hour: it also ends the keys kept for cleaning up a calendar, when Google is no longer set up here.
+    name: 'mail.sweep',
+    cron: '11 * * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
+      return `gave up on ${res.rows[0]?.removed ?? 0} emails that could not be read`;
     },
   },
   {
