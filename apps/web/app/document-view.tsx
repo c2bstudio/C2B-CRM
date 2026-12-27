@@ -144,6 +144,7 @@ export function DocumentView({ doc }: { doc: PrintDocument }) {
           {split === 'inter' && total('IGST', doc.taxPaise)}
           {!split && doc.taxPaise > 0 && total('Tax', doc.taxPaise)}
           {total('Total', doc.totalPaise, true)}
+          {doc.paidPaise > 0 && doc.paidPaise < doc.totalPaise && <>{total('Paid', doc.paidPaise)}{total('Still to pay', doc.totalPaise - doc.paidPaise)}</>}
         </dl>
       </div>
 
@@ -169,6 +170,10 @@ export function DocumentView({ doc }: { doc: PrintDocument }) {
             </tbody>
           </table>
         </section>
+      )}
+
+      {doc.payUrl && (
+        <p className="text-sm"><span className={look.label}>Pay online: </span><a href={doc.payUrl} target="_blank" rel="noopener noreferrer" className="break-all underline underline-offset-4">{doc.payUrl}</a></p>
       )}
 
       {(doc.bank || doc.terms) && (

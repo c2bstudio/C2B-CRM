@@ -27,11 +27,12 @@ const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-
 beforeAll(async () => {
   ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: `${TOPIC},${SECOND}` } }));
   owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
+  await pg.query('update users set email_verified_at = now()');
 });
 afterAll(() => app?.close());
 
 it('emails an invitation with the same link the inviter sees', async () => {
-  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false });
+  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false, payments: true, billing: false });
   const res = (await call('POST', '/v1/invitations', { email: 'new@mail.test', role: 'member' })).json();
   expect(res.emailed).toBe(true);
   const [mail] = await mails('invitation');

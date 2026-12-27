@@ -39,6 +39,8 @@ export const clearMfaLimit = (userId: string) => perMfaUser.delete(userId);
  */
 const perPasswordUser = new RateLimiterMemory({ keyPrefix: 'password_user', points: 5, duration: 15 * 60 });
 export const limitPasswordChange = (userId: string) => guard(() => perPasswordUser.consume(userId));
+const perVerifyUser = new RateLimiterMemory({ keyPrefix: 'verify_user', points: 5, duration: 60 * 60 });
+export const limitVerifySend = (userId: string) => guard(() => perVerifyUser.consume(userId));
 export const limitInvites = (ip: string) => guard(() => perIpInvites.consume(ip));
 
 /**
@@ -117,6 +119,21 @@ const perIpEmailLinks = new RateLimiterMemory({ keyPrefix: 'email_link_ip', poin
 export const limitEmailLinks = (ip: string) => guard(() => perIpEmailLinks.consume(ip));
 const perIpEmailFeedback = new RateLimiterMemory({ keyPrefix: 'email_feedback_ip', points: 600, duration: 60 });
 export const limitEmailFeedback = (ip: string) => guard(() => perIpEmailFeedback.consume(ip));
+
+/** Keys are tried at Razorpay when saved, so nobody can use that to guess someone else's. */
+const perUserPaymentKeys = new RateLimiterMemory({ keyPrefix: 'payment_keys', points: 10, duration: 15 * 60 });
+export const limitPaymentKeys = (userId: string) => guard(() => perUserPaymentKeys.consume(userId));
+const perPaymentAccount = new RateLimiterMemory({ keyPrefix: 'payment_calls', points: 600, duration: 60 });
+/** Per caller too: someone who learns an account's address cannot shut Razorpay out. */
+export const limitPaymentCalls = (accountId: string, ip: string) => guard(() => perPaymentAccount.consume(`${ip}/${accountId}`));
+
+/** By address: one bucket for all would let anyone use it up and shut Razorpay out. */
+const perIpBillingHook = new RateLimiterMemory({ keyPrefix: 'billing_hook_ip', points: 600, duration: 60 });
+export const limitBillingHook = (ip: string) => guard(() => perIpBillingHook.consume(ip));
+
+/** Each of these calls Razorpay. */
+const perUserBilling = new RateLimiterMemory({ keyPrefix: 'billing', points: 30, duration: 15 * 60 });
+export const limitBilling = (userId: string) => guard(() => perUserBilling.consume(userId));
 
 const perUserUploads = new RateLimiterMemory({ keyPrefix: 'file_upload', points: 200, duration: 15 * 60 });
 export const limitFileUploads = (userId: string) => guard(() => perUserUploads.consume(userId));

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, type ReactNode } from 'react';
-import { Printer } from 'lucide-react';
+import { CreditCard, Printer } from 'lucide-react';
 import type { PrintDocument } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { DocumentView } from './document-view';
@@ -17,7 +17,12 @@ export function DocumentPage({ doc, error, children }: { doc: PrintDocument | nu
     <main className="min-h-dvh pb-8 print:bg-white print:pb-0">
       <div className="mx-auto flex max-w-[210mm] flex-wrap items-center justify-between gap-3 px-4 py-4 print:hidden">
         <div className="text-sm text-muted-foreground">{children}</div>
-        {doc && <Button onClick={() => { if (sure()) window.print(); }}><Printer /> Print or save as PDF</Button>}
+        {doc && (
+          <div className="flex flex-wrap gap-2">
+            {doc.payUrl && <Button asChild><a href={doc.payUrl} target="_blank" rel="noopener noreferrer"><CreditCard /> Pay online</a></Button>}
+            <Button variant={doc.payUrl ? 'outline' : 'default'} onClick={() => { if (sure()) window.print(); }}><Printer /> Print or save as PDF</Button>
+          </div>
+        )}
       </div>
       {doc?.buyerAssumed && <p role="note" className="mx-auto mb-4 max-w-[210mm] px-4 text-sm text-destructive print:hidden">This invoice was issued before invoices kept their client&apos;s details, so the buyer below is the client as recorded later. Check that it is who the invoice was issued to before you give out a copy.</p>}
       {error && <p role="alert" className="mx-auto max-w-[210mm] px-4 text-destructive">{error}</p>}

@@ -8,9 +8,10 @@ import { AuthForm, AuthShell } from '../auth-form';
 export default function SignUpPage() {
   const router = useRouter();
   return (
-    <AuthShell title="Create your workspace">
+    <AuthShell title="Create your workspace" intro="Free to start, with 14 days of the Growth plan to try. No card needed.">
       <AuthForm
         schema={signUpInput}
+        botCheck
         submitLabel="Create account"
         submit={async (body) => {
           await api('/v1/auth/sign-up', { method: 'POST', body });

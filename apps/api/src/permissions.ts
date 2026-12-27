@@ -50,6 +50,10 @@ const RULES = {
   // Help from the people who make the product, and what they may see of its use (migration 0046).
   'support.use': ['owner', 'admin', 'member', 'viewer'],
   'product.metrics': ['owner', 'admin'],
+  // Migration 0055 enforces the same in row-level security.
+  'payments.read': ['owner', 'admin', 'member', 'viewer'],
+  'payments.write': ['owner', 'admin', 'member'],
+  'payments.manage': ['owner', 'admin'],
   'expenses.read': ['owner', 'admin', 'member', 'viewer'],
   'expenses.write': ['owner', 'admin', 'member'],
   // Migration 0044 enforces the same in row-level security.

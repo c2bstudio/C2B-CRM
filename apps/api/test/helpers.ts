@@ -6,6 +6,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { migrate, schema, type Db } from '@c2b/db';
 import type { Logger } from '@c2b/log';
 import { createApp } from '../src/app.js';
+import { AuthService } from '../src/auth/auth.service.js';
 import type { Config } from '../src/config.js';
 
 export const testConfig = (over: Partial<Config> = {}): Config => ({
@@ -26,6 +27,7 @@ export async function testApp(opts: { config?: Partial<Config>; log?: Logger } =
   await migrate({ exec: (s) => pg.exec(s), query: (s, p) => pg.query(s, p) });
   const db = drizzle(pg, { schema }) as unknown as Db;
   const app = await createApp(testConfig(opts.config), { db, log: opts.log });
+  app.get(AuthService).fetcher = async () => new Response(null);
   await app.init();
   await app.getHttpAdapter().getInstance().ready();
   return { app, db, pg };

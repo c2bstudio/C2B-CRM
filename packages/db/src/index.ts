@@ -15,6 +15,8 @@ export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,
   type StorageFetch, type StorageSetup, type VirusScan,
 } from './storage.js';
+export { credentialsKey, openCredential, razorpayCall, razorpaySays, razorpaySigned, razorpayWebhookSecret, runPaymentLinks, sealCredential, type RazorpayAnswer } from './razorpay.js';
+export { billingKeys, BillingTrouble, gatewayId, gatewayPlanId, noteSale, runBilling, runBillingRefunds, syncRefund, syncSubscription, syncTopUp, type BillingKeys, type Run } from './billing.js';
 export { pushKey, sendPushes, type PushKey } from './push.js';
 export { migrate, MIGRATIONS_DIR, type SqlRunner } from './migrate.js';
 export { createDb } from './client.js';
@@ -23,5 +25,5 @@ export { readText } from './answer.js';
 export { assertSafeConnection, connectionProblems, inspectConnection, type ConnectionReport } from './safety.js';
 // Query operators re-exported so every app uses this package's single copy of
 // drizzle-orm (two copies make column types incompatible).
-export { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
+export { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
 export type { SQL } from 'drizzle-orm';

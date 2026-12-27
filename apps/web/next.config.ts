@@ -5,6 +5,8 @@ const api = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
 const dev = process.env.NODE_ENV !== 'production';
 /** The bucket files are sent to, straight from the browser. */
 const storage = process.env.NEXT_PUBLIC_STORAGE_ORIGIN ? ` ${new URL(process.env.NEXT_PUBLIC_STORAGE_ORIGIN).origin}` : '';
+/** Cloudflare's check for bots, where it is set up. */
+const turnstile = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ? ' https://challenges.cloudflare.com' : '';
 /** Sentry's ingest host, when browser error tracking is configured. */
 const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUBLIC_SENTRY_DSN).origin : '';
 
@@ -16,7 +18,8 @@ const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUB
  */
 const csp = [
   "default-src 'self'",
-  `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}`,
+  `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}${turnstile}`,
+  `frame-src 'self'${turnstile}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",

@@ -28,6 +28,6 @@ export class IdPipe implements PipeTransform<unknown, string> {
   transform(value: unknown): string {
     const result = anyUuidParam.safeParse(value);
     if (!result.success) throw new NotFoundException({ error: { code: 'not_found', message: 'Not found' } });
-    return result.data;
+    return result.data.toLowerCase(); // as the database writes it
   }
 }

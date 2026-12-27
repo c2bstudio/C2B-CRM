@@ -1,15 +1,19 @@
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, invoices, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, desc, eq, ilike, inArray, invoices, isNotNull, isNull, newId, or, paymentLinks, paymentRefunds, payments, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals,
   type CreateInvoiceInput, type Invoice, type InvoiceItem, type InvoicePage, type InvoiceStatus, type ListInvoicesQuery, type UpdateInvoiceInput,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
-import { assertCan } from '../permissions.js';
+import { PaymentsService } from '../payments/payments.service.js';
+import { assertCan, can } from '../permissions.js';
 import { contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
 
 const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
+class RefundUnconfirmed extends ConflictException {
+  constructor() { super({ error: { code: 'refund_unconfirmed', message: 'Razorpay has not confirmed a refund that was written down here. Connect the Razorpay account it was made in, and void the invoice once the money has gone back.' } }); }
+}
 const locked = () => new ConflictException({ error: { code: 'invoice_locked', message: 'An issued invoice cannot be changed. Void it and make a new one.' } });
 const quoteNotFound = () => new BadRequestException({ error: { code: 'quote_not_found', message: 'That proposal is not in this workspace' } });
 
@@ -17,7 +21,7 @@ const columns = {
   id: invoices.id, fy: invoices.fy, seq: invoices.seq, title: invoices.title, contactId: invoices.contactId,
   quoteId: invoices.quoteId, projectId: invoices.projectId, retainerId: invoices.retainerId, status: invoices.status, currency: invoices.currency,
   items: invoices.items, subtotalPaise: invoices.subtotalPaise, taxPaise: invoices.taxPaise, totalPaise: invoices.totalPaise,
-  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, template: invoices.template, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
+  notes: invoices.notes, dueOn: invoices.dueOn, placeOfSupply: invoices.placeOfSupply, template: invoices.template, paidPaise: invoices.paidPaise, refundedPaise: invoices.refundedPaise, issuedAt: invoices.issuedAt, paidAt: invoices.paidAt, voidedAt: invoices.voidedAt,
   createdAt: invoices.createdAt, updatedAt: invoices.updatedAt, revision: invoices.revision,
 };
 type Row = Pick<typeof invoices.$inferSelect, keyof typeof columns>;
@@ -37,7 +41,7 @@ const CONTENT = ['title', 'contactId', 'currency', 'items', 'dueOn', 'placeOfSup
 
 /** The steps an invoice may take, as in the database trigger. */
 const STEPS: Record<InvoiceStatus, readonly InvoiceStatus[]> = {
-  draft: ['sent'], sent: ['paid', 'void'], paid: ['sent'], void: [],
+  draft: ['sent'], sent: ['paid', 'void'], paid: ['sent', 'void'], void: [],
 };
 const STATUS_WORD: Record<InvoiceStatus, string> = { draft: 'a draft', sent: 'issued', paid: 'paid', void: 'void' };
 const AUDIT: Record<InvoiceStatus, string> = { draft: 'invoice.updated', sent: 'invoice.issued', paid: 'invoice.paid', void: 'invoice.voided' };
@@ -54,6 +58,7 @@ export class InvoicesService {
   constructor(
     @Inject(DB) private readonly db: Db,
     private readonly auth: AuthService,
+    private readonly payments: PaymentsService,
   ) {}
 
   async list(ctx: AuthContext, query: ListInvoicesQuery): Promise<InvoicePage> {
@@ -195,7 +200,7 @@ export class InvoicesService {
     assertCan(ctx.role, 'contacts.write');
     const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)) as UpdateInvoiceInput;
     if (!Object.keys(changes).length) return this.get(ctx, id);
-    return this.inTenant(ctx, async (tx) => {
+    const change = () => this.inTenant(ctx, async (tx) => {
       const [current] = await tx.select(columns).from(invoices)
         .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
       if (!current) throw notFound();
@@ -210,12 +215,34 @@ export class InvoicesService {
         if (onlyStatus && edits.status === from) return toInvoice(current);
         throw new ConflictException({ error: { code: 'invoice_changed', message: 'This invoice changed since you opened it. Reload to see the latest.' } });
       }
-      // Marking a paid invoice unpaid clears its payment: only from a page that shows the current version.
-      if (from === 'paid' && to === 'sent' && expectedRevision === undefined && expectedUpdatedAt === undefined) {
-        throw new ConflictException({ error: { code: 'invoice_changed', message: 'Reload the invoice before marking it unpaid.' } });
-      }
-      if (to !== from && !STEPS[from].includes(to)) {
+      // A paid one can be voided only when payments were recorded and all of it went back, which the check below makes sure of.
+      if (to !== from && (!STEPS[from].includes(to) || (from === 'paid' && to === 'void' && !current.paidPaise))) {
         throw new ConflictException({ error: { code: 'invoice_status_step', message: `An invoice that is ${STATUS_WORD[from]} cannot become ${STATUS_WORD[to]}` } });
+      }
+      // Marking a paid invoice unpaid clears its payment: only from a page that shows the current version. Voiding it is as final.
+      if (from === 'paid' && to !== 'paid' && expectedRevision === undefined && expectedUpdatedAt === undefined) {
+        throw new ConflictException({ error: { code: 'invoice_changed', message: 'Reload the invoice before changing its status.' } });
+      }
+      if (from === 'paid' && to === 'sent' && current.paidPaise > 0 && current.paidPaise >= current.totalPaise) {
+        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Its payments cover this invoice. Remove a payment to make it owed again.' } });
+      }
+      // Before the amounts are compared: one that was written down may be put right.
+      if (from !== to && to === 'void' && (await tx.select({ id: paymentRefunds.id }).from(paymentRefunds).innerJoin(payments, and(eq(payments.workspaceId, paymentRefunds.workspaceId), eq(payments.id, paymentRefunds.paymentId)))
+        .where(and(eq(payments.invoiceId, id), isNotNull(paymentRefunds.providerId), eq(paymentRefunds.verified, false))).limit(1)).length) {
+        throw new RefundUnconfirmed();
+      }
+      if (from !== to && to === 'void' && current.paidPaise > current.refundedPaise) {
+        throw new ConflictException({ error: { code: 'invoice_has_payments', message: 'Money came in for this invoice. Refund or remove its payments before voiding it.' } });
+      }
+      if (from !== to && to === 'void') {
+        const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, id), inArray(paymentLinks.state, ['making', 'open', 'cancelling', 'stuck']))).orderBy(sql`array_position(array['making', 'open', 'stuck', 'cancelling'], ${paymentLinks.state})`).limit(1);
+        if (live) {
+          throw new ConflictException({ error: { code: 'link_open', message: live.state === 'cancelling'
+            ? 'Razorpay is still closing the payment link of this invoice. Void it once the link is closed, usually within a minute. If it takes long, look in Settings whether Razorpay still accepts your keys.'
+            : live.state === 'stuck'
+              ? 'Razorpay did not let us cancel a payment link of this invoice, so the client may still be able to pay it. Its card below says what to do.'
+              : 'The client can still pay this invoice by its payment link. Cancel the link first, then void the invoice.' } });
+        }
       }
       if (from !== 'draft' && CONTENT.some((k) => changes[k] !== undefined)) throw locked();
       if (changes.contactId) await lockContact(tx, changes.contactId);
@@ -245,9 +272,15 @@ export class InvoicesService {
 
       set.revision = sql`${invoices.revision} + 1`;
       const [row] = await this.mapErrors(() => tx.update(invoices).set(set as Partial<typeof invoices.$inferInsert>).where(eq(invoices.id, id)).returning(columns));
-      const action = to === from ? 'invoice.updated' : from === 'paid' ? 'invoice.unpaid' : AUDIT[to];
+      const action = to === from ? 'invoice.updated' : from === 'paid' && to === 'sent' ? 'invoice.unpaid' : AUDIT[to];
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, action, meta, { type: 'invoice', id, diff: { fields: Object.keys(edits) } });
       return toInvoice(row!);
+    });
+    return change().catch(async (err: unknown) => {
+      // Only that keeps it from being voided. Correcting refunds is not for an API key, which may change invoices alone.
+      if (!(err instanceof RefundUnconfirmed) || ctx.keyId || !can(ctx.role, 'payments.write')) throw err;
+      await this.payments.confirmRefunds(ctx, id);
+      return change();
     });
   }
 

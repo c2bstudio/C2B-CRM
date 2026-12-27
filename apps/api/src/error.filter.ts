@@ -36,6 +36,14 @@ export class SafeErrorFilter implements ExceptionFilter {
       return;
     }
 
+    // A plan's limit or an unconfirmed address, refused by the database (migrations 0056, 0057), whose words are written for the user.
+    const limit = (err as { cause?: { code?: string; message?: string } }).cause;
+    const said = limit?.code === 'CP001' ? 'plan_limit' : limit?.code === 'CP002' ? 'confirm_email' : null;
+    if (said && limit?.message) {
+      reply.status(403).send({ error: { code: said, message: limit.message } });
+      return;
+    }
+
     const ref = req.id;
     // No-op unless Sentry is configured. The event is scrubbed in instrument.ts.
     Sentry.captureException(err, { tags: { requestId: ref, route: req.routeOptions?.url ?? 'unmatched' } });

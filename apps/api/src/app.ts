@@ -25,7 +25,8 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
   const app = await NestFactory.create<NestFastifyApplication>(
     AppModule.register(config, db),
     new FastifyAdapter({ trustProxy: TRUSTED_PROXIES, bodyLimit: 1_048_576, genReqId: requestId }),
-    { logger: new NestJsonLogger(logger) },
+    // The bytes as sent are kept too: Razorpay signs those.
+    { logger: new NestJsonLogger(logger), rawBody: true },
   );
   registerRequestLogging(app.getHttpAdapter().getInstance(), logger);
   // A mail app's "Unsubscribe" may come as a multipart form (RFC 8058). The address says it all, so the form is not read, and no other route takes one.
