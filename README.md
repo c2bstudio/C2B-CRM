@@ -71,7 +71,7 @@ Both regions belong to one AWS account. Should Amazon pause the whole account, p
 **Mail coming in.** Each workspace can make one address to forward mail to, and answer from it. Off until `INBOUND_EMAIL_DOMAIN` is set.
 
 1. Pick a subdomain used for nothing else, such as `in.example.com`, verify it in SES and point its MX record at `inbound-smtp.<region>.amazonaws.com`. The region must be one where SES receives mail, and the same as `AWS_REGION`.
-2. Make a private bucket (`INBOUND_EMAIL_BUCKET`, worker) that SES may write to, with a rule that deletes objects after 31 days: an email that could not be read is tried again for 30. The IAM user above may only read it (`s3:GetObject`).
+2. Make a private bucket (`INBOUND_EMAIL_BUCKET`, worker) that SES may write to, with a rule that deletes objects after 31 days: until then an email that could not be read is tried again, at least every six hours. The IAM user above may only read it (`s3:GetObject`).
 3. Make another SNS topic with signature version 2 (`SES_INBOUND_TOPIC_ARN`, API) and an active SES receipt rule for the whole domain: spam and virus scanning on, action "Deliver to S3" with that bucket and topic. Subscribe `https://<api>/v1/email/inbound` to the topic with raw message delivery off.
 4. Sending (above) has to work too. Once a day the worker mails a made-up address of that domain and reads it back from the bucket. Until that worked, and when it has not for two days, no workspace can make an address, and Settings, Inbox email says so. If it stays that way, look at the `mail.prove` and `mail.read` jobs in the worker's log.
 
@@ -83,9 +83,9 @@ People connect their own Google account for their calendar (booking pages) and t
 2. On the consent screen, add the scopes `calendar.freebusy`, `calendar.events.owned`, `gmail.readonly` and `gmail.send`.
 3. `gmail.readonly` is a restricted scope: before people outside your test list can connect, Google must verify the app, with a yearly security assessment.
 
-The worker looks for new mail about every 25 seconds. Only mail with people who are contacts or leads comes in, and answers from people someone wrote to from the inbox, unless the owner of the mailbox chooses all of it. The rest of a thread stays in Gmail.
+The worker looks for new mail about every 25 seconds. Only mail with people who are contacts or leads comes in, and answers from people someone wrote to from the inbox, unless the owner of the mailbox chooses all of it. The rest of a thread stays in Gmail, also when such a person is in copy.
 
-When someone disconnects Google, becomes a viewer or leaves, new mail and busy times stop at once. Meetings that were cancelled or passed to someone else are still taken out of that calendar, for which the token is kept for at most two days; meetings that are still theirs stay in it. Connecting another account moves the coming meetings to the new calendar. We do not revoke our access at Google, as that would end it in the person's other workspaces too: they can at `myaccount.google.com/connections`.
+When someone disconnects Google, becomes a viewer or leaves, new mail and busy times stop at once. What was being asked of Google at that moment is waited for, up to twelve seconds; a large email can take longer and still go. For two days (and at most an hour more) the token is kept to take meetings out of that calendar that are cancelled, passed to someone else, or moved because the person connected another account. After that the old events stay. The coming meetings go into the new calendar; connected within those two days they get a new Meet link, later they keep the one they had. We do not revoke our access at Google, as that would end it in the person's other workspaces too: they can at `myaccount.google.com/connections`.
 
 ### Files
 

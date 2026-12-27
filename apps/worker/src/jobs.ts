@@ -121,7 +121,7 @@ export const scheduledJobs: ScheduledJob[] = [
         return boxes + mail.read;
       });
       // Amazon took these for us: nobody else will tell that they are not in the inbox.
-      if (failed) throw new Error(`${failed} times an email to a workspace could not be read; it is tried again for thirty days`);
+      if (failed) throw new Error(`${failed} times an email to a workspace could not be read; it is tried again for as long as the bucket keeps it`);
       return `read ${read} mailboxes and emails`;
     },
   },
@@ -143,8 +143,9 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Every hour: it also ends the keys kept for cleaning up a calendar, when Google is no longer set up here.
     name: 'mail.sweep',
-    cron: '11 4 * * *',
+    cron: '11 * * * *',
     async run(db) {
       const res = (await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
       return `gave up on ${res.rows[0]?.removed ?? 0} emails that could not be read`;

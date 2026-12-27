@@ -330,11 +330,92 @@ it('still takes out what was cancelled just before Google was disconnected, and 
   await as(a, (tx) => tx.delete(googleAccounts));
   trouble = 'down';
   await run();
-  expect(await leftovers()).toBe(1); // the other is still theirs, so its key is not kept
+  expect(await leftovers()).toBe(2);
   trouble = null;
   await pg.query('update calendar_leftovers set next_at = now()');
   await run();
-  expect([first.get(key(gone))!.status, first.get(key(stays))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 0]);
+  expect([first.get(key(gone))!.status, first.get(key(stays))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 1]);
+  // The other is still theirs, and is remembered: cancelled a day later it comes out as well.
+  await pg.query("update calendar_leftovers set created_at = now() - interval '1 day'");
+  await run();
+  await cancel(stays);
+  await run();
+  expect([first.get(key(stays))!.status, await leftovers()]).toEqual(['cancelled', 0]);
+});
+
+it('takes a meeting out of the first calendar also when another is connected a while later, and forgets what is over', async () => {
+  await clean();
+  const [moves, over] = [await make(`${day(5)}T10:00:00Z`), await make(`${day(5)}T11:00:00Z`)];
+  await run();
+  await as(a, (tx) => tx.delete(googleAccounts));
+  await run();
+  await pg.query("update bookings set starts_at = now() - interval '2 hours', ends_at = now() - interval '1 hour' where id = $1", [over]);
+  await connect(a, 'other@g.test', 'refresh-2');
+  await run();
+  await run();
+  expect([first.get(key(moves))!.status, second.get(key(moves))!.status, first.get(key(over))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 'confirmed', 0]);
+});
+
+it.each(['refused', 'expired'])('gives a meeting a link of its own when the old event cannot be taken out: %s', async (how) => {
+  await clean();
+  const id = await make(`${day(5)}T10:00:00Z`);
+  await run();
+  await as(a, (tx) => tx.delete(googleAccounts));
+  const link = async () => (await one<{ meet_url: string | null }>(`select meet_url from bookings where id = '${id}'`)).meet_url;
+  const old = await link();
+  expect(old).not.toBeNull();
+  await connect(a, 'other@g.test', 'refresh-2');
+  if (how === 'expired') {
+    await pg.query("update calendar_leftovers set created_at = now() - interval '49 hours'");
+    await pg.query('select channel_event_sweep()'); // the worker does this also without Google
+  } else {
+    const [l] = (await pg.query<{ lease: number; account_id: string }>('select * from calendar_leftover_claim(10)')).rows;
+    await pg.query("select calendar_leftover_done($1, $2, $3, 'refused')", [id, l!.account_id, l!.lease]);
+  }
+  expect([await link(), await leftovers()]).toEqual([null, 0]);
+  await due();
+  await run();
+  expect([await link(), second.get(key(id))!.status]).toEqual(['https://meet.google.com/abc-defg-hij', 'confirmed']);
+});
+
+it('keeps the link of a meeting whose old event stays, and of one that is someone else’s', async () => {
+  await clean();
+  const [stays, passed] = [await make(`${day(5)}T10:00:00Z`), await make(`${day(5)}T11:00:00Z`)];
+  await run();
+  // Passed on and written by the new host while the old event still has to come out.
+  await pg.query('update bookings set owner_id = null where id = $1', [passed]);
+  await pg.query("update bookings set meet_url = 'https://meet.google.com/new-host' where id = $1", [passed]);
+  await as(a, (tx) => tx.delete(googleAccounts));
+  await run();
+  await pg.query("update calendar_leftovers set created_at = now() - interval '49 hours'");
+  await run();
+  expect(await leftovers()).toBe(0);
+  expect(await one<{ n: number }>('select count(*)::int as n from bookings where meet_url is not null')).toEqual({ n: 2 });
+  expect(first.get(key(stays))!.status).toBe('confirmed');
+});
+
+it('asks before every request, and disconnecting hears of the one that is out', async () => {
+  await clean();
+  const id = await make(`${day(5)}T10:00:00Z`);
+  await run();
+  await pg.query("update calendar_events set due = true, next_at = now() - interval '1 second'");
+  const out = () => as(a, async (tx) => ((await tx.execute(sql`select * from webhook_calls_out(null, null)`)) as unknown as { rows: unknown[] }).rows.length);
+  // Google forgot the first token, and the calendar goes while a new one is fetched.
+  const asked: string[] = [];
+  const seen: number[] = [];
+  const slow = (async (input: string, init: RequestInit) => {
+    if (String(input).includes('/calendars/')) {
+      asked.push(init.method!);
+      await as(a, (tx) => tx.delete(googleAccounts));
+      seen.push(await out());
+      return new Response('{}', { status: 401 });
+    }
+    return google(input, init);
+  }) as typeof fetch;
+  await runCalendar(db, setup, KEY, slow);
+  expect(asked).toEqual(['PATCH']); // not once more with the new token
+  expect(seen).toEqual([1]);
+  expect([await out(), first.get(key(id))!.status]).toEqual([0, 'confirmed']);
 });
 
 it('gives up what is left when Google refuses the key, and after two days', async () => {

@@ -108,7 +108,7 @@ function GoogleSettings() {
     try { setAccount(await work()); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const update = (body: UpdateGoogleInput, ask: string | null = null) => change(ask, async () => (await api<Mine>('/v1/google', { method: 'PATCH', body })).account);
-  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Meetings that are still on stay in your calendar, but later changes do not reach it. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
+  const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Meetings that are still on stay in your calendar, but later changes do not reach it. An email that is being sent this very moment may still go. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
   const off = busy || !features?.google;
 
   return (
@@ -174,7 +174,7 @@ function GoogleSettings() {
                 <>
                   <label className="flex items-start gap-3 text-sm"><input type="checkbox" className="mt-0.5 size-4 accent-primary" checked={account.mailAll} disabled={busy}
                     onChange={(e) => void update({ mailAll: e.target.checked }, e.target.checked ? 'Bring in mail with anyone? Everyone in this workspace can then read all of it, private mail too.' : null)} />
-                    <span><span className="font-medium">Bring in mail with anyone</span><br /><span className="text-muted-foreground">Otherwise only mail with people who are contacts or leads here, and answers from people you wrote to from the inbox.</span></span></label>
+                    <span><span className="font-medium">Bring in mail with anyone</span><br /><span className="text-muted-foreground">Otherwise only mail with people who are contacts or leads here, and what people you wrote to from the inbox write back.</span></span></label>
                   {account.calendar && <Button className="w-fit" variant="outline" disabled={busy} onClick={() => void update({ mail: false }, 'Turn Gmail off? New mail stops coming in. What is in the inbox stays.')}>Turn off</Button>}
                 </>
               ) : <Button className="w-fit" disabled={off} onClick={() => void connect({ calendar: account.calendar, mail: true })}>Turn on</Button>}

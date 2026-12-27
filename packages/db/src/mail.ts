@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { readBytes, readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
 import { sesId, type EmailPost, type EmailSetup } from './email.js';
-import { googleCall, GoogleRefused, GoogleTrouble, type GoogleAccount, type GoogleSetup } from './google.js';
+import { googleCall, GoogleRefused, GoogleStopped, GoogleTrouble, type GoogleAccount, type GoogleSetup } from './google.js';
 import { decodeWords, htmlToText, oneLine, readAddresses, readIds, readMail, tidyText, writeMail, type MailFile } from './mime.js';
 import { FILE_KINDS, putIncoming, readStored, type StorageSetup } from './storage.js';
 import { asJobRunner, type Db } from './tenant.js';
@@ -93,8 +93,8 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
       // Deleted since, or nothing anyone wrote to us.
       if (a.status === 404 || m.labelIds?.some((l) => ['DRAFT', 'SPAM', 'TRASH', 'CHAT'].includes(l))) return [];
       const h = headersOf(m);
-      const people = ['from', 'to', 'cc', 'reply-to'].flatMap((n) => readAddresses(h.get(n))).map((p) => p.email).filter((e) => e.toLowerCase() !== box.email.toLowerCase());
-      return [{ id: m.id, thread: m.threadId, people: [...new Set(people)].slice(0, 100), ours: isSent(m) && markOf(h.get(MARK.toLowerCase())) !== null }];
+      const named = (names: string[]) => [...new Set(names.flatMap((n) => readAddresses(h.get(n))).map((p) => p.email).filter((e) => e.toLowerCase() !== box.email.toLowerCase()))].slice(0, 100);
+      return [{ id: m.id, thread: m.threadId, people: named(['from', 'to', 'cc', 'reply-to']), by: named(isSent(m) ? ['to', 'cc'] : ['from']), ours: isSent(m) && markOf(h.get(MARK.toLowerCase())) !== null }];
     })).flat();
     if (!heads.length) return;
     const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from mail_wanted(${box.id}::uuid, ${JSON.stringify(heads)}::jsonb)`))) as unknown as { rows: { id: string }[] };
@@ -277,10 +277,9 @@ async function sendOne(setup: MailSetup, email: EmailSetup | null, m: Out, post:
   const subject = m.refs.length && !/^re:/i.test(m.subject) ? `Re: ${m.subject}` : m.subject || '(no subject)';
   const common = { to: { name: m.to_name, email: m.to_email }, subject, refs: m.refs.toReversed(), text: m.body, files, headers: { [MARK]: m.id } };
   if (m.account_id && m.refresh_token && setup.google && setup.key) {
-    const account: GoogleAccount = { id: m.account_id, refresh_token: m.refresh_token };
+    const account: GoogleAccount = { id: m.account_id, refresh_token: m.refresh_token, still };
     const raw = writeMail({ ...common, from: { name: m.author, email: m.mailbox }, messageId: `<${m.id}@${m.mailbox.split('@')[1]}>` });
     const thread = m.thread ? { threadId: m.thread } : {};
-    if (!(await still())) return GONE;
     // Files go by the way that takes 35 MB; the plain one takes far less.
     const a = await googleCall(setup.google, setup.key, account, 'POST', files.length ? `${GMAIL.replace('/gmail/', '/upload/gmail/')}/messages/send?uploadType=multipart` : `${GMAIL}/messages/send`,
       files.length ? { type: `multipart/related; boundary=${m.id}`, bytes: Buffer.concat([
@@ -331,6 +330,7 @@ export async function sendAnswers(db: Db, setup: MailSetup, email: EmailSetup | 
     const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select mail_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
     const r = await sendOne(setup, email, m, post, still).catch(async (err: unknown): Promise<Sent> => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${m.account_id}::uuid, ${m.refresh_token})`));
+      if (err instanceof GoogleStopped) return GONE;
       // Never twice: when it may have gone, a person decides. If it did, Gmail tells us and it turns to sent by itself.
       if (err instanceof GoogleTrouble && err.unsure) return { result: 'failed', error: UNSURE };
       return { result: 'retry', error: err instanceof GoogleRefused ? 'Google no longer lets us in. Connect it again in Settings.' : 'It could not be sent right now.' };

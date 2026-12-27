@@ -70,7 +70,10 @@ export async function googleExchange(setup: GoogleSetup, code: string, verifier:
   return { email: said.email, refreshToken: body.refresh_token, accessToken: body.access_token, allowed: (['calendar', 'mail'] as const).filter((u) => SCOPES[u].every((s) => scopes.has(s))) };
 }
 
-export interface GoogleAccount { id: string; refresh_token: Uint8Array }
+/** Our side ended this while it was in hand. */
+export class GoogleStopped extends GoogleTrouble {}
+/** `still`, where given, is asked right before every request: disconnecting may have come in between, also while a token was fetched. */
+export interface GoogleAccount { id: string; refresh_token: Uint8Array; still?: () => Promise<boolean> }
 /** Access tokens last an hour; each is used for up to 50 minutes by this process. */
 const tokens = new Map<string, { of: string; token: string; until: number }>();
 async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccount, go: typeof fetch): Promise<string> {
@@ -92,12 +95,13 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
 export interface RawBody { type: string; bytes: Buffer }
 interface Answer { status: number; body: Record<string, unknown> }
 const call = (setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, path: string, body: object | undefined, go: typeof fetch): Promise<Answer> =>
-  googleCall(setup, key, account, method, `https://www.googleapis.com/calendar/v3/${path}`, body, go);
+  googleCall(setup, key, account, method, `https://www.googleapis.com/calendar/v3/${path}`, body, go, 10_000);
 /** One call as this person. */
 export async function googleCall(setup: GoogleSetup, key: Buffer, account: GoogleAccount, method: string, url: string, body: object | RawBody | undefined, go: typeof fetch, ms = 15_000): Promise<Answer> {
   const raw = body && 'bytes' in body ? body as RawBody : null;
   for (let again = false; ; again = true) {
     const token = await accessToken(setup, key, account, go);
+    if (account.still && !(await account.still())) throw new GoogleStopped('No longer connected');
     let res: Response;
     let text: string;
     try {
@@ -148,8 +152,8 @@ const WRITE_WITHIN = 60_000;
 const eventId = (booking: string) => booking.replaceAll('-', '');
 
 /** Takes a meeting out of a calendar; its visitor hears so from Google. False: try again. */
-async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'booking_id' | 'account_id' | 'refresh_token'>, there: boolean, go: typeof fetch): Promise<boolean> {
-  const account = { id: d.account_id, refresh_token: d.refresh_token };
+async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'booking_id' | 'account_id' | 'refresh_token'>, there: boolean, go: typeof fetch, still?: () => Promise<boolean>): Promise<boolean> {
+  const account: GoogleAccount = { id: d.account_id, refresh_token: d.refresh_token, still };
   const at = `calendars/primary/events/${eventId(d.booking_id)}`;
   if (!there) {
     // Never written as far as we know, but an answer may have been lost.
@@ -160,13 +164,11 @@ async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'bookin
 }
 
 async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch, taken: number, still: () => Promise<boolean>): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
-  const account = { id: d.account_id, refresh_token: d.refresh_token };
+  const account: GoogleAccount = { id: d.account_id, refresh_token: d.refresh_token, still };
   const id = eventId(d.booking_id);
   const at = `calendars/primary/events/${id}`;
-  // Disconnected or turned off since it was taken in hand: what should happen now is worked out anew.
-  if (!(await still())) return { result: 'retry', there: d.there, meet: null };
   if (!d.wanted) {
-    return (await removeEvent(setup, key, d, d.there, go)) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
+    return (await removeEvent(setup, key, d, d.there, go, still)) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
   }
   if (Date.now() - taken > WRITE_WITHIN) return { result: 'retry', there: d.there, meet: null };
   // Google mails this to an address a visitor typed, which may be anyone's: only the name of what they wrote goes along, and no link in it.

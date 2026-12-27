@@ -318,10 +318,10 @@ it('takes mail for the workspace’s own address and answers from it', async () 
   // The team is told, and it stays for as long as the bucket keeps it.
   const waiting = async (w: typeof a) => ((await as(w, (tx) => tx.execute(sql`select mail_waiting() as n`))) as unknown as { rows: { n: number }[] }).rows[0]!.n;
   expect(await waiting(a)).toBe(0);
-  await pg.query("update channel_events set created_at = now() - interval '29 days'");
+  await pg.query("update channel_events set created_at = now() - interval '31 days'");
   await pg.query('select channel_event_sweep()');
   expect([await waiting(a), await waiting(b)]).toEqual([1, 0]);
-  await pg.query("update channel_events set created_at = now() - interval '31 days'");
+  await pg.query("update channel_events set created_at = now() - interval '33 days'");
   await pg.query('select channel_event_sweep()');
   expect(await waiting(a)).toBe(0);
   // The Message-ID is the sender's to choose: another email with one we had is another email.
@@ -436,8 +436,9 @@ it('brings in answers from people we wrote to, and not the rest of their thread'
   put('n1', { thread, from: 'Nina <NINA@else.test>', subject: 'Re: Hello Nina' });
   put('n2', { thread, from: 'Her lawyer <law@else.test>', subject: 'Re: Hello Nina' });
   put('n3', { from: 'nina@else.test', subject: 'Another matter' });
-  await sync(3);
-  expect(await all("select external_id from messages where external_id = any (array['me@g.test:n1', 'me@g.test:n2', 'me@g.test:n3'])")).toEqual([{ external_id: 'me@g.test:n1' }]);
+  put('n4', { thread, from: 'Her lawyer <law@else.test>', extra: [['Cc', 'nina@else.test']], subject: 'Re: Hello Nina' });
+  await sync(4);
+  expect(await all("select external_id from messages where external_id = any (array['me@g.test:n1', 'me@g.test:n2', 'me@g.test:n3', 'me@g.test:n4'])")).toEqual([{ external_id: 'me@g.test:n1' }]);
 });
 
 it('does not send what was in hand when the mailbox was turned off', async () => {
@@ -459,6 +460,22 @@ it('does not send what was in hand when the mailbox was turned off', async () =>
   await send();
   expect(await message(m)).toMatchObject({ delivery: 'failed', error: 'That mailbox is no longer connected.' });
   expect(sent).toHaveLength(before);
+});
+
+it('sends nothing that waited in a mailbox someone else connects', async () => {
+  const [conv] = await all<{ id: string }>("select id from conversations where subject = 'Hello Nina'");
+  const connect = (id: string) => as(a, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${a.workspaceId}, ${a.ownerId}, 'me@g.test', ${sealCredential(KEY, googleOwner(id), 'refresh-1')}, false, true)`));
+  await connect(newId());
+  const [waits, out] = [await answer(conv!.id, 'Still waiting'), await answer(conv!.id, 'On its way')];
+  await pg.query('update messages set sending = true where id = $1', [out]);
+  await pg.query('delete from google_accounts');
+  await connect(newId());
+  expect(await message(waits)).toMatchObject({ delivery: 'failed', error: 'The mailbox was disconnected before this was sent.' });
+  expect((await message(out)).error).toMatch(/do not know whether/);
+  const before = sent.length;
+  await send();
+  expect(sent).toHaveLength(before);
+  await pg.query('delete from google_accounts');
 });
 
 it('counts trying again as another email of that day', async () => {

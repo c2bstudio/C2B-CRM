@@ -2331,6 +2331,23 @@ export const calendarLeftovers = pgTable('calendar_leftovers', {
   index('idx_calendar_leftovers_account').on(t.accountId),
 ]);
 
+/** What a worker is asking of another service right now with an account someone connected. Neither the account nor the item is a link: they can be gone meanwhile. */
+export const accountCalls = pgTable('account_calls', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  workspaceId: uuid('workspace_id').notNull(),
+  accountId: uuid('account_id').notNull(),
+  itemId: uuid('item_id').notNull(),
+  kind: text('kind').notNull(),
+  until: ts('until').notNull(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'account_calls_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('account_calls_kind_check', sql`kind = any (array['calendar', 'mail'])`),
+  unique('uq_account_calls_ws_id').on(t.workspaceId, t.id),
+  unique('uq_account_calls_item').on(t.accountId, t.itemId),
+  index('idx_account_calls_until').on(t.workspaceId, t.until),
+]);
+
 /** The address a workspace's mail is forwarded to. */
 export const mailAddresses = pgTable('mail_addresses', {
   workspaceId: uuid('workspace_id').primaryKey(),
@@ -2415,5 +2432,5 @@ export const tables = {
   emails, emailSuppressions, passwordResets, emailVerifications, files, fileRemovals, documentSettings,
   paymentAccounts, paymentLinks, payments, paymentRefunds, paymentRefundsEarly,
   plans, billingState, subscriptions, gatewayPlans, wallets, creditLedger, walletTopUps, billingCharges,
-  googleAccounts, calendarBusy, calendarEvents, calendarLeftovers,
+  googleAccounts, calendarBusy, calendarEvents, calendarLeftovers, accountCalls,
 };

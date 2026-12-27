@@ -247,7 +247,7 @@ create function mail_read(p_account uuid, p_lease integer, p_history text, p_pag
       where g.id = p_account and g.mail_lease = p_lease and g.mail
   $$;
 
-/** Which of these messages belong in the inbox: [{id, thread, people: [address], ours}] in, ids out. One already there does not, unless its Message-ID is still to be learnt. */
+/** Which of these messages belong in the inbox: [{id, thread, people: [address], by: [address], ours}] in, ids out. `by`: who wrote it, or who the owner wrote to. One already there does not, unless its Message-ID is still to be learnt. */
 create function mail_wanted(p_account uuid, p_messages jsonb) returns table (id text)
   language sql stable security definer
   set search_path = public, pg_temp
@@ -255,9 +255,9 @@ create function mail_wanted(p_account uuid, p_messages jsonb) returns table (id 
     select m ->> 'id' from google_accounts g cross join jsonb_array_elements(p_messages) m
     where g.id = p_account and not exists (select from messages x where x.workspace_id = g.workspace_id and x.external_id = lower(g.email::text) || ':' || (m ->> 'id') and x.rfc_id is not null)
       and (g.mail_all or (m ->> 'ours')::boolean
-        -- An answer to what was written from here, by whom or to whom it was written: not the rest of that thread.
+        -- An answer by someone who was written to from here, or what the owner wrote to them: not what others wrote with them in copy.
         or exists (select from conversations c join messages x on x.workspace_id = c.workspace_id and x.conversation_id = c.id
-          where c.workspace_id = g.workspace_id and c.account_id = g.id and c.thread_key = m ->> 'thread' and x.to_email in (select p::citext from jsonb_array_elements_text(m -> 'people') p))
+          where c.workspace_id = g.workspace_id and c.account_id = g.id and c.thread_key = m ->> 'thread' and x.to_email in (select p::citext from jsonb_array_elements_text(m -> 'by') p))
         or exists (select from contacts c where c.workspace_id = g.workspace_id and c.deleted_at is null and c.email in (select p::citext from jsonb_array_elements_text(m -> 'people') p))
         or exists (select from leads l where l.workspace_id = g.workspace_id and l.deleted_at is null and l.email in (select p::citext from jsonb_array_elements_text(m -> 'people') p)))
   $$;
@@ -275,12 +275,17 @@ create function mail_topic(p_subject text) returns text
   language sql immutable
   as $$ select btrim(regexp_replace(lower(coalesce(p_subject, '')), '^(\s*(re|fw|fwd)\s*:)+', '')) $$;
 
-/** A mailbox that is connected again goes on in the conversations it had. */
+/** A mailbox that is connected again goes on in the conversations it had. What still waited there is not sent: it was written before, maybe by someone else's leave. */
 create function mail_again() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 begin
+  -- The emails first, as noting how one went takes them in that order.
+  update messages m set delivery = 'failed', sending = false,
+      error = case when m.sending then 'We do not know whether this was sent. Look in your sent mail before trying again.' else 'The mailbox was disconnected before this was sent.' end
+    from conversations c where c.workspace_id = new.workspace_id and c.channel = 'email' and c.account_id is null and c.mailbox = new.email
+      and m.workspace_id = c.workspace_id and m.conversation_id = c.id and m.delivery = 'queued';
   update conversations c set account_id = new.id
     from (select distinct on (x.thread_key) x.id from conversations x where x.workspace_id = new.workspace_id and x.channel = 'email' and x.account_id is null
         and x.mailbox = new.email and x.thread_key is not null order by x.thread_key, x.last_message_at desc) had
@@ -432,14 +437,39 @@ create function mail_out_claim(p_limit integer) returns table (id uuid, workspac
       left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
   $$;
 
-/** Whether a try is still ours to make: asked right before the mail goes, as the mailbox may have been disconnected since. */
+/** Whether a try is still ours to make: asked right before each request, as the mailbox may have been disconnected since. As calendar_still(). */
 create function mail_out_still(p_id uuid, p_lease integer, p_account uuid) returns boolean
-  language sql volatile security definer
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-    select exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
-      left join google_accounts g on g.workspace_id = c.workspace_id and g.id = c.account_id
-      where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and c.account_id is not distinct from p_account and (p_account is null or (g.mail and not g.broken)))
+declare
+  ws uuid;
+begin
+  perform from google_accounts g where g.id = p_account and g.mail and not g.broken for share;
+  if not found and p_account is not null then return false; end if;
+  -- Looked up after the account is held.
+  select m.workspace_id into ws from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
+    where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and c.account_id is not distinct from p_account;
+  if not found then return false; end if;
+  if p_account is not null then
+    insert into account_calls (workspace_id, account_id, item_id, kind, until) values (ws, p_account, p_id, 'mail', now() + interval '95 seconds')
+      on conflict (account_id, item_id) do update set until = excluded.until;
+  end if;
+  return true;
+end $$;
+
+/** As before, and also what is being asked of Google for an account that is gone or turned off: every way out of a workspace waits for both. */
+create or replace function webhook_calls_out(p_webhook uuid, p_claims uuid[]) returns setof uuid
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select d.claim from webhook_deliveries d join webhooks h on h.workspace_id = d.workspace_id and h.id = d.webhook_id
+      where d.workspace_id = app_workspace_id() and d.claim is not null and d.next_at > now()
+        and case when p_claims is not null then d.claim = any (p_claims) when p_webhook is not null then h.id = p_webhook else not h.active or d.status <> 'pending' end
+    union all
+    select c.id from account_calls c where c.workspace_id = app_workspace_id() and c.until > now()
+      and case when p_claims is not null then c.id = any (p_claims)
+        else p_webhook is null and not exists (select from google_accounts g where g.workspace_id = c.workspace_id and g.id = c.account_id and case c.kind when 'mail' then g.mail else g.calendar end) end
   $$;
 
 /** How it went: 'sent', 'failed' (for good) or 'retry' (for about an hour). Used by every channel. */
@@ -451,6 +481,7 @@ declare
   m messages;
   waits interval[] := array['30 seconds', '2 minutes', '10 minutes', '20 minutes', '30 minutes'];
 begin
+  delete from account_calls c where c.item_id = p_id and c.kind <> 'calendar';
   select * into m from messages x where x.id = p_id for update;
   -- Our own mail can come back from Gmail before we hear that it went.
   if not found or m.lease <> p_lease or m.delivery <> 'queued' then return; end if;
@@ -550,7 +581,7 @@ create function channel_event_claim(p_kind text, p_limit integer) returns table 
     update channel_events e set lease = e.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(e.lease, 8)))
       from due where e.id = due.id returning e.id, e.workspace_id, e.payload, e.lease
   $$;
-/** Read. One that cannot be read is tried for as long as the bucket keeps it: some thirty days. */
+/** Read. One that cannot be read is tried for as long as the bucket keeps it: 31 days, and a day for Amazon to clear it. */
 create function channel_event_done(p_id uuid, p_lease integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -561,10 +592,11 @@ create function channel_event_sweep() returns integer
   as $$
 declare n integer;
 begin
-  delete from channel_events e where e.created_at < now() - interval '30 days';
+  delete from channel_events e where e.created_at < now() - interval '32 days';
   get diagnostics n = row_count;
   -- Also when Google was turned off on this server: no token is kept for longer than it is of use.
-  delete from calendar_leftovers x where x.created_at < now() - interval '2 days';
+  perform calendar_leftover_sweep();
+  delete from account_calls c where c.until < now();
   return n;
 end $$;
 /** How many emails to this workspace came in that we could not read yet. */

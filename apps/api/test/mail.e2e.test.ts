@@ -100,6 +100,10 @@ it('sends from the workspace’s address and from a person’s own, once', async
   expect([(await about({ leadId: first })).lead?.id, (await about({})).lead?.id]).toEqual([first, latest]);
   for (const over of [{ leadId: newId() }, { contactId: contact.id }, { leadId: first, to: 'else@new.test' }]) expect((await about(over)).error?.code, JSON.stringify(over)).toBe('not_found');
   expect((await call('POST', '/v1/mail', email({ leadId: first, contactId: contact.id }))).statusCode).toBe(400);
+  // Asked again it is the same email only for the same person.
+  const again = email({ to: 'same@new.test', leadId: first });
+  for (const [over, code] of [[{}, 201], [{}, 200], [{ leadId: latest }, 409], [{ leadId: undefined, contactId: contact.id }, 409], [{ leadId: undefined }, 200]] as const)
+    expect((await call('POST', '/v1/mail', { ...again, ...over })).statusCode, JSON.stringify(over)).toBe(code);
 
   // A colleague reads it, and cannot answer from someone else's mailbox.
   const own = email({ from: 'mine', subject: 'From me' });

@@ -65,11 +65,12 @@ export class MailService {
     const created = await this.inTenant(ctx, async (tx) => {
       // The same email sent again, also at the same moment, is one email.
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('compose:' || ${input.id.toLowerCase()}, 0))`);
-      const [had] = await tx.select({ subject: conversations.subject, account: conversations.accountId, to: messages.toEmail, fileIds: messages.fileIds, body: messages.body, authorId: messages.authorId }).from(conversations)
+      const [had] = await tx.select({ subject: conversations.subject, contactId: conversations.contactId, leadId: conversations.leadId, account: conversations.accountId, to: messages.toEmail, fileIds: messages.fileIds, body: messages.body, authorId: messages.authorId }).from(conversations)
         .leftJoin(messages, and(eq(messages.conversationId, conversations.id), eq(messages.id, input.messageId))).where(eq(conversations.id, input.id));
       if (had) {
         if (had.subject !== subject || had.body !== body || had.authorId !== ctx.userId || had.to?.toLowerCase() !== input.to.toLowerCase()
-          || (had.account !== null) !== (input.from === 'mine') || had.fileIds?.join() !== input.fileIds.join()) throw idTaken();
+          || (had.account !== null) !== (input.from === 'mine') || had.fileIds?.join() !== input.fileIds.join()
+          || (input.contactId && input.contactId !== had.contactId) || (input.leadId && input.leadId !== had.leadId)) throw idTaken();
         return false;
       }
       const account = input.from === 'mine' ? await this.mailbox(tx) : null;

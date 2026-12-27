@@ -1,9 +1,11 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, expect, it, vi } from 'vitest';
+import type { PGlite } from '@electric-sql/pglite';
 import { newId } from '@c2b/db';
 import type { BookingPage, NotificationList } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
+let pg: PGlite;
 let app: NestFastifyApplication;
 let ip = 0;
 const call = (method: 'GET' | 'POST' | 'DELETE', url: string, body?: object, token = owner) =>
@@ -38,7 +40,7 @@ beforeAll(async () => {
   vi.stubEnv('GOOGLE_CLIENT_ID', 'client');
   vi.stubEnv('GOOGLE_CLIENT_SECRET', 'secret');
   vi.stubGlobal('fetch', google);
-  ({ app } = await testApp());
+  ({ app, pg } = await testApp());
   owner = await signUp('host');
   other = await signUp('elsewhere');
   const { inviteUrl } = (await call('POST', '/v1/invitations', { email: 'viewer@cal.test', role: 'viewer' })).json();
@@ -94,6 +96,14 @@ it('says when Google no longer lets us in, and goes on without it once disconnec
   expect(await times()).toEqual([]);
   expect((await call('GET', '/v1/google', undefined, other)).json().account.broken).toBe(true);
   expect(((await call('GET', '/v1/notifications?all=1', undefined, other)).json() as NotificationList).items).toMatchObject([{ kind: 'google_broken' }]);
-  expect((await call('DELETE', '/v1/google', undefined, other)).statusCode).toBe(204);
+  // A call to Google that is out at that moment is waited for before the answer.
+  const [g] = (await pg.query<{ id: string; workspace_id: string }>('select id, workspace_id from google_accounts where broken')).rows;
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, until) values ($1, $2, gen_random_uuid(), 'calendar', now() + interval '20 seconds')", [g!.workspace_id, g!.id]);
+  let answered = false;
+  const gone = call('DELETE', '/v1/google', undefined, other).then((r) => { answered = true; return r.statusCode; });
+  await new Promise((done) => setTimeout(done, 1200));
+  expect(answered).toBe(false);
+  await pg.query('delete from account_calls');
+  expect(await gone).toBe(204);
   expect((await times()).length).toBeGreaterThan(20);
 });

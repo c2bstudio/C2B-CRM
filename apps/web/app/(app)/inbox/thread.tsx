@@ -46,6 +46,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const picker = useRef<HTMLInputElement>(null);
   /** The same words sent again keep their id, so a lost answer never sends them twice. */
   const tried = useRef({ key: '', id: '' });
+  /** Files of replies we got no good answer for: any of those may have been saved, also when something else was sent since. */
+  const maybeSent = useRef(new Set<string>());
   /** Who the answer is for: the address on screen when it was begun, until the person was told it changed. */
   const writtenTo = useRef<string | null | undefined>(undefined);
   useEffect(() => {
@@ -144,7 +146,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   }
   /** Uploaded for this answer only, so it goes from the workspace's space as well. Not after a try that failed: the answer may have gone with it. */
   const takeOut = (f: StoredFile) => act(async () => {
-    if (!tried.current.key.includes(f.id)) await api(`/v1/files/${f.id}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
+    if (!maybeSent.current.has(f.id)) await api(`/v1/files/${f.id}`, { method: 'DELETE' }).catch((err: unknown) => { if (!(err instanceof ApiFailure && err.status === 404)) throw err; });
     setAttached((had) => had.filter((x) => x.id !== f.id));
   });
   const retry = (m: Message) => act(async () => {
@@ -162,11 +164,15 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     const fileIds = kind === 'reply' ? attached.map((f) => f.id) : [];
     const key = `${kind}:${text}:${named.join()}:${fileIds.join()}`;
     if (tried.current.key !== key) tried.current = { key, id: uuidv7() };
+    for (const f of fileIds) maybeSent.current.add(f);
     setBusy(true);
     setError(null);
     try {
       const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named, fileIds, ...(kind === 'reply' && conversation?.channel === 'email' && writtenTo.current && { to: writtenTo.current }) } });
-      if (kind === 'reply') setAttached([]);
+      if (kind === 'reply') {
+        setAttached([]);
+        maybeSent.current.clear();
+      }
       tried.current = { key: '', id: '' };
       atEnd.current = true;
       setMessages((had) => (had?.some((m) => m.id === message.id) ? had : [...(had ?? []), message]));

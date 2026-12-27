@@ -1984,8 +1984,8 @@ export const composeEmailInput = z.strictObject({
   /** Files from other conversations, to pass on. */
   fileIds: z._default(mailFiles, []),
   /** Whose page it was begun on: it goes with that one, also when others have the same address. */
-  contactId: z.optional(z.uuid({ error: 'Invalid id' })),
-  leadId: z.optional(z.uuid({ error: 'Invalid id' })),
+  contactId: z.optional(v7Id),
+  leadId: z.optional(v7Id),
 }).check(z.refine((v) => !(v.contactId && v.leadId), 'A contact or a lead, not both'));
 export type ComposeEmailInput = z.infer<typeof composeEmailInput>;
 /** The ways this workspace and you can use email here. */

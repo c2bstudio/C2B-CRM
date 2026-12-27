@@ -223,7 +223,7 @@ export class BookingsService {
     const place = `${when} (${b.timeZone.replaceAll('_', ' ')})`;
     const button = { label: 'Move or cancel', url: `${this.config.WEB_ORIGIN}/meeting/${id}#${this.token(id).toString('base64url')}` };
     const who = `${b.pageName} with ${b.host ? `${b.host}, ` : ''}${b.businessName}`;
-    const lines = [`Hi ${plainName(b.name)},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : b.meetSoon ? ['Where: a Google Meet call. The link is in the invitation from Google Calendar, and on the page below.'] : [])];
+    const lines = [`Hi ${plainName(b.name)},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : b.meetSoon ? [`Where: online. The Google Meet link comes in an invitation from Google Calendar, and on the page below. If none comes, ask ${b.host ?? b.businessName} where to meet.`] : [])];
     const off = b.status === 'cancelled';
     const subject = off ? `Cancelled: ${b.pageName}` : `Your meeting: ${b.pageName}, ${when}`;
     const content: EmailContent = off

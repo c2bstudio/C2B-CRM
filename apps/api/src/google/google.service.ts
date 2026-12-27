@@ -9,6 +9,7 @@ import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { mac, sameMac } from '../forms/opened.js';
 import { assertCan } from '../permissions.js';
+import { callsOut, callsOver } from '../public-api/calls-out.js';
 
 const STATE_MS = 10 * 60_000;
 
@@ -69,7 +70,7 @@ export class GoogleService {
     // Dropped, not revoked: Google would end everything this person allowed us, in their other workspaces too.
     if ((calendar && !grant.allowed.includes('calendar')) || (mail && !grant.allowed.includes('mail')))
       throw new BadRequestException({ error: { code: 'google_scopes', message: 'Tick every box on Google’s page: each is needed for what you picked.' } });
-    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+    const calls = await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       await this.hold(tx, ctx);
       const [had] = await tx.select({ id: googleAccounts.id, email: googleAccounts.email, mail: googleAccounts.mail }).from(googleAccounts).for('update');
       // The same account keeps its place, and with it what is linked to it.
@@ -80,20 +81,22 @@ export class GoogleService {
           ...(mail && !had.mail && { mailHistory: null, mailPage: null }),
         }).where(eq(googleAccounts.id, had.id));
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id: had.id, diff: { fields: ['refreshToken', 'calendar', 'mail'] } });
-        return;
+        return callsOut(tx);
       }
       if (had) await tx.delete(googleAccounts).where(eq(googleAccounts.id, had.id));
       const id = newId();
       // In plain SQL: only these columns may be set.
       await tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${ctx.workspaceId}, ${ctx.userId}, ${grant.email}, ${sealCredential(key, googleOwner(id), grant.refreshToken)}, ${calendar}, ${mail})`);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.connected', meta, { type: 'google_account', id });
+      return callsOut(tx);
     });
+    await callsOver(this.db, ctx, calls);
     return this.mine(ctx);
   }
 
   async update(ctx: AuthContext, input: UpdateGoogleInput, meta: RequestMeta): Promise<{ account: GoogleConnection | null }> {
     assertCan(ctx.role, 'google.connect');
-    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+    const calls = await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       const [had] = await tx.select({ id: googleAccounts.id, calendar: googleAccounts.calendar, mail: googleAccounts.mail, mailAll: googleAccounts.mailAll }).from(googleAccounts).for('update');
       if (!had) throw new NotFoundException({ error: { code: 'not_found', message: 'Google is not connected' } });
       if (!(input.calendar ?? had.calendar) && !(input.mail ?? had.mail)) throw new BadRequestException({ error: { code: 'nothing_left', message: 'Disconnect Google instead' } });
@@ -103,17 +106,22 @@ export class GoogleService {
         ...(input.mailAll && !had.mailAll && { mailHistory: null, mailPage: null, mailNextAt: new Date() }),
       }).where(eq(googleAccounts.id, had.id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.updated', meta, { type: 'google_account', id: had.id, diff: { fields: Object.keys(input) } });
+      return callsOut(tx);
     });
+    await callsOver(this.db, ctx, calls);
     return this.mine(ctx);
   }
 
   async disconnect(ctx: AuthContext, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'google.connect');
-    await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
+    const calls = await withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       await this.hold(tx, ctx);
       const gone = await tx.delete(googleAccounts).where(and(eq(googleAccounts.workspaceId, ctx.workspaceId), eq(googleAccounts.userId, ctx.userId))).returning({ id: googleAccounts.id });
       if (gone.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'google.disconnected', meta, { type: 'google_account', id: gone[0]!.id });
+      return callsOut(tx);
     });
+    // What was being asked of Google at that moment, so "disconnected" means it is over.
+    await callsOver(this.db, ctx, calls);
   }
 
   /** Reads the calendar behind a page again when what we know is older than this. A failure is not the visitor's: old knowledge counts for a while, then there are no times. */

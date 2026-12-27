@@ -9,7 +9,8 @@
 -- calendar_events: an outbox. What should be in whose calendar is worked out when
 -- a row is taken, so any order of changes ends right.
 -- calendar_leftovers: what still has to come out of a calendar that is no longer
--- connected, with the token for that. Gone as soon as it is done, within two days.
+-- connected, with the token for that. Gone once the event is out, and after two days at the latest.
+-- account_calls: what a worker is asking of another service right now with an account someone connected, so that disconnecting can wait for it.
 
 create table google_accounts (
   id            uuid primary key,
@@ -101,15 +102,31 @@ create index idx_calendar_leftovers_due on calendar_leftovers (next_at);
 create index idx_calendar_leftovers_booking on calendar_leftovers (workspace_id, booking_id);
 create index idx_calendar_leftovers_account on calendar_leftovers (account_id);
 
+-- Not a link to the account or the meeting: they can be gone while the call is still out.
+create table account_calls (
+  id           uuid primary key default gen_random_uuid(),
+  workspace_id uuid not null references workspaces (id) on delete restrict,
+  account_id   uuid not null,
+  -- The meeting being written, or the message being sent.
+  item_id      uuid not null,
+  kind         text not null check (kind = any (array['calendar', 'mail'])),
+  -- No call lasts longer than this, also when its worker died.
+  until        timestamptz not null,
+  created_at   timestamptz not null default now(),
+  constraint uq_account_calls_ws_id unique (workspace_id, id),
+  constraint uq_account_calls_item unique (account_id, item_id)
+);
+create index idx_account_calls_until on account_calls (workspace_id, until);
+
 alter table bookings add column meet_url text check (meet_url ~ '^https://meet\.google\.com/' and char_length(meet_url) <= 300);
 
 grant select (id, workspace_id, user_id, email, calendar, broken, busy_at, created_at, updated_at), insert (id, workspace_id, user_id, email, refresh_token, calendar), update (refresh_token, calendar, broken), delete
   on google_accounts to app_user;
-grant select, insert, update, delete on google_accounts, calendar_busy, calendar_events, calendar_leftovers to auth_definer;
+grant select, insert, update, delete on google_accounts, calendar_busy, calendar_events, calendar_leftovers, account_calls to auth_definer;
 do $$
 declare t text;
 begin
-  foreach t in array array['google_accounts', 'calendar_busy', 'calendar_events', 'calendar_leftovers'] loop
+  foreach t in array array['google_accounts', 'calendar_busy', 'calendar_events', 'calendar_leftovers', 'account_calls'] loop
     execute format('alter table %I enable row level security', t);
     execute format('alter table %I force row level security', t);
     execute format('create policy auth_definer_all on %I to auth_definer using (true) with check (true)', t);
@@ -293,7 +310,9 @@ create function calendar_leave() returns trigger
   as $$
 begin
   insert into calendar_leftovers (workspace_id, booking_id, account_id, user_id, email, refresh_token, meet_url, next_at)
-    select e.workspace_id, e.booking_id, old.id, old.user_id, old.email, old.refresh_token, b.meet_url,
+    select e.workspace_id, e.booking_id, old.id, old.user_id, old.email, old.refresh_token,
+        -- Of a meeting that is someone else's by now, the link is theirs.
+        case when b.owner_id = old.user_id then b.meet_url end,
         -- One in hand right now may still be written: looked at once that is over.
         case when e.due and e.next_at > now() then now() + interval '2 minutes' else now() end
       from calendar_events e join bookings b on b.workspace_id = e.workspace_id and b.id = e.booking_id
@@ -303,10 +322,47 @@ begin
 end $$;
 create trigger trg_google_accounts_leave before delete on google_accounts for each row when (not old.broken) execute function calendar_leave();
 
-/**
- * Meetings to take out of a calendar that is no longer connected: cancelled ones, those that are someone else's now, and
- * all of them when the person connected another calendar. The rest stays there, and is let go of here with its token.
- */
+/** Whether this has to come out: cancelled, someone else's now, or in another calendar the person connected. */
+create function calendar_leftover_due(l calendar_leftovers) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from bookings b where b.workspace_id = l.workspace_id and b.id = l.booking_id and b.ends_at > now()
+      and (b.status = 'cancelled' or b.owner_id is distinct from l.user_id
+        or exists (select from google_accounts g where g.workspace_id = l.workspace_id and g.user_id = l.user_id and g.calendar and g.email <> l.email)))
+  $$;
+
+/** Nothing more can be done about this one. The event and its link stay in the old calendar; a new calendar makes a link of its own. */
+create function calendar_leftover_end(p_booking uuid, p_account uuid) returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  l calendar_leftovers;
+begin
+  perform from bookings b where b.id = p_booking for no key update;
+  delete from calendar_leftovers x where x.booking_id = p_booking and x.account_id = p_account returning * into l;
+  if not found then return; end if;
+  update bookings b set meet_url = null where b.id = p_booking and b.meet_url = l.meet_url and b.owner_id = l.user_id
+    and exists (select from google_accounts g where g.workspace_id = l.workspace_id and g.user_id = l.user_id and g.calendar and g.email <> l.email);
+  if found then
+    update calendar_events e set due = true, tries = 0, next_at = now() from google_accounts g
+      where e.workspace_id = l.workspace_id and e.booking_id = p_booking and g.workspace_id = e.workspace_id and g.id = e.account_id and g.user_id = l.user_id;
+  end if;
+end $$;
+
+/** Lets go of what is two days old, with its token, and of meetings that are over. */
+create function calendar_leftover_sweep() returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  delete from calendar_leftovers x using bookings b where b.workspace_id = x.workspace_id and b.id = x.booking_id and b.ends_at <= now();
+  perform calendar_leftover_end(o.booking_id, o.account_id)
+    from (select x.booking_id, x.account_id from calendar_leftovers x where x.created_at < now() - interval '2 days' order by x.booking_id, x.account_id) o;
+end $$;
+
+/** Meetings to take out of a calendar that is no longer connected. The others wait: they can be cancelled or passed on until their two days are over. */
 create function calendar_leftover_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, refresh_token bytea, lease integer)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -314,17 +370,13 @@ create function calendar_leftover_claim(p_limit integer) returns table (booking_
 declare
   l calendar_leftovers;
 begin
-  delete from calendar_leftovers x where x.created_at < now() - interval '2 days';
+  perform calendar_leftover_sweep();
   for l in select x.* from calendar_leftovers x join workspaces w on w.id = x.workspace_id and w.deleted_at is null
-      where x.next_at <= now() order by x.next_at limit least(p_limit, 50) for update of x skip locked loop
+      where x.next_at <= now() and calendar_leftover_due(x) order by x.next_at limit least(p_limit, 50) for update of x skip locked loop
     -- Looked up after the row is held.
-    if exists (select from bookings b where b.workspace_id = l.workspace_id and b.id = l.booking_id and b.ends_at > now()
-        and (b.status = 'cancelled' or b.owner_id is distinct from l.user_id
-          or exists (select from google_accounts g where g.workspace_id = l.workspace_id and g.user_id = l.user_id and g.calendar and g.email <> l.email))) then
+    if calendar_leftover_due(l) then
       return query update calendar_leftovers x set lease = x.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(x.lease, 8)))
         where x.booking_id = l.booking_id and x.account_id = l.account_id returning x.booking_id, x.account_id, x.workspace_id, x.refresh_token, x.lease;
-    else
-      delete from calendar_leftovers x where x.booking_id = l.booking_id and x.account_id = l.account_id;
     end if;
   end loop;
 end $$;
@@ -337,7 +389,10 @@ create function calendar_leftover_done(p_booking uuid, p_account uuid, p_lease i
 declare
   l calendar_leftovers;
 begin
-  if p_result = 'refused' then delete from calendar_leftovers x where x.account_id = p_account; return; end if;
+  if p_result = 'refused' then
+    perform calendar_leftover_end(x.booking_id, x.account_id) from calendar_leftovers x where x.booking_id = p_booking and x.account_id = p_account and x.lease = p_lease;
+    return;
+  end if;
   if p_result <> 'done' then return; end if;
   perform from bookings b where b.id = p_booking for no key update;
   delete from calendar_leftovers x where x.booking_id = p_booking and x.account_id = p_account and x.lease = p_lease returning * into l;
@@ -349,14 +404,24 @@ begin
     where e.workspace_id = l.workspace_id and e.booking_id = p_booking and g.workspace_id = e.workspace_id and g.id = e.account_id and g.user_id = l.user_id;
 end $$;
 
-/** Whether a try is still ours to make: asked right before Google is, as the calendar may have been disconnected since. */
+/**
+ * Whether a try is still ours to make: asked right before every request to Google, as the calendar may have been
+ * disconnected since. Notes that the request is out. Disconnecting waits for this row, or this for it, so one of the two sees the other.
+ */
 create function calendar_still(p_booking uuid, p_account uuid, p_lease integer, p_wanted boolean) returns boolean
-  language sql volatile security definer
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-    select exists (select from calendar_events e join google_accounts g on g.workspace_id = e.workspace_id and g.id = e.account_id
-      where e.booking_id = p_booking and e.account_id = p_account and e.lease = p_lease and not g.broken and (g.calendar or not p_wanted))
-  $$;
+declare
+  ws uuid;
+begin
+  select g.workspace_id into ws from calendar_events e join google_accounts g on g.workspace_id = e.workspace_id and g.id = e.account_id
+    where e.booking_id = p_booking and e.account_id = p_account and e.lease = p_lease and not g.broken and (g.calendar or not p_wanted) for share of g;
+  if not found then return false; end if;
+  insert into account_calls (workspace_id, account_id, item_id, kind, until) values (ws, p_account, p_booking, 'calendar', now() + interval '15 seconds')
+    on conflict (account_id, item_id) do update set until = excluded.until;
+  return true;
+end $$;
 
 /** Meetings to write to a calendar or take out of it. What we put in comes out also after the calendar was turned off. */
 create function calendar_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, refresh_token bytea, lease integer, wanted boolean, there boolean, meet boolean,
@@ -387,6 +452,7 @@ declare
   e calendar_events;
   waits interval[] := array['10 seconds', '30 seconds', '1 minute', '5 minutes', '30 minutes', '2 hours', '6 hours', '12 hours'];
 begin
+  delete from account_calls c where c.account_id = p_account and c.item_id = p_booking;
   -- The meeting first: changing one takes its row before these.
   perform from bookings b where b.id = p_booking for no key update;
   select * into e from calendar_events x where x.booking_id = p_booking and x.account_id = p_account for update;
@@ -456,7 +522,7 @@ declare
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (array['google_needs_role', 'calendar_due', 'calendar_read', 'google_refused', 'calendar_follow', 'calendar_fill', 'calendar_claim', 'calendar_done',
-      'calendar_leave', 'calendar_leftover_claim', 'calendar_leftover_done', 'calendar_still']) loop
+      'calendar_leave', 'calendar_leftover_due', 'calendar_leftover_end', 'calendar_leftover_sweep', 'calendar_leftover_claim', 'calendar_leftover_done', 'calendar_still']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;
