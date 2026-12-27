@@ -169,11 +169,14 @@ export class InboxService {
   async retry(ctx: AuthContext, id: string, messageId: string, meta: RequestMeta): Promise<Message> {
     assertCan(ctx.role, 'inbox.write');
     const message = await this.inTenant(ctx, async (tx) => {
-      const c = await this.one(tx, id);
+      await this.one(tx, id);
       const of = and(eq(messages.id, messageId), eq(messages.conversationId, id));
       const [had] = await tx.select({ delivery: messages.delivery }).from(messages).where(of).for('update');
-      if (had?.delivery === 'failed') assertReply(c.reply);
-      // Whose mailbox it is by now is checked by the database (mail_needs_owner).
+      if (had?.delivery === 'failed') {
+        // Held, as its mailbox may be disconnected right now. Whose it is by now is checked by the database (mail_needs_owner).
+        const [c] = await tx.select({ reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
+        assertReply(c!.reply);
+      }
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
       if (failed) {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
