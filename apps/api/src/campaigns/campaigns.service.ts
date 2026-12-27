@@ -129,8 +129,11 @@ export class CampaignsService {
       if (!s) throw refused('segment_gone', 'The segment was deleted. Pick another one.');
       await segmentWhere(tx, s.rules);
     }
-    const of = (channel: string) => c.steps.flatMap((s) => (s.channel === channel && 'templateId' in s ? [s] : []));
-    if (c.steps.some((s) => s.channel === 'email') && !this.email.on) throw refused('email_off', 'Email is not set up on this server yet.');
+    // Of one that began, only what someone still has to get.
+    const [next] = c.started_at ? rows<{ step: number | null }>(await tx.execute(sql`select min(step) as step from campaign_people where campaign_id = ${c.id} and state = 'active'`)) : [{ step: 0 }];
+    const steps = c.steps.slice(next!.step ?? c.steps.length);
+    const of = (channel: string) => steps.flatMap((s) => (s.channel === channel && 'templateId' in s ? [s] : []));
+    if (steps.some((s) => s.channel === 'email') && !this.email.on) throw refused('email_off', 'Email is not set up on this server yet.');
     const texts = of('sms');
     if (texts.length) {
       if (!this.sms.on) throw refused('sms_off', 'SMS is not set up on this server yet.');

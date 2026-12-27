@@ -107,6 +107,22 @@ it('refuses to start what could not be sent', async () => {
   expect((await Promise.all([act(c, 'start'), act(c, 'start')])).map((r) => r.statusCode).sort()).toEqual([200, 409]);
 });
 
+it('goes on after a pause when only what is queued is left, whatever became of its texts', async () => {
+  const c = await make({ steps: [mail] });
+  await act(c, 'start');
+  for (let i = 0; i < 20 && !(await pg.query(`select from campaign_people where campaign_id = $1 and state = 'done'`, [c.id])).rows.length; i++) await send();
+  const step = { channel: 'whatsapp', waitDays: 0, templateId: newId(), params: [] };
+  await pg.query('update campaigns set steps = $2 where id = $1', [c.id, JSON.stringify([step])]);
+  const now = async () => (await call('GET', `/v1/campaigns/${c.id}`)).json() as Campaign;
+  expect((await act(await now(), 'pause')).statusCode).toBe(200);
+  expect((await act(await now(), 'resume')).statusCode).toBe(200);
+  // Someone still has to get it.
+  await act(await now(), 'pause');
+  await pg.query(`update campaign_people set state = 'active', step = 0 where campaign_id = $1`, [c.id]);
+  expect((await act(await now(), 'resume')).json().error.code).toBe('template_gone');
+  await act(await now(), 'stop');
+});
+
 it('tells the owners in the bell when the worker had to pause', async () => {
   const c = await make();
   await act(c, 'start');
