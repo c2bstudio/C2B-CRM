@@ -98,6 +98,17 @@ it('sends a template to Meta to be approved, and deletes it there', async () => 
   expect((await make({ name: 'other' })).json().error).toMatchObject({ code: 'whatsapp_refused', message: expect.stringContaining('Too many blanks') });
   trouble = null;
   const second = (await make({ name: 'other' })).json().id;
+  // Another workspace has a number in the same account at Meta: it would lose the template too.
+  await pg.query("insert into whatsapp_accounts (id, workspace_id, waba_id, number_id, phone, name, secret) select gen_random_uuid(), m.workspace_id, '2000001', '1000077', '+919876500000', 'Elsewhere', decode(repeat('00', 40), 'hex') from memberships m join users u on u.id = m.user_id where u.email = 'elsewhere@wa.test'");
+  expect((await call('DELETE', `/v1/whatsapp/templates/${second}`)).json().error.code).toBe('template_shared');
+  await pg.query("delete from whatsapp_accounts where number_id = '1000077'");
+  // Someone is changing something in that account right now.
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', '2000001', now() + interval '1 minute' from whatsapp_accounts");
+  const before = asked.length;
+  expect((await call('DELETE', `/v1/whatsapp/templates/${second}`)).json().error.code).toBe('whatsapp_busy');
+  expect((await call('POST', '/v1/whatsapp', { ...code, replaces: '1000001' })).json().error.code).toBe('whatsapp_busy');
+  expect(asked.length).toBe(before);
+  await pg.query('delete from account_calls');
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`, undefined, other)).statusCode).toBe(404);
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`, undefined, member)).statusCode).toBe(403);
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`)).statusCode).toBe(204);
@@ -173,6 +184,23 @@ it('takes what Meta tells, with its signature only, and lets the team answer', a
   expect((await call('POST', '/v1/leads', { id: stranger.id, name: 'Asha R', phone: stranger.phone })).statusCode).toBe(201);
   expect((await call('GET', `/v1/inbox/${stranger.id}`)).json().lead).toEqual({ id: stranger.id, name: 'Asha R' });
   expect(((await call('GET', '/v1/notifications?all=1')).json() as NotificationList).items.some((n) => n.kind === 'message_new')).toBe(true);
+});
+
+it('tries a template again only while it is approved with the same words', async () => {
+  await pg.query("update whatsapp_templates set status = 'approved' where id = $1", [templateId]);
+  await pg.query('delete from channel_consents');
+  const body = send({ agreed: true });
+  const { id } = (await call('POST', '/v1/whatsapp/messages', body)).json();
+  const again = () => call('POST', `/v1/inbox/${id}/messages/${body.messageId}/retry`);
+  const fail = () => pg.query("update messages set delivery = 'failed', error = 'No' where id = $1", [body.messageId]);
+  await fail();
+  for (const [set, back] of [["status = 'paused'", "status = 'approved'"], ['usable = false', 'usable = true'], ["body = 'Bye {{1}}'", `body = '${template.body}'`]]) {
+    await pg.query(`update whatsapp_templates set ${set} where id = $1`, [templateId]);
+    expect((await again()).json().error?.code).toBe('template_not_ready');
+    await pg.query(`update whatsapp_templates set ${back} where id = $1`, [templateId]);
+  }
+  expect((await again()).json()).toMatchObject({ delivery: 'queued' });
+  await pg.query('delete from channel_consents');
 });
 
 it('keeps to what people said about messages', async () => {

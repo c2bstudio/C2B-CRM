@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, memberships, messages, newId, sql, withoutTenant, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, fillTemplate, memberships, messages, newId, sql, withoutTenant, withTenant, whatsappTemplates, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   ChatWidget, Conversation, ConversationPage, ListConversationsQuery, Message, MessagePage, PublicChat, SaveChatWidgetInput, SendMessageInput, UpdateConversationInput,
   VisitorMessage, VisitorMessageInput, VisitorReceipt,
@@ -178,13 +178,22 @@ export class InboxService {
     assertCan(ctx.role, 'inbox.write');
     const message = await this.inTenant(ctx, async (tx) => {
       await this.one(tx, id);
+      // Before the rest, as connecting another number does. It goes from the one that is connected now.
+      await tx.execute(sql`select whatsapp_hold()`);
       const of = and(eq(messages.id, messageId), eq(messages.conversationId, id));
-      const [had] = await tx.select({ delivery: messages.delivery, template: messages.template }).from(messages).where(of).for('update');
+      const [had] = await tx.select({ delivery: messages.delivery, template: messages.template, body: messages.body }).from(messages).where(of).for('update');
       if (had?.delivery === 'failed') {
         // Held, as its mailbox may be disconnected right now. Whose it is by now is checked by the database (mail_needs_owner).
         const [c] = await tx.select({ channel: conversations.channel, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
         // A template may go at any time; whether they want it is checked when it goes.
         if (c!.reply !== 'late' || !had.template) assertReply(c!);
+        if (had.template) {
+          const { name, language, params } = had.template;
+          const [t] = await tx.select({ body: whatsappTemplates.body, footer: whatsappTemplates.footer }).from(whatsappTemplates)
+            .where(and(eq(whatsappTemplates.name, name), eq(whatsappTemplates.language, language), eq(whatsappTemplates.status, 'approved'), eq(whatsappTemplates.usable, true)));
+          // Approved for this number, and still the words that are on the screen.
+          if (!t || fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '') !== had.body) throw new ConflictException({ error: { code: 'template_not_ready', message: 'Its template was changed or cannot be used any more. Send a new message instead.' } });
+        }
       }
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
       if (failed) {

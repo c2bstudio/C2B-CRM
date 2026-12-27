@@ -2,7 +2,7 @@ import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   and, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
-  whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type Tx,
+  whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type MetaSetup, type Tx,
 } from '@c2b/db';
 import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -52,6 +52,15 @@ export class WhatsappService {
     const [had] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId }).from(whatsappAccounts));
     if ((had?.numberId ?? null) !== input.replaces && had?.numberId !== input.numberId) throw refuse('stale', 'Another number was connected or disconnected since you opened this page. Reload to see it.');
     const id = had?.id ?? newId();
+    const free = await this.alone(ctx, input.wabaId);
+    try {
+      return await this.connected(ctx, input, id, setup, key, meta);
+    } finally {
+      await free();
+    }
+  }
+
+  private async connected(ctx: AuthContext, input: ConnectWhatsappInput, id: string, setup: MetaSetup, key: Buffer, meta: RequestMeta): Promise<WhatsappSettings> {
     const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId), (err) => (err.code === 133005 || err.code === 133006 || err.code === 136025
       ? 'This number has two-step verification on. Turn it off in WhatsApp Manager, then connect again.' : `Meta did not connect the number: ${err.message}`));
     if (!grant) throw new BadRequestException({ error: { code: 'whatsapp_code', message: 'Meta did not confirm this. Start again.' } });
@@ -84,8 +93,27 @@ export class WhatsappService {
     });
     await callsOver(this.db, ctx, calls);
     if (!access || access.wabaId !== waba) return;
-    const [r] = await withoutTenant(this.db, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
-    if (r?.free) await whatsappForget(access.token, access.wabaId);
+    // Someone else is at this account: it stays subscribed, and what Meta tells of a number nobody has is dropped.
+    const free = await this.alone(ctx, access.wabaId).catch(() => null);
+    if (!free) return;
+    try {
+      if (!(await this.shared(ctx, access.wabaId))) await whatsappForget(access.token, access.wabaId);
+    } finally {
+      await free();
+    }
+  }
+
+  /** Holds an account at Meta, which other workspaces may use too, while we change something there. Answers how to let go. */
+  private async alone(ctx: AuthContext, wabaId: string): Promise<() => Promise<unknown>> {
+    const [r] = await this.inTenant(ctx, async (tx) => rows<{ id: string | null }>(await tx.execute(sql`select whatsapp_waba_take(${wabaId}) as id`)));
+    if (!r?.id) throw refuse('whatsapp_busy', 'Something else is being changed in this WhatsApp account. Try again in a minute.');
+    const { id } = r;
+    // It runs out by itself.
+    return () => this.inTenant(ctx, (tx) => tx.execute(sql`select whatsapp_waba_give(${id}::uuid)`)).catch(() => {});
+  }
+  private async shared(ctx: AuthContext, wabaId: string): Promise<boolean> {
+    const [r] = await this.inTenant(ctx, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${wabaId}) as free`)));
+    return !r?.free;
   }
 
   // Templates -------------------------------------------------------------------------
@@ -129,8 +157,14 @@ export class WhatsappService {
     const [t] = await this.inTenant(ctx, (tx) => tx.select({ metaId: whatsappTemplates.metaId, name: whatsappTemplates.name }).from(whatsappTemplates).where(eq(whatsappTemplates.id, id)));
     if (!t) throw notFound('Template');
     const access = await this.access(ctx);
-    // 100: Meta does not have it any more, which is what was asked for.
-    await this.asking(() => whatsappDeleteTemplate(access.token, access.wabaId, t.metaId, t.name).catch((err: unknown) => { if (!(err instanceof MetaSaid && err.code === 100)) throw err; }), (err) => `Meta did not delete it: ${err.message}`);
+    const free = await this.alone(ctx, access.wabaId);
+    try {
+      if (await this.shared(ctx, access.wabaId)) throw refuse('template_shared', 'Another workspace uses this WhatsApp account too and would lose the template. Delete it in WhatsApp Manager if nobody needs it.');
+      // 100: Meta does not have it any more, which is what was asked for.
+      await this.asking(() => whatsappDeleteTemplate(access.token, access.wabaId, t.metaId, t.name).catch((err: unknown) => { if (!(err instanceof MetaSaid && err.code === 100)) throw err; }), (err) => `Meta did not delete it: ${err.message}`);
+    } finally {
+      await free();
+    }
     await this.inTenant(ctx, async (tx) => {
       await tx.delete(whatsappTemplates).where(eq(whatsappTemplates.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.deleted', meta, { type: 'whatsapp_template', id });
@@ -203,6 +237,8 @@ export class WhatsappService {
   async setConsent(ctx: AuthContext, entity: ConsentEntity, id: string, input: SetConsentInput, meta: RequestMeta): Promise<Consents> {
     assertCan(ctx.role, 'inbox.write');
     return this.inTenant(ctx, async (tx) => {
+      // Before the person written about, as removing a member does.
+      await tx.execute(sql`select member_lock(${ctx.userId}::uuid)`);
       const { phone } = await this.record(tx, entity, id, true);
       if (!phone) throw refuse('no_phone', 'There is no phone number on this record.');
       if (phone !== input.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');

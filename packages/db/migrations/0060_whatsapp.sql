@@ -97,6 +97,8 @@ alter table messages
   add column template jsonb check (jsonb_typeof(template) = 'object' and char_length(template::text) <= 20000),
   -- What was asked for when it was made, so that asking again finds it, whatever changed since.
   add column create_hash bytea check (octet_length(create_hash) = 32),
+  -- The WhatsApp number it was written to go from. It never goes from another one.
+  add column sent_from text check (char_length(sent_from) between 1 and 30),
   add constraint ck_messages_template check (template is null or direction = 'out');
 
 alter table channel_events
@@ -180,11 +182,42 @@ create function whatsapp_hold() returns void
   set search_path = public, pg_temp
   as $$ select from whatsapp_accounts a where a.workspace_id = app_workspace_id() and app_role() is not null for share $$;
 
-/** Whether no other workspace has a number in this account at Meta, so Meta may stop telling us about it. */
+/** Notes which number a message is to go from, each time someone sends it or tries it again. */
+create function whatsapp_sender() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  new.sent_from := (select a.number_id from conversations c join whatsapp_accounts a on a.workspace_id = c.workspace_id
+    where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'whatsapp');
+  return new;
+end $$;
+create trigger trg_messages_sender_new before insert on messages for each row when (new.delivery = 'queued') execute function whatsapp_sender();
+create trigger trg_messages_sender_again before update of delivery on messages for each row when (old.delivery = 'failed' and new.delivery = 'queued') execute function whatsapp_sender();
+
+/**
+ * An account at Meta can hold the numbers of several workspaces, and has one subscription and one list of templates for all.
+ * Whoever changes one of those, or connects a number, does it alone. Null while someone else is at it; otherwise the id to give back.
+ */
+create function whatsapp_waba_take(p_waba text) returns uuid
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    insert into account_calls as c (workspace_id, account_id, item_id, kind, claim, until)
+      select app_workspace_id(), '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', p_waba, now() + interval '4 minutes' where app_role() in ('owner', 'admin')
+      on conflict on constraint uq_account_calls_try do update set id = gen_random_uuid(), workspace_id = excluded.workspace_id, until = excluded.until where c.until <= now()
+      returning c.id
+  $$;
+create function whatsapp_waba_give(p_id uuid) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ delete from account_calls c where c.id = p_id and c.kind = 'waba' and c.workspace_id = app_workspace_id() $$;
+
+/** Whether no other workspace has a number in this account at Meta. */
 create function whatsapp_waba_free(p_waba text) returns boolean
   language sql stable security definer
   set search_path = public, pg_temp
-  as $$ select not exists (select from whatsapp_accounts a where a.waba_id = p_waba) $$;
+  as $$ select not exists (select from whatsapp_accounts a where a.waba_id = p_waba and a.workspace_id is distinct from app_workspace_id()) $$;
 
 /** The sealed token, for owners and admins of this workspace. */
 create function whatsapp_secret() returns bytea
@@ -479,7 +512,7 @@ alter function mail_read_still(uuid, integer) set lock_timeout = '5s';
 alter function mail_out_still(uuid, integer, uuid) set lock_timeout = '5s';
 
 alter table account_calls drop constraint account_calls_kind_check;
-alter table account_calls add constraint account_calls_kind_check check (kind = any (array['calendar', 'busy', 'mail', 'read', 'whatsapp']));
+alter table account_calls add constraint account_calls_kind_check check (kind = any (array['calendar', 'busy', 'mail', 'read', 'whatsapp', 'waba']));
 /** As before, and also the messages that are out through a number that is disconnected. */
 create or replace function webhook_calls_out(p_webhook uuid, p_claims uuid[]) returns setof uuid
   language sql stable security definer
@@ -489,7 +522,7 @@ create or replace function webhook_calls_out(p_webhook uuid, p_claims uuid[]) re
       where d.workspace_id = app_workspace_id() and d.claim is not null and d.next_at > now()
         and case when p_claims is not null then d.claim = any (p_claims) when p_webhook is not null then h.id = p_webhook else not h.active or d.status <> 'pending' end
     union all
-    select c.id from account_calls c where c.workspace_id = app_workspace_id() and c.until > now()
+    select c.id from account_calls c where c.workspace_id = app_workspace_id() and c.until > now() and c.kind <> 'waba'
       and case when p_claims is not null then c.id = any (p_claims)
         else p_webhook is null and not exists (select from google_accounts g where g.workspace_id = c.workspace_id and g.id = c.account_id and case when c.kind in ('mail', 'read') then g.mail else g.calendar end)
           and not exists (select from whatsapp_accounts a where a.workspace_id = c.workspace_id and a.id = c.account_id) end
@@ -500,8 +533,8 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_calls_out', 'whatsapp_hold'];
-  own text[] := array['whatsapp_alert', 'consent_note'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
+  own text[] := array['whatsapp_alert', 'consent_note', 'whatsapp_sender'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (app || own || array['whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_asking', 'whatsapp_asked']) loop

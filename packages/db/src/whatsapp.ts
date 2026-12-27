@@ -257,9 +257,9 @@ async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m:
   let kept: KeptFile[] = [];
   let left: string[] = [];
   if (kind && media?.id && /^\d{1,30}$/.test(media.id)) {
-    const { rows: [account] } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_token(${workspaceId}::uuid)`))) as unknown as { rows: { id: string; secret: Uint8Array }[] };
-    // Without a number we may use, the words are kept and the file is named as lost.
-    if (!account) left = [media.filename ?? MEDIA[kind][1]];
+    const { rows: [account] } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_token(${workspaceId}::uuid)`))) as unknown as { rows: { id: string; number_id: string; secret: Uint8Array }[] };
+    // Without a number we may use, or with another than they wrote to, the words are kept and the file is named as lost.
+    if (!account || (number && account.number_id !== number)) left = [media.filename ?? MEDIA[kind][1]];
     else {
       let token = '';
       const type = media.mime_type?.split(';')[0]!.trim() ?? '';
@@ -350,10 +350,11 @@ export async function readWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
 // Answers -----------------------------------------------------------------------------
 interface Out {
   id: string; workspace_id: string; lease: number; body: string; template: { name: string; language: string; params: { name: string; text: string }[] } | null; phone: string; account_id: string | null; number_id: string; secret: Uint8Array;
-  may: 'yes' | 'gone' | 'late' | 'stopped' | 'halted'; wanted: number; files: { id: string; copy: number; name: string; type: string; size: string | number }[];
+  may: 'yes' | 'gone' | 'moved' | 'late' | 'stopped' | 'halted'; wanted: number; files: { id: string; copy: number; name: string; type: string; size: string | number }[];
 }
 interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; error?: string }
-const MAY = { gone: 'The number is no longer connected.', late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted.' };
+const MOVED = 'Another number was connected before this was sent.';
+const MAY = { gone: 'The number is no longer connected.', moved: MOVED, late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted.' };
 
 /** 'moved': another number was connected since. */
 type Sends = 'yes' | 'no' | 'moved';
@@ -421,7 +422,7 @@ export async function sendWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
       return { result: 'retry', error: 'WhatsApp could not be reached.' };
     });
     // It was written to go from the number before, so it does not go from the new one.
-    if (r.result === 'retry' && (await sends()) === 'moved') r = { result: 'failed', error: 'Another number was connected before this was sent.' };
+    if (r.result === 'retry' && (await sends()) === 'moved') r = { result: 'failed', error: MOVED };
     await asJobRunner(db, (tx) => tx.execute(sql`select message_out_done(${m.id}::uuid, ${m.lease}, ${r.result}, ${r.external ?? null}, null, null, ${r.error ?? null})`));
   }));
   return rows.length;

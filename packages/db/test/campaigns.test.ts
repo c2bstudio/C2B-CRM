@@ -368,7 +368,14 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   expect(await mails()).toEqual([]);
   expect(await all('select status from emails')).toEqual([{ status: 'cancelled' }]);
   const [sms] = await texts();
-  expect(sms!.may).toBe('halted');
+  // Asked right before MSG91 and Amazon are: it may have been taken before the stop.
+  const may = async (tries = sms!.tries) => (await worker<{ may: string }>(`select sms_may('${sms!.id}', ${tries}) as may`))[0]!.may;
+  expect(await may()).toBe('halted');
+  await set(mine, 'paused');
+  expect([await may(), await may(99)]).toEqual(['paused', 'gone']);
+  await set(mine, 'running');
+  expect(await may()).toBe('yes');
+  await set(mine, 'stopped');
   await worker(`select sms_done('${sms!.id}', ${sms!.tries}, 'failed', null, 'Its campaign was stopped.')`);
   expect(await balance()).toBe(full);
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
@@ -389,7 +396,29 @@ it('sends no SMS to someone deleted while it waited, also when the campaign is p
   await run();
   await all(`update campaigns set status = 'paused', pause_reason = 'person' where id = $1`, [id]);
   await pg.exec(`update contacts set deleted_at = now() where name = 'Bina'`);
-  expect(await worker('select phone, may from sms_claim(10)')).toEqual([{ phone: '+919800000002', may: 'halted' }]);
+  const [due, ...rest] = await worker<{ id: string; tries: number; phone: string }>('select id, tries, phone from sms_claim(10)');
+  expect([due!.phone, rest]).toEqual(['+919800000002', []]);
+  expect(await worker(`select sms_may('${due!.id}', ${due!.tries}) as may`)).toEqual([{ may: 'halted' }]);
+});
+
+it('does not send an email whose campaign was stopped since it was taken, nor lets go of what another worker holds', async () => {
+  await person('Asha', { email: 'asha@people.test' });
+  const id = await campaign([mail()]);
+  await run();
+  const [e] = await all<{ id: string }>("select id from emails where kind = 'campaign'");
+  const may = async () => (await worker<{ ok: boolean }>(`select email_may('${e!.id}') as ok`))[0]!.ok;
+  expect(await may()).toBe(true);
+  for (const [status, ok] of [['paused', false], ['stopped', false], ['running', true]] as const) {
+    await all(`update campaigns set status = $2, pause_reason = case when $2 = 'paused' then 'person' end, finished_at = case when $2 = 'stopped' then now() end where id = $1`, [id, status]);
+    expect(await may()).toBe(ok);
+  }
+  await all("update campaigns set held_until = '2030-01-01 00:00:00.123456+00' where id = $1", [id]);
+  const held = async () => (await all<{ h: string }>('select held_until::text as h from campaigns where id = $1', [id]))[0]!.h;
+  const mine = await held();
+  await worker(`select campaign_release('${id}', '2029-01-01 00:00:00+00', 0)`);
+  expect(await held()).toBe(mine);
+  await worker(`select campaign_release('${id}', '${mine}', 0)`);
+  expect(await held()).not.toBe(mine);
 });
 
 it('refuses what a campaign may not hold, and viewers', async () => {

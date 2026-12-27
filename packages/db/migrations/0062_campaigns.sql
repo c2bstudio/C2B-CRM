@@ -206,10 +206,25 @@ create or replace function sms_claim(p_limit integer) returns table (id uuid, tr
       update sms_messages m set tries = m.tries + 1, held = true, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*, due.held as cut_off
     )
     select h.id, h.tries, h.phone, h.params, t.provider_id,
-        case when h.cut_off then 'unsure' when campaign_state(h.workspace_id, h.id) = 'stopped' then 'halted' when exists (select from channel_consents c where c.workspace_id = h.workspace_id and c.channel = 'sms' and c.phone = h.phone and c.state = 'out') then 'stopped'
-          when t.id is null or exists (select from workspaces w where w.id = h.workspace_id and w.deleted_at is not null) then 'gone' else 'yes' end
+        case when h.cut_off then 'unsure' else 'yes' end
       from held h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
   $$;
+
+/** Whether one that was taken may go, asked right before MSG91 is. 'paused' waits. */
+create function sms_may(p_id uuid, p_tries integer) returns text
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select coalesce((select case when m.status <> 'queued' or m.tries <> p_tries or m.next_at <= now() then 'gone' when campaign_state(m.workspace_id, m.id) = 'stopped' then 'halted'
+        when exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then 'stopped'
+        when not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id) or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then 'gone'
+        when campaign_state(m.workspace_id, m.id) = 'paused' then 'paused' else 'yes' end from sms_messages m where m.id = p_id), 'gone')
+  $$;
+/** Whether an email of a campaign that was taken may still go. When not, the next look puts it right. */
+create function email_may(p_id uuid) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select coalesce((select coalesce(campaign_state(e.workspace_id, e.id), '') <> all (array['paused', 'stopped']) from emails e where e.id = p_id and e.status = 'pending'), false) $$;
 
 create or replace function whatsapp_out_claim(p_limit integer) returns table (id uuid, workspace_id uuid, lease integer, body text, template jsonb, phone text, account_id uuid, number_id text, secret bytea,
     may text, wanted integer, files jsonb)
@@ -237,7 +252,7 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
       update messages m set lease = m.lease + 1, sending = true, next_at = now() + interval '15 minutes', external_id = null from due where m.id = due.id returning m.*, due.halted
     )
     select t.id, t.workspace_id, t.lease, t.body, t.template, c.phone, a.id, a.number_id, a.secret,
-        case when t.halted then 'halted' when a.id is null or exists (select from workspaces w where w.id = t.workspace_id and w.deleted_at is not null) then 'gone' when t.template is null and (c.answer_until is null or c.answer_until <= now()) then 'late'
+        case when t.halted then 'halted' when a.id is null or exists (select from workspaces w where w.id = t.workspace_id and w.deleted_at is not null) then 'gone' when t.sent_from is distinct from a.number_id then 'moved' when t.template is null and (c.answer_until is null or c.answer_until <= now()) then 'late'
           when t.template is not null and exists (select from channel_consents o where o.workspace_id = t.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') then 'stopped' else 'yes' end,
         cardinality(t.file_ids),
         coalesce((select jsonb_agg(jsonb_build_object('id', f.id, 'copy', f.attempts, 'name', f.name, 'type', f.content_type, 'size', f.size_bytes)) from files f
@@ -328,7 +343,7 @@ begin
 end $$;
 
 /** One campaign with something to do, held for five minutes. The one left longest goes first. */
-create function campaign_claim() returns table (id uuid, workspace_id uuid, launched_by uuid, revision integer)
+create function campaign_claim() returns table (id uuid, workspace_id uuid, launched_by uuid, revision integer, held text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -340,14 +355,14 @@ create function campaign_claim() returns table (id uuid, workspace_id uuid, laun
               or not exists (select from campaign_people p where p.campaign_id = c.id and p.state = 'active') end
         order by c.held_until nulls first limit 1 for update of c skip locked
     )
-    update campaigns c set held_until = now() + interval '5 minutes' from due where c.id = due.id returning c.id, c.workspace_id, c.launched_by, c.revision
+    update campaigns c set held_until = now() + interval '5 minutes' from due where c.id = due.id returning c.id, c.workspace_id, c.launched_by, c.revision, c.held_until::text
   $$;
 
-/** The worker is done with it for now, or for p_minutes when there was nothing to do. */
-create function campaign_release(p_id uuid, p_minutes integer) returns void
+/** The worker is done with it for now, or for p_minutes when there was nothing to do. p_held: as it was taken, so that a slow one does not let go of another's. */
+create function campaign_release(p_id uuid, p_held text, p_minutes integer) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
-  as $$ update campaigns c set held_until = now() + make_interval(mins => p_minutes) where c.id = p_id $$;
+  as $$ update campaigns c set held_until = now() + make_interval(mins => p_minutes) where c.id = p_id and c.held_until = p_held::timestamptz $$;
 
 /** The worker cannot go on. Tells the owners and admins, once until they have looked. p_revision: as it was taken; someone who acted on it since is not overruled. */
 create function campaign_halt(p_id uuid, p_reason text, p_revision integer) returns void
@@ -368,7 +383,7 @@ end $$;
 do $$
 declare f regprocedure;
 begin
-  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt']) loop
+  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt', 'sms_may', 'email_may']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     execute format('grant execute on function %s to job_runner', f);

@@ -13,9 +13,11 @@ export function useConsents<T>(channel: 'whatsapp' | 'sms', entity: 'contact' | 
   const [failed, setFailed] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const writing = useRef(false);
   const gen = useRef(0);
   const url = `/v1/consents/${entity}/${recordId}`;
   const load = useCallback(async () => {
+    if (writing.current) return; // its answer is newer than what we would read now
     const g = ++gen.current;
     try {
       const on = await check();
@@ -37,14 +39,16 @@ export function useConsents<T>(channel: 'whatsapp' | 'sms', entity: 'contact' | 
   async function note(state: 'in' | 'out') {
     if (!got) return;
     const g = ++gen.current; // what is being read now is older than this
+    writing.current = true;
     setBusy(true);
     setError(null);
     try {
       const consents = await api<Consents>(url, { method: 'PUT', body: { channel, state, seen: got.consents[channel]?.state, phone } });
-      if (g === gen.current) setGot({ ...got, consents });
+      if (g === gen.current) { setGot({ ...got, consents }); setFailed(null); }
     } catch (err) {
+      writing.current = false;
       if (g === gen.current) { setError(errorMessage(err)); await load(); } // they may have said something since
-    } finally { setBusy(false); }
+    } finally { writing.current = false; setBusy(false); }
   }
   /** Someone changed the number since this page was opened: nothing is noted or sent until it is on the screen. */
   const moved = got !== null && got.consents.phone !== phone;

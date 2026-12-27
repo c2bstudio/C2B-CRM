@@ -450,6 +450,54 @@ it('sends nothing that waited for more than a day, or was written for the number
   expect((await message(kept)).delivery).toBe('queued');
 });
 
+it('never sends from another number than it was written for, also when that one was being tried', async () => {
+  await connect();
+  await wrote({ text: { body: 'Hello?' } });
+  const id = await answer('Hi', { template: { name: 'hello', language: 'en', params: [] } });
+  // Taken by the worker, so connecting does not sweep it; then Meta is out of reach, and it waits again.
+  await pg.query('update messages set sending = true where id = $1', [id]);
+  await connect(a, { number: '1000012' });
+  await pg.query('update messages set sending = false where id = $1', [id]);
+  const before = calls.length;
+  await send();
+  expect([await message(id), calls.length]).toMatchObject([{ delivery: 'failed', error: 'Another number was connected before this was sent.' }, before]);
+  // Someone who tries it again sends it from the present one.
+  await pg.query("update messages set delivery = 'queued', error = null where id = $1", [id]);
+  expect(await all('select sent_from from messages where id = $1', [id])).toEqual([{ sent_from: '1000012' }]);
+  await pg.query("delete from channel_consents where channel = 'whatsapp'");
+  await send();
+  expect([(await message(id)).error, calls.at(-1)!.path]).toEqual(['We do not know whether this was sent. Wait a minute before trying again.', '1000012/messages']);
+});
+
+it('asks no other number for a file that came to the one before', async () => {
+  await connect();
+  await told(hook({ messages: [{ id: 'pic9', from: ASHA, timestamp: String(Math.floor(Date.now() / 1000)), type: 'image', image: { id: '777', mime_type: 'image/jpeg', caption: 'Look' } }] }));
+  await connect(a, { number: '1000013' });
+  const before = calls.length;
+  await read();
+  expect(calls.length).toBe(before);
+  expect((await all<{ body: string }>("select body from messages where external_id = 'wa:pic9'"))[0]!.body).toBe('Look\n\n[Not kept: Photo]');
+  await connect();
+});
+
+it('lets one at a time change an account at Meta that several workspaces use', async () => {
+  const take = (w = a, actor = w.ownerId) => as(w, async (tx) => ((await tx.execute(sql`select whatsapp_waba_take(${WABA}) as id`)) as unknown as { rows: { id: string | null }[] }).rows[0]!.id, actor);
+  const give = (id: string, w = a) => as(w, (tx) => tx.execute(sql`select whatsapp_waba_give(${id}::uuid)`));
+  const mine = await take();
+  expect([await take(a, viewer), typeof mine, await take(), await take(b)]).toEqual([null, 'string', null, null]);
+  await give(mine!, b); // not theirs
+  expect(await take(b)).toBeNull();
+  // A server that stopped half way holds it for minutes only, and does not let go of the next one's.
+  await pg.query("update account_calls set until = now() where kind = 'waba'");
+  const theirs = await take(b);
+  expect(theirs).not.toBeNull();
+  await give(mine!);
+  expect(await take()).toBeNull();
+  await give(theirs!, b);
+  await give((await take())!);
+  expect(await all("select from account_calls where kind = 'waba'")).toEqual([]);
+});
+
 it('does not let a message to the number before open the 24 hours for the new one', async () => {
   await connect();
   const seconds = String(Math.floor(Date.now() / 1000));

@@ -177,7 +177,7 @@ async function batch(tx: Tx, setup: CampaignSetup, workspaceId: string, actorId:
 
 /** Takes one campaign with something to do, and works on it for a while. Answers how many people it dealt with. */
 export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): Promise<number> {
-  const [claim] = rows<{ id: string; workspace_id: string; launched_by: string | null; revision: number }>(await asJobRunner(db, (tx) => tx.execute(sql`select * from campaign_claim()`)));
+  const [claim] = rows<{ id: string; workspace_id: string; launched_by: string | null; revision: number; held: string }>(await asJobRunner(db, (tx) => tx.execute(sql`select * from campaign_claim()`)));
   if (!claim) return 0;
   const { id, workspace_id: workspaceId, launched_by: actorId } = claim;
   const until = Date.now() + ms;
@@ -201,7 +201,7 @@ export async function runCampaigns(db: Db, setup: CampaignSetup, ms = 20_000): P
   await asJobRunner(db, async (tx) => {
     if (halt) await tx.execute(sql`select campaign_halt(${id}::uuid, ${halt}, ${claim.revision})`);
     // One that only waits for its messages to go out is looked at once a minute.
-    await tx.execute(sql`select campaign_release(${id}::uuid, ${total ? 0 : 1}::int)`);
+    await tx.execute(sql`select campaign_release(${id}::uuid, ${claim.held}, ${total ? 0 : 1}::int)`);
   });
   return total;
 }

@@ -128,7 +128,10 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
   await Promise.all(rows.map(async (m) => {
     let [result, request, error]: ['sent' | 'retry' | 'failed' | 'unsure', string | null, string | null] = ['sent', null, null];
     try {
-      if (m.may !== 'yes') [result, error] = [m.may === 'unsure' ? 'unsure' : 'failed', MAY[m.may]];
+      // Someone may have stopped it since it was taken.
+      const may = m.may === 'unsure' ? m.may : ((await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${m.id}::uuid, ${m.tries}) as may`))) as unknown as { rows: { may: 'yes' | 'paused' | keyof typeof MAY }[] }).rows[0]!.may;
+      if (may === 'paused') [result, error] = ['retry', 'Its campaign is paused.'];
+      else if (may !== 'yes') [result, error] = [may === 'unsure' ? 'unsure' : 'failed', MAY[may]];
       else {
         const said = await ask(setup, 'flow', { template_id: m.template, short_url: '0', recipients: [{ mobiles: m.phone.slice(1), CRQID: m.id, ...Object.fromEntries(m.params.map((p, i) => [`VAR${i + 1}`, p])) }] }, go);
         // Anything but a plain yes may be either: the report, or three days without one, decides.
