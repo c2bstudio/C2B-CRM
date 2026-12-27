@@ -24,7 +24,7 @@ async function refused(work: Promise<unknown>, pattern: RegExp) {
 }
 
 /** Razorpay: links by reference. */
-interface Kept { id: string; reference_id: string; amount: number; short_url: string; status: string; payments: object[] | null }
+interface Kept { id: string; reference_id: string; notes?: object; amount: number; short_url: string; status: string; payments: object[] | null }
 const kept = new Map<string, Kept>();
 let trouble: 'none' | 'down' | 'keys' | 'lost' | 'refuse' = 'none';
 let calls: string[] = [];
@@ -38,9 +38,9 @@ const go = (async (input: string, init: RequestInit) => {
   const [, , , id, verb] = url.pathname.split('/');
   if (init.method === 'POST' && !id) {
     if (trouble === 'refuse') return say(400, { error: { description: 'amount exceeds maximum amount allowed' } });
-    const body = JSON.parse(String(init.body)) as { reference_id: string; amount: number };
+    const body = JSON.parse(String(init.body)) as { reference_id: string; amount: number; notes: object };
     if (kept.has(body.reference_id)) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
-    const link: Kept = { id: `plink_${kept.size + 1}`, short_url: `https://rzp.io/i/${kept.size + 1}`, status: 'created', payments: null, reference_id: body.reference_id, amount: body.amount };
+    const link: Kept = { id: `plink_${kept.size + 1}`, short_url: `https://rzp.io/i/${kept.size + 1}`, status: 'created', payments: null, reference_id: body.reference_id, amount: body.amount, notes: body.notes };
     kept.set(body.reference_id, link);
     if (trouble === 'lost') { trouble = 'none'; throw new TypeError('socket hang up'); }
     return say(200, link);
@@ -301,6 +301,18 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   expect(await again()).toBe('stuck');
   expect(calls.filter((c) => c.startsWith('POST'))).toEqual([]);
 
+  // Nor does it count when someone used our reference there, paid or not.
+  kept.set(id, { ...real, id: 'plink_theirs', notes: { mark: 'x' }, status: 'paid', payments: [{ payment_id: 'pay_theirs', amount: 10_000, method: 'upi', status: 'captured' }] });
+  await pg.query("update payment_links set state = 'cancelling', error = null where id = $1", [id]);
+  expect([await again(), await invoiceNow(invoice)]).toEqual(['stuck', { status: 'sent', paid: 0, back: 0 }]);
+  // One of ours does, though its id never reached us.
+  kept.set(id, real);
+  await pg.query("update payment_links set state = 'cancelling', error = null where id = $1", [id]);
+  const before = real.status;
+  expect([await again(), real.status]).toEqual(['closed', 'cancelled']);
+  real.status = before;
+  await pg.query("update payment_links set state = 'cancelling' where id = $1", [id]);
+
   // The same account once more: found, and cancelled.
   await pg.query('update payment_links set provider_id = $2 where id = $1', [id, real.id]);
   kept.set(id, real);
@@ -318,6 +330,11 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
     await pg.query("select payment_link_done(id, lease, 'rzp_test_another99', '\\x00', $2, null, null, null) from payment_links where id = $1", [slow.id, said]);
     expect((await link(late)).state).toBe('cancelling');
   }
+  // Keys it brought along that this server can no longer open give way to those connected now.
+  await pg.query("update payment_links set key_id = 'rzp_test_another99', key_secret = decode(repeat('ab', 40), 'hex'), tries = 8, next_at = now() where id = $1", [slow.id]);
+  for (let i = 0; i < 2; i++) { await pg.query('update payment_links set next_at = now() where id = $1', [slow.id]); await runPaymentLinks(db, key, go); }
+  expect([(await link(late)).state, kept.get(slow.id)!.status]).toEqual(['closed', 'cancelled']);
+  kept.get(slow.id)!.status = 'created';
   // One left alone is tried once more a day, while there are keys that work.
   await pg.query("update payment_links set state = 'stuck', error = 'x', next_at = now() + interval '1 hour' where id = $1", [slow.id]);
   await runPaymentLinks(db, key, go);

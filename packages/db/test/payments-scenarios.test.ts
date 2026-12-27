@@ -29,7 +29,7 @@ const client = newId();
 const as = <T>(fn: Parameters<typeof withTenant<T>>[2]) => withTenant(db, { workspaceId: w.workspaceId, actorId: w.ownerId }, fn);
 
 /** `of`: the Razorpay account it was made in. */
-interface AtRazorpay { of: string; id: string; reference_id: string; amount: number; short_url: string; status: string; payments: { payment_id: string; amount: string; method: string; status: string; created_at: number }[] | null }
+interface AtRazorpay { of: string; notes: object; id: string; reference_id: string; amount: number; short_url: string; status: string; payments: { payment_id: string; amount: string; method: string; status: string; created_at: number }[] | null }
 const links = new Map<string, AtRazorpay>();
 let trouble: 'none' | 'lost' | 'keys' = 'none';
 const razorpay = (async (input: string, init: RequestInit) => {
@@ -42,9 +42,9 @@ const razorpay = (async (input: string, init: RequestInit) => {
   const [, , , id, verb] = url.pathname.split('/');
   const [of] = Buffer.from(new Headers(init.headers).get('authorization')!.slice(6), 'base64').toString().split(':') as [string];
   if (init.method === 'POST' && !id) {
-    const { reference_id, amount } = JSON.parse(String(init.body)) as { reference_id: string; amount: number };
+    const { reference_id, amount, notes } = JSON.parse(String(init.body)) as { reference_id: string; amount: number; notes: object };
     if (links.get(reference_id)?.of === of) return say(400, { error: { description: 'payment link creation with reference ID already attempted' } });
-    const made: AtRazorpay = { of, id: `plink_${reference_id}`, reference_id, amount, short_url: `https://rzp.io/i/${reference_id}`, status: 'created', payments: null };
+    const made: AtRazorpay = { of, notes, id: `plink_${reference_id}`, reference_id, amount, short_url: `https://rzp.io/i/${reference_id}`, status: 'created', payments: null };
     links.set(reference_id, made);
     return say(200, made);
   }

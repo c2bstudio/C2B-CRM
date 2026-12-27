@@ -417,7 +417,7 @@ create trigger trg_invoices_links after update on invoices for each row
  * cancel, or to see whether they were paid in case its call to us was lost.
  */
 create function payment_link_claim(p_limit integer) returns table (id uuid, account_id uuid, state text, amount_paise bigint, currency text, provider_id text,
-    key_id text, key_secret bytea, workspace_id uuid, lease integer, title text, fy integer, seq integer, business text, client text, email text, created_at timestamptz, own boolean)
+    key_id text, key_secret bytea, workspace_id uuid, lease integer, title text, fy integer, seq integer, business text, client text, email text, created_at timestamptz, own boolean, kept boolean)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -429,7 +429,7 @@ create function payment_link_claim(p_limit integer) returns table (id uuid, acco
       update payment_links l set lease = l.lease + 1, next_at = now() + interval '2 minutes' from due where l.id = due.id returning l.*
     )
     select l.id, l.account_id, l.state, l.amount_paise, l.currency, l.provider_id, coalesce(l.key_id, a.key_id), coalesce(l.key_secret, a.key_secret), l.workspace_id, l.lease,
-        i.title, i.fy::int, i.seq, w.name, c.name, c.email::text, l.created_at, l.key_secret is not null or l.account_id = a.id
+        i.title, i.fy::int, i.seq, w.name, c.name, c.email::text, l.created_at, l.key_secret is not null or l.account_id = a.id, l.key_secret is not null
       from taken l
       join payment_accounts a on a.workspace_id = l.workspace_id
       join invoices i on i.workspace_id = l.workspace_id and i.id = l.invoice_id
