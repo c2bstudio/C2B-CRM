@@ -309,6 +309,23 @@ it('keeps a link Razorpay did not confirm as cancelled in the way of voiding, un
   await connect(had!.id);
   expect([await again(), real.status, await voids()]).toEqual(['closed', 'cancelled', 'ok']);
 
+  // An answer with the keys of before says nothing once others are connected.
+  const late = await issue();
+  await run();
+  const slow = await link(late);
+  await pg.query("update payment_links set state = 'cancelling' where id = $1", [slow.id]);
+  for (const said of ['lost', 'failed']) {
+    await pg.query("select payment_link_done(id, lease, 'rzp_test_another99', '\\x00', $2, null, null, null) from payment_links where id = $1", [slow.id, said]);
+    expect((await link(late)).state).toBe('cancelling');
+  }
+  // One left alone is tried once more a day, while there are keys that work.
+  await pg.query("update payment_links set state = 'stuck', error = 'x', next_at = now() + interval '1 hour' where id = $1", [slow.id]);
+  await runPaymentLinks(db, key, go);
+  expect((await link(late)).state).toBe('stuck');
+  await pg.query('update payment_links set next_at = now() where id = $1', [slow.id]);
+  for (let i = 0; i < 2; i++) await runPaymentLinks(db, key, go);
+  expect([(await link(late)).state, kept.get(slow.id)!.status]).toEqual(['closed', 'cancelled']);
+
   // Paid at Razorpay while it was stuck: noted, whoever tells us.
   const paid = await issue();
   await run();

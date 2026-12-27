@@ -42,7 +42,7 @@ create table payment_links (
   account_id   uuid not null,
   amount_paise bigint not null check (amount_paise >= 100),
   currency     char(3) not null check (currency ~ '^[A-Z]{3}$'),
-  -- stuck: Razorpay did not confirm that it is cancelled, so a client may still pay it. Tried again when an account is connected, and over only by Razorpay's answer: it may also have been paid without our knowing.
+  -- stuck: Razorpay did not confirm that it is cancelled, so a client may still pay it. Tried again when an account is connected and once a day, and over only by Razorpay's answer: it may also have been paid without our knowing.
   state        text not null default 'making' check (state = any (array['making', 'open', 'paid', 'cancelling', 'stuck', 'closed', 'failed'])),
   provider_id  text check (char_length(provider_id) >= 1 and char_length(provider_id) <= 60),
   url          text check (url ~ '^https://' and char_length(url) <= 500),
@@ -442,7 +442,7 @@ create function payment_link_stuck(p_id uuid) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    update payment_links x set state = 'stuck', key_id = null, key_secret = null,
+    update payment_links x set state = 'stuck', key_id = null, key_secret = null, next_at = now() + interval '1 day',
         error = 'Razorpay did not let us cancel this link, so the client may still be able to pay it. Connect the Razorpay account it was made in again, and we cancel it.'
       where x.id = p_id and x.state = any (array['making', 'open', 'cancelling'])
   $$;
@@ -483,6 +483,12 @@ begin
   end if;
   -- New keys were saved meanwhile: what Razorpay thinks of the old ones says nothing about them.
   if p_result = 'refused' and l.key_secret is null and not exists (select from payment_accounts a where a.workspace_id = l.workspace_id and a.key_secret = p_secret) then
+    update payment_links x set next_at = now() where x.id = p_id;
+    return;
+  end if;
+  -- Nor does what another account knows of the link, or would not do for it.
+  if l.state = 'cancelling' and p_result = any (array['lost', 'failed']) and l.key_secret is null
+      and exists (select from payment_accounts a where a.workspace_id = l.workspace_id and a.key_secret is distinct from p_secret and a.key_secret is not null) then
     update payment_links x set next_at = now() where x.id = p_id;
     return;
   end if;
@@ -704,6 +710,9 @@ begin
     -- Also while one has keys of its own: should Razorpay refuse those, these can still cancel it.
     and not exists (select from payment_links l where l.workspace_id = a.workspace_id and l.account_id = a.id and l.state = any (array['making', 'open', 'cancelling']));
   get diagnostics n = row_count;
+  -- Once more a day: what went wrong may be over by now.
+  update payment_links l set state = 'cancelling', error = null, tries = 8, next_at = now() from payment_accounts a
+    where a.workspace_id = l.workspace_id and a.key_secret is not null and not a.closing and not a.refused and l.state = 'stuck' and l.next_at <= now();
   -- One of an earlier account was tried with these keys only.
   perform payment_link_stuck(l.id) from payment_links l join payment_accounts a on a.workspace_id = l.workspace_id
     where l.state = 'cancelling' and l.key_secret is null and a.key_secret is null;
