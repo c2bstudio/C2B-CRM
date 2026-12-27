@@ -171,9 +171,11 @@ export class InboxService {
     const message = await this.inTenant(ctx, async (tx) => {
       const c = await this.one(tx, id);
       const of = and(eq(messages.id, messageId), eq(messages.conversationId, id));
+      const [had] = await tx.select({ delivery: messages.delivery }).from(messages).where(of).for('update');
+      if (had?.delivery === 'failed') assertReply(c.reply);
+      // Whose mailbox it is by now is checked by the database (mail_needs_owner).
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
       if (failed) {
-        assertReply(c.reply);
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
       }
       const [found] = failed ? [failed] : await tx.select(messageColumns).from(messages).where(of);

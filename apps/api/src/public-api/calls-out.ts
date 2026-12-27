@@ -12,8 +12,8 @@ export const callsOut = async (tx: Tx): Promise<string[]> => claims(await tx.exe
 
 /**
  * Waits for the calls that went out before a change was saved, so nothing goes to the old address, or signed with
- * only the old secret, once the person is told it is done. Takes one webhook, or what callsOut() found. Every call ends within ten seconds of asking where it goes, so after twelve none is left,
- * even one whose worker died before it could say so. Only a large email from someone's Gmail can take longer, and is not waited for to the end. Asked through a function of its own: whoever just left, or
+ * only the old secret, once the person is told it is done. Takes one webhook, or what callsOut() found. Every call ends within ten seconds of asking where it goes, or is
+ * cut off within ten of its account being gone, so after twelve none is left, even one whose worker died before it could say so. Asked through a function of its own: whoever just left, or
  * gave up their own role, may not read the log any more.
  */
 export async function callsOver(db: Db, who: { workspaceId: string; userId: string }, of: { id: string } | string[], every = 500): Promise<void> {

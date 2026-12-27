@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { readBytes, readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
 import { sesId, type EmailPost, type EmailSetup } from './email.js';
-import { googleCall, GoogleRefused, GoogleStopped, GoogleTrouble, type GoogleAccount, type GoogleSetup } from './google.js';
+import { googleCall, GoogleRefused, GoogleStopped, GoogleTrouble, stillConnected, type GoogleAccount, type GoogleSetup } from './google.js';
 import { decodeWords, htmlToText, oneLine, readAddresses, readIds, readMail, tidyText, writeMail, type MailFile } from './mime.js';
 import { FILE_KINDS, putIncoming, readStored, type StorageSetup } from './storage.js';
 import { asJobRunner, type Db } from './tenant.js';
@@ -78,7 +78,7 @@ async function each<T, R>(list: T[], at: number, work: (item: T) => Promise<R>):
   return out;
 }
 
-async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key: Buffer }, box: Mailbox): Promise<{ history: string; page: string | null; again: boolean }> {
+async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key: Buffer }, box: Mailbox & GoogleAccount): Promise<{ history: string; page: string | null; again: boolean }> {
   const go = setup.go ?? fetch;
   const ask = async (path: string, ms?: number) => {
     const a = await googleCall(setup.google, setup.key, box, 'GET', `${GMAIL}/${path}`, undefined, go, ms);
@@ -107,7 +107,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
       try {
         await bringOne(m);
       } catch (err) {
-        if (box.tries < GIVE_UP_AFTER || err instanceof GoogleRefused) throw err;
+        if (box.tries < GIVE_UP_AFTER || err instanceof GoogleRefused || err instanceof GoogleStopped) throw err;
         // It is still in Gmail; the ones after it matter more.
         await bringOne(m, true).catch(() => {});
       }
@@ -125,6 +125,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
         const attachment = p.body?.attachmentId;
         files.push({ name: decodeWords(p.filename || 'file'), size: p.body?.size ?? 0, type: p.mimeType, read: async () => {
           const data = attachment ? ((await ask(`messages/${m.id}/attachments/${attachment}`, 60_000)).body.data as string | undefined) : p.body?.data;
+          await stillConnected(box); // before a copy is kept
           return Buffer.from(data ?? '', 'base64url');
         } });
       } else if (p.body?.data && p.mimeType?.startsWith('text/')) (p.mimeType === 'text/html' ? html : plain).push(Buffer.from(p.body.data, 'base64url').toString('utf8'));
@@ -174,7 +175,8 @@ export async function readMailboxes(db: Db, setup: MailSetup): Promise<number> {
   if (!google || !key) return 0;
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from mail_claim(3)`))) as unknown as { rows: Mailbox[] };
   await Promise.all(rows.map(async (box) => {
-    const r = await readMailbox(db, { ...setup, google, key }, box).catch(async (err: unknown) => {
+    const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select mail_read_still(${box.id}::uuid, ${box.lease}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+    const r = await readMailbox(db, { ...setup, google, key }, { ...box, still }).catch(async (err: unknown) => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${box.id}::uuid, ${box.refresh_token})`));
       return { history: null, page: null, again: false };
     });

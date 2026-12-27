@@ -107,14 +107,16 @@ create table account_calls (
   id           uuid primary key default gen_random_uuid(),
   workspace_id uuid not null references workspaces (id) on delete restrict,
   account_id   uuid not null,
-  -- The meeting being written, or the message being sent.
+  -- The meeting being written, the message being sent, or the account itself when its busy times or its mail are read.
   item_id      uuid not null,
-  kind         text not null check (kind = any (array['calendar', 'mail'])),
-  -- No call lasts longer than this, also when its worker died.
+  kind         text not null check (kind = any (array['calendar', 'busy', 'mail', 'read'])),
+  -- Which try it is: one that ends late takes back its own note, not that of the next.
+  claim        text not null check (char_length(claim) between 1 and 60),
+  -- Asked for again while a long call goes on, so nothing is waited for longer than this when its worker died.
   until        timestamptz not null,
   created_at   timestamptz not null default now(),
   constraint uq_account_calls_ws_id unique (workspace_id, id),
-  constraint uq_account_calls_item unique (account_id, item_id)
+  constraint uq_account_calls_try unique (account_id, item_id, kind, claim)
 );
 create index idx_account_calls_until on account_calls (workspace_id, until);
 
@@ -232,7 +234,30 @@ create function calendar_due(p_page uuid, p_seconds integer) returns table (id u
         g.checking_at::text
   $$;
 
-/** Keeps what Google said is taken until p_until: [[from, to], …]. Not when someone else began reading since: theirs is newer. */
+/** Notes that a call is out with someone's account, or still is. Used by the functions that say whether a try may go on. */
+create function account_call(p_workspace uuid, p_account uuid, p_item uuid, p_kind text, p_claim text) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) values (p_workspace, p_account, p_item, p_kind, p_claim, now() + interval '15 seconds')
+      on conflict (account_id, item_id, kind, claim) do update set until = excluded.until
+  $$;
+
+/** Whether the calendar may still be read by the one who has it in hand. As calendar_still(). */
+create function calendar_due_still(p_account uuid, p_claim text) returns boolean
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  ws uuid;
+begin
+  select g.workspace_id into ws from google_accounts g where g.id = p_account and g.calendar and not g.broken and g.checking_at = p_claim::timestamptz for share;
+  if not found then return false; end if;
+  perform account_call(ws, p_account, p_account, 'busy', p_claim);
+  return true;
+end $$;
+
+/** Keeps what Google said is taken until p_until: [[from, to], …], or null when it did not say. Not when someone else began reading since: theirs is newer. */
 create function calendar_read(p_account uuid, p_claim text, p_until timestamptz, p_busy jsonb) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -240,6 +265,8 @@ create function calendar_read(p_account uuid, p_claim text, p_until timestamptz,
 declare
   g google_accounts;
 begin
+  delete from account_calls c where c.account_id = p_account and c.item_id = p_account and c.kind = 'busy' and c.claim = p_claim;
+  if p_busy is null then return; end if;
   select * into g from google_accounts x where x.id = p_account and x.checking_at = p_claim::timestamptz for update;
   if not found then return; end if;
   -- More than a calendar of a year holds: kept in part it would show taken times as free, so it counts as not read.
@@ -363,7 +390,7 @@ begin
 end $$;
 
 /** Meetings to take out of a calendar that is no longer connected. The others wait: they can be cancelled or passed on until their two days are over. */
-create function calendar_leftover_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, refresh_token bytea, lease integer)
+create function calendar_leftover_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, user_id uuid, refresh_token bytea, lease integer)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -376,10 +403,18 @@ begin
     -- Looked up after the row is held.
     if calendar_leftover_due(l) then
       return query update calendar_leftovers x set lease = x.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(x.lease, 8)))
-        where x.booking_id = l.booking_id and x.account_id = l.account_id returning x.booking_id, x.account_id, x.workspace_id, x.refresh_token, x.lease;
+        where x.booking_id = l.booking_id and x.account_id = l.account_id returning x.booking_id, x.account_id, x.workspace_id, x.user_id, x.refresh_token, x.lease;
     end if;
   end loop;
 end $$;
+
+/** Whether it still has to come out, asked right before each request: the meeting may have come back to them. */
+create function calendar_leftover_still(p_booking uuid, p_account uuid, p_lease integer) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from calendar_leftovers x where x.booking_id = p_booking and x.account_id = p_account and x.lease = p_lease and calendar_leftover_due(x))
+  $$;
 
 /** 'done': it is out. 'refused': Google no longer takes the token, so nothing more can be done with it. Anything else is tried again. */
 create function calendar_leftover_done(p_booking uuid, p_account uuid, p_lease integer, p_result text) returns void
@@ -418,13 +453,12 @@ begin
   select g.workspace_id into ws from calendar_events e join google_accounts g on g.workspace_id = e.workspace_id and g.id = e.account_id
     where e.booking_id = p_booking and e.account_id = p_account and e.lease = p_lease and not g.broken and (g.calendar or not p_wanted) for share of g;
   if not found then return false; end if;
-  insert into account_calls (workspace_id, account_id, item_id, kind, until) values (ws, p_account, p_booking, 'calendar', now() + interval '15 seconds')
-    on conflict (account_id, item_id) do update set until = excluded.until;
+  perform account_call(ws, p_account, p_booking, 'calendar', p_lease::text);
   return true;
 end $$;
 
 /** Meetings to write to a calendar or take out of it. What we put in comes out also after the calendar was turned off. */
-create function calendar_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, refresh_token bytea, lease integer, wanted boolean, there boolean, meet boolean,
+create function calendar_claim(p_limit integer) returns table (booking_id uuid, account_id uuid, workspace_id uuid, user_id uuid, refresh_token bytea, lease integer, wanted boolean, there boolean, meet boolean,
     starts_at timestamptz, ends_at timestamptz, title text, location text, name text, email text)
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -436,7 +470,7 @@ create function calendar_claim(p_limit integer) returns table (booking_id uuid, 
     ), taken as (
       update calendar_events e set lease = e.lease + 1, next_at = now() + interval '2 minutes' from due where e.booking_id = due.booking_id and e.account_id = due.account_id returning e.*
     )
-    select t.booking_id, t.account_id, t.workspace_id, g.refresh_token, t.lease, b.status <> 'cancelled' and b.owner_id is not distinct from g.user_id, t.there, p.location is null and b.meet_url is null,
+    select t.booking_id, t.account_id, t.workspace_id, g.user_id, g.refresh_token, t.lease, b.status <> 'cancelled' and b.owner_id is not distinct from g.user_id, t.there, p.location is null and b.meet_url is null,
         b.starts_at, b.ends_at, p.name, coalesce(p.location, b.meet_url), b.name, b.email::text
       from taken t join google_accounts g on g.id = t.account_id
       join bookings b on b.workspace_id = t.workspace_id and b.id = t.booking_id
@@ -452,7 +486,7 @@ declare
   e calendar_events;
   waits interval[] := array['10 seconds', '30 seconds', '1 minute', '5 minutes', '30 minutes', '2 hours', '6 hours', '12 hours'];
 begin
-  delete from account_calls c where c.account_id = p_account and c.item_id = p_booking;
+  delete from account_calls c where c.account_id = p_account and c.item_id = p_booking and c.kind = 'calendar' and c.claim = p_lease::text;
   -- The meeting first: changing one takes its row before these.
   perform from bookings b where b.id = p_booking for no key update;
   select * into e from calendar_events x where x.booking_id = p_booking and x.account_id = p_account for update;
@@ -522,11 +556,11 @@ declare
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (array['google_needs_role', 'calendar_due', 'calendar_read', 'google_refused', 'calendar_follow', 'calendar_fill', 'calendar_claim', 'calendar_done',
-      'calendar_leave', 'calendar_leftover_due', 'calendar_leftover_end', 'calendar_leftover_sweep', 'calendar_leftover_claim', 'calendar_leftover_done', 'calendar_still']) loop
+      'calendar_leave', 'calendar_leftover_due', 'calendar_leftover_end', 'calendar_leftover_sweep', 'calendar_leftover_claim', 'calendar_leftover_done', 'calendar_leftover_still', 'calendar_still', 'calendar_due_still', 'account_call']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;
 end $$;
-grant execute on function calendar_due(uuid, integer), calendar_read(uuid, text, timestamptz, jsonb), google_refused(uuid, bytea) to app_user;
+grant execute on function calendar_due(uuid, integer), calendar_due_still(uuid, text), calendar_read(uuid, text, timestamptz, jsonb), google_refused(uuid, bytea) to app_user;
 grant execute on function calendar_claim(integer), calendar_done(uuid, uuid, integer, text, boolean, text), google_refused(uuid, bytea),
-  calendar_leftover_claim(integer), calendar_leftover_done(uuid, uuid, integer, text), calendar_still(uuid, uuid, integer, boolean) to job_runner;
+  calendar_leftover_claim(integer), calendar_leftover_done(uuid, uuid, integer, text), calendar_leftover_still(uuid, uuid, integer), calendar_still(uuid, uuid, integer, boolean) to job_runner;

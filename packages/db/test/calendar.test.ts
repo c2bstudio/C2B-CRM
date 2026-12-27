@@ -6,7 +6,7 @@ import { bookingPages, googleAccounts } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
-import { googleBusy, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, runCalendar } from '../src/google.js';
+import { eventId, googleBusy, googleCall, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, GoogleStopped, runCalendar } from '../src/google.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0058, against a stand-in Google.
@@ -108,7 +108,7 @@ it('offers no times until a connected calendar was read, then leaves out its bus
   const [found] = await dues();
   expect(found!.id).toBe(account);
   expect(await dues()).toEqual([]); // being read already
-  const busy = await googleBusy(setup, KEY, found!, new Date(found!.until), google);
+  const busy = await googleBusy(setup, KEY, { ...found!, still: async () => true }, new Date(found!.until), google);
   await read(busy);
   expect(await dues()).toEqual([]);
   expect(await times(d)).toEqual(['11:00', '11:30', '12:00', '12:30']);
@@ -144,15 +144,15 @@ it('keeps a calendar to the person it belongs to', async () => {
 it('puts a meeting in the calendar with a link, moves it and takes it out', async () => {
   const d = day(5);
   const id = await make(`${d}T10:00:00Z`);
-  const key = id.replaceAll('-', '');
+  const at = key(id);
   const open = async () => (await visitor<{ b: { location: string | null; meetSoon: boolean } }>(sql`select booking_open(${id}::uuid) as b`))[0]!.b;
   expect(await open()).toMatchObject({ location: null, meetSoon: true });
   pending = true;
   await pg.query(`update bookings set name = 'Vera https://evil.test' where id = $1`, [id]);
   expect(await run()).toBe(1);
   // Google sends this to an address a visitor typed: nothing they wrote but their name, and no link in that.
-  expect(events.get(key)).not.toHaveProperty('description');
-  expect(events.get(key)).toMatchObject({ summary: 'Call: Vera https: evil. test', attendees: [{ email: 'v@x.test', displayName: 'Vera https: evil. test' }], start: { dateTime: `${d}T10:00:00.000Z` } });
+  expect(events.get(at)).not.toHaveProperty('description');
+  expect(events.get(at)).toMatchObject({ summary: 'Call: Vera https: evil. test', attendees: [{ email: 'v@x.test', displayName: 'Vera https: evil. test' }], start: { dateTime: `${d}T10:00:00.000Z` } });
   expect((await open()).meetSoon).toBe(true);
   pending = false;
   await due();
@@ -167,16 +167,16 @@ it('puts a meeting in the calendar with a link, moves it and takes it out', asyn
   const change = (start: string | null) => visitor<{ said: string }>(sql`select booking_change(${id}::uuid, ${start}::timestamptz, null) as said`);
   expect((await change(`${d}T12:00:00Z`))[0]!.said).toBe('ok');
   expect(await run()).toBe(1);
-  expect(events.get(key)).toMatchObject({ start: { dateTime: `${d}T12:00:00.000Z` } });
+  expect(events.get(at)).toMatchObject({ start: { dateTime: `${d}T12:00:00.000Z` } });
   await change(null);
   expect(await run()).toBe(1);
-  expect(events.get(key)!.status).toBe('cancelled');
+  expect(events.get(at)!.status).toBe('cancelled');
   expect(await run()).toBe(0);
 });
 
 it('never makes a second event when an answer was lost', async () => {
   const id = await make(`${day(6)}T10:00:00Z`);
-  events.set(id.replaceAll('-', ''), { status: 'confirmed' });
+  events.set(key(id), { status: 'confirmed' });
   asked.length = 0;
   await run();
   expect(asked).toEqual(['POST new', 'PATCH one']);
@@ -192,12 +192,12 @@ it('looks again when the meeting changed while it was being written', async () =
   }) as typeof fetch;
   expect(await runCalendar(db, setup, KEY, slow)).toBe(1);
   expect(await run()).toBe(1);
-  expect(events.get(id.replaceAll('-', ''))!.status).toBe('cancelled');
+  expect(events.get(key(id))!.status).toBe('cancelled');
 });
 
 it('looks once more when a slow try ends after a later one', async () => {
   const id = await make(`${day(7)}T11:00:00Z`);
-  const key = id.replaceAll('-', '');
+  const at = key(id);
   const slow = (async (input: string, init: RequestInit) => {
     if (init.method === 'POST' && input.includes('/events')) {
       await visitor(sql`select booking_change(${id}::uuid, null, null)`);
@@ -206,22 +206,22 @@ it('looks once more when a slow try ends after a later one', async () => {
     return google(input, init);
   }) as typeof fetch;
   await runCalendar(db, setup, KEY, slow);
-  expect(events.get(key)!.status).toBe('confirmed');
+  expect(events.get(at)!.status).toBe('confirmed');
   expect(await run()).toBe(1);
-  expect(events.get(key)!.status).toBe('cancelled');
+  expect(events.get(at)!.status).toBe('cancelled');
 });
 
 it('puts nothing in the calendar once its turn is over', async () => {
-  const key = (await make(`${day(7)}T12:00:00Z`)).replaceAll('-', '');
+  const at = key(await make(`${day(7)}T12:00:00Z`));
   const clock = vi.spyOn(Date, 'now');
   const start = Date.now();
   let n = 0;
   clock.mockImplementation(() => start + n++ * 90_000);
   try { await run(); } finally { clock.mockRestore(); }
-  expect(events.has(key)).toBe(false);
+  expect(events.has(at)).toBe(false);
   await due();
   await run();
-  expect(events.get(key)!.status).toBe('confirmed');
+  expect(events.get(at)!.status).toBe('confirmed');
 });
 
 it('stops promising a link an account cannot make', async () => {
@@ -244,9 +244,9 @@ it('tries again while Google is down, and says so once when it no longer lets us
   // A new process has no access token left over.
   const again = newId();
   const sealed = { id: again, refresh_token: sealCredential(KEY, googleOwner(again), 'refresh-1') };
-  await expect(googleBusy(setup, KEY, sealed, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
+  await expect(googleBusy(setup, KEY, { ...sealed, still: async () => true }, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
   // Sealed with a server key we no longer have: only connecting again helps.
-  await expect(googleBusy(setup, Buffer.alloc(32, 9), sealed, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
+  await expect(googleBusy(setup, Buffer.alloc(32, 9), { ...sealed, still: async () => true }, new Date(Date.now() + 86_400_000), google)).rejects.toBeInstanceOf(GoogleRefused);
   await visitor(sql`select google_refused(${account}::uuid, ${Buffer.alloc(40)})`); // a token from before
   expect(await one('select broken from google_accounts')).toEqual({ broken: false });
   const { refresh_token: token } = await one<{ refresh_token: Uint8Array }>('select refresh_token from google_accounts');
@@ -300,7 +300,7 @@ const clean = async () => {
   account = await connect();
   await read([]);
 };
-const key = (id: string) => id.replaceAll('-', '');
+const key = (id: string, host = a.ownerId) => eventId(id, host);
 const leftovers = async () => (await one<{ n: number }>('select count(*)::int as n from calendar_leftovers')).n;
 const cancel = (id: string) => visitor(sql`select booking_change(${id}::uuid, null, null)`);
 
@@ -475,10 +475,73 @@ it('takes meetings out of the calendar of someone who left', async () => {
   const id = await make(`${day(5)}T10:00:00Z`);
   await pg.query('update bookings set owner_id = $1 where id = $2', [who, id]);
   await run();
-  expect(second.get(key(id))!.status).toBe('confirmed');
+  expect(second.get(key(id, who))!.status).toBe('confirmed');
   await pg.query('delete from memberships where user_id = $1', [who]);
   await run();
-  expect([second.get(key(id))!.status, first.get(key(id))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 0]);
+  expect([second.get(key(id, who))!.status, first.get(key(id))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 0]);
+});
+
+it('leaves the meeting of the host of now alone when both share a calendar', async () => {
+  await clean();
+  const who = newId();
+  await pg.query("insert into users (id, email, name) values ($1, 'shares@alpha.test', 'S')", [who]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')", [newId(), a.workspaceId, who]);
+  await connect({ ...a, ownerId: who }, 'me@g.test', 'refresh-1');
+  const [gone, on] = [await make(`${day(5)}T10:00:00Z`), await make(`${day(5)}T11:00:00Z`)];
+  await run();
+  // One after its host disconnected, one while both are connected. The new host's is written first.
+  await pg.query('update bookings set owner_id = $1 where id = $2', [who, on]);
+  await run();
+  expect([first.get(key(on))!.status, first.get(key(on, who))!.status]).toEqual(['cancelled', 'confirmed']);
+  await as(a, (tx) => tx.delete(googleAccounts));
+  await pg.query("update calendar_leftovers set next_at = now() + interval '1 hour'");
+  await pg.query('update bookings set owner_id = $1 where id = $2', [who, gone]);
+  await run();
+  expect([first.get(key(gone))!.status, first.get(key(gone, who))!.status]).toEqual(['confirmed', 'confirmed']);
+  await pg.query('update calendar_leftovers set next_at = now()');
+  await run();
+  expect([first.get(key(gone))!.status, first.get(key(gone, who))!.status, await leftovers()]).toEqual(['cancelled', 'confirmed', 0]);
+  await pg.query('delete from memberships where user_id = $1', [who]);
+});
+
+it('asks before every request, and cuts off one that goes on when the account is gone', async () => {
+  const sealed = { id: newId(), refresh_token: sealCredential(KEY, 'x', 'y') };
+  const at = { ...sealed, refresh_token: sealCredential(KEY, googleOwner(sealed.id), 'refresh-1') };
+  let calls = 0;
+  const counting = ((input: string, init: RequestInit) => { calls++; return google(input, init); }) as typeof fetch;
+  await expect(googleBusy(setup, KEY, { ...at, still: async () => false }, new Date(Date.now() + 86_400_000), counting)).rejects.toBeInstanceOf(GoogleStopped);
+  expect(calls).toBe(0); // not even for a new token
+  let there = true;
+  const slow = ((input: string, init: RequestInit) => {
+    if (input.includes('oauth2')) return google(input, init);
+    there = false;
+    return new Promise((_, no) => { init.signal!.addEventListener('abort', () => no(new Error('cut off'))); });
+  }) as typeof fetch;
+  const began = Date.now();
+  await expect(googleCall(setup, KEY, { ...at, still: async () => there }, 'GET', 'https://gmail.googleapis.com/x', undefined, slow, 60_000)).rejects.toMatchObject({ unsure: true });
+  expect(Date.now() - began).toBeLessThan(9_000);
+}, 20_000);
+
+it('notes a reading of busy times until it ends, and stops it when the calendar goes', async () => {
+  await clean();
+  await read([]);
+  await pg.query("update google_accounts set busy_at = now() - interval '1 hour', checking_at = null");
+  const due = async () => (await visitor<{ id: string; claim: string }>(sql`select * from calendar_due(${page}::uuid, 60)`))[0]!;
+  const still = async (d: { id: string; claim: string }) => (await visitor<{ ok: boolean }>(sql`select calendar_due_still(${d.id}::uuid, ${d.claim}) as ok`))[0]!.ok;
+  const out = async () => (await pg.query<{ claim: string }>("select claim from account_calls where kind = 'busy'")).rows.map((r) => r.claim);
+  const slow = await due();
+  expect([await still(slow), await still(slow), await out()]).toEqual([true, true, [slow.claim]]);
+  await pg.query("update google_accounts set checking_at = now() - interval '11 seconds'");
+  const quick = await due();
+  expect([await still(slow), await still(quick)]).toEqual([false, true]);
+  // The slow one ends without an answer, and leaves the note of the other.
+  await visitor(sql`select calendar_read(${slow.id}::uuid, ${slow.claim}, now(), null)`);
+  expect(await out()).toEqual([quick.claim]);
+  await as(a, (tx) => tx.delete(googleAccounts));
+  expect(await still(quick)).toBe(false);
+  expect((await as(a, (tx) => tx.execute(sql`select * from webhook_calls_out(null, null)`)) as unknown as { rows: unknown[] }).rows).toHaveLength(1);
+  await visitor(sql`select calendar_read(${quick.id}::uuid, ${quick.claim}, now(), null)`);
+  expect(await out()).toEqual([]);
 });
 
 it('stops a write that was in hand when the calendar went, but still takes out what a turned off one holds', async () => {

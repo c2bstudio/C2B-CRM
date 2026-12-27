@@ -478,6 +478,66 @@ it('sends nothing that waited in a mailbox someone else connects', async () => {
   await pg.query('delete from google_accounts');
 });
 
+it('leaves the note of the next try alone when an old one ends late', async () => {
+  const at = newId();
+  const mine = (id: string) => as(a, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${a.workspaceId}, ${a.ownerId}, 'me@g.test', ${sealCredential(KEY, googleOwner(id), 'refresh-1')}, false, true)`));
+  await mine(at);
+  const [conv] = await all<{ id: string }>("select id from conversations where subject = 'Hello Nina'");
+  const m = await answer(conv!.id, 'Twice in hand');
+  const take = async () => {
+    await pg.query("update messages set next_at = now() - interval '1 second' where id = $1", [m]);
+    const l = (await all<{ id: string; lease: number }>('select id, lease from mail_out_claim(3)')).find((x) => x.id === m)!.lease;
+    expect(await all('select mail_out_still($1, $2, $3) as ok', [m, l, at])).toEqual([{ ok: true }]);
+    return l;
+  };
+  const old = await take();
+  await pg.query("update messages set delivery = 'failed', sending = false where id = $1", [m]);
+  await as(a, (tx) => tx.execute(sql`update messages set delivery = 'queued', error = null where id = ${m}`));
+  const next = await take();
+  const out = async () => (await all<{ claim: string }>("select claim from account_calls where kind = 'mail'")).map((r) => r.claim);
+  expect((await out()).toSorted()).toEqual([String(old), String(next)].toSorted());
+  await pg.query("select message_out_done($1, $2, 'failed', null, null, null, 'x')", [m, old]);
+  expect([await out(), (await message(m)).delivery]).toEqual([[String(next)], 'queued']);
+  await pg.query("select message_out_done($1, $2, 'failed', null, null, null, 'x')", [m, next]);
+  expect([await out(), (await message(m)).delivery]).toEqual([[], 'failed']);
+
+  // Someone else has the mailbox by now: whoever had it before no longer sends from it.
+  const who = newId();
+  await pg.query("insert into users (id, email, name) values ($1, 'heir@alpha.test', 'H')", [who]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'member')", [newId(), a.workspaceId, who]);
+  await pg.query('delete from google_accounts');
+  const theirs = newId();
+  await as({ ...a, ownerId: who }, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${theirs}, ${a.workspaceId}, ${who}, 'me@g.test', ${sealCredential(KEY, googleOwner(theirs), 'refresh-1')}, false, true)`));
+  expect(await all('select account_id from conversations where id = $1', [conv!.id])).toEqual([{ account_id: theirs }]);
+  const again = (w: typeof a) => as(w, (tx) => tx.execute(sql`update messages set delivery = 'queued', error = null where id = ${m}`));
+  await refused(again(a), /connected by someone else/);
+  await refused(answer(conv!.id, 'From the one before'), /connected by someone else/);
+  await again({ ...a, ownerId: who });
+  await pg.query('delete from google_accounts');
+  await pg.query('delete from memberships where user_id = $1', [who]);
+});
+
+it('stops reading a mailbox that was disconnected, and keeps no copy of its files', async () => {
+  const id = newId();
+  await as(a, (tx) => tx.execute(sql`insert into google_accounts (id, workspace_id, user_id, email, refresh_token, calendar, mail) values (${id}, ${a.workspaceId}, ${a.ownerId}, 'me@g.test', ${sealCredential(KEY, googleOwner(id), 'refresh-1')}, false, true)`));
+  await sync();
+  put('gone1', { from: 'lee@lead.test', subject: 'With a file', file: 'plan.pdf' });
+  put('gone2', { from: 'lee@lead.test', subject: 'After it' });
+  const kept = bucket.size;
+  const paths: string[] = [];
+  setup.go = (async (input: string | URL, init?: RequestInit) => {
+    paths.push(String(input));
+    if (String(input).includes('/attachments/')) await pg.query('delete from google_accounts');
+    return go(input, init);
+  }) as typeof fetch;
+  await sync(1);
+  setup.go = go;
+  expect(paths.at(-1)).toContain('/attachments/');
+  expect(bucket.size).toBe(kept);
+  expect(await all("select 1 from messages where external_id like '%:gone_'")).toEqual([]);
+  expect(await all("select 1 from account_calls where kind = 'read'")).toEqual([]);
+});
+
 it('counts trying again as another email of that day', async () => {
   await pg.query('update users set email_verified_at = now()');
   await pg.query('delete from email_suppressions');

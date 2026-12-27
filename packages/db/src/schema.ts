@@ -2338,13 +2338,15 @@ export const accountCalls = pgTable('account_calls', {
   accountId: uuid('account_id').notNull(),
   itemId: uuid('item_id').notNull(),
   kind: text('kind').notNull(),
+  claim: text('claim').notNull(),
   until: ts('until').notNull(),
   createdAt: created(),
 }, (t) => [
   foreignKey({ name: 'account_calls_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
-  check('account_calls_kind_check', sql`kind = any (array['calendar', 'mail'])`),
+  check('account_calls_kind_check', sql`kind = any (array['calendar', 'busy', 'mail', 'read'])`),
   unique('uq_account_calls_ws_id').on(t.workspaceId, t.id),
-  unique('uq_account_calls_item').on(t.accountId, t.itemId),
+  check('account_calls_claim_check', sql`char_length(claim) >= 1 and char_length(claim) <= 60`),
+  unique('uq_account_calls_try').on(t.accountId, t.itemId, t.kind, t.claim),
   index('idx_account_calls_until').on(t.workspaceId, t.until),
 ]);
 

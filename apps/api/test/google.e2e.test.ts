@@ -98,7 +98,7 @@ it('says when Google no longer lets us in, and goes on without it once disconnec
   expect(((await call('GET', '/v1/notifications?all=1', undefined, other)).json() as NotificationList).items).toMatchObject([{ kind: 'google_broken' }]);
   // A call to Google that is out at that moment is waited for before the answer.
   const [g] = (await pg.query<{ id: string; workspace_id: string }>('select id, workspace_id from google_accounts where broken')).rows;
-  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, until) values ($1, $2, gen_random_uuid(), 'calendar', now() + interval '20 seconds')", [g!.workspace_id, g!.id]);
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) values ($1, $2, gen_random_uuid(), 'calendar', '1', now() + interval '20 seconds')", [g!.workspace_id, g!.id]);
   let answered = false;
   const gone = call('DELETE', '/v1/google', undefined, other).then((r) => { answered = true; return r.statusCode; });
   await new Promise((done) => setTimeout(done, 1200));

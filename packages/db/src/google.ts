@@ -45,10 +45,10 @@ export function googleConsentUrl(setup: GoogleSetup, redirectUri: string, state:
   return url.href;
 }
 
-async function tokenCall(setup: GoogleSetup, form: Record<string, string>, go: typeof fetch): Promise<{ status: number; body: Record<string, unknown> }> {
+async function tokenCall(setup: GoogleSetup, form: Record<string, string>, go: typeof fetch, gone?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
   try {
     const res = await go('https://oauth2.googleapis.com/token', {
-      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000), headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      method: 'POST', redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(10_000), ...(gone ? [gone] : [])]), headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({ client_id: setup.clientId, client_secret: setup.clientSecret, ...form }).toString(),
     });
     return { status: res.status, body: JSON.parse(await readText(res)) as Record<string, unknown> };
@@ -72,8 +72,32 @@ export async function googleExchange(setup: GoogleSetup, code: string, verifier:
 
 /** Our side ended this while it was in hand. */
 export class GoogleStopped extends GoogleTrouble {}
-/** `still`, where given, is asked right before every request: disconnecting may have come in between, also while a token was fetched. */
-export interface GoogleAccount { id: string; refresh_token: Uint8Array; still?: () => Promise<boolean> }
+/** `still` is asked right before every request, reads and new tokens too: disconnecting may have come in between. */
+export interface GoogleAccount { id: string; refresh_token: Uint8Array; still: () => Promise<boolean> }
+/** How often a request that goes on is asked about again. The note that it is out (account_call) lasts fifteen seconds. */
+const LOOK_EVERY = 2_000;
+export const stillConnected = async (account: GoogleAccount): Promise<void> => {
+  if (!(await account.still())) throw new GoogleStopped('No longer connected');
+};
+/** One request, cut off soon after the account is gone, or once nobody can say whether it is. */
+async function whileConnected<T>(account: GoogleAccount, work: (gone: AbortSignal) => Promise<T>): Promise<T> {
+  await stillConnected(account);
+  const gone = new AbortController();
+  let seen = Date.now();
+  let look: Promise<void> | null = null;
+  const timer = setInterval(() => {
+    if (Date.now() - seen > 4 * LOOK_EVERY) gone.abort();
+    if (look || gone.signal.aborted) return;
+    const at = Date.now();
+    look = account.still().then((ok) => { if (ok) seen = at; else gone.abort(); }, () => {}).finally(() => { look = null; });
+  }, LOOK_EVERY);
+  try {
+    return await work(gone.signal);
+  } finally {
+    clearInterval(timer);
+    await look; // or it would note the call as out after it ended
+  }
+}
 /** Access tokens last an hour; each is used for up to 50 minutes by this process. */
 const tokens = new Map<string, { of: string; token: string; until: number }>();
 async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccount, go: typeof fetch): Promise<string> {
@@ -83,7 +107,7 @@ async function accessToken(setup: GoogleSetup, key: Buffer, account: GoogleAccou
   let refresh: string;
   // Sealed with a server key we no longer have: trying again never helps, connecting again does.
   try { refresh = openCredential(key, googleOwner(account.id), account.refresh_token); } catch { throw new GoogleRefused('This token cannot be read any more'); }
-  const { status, body } = await tokenCall(setup, { grant_type: 'refresh_token', refresh_token: refresh }, go);
+  const { status, body } = await whileConnected(account, (gone) => tokenCall(setup, { grant_type: 'refresh_token', refresh_token: refresh }, go, gone));
   if (body.error === 'invalid_grant') throw new GoogleRefused('Google no longer takes this token');
   if (status !== 200 || typeof body.access_token !== 'string') throw new GoogleTrouble(`Google answered ${status}`);
   if (tokens.size > 5000) tokens.clear();
@@ -101,15 +125,17 @@ export async function googleCall(setup: GoogleSetup, key: Buffer, account: Googl
   const raw = body && 'bytes' in body ? body as RawBody : null;
   for (let again = false; ; again = true) {
     const token = await accessToken(setup, key, account, go);
-    if (account.still && !(await account.still())) throw new GoogleStopped('No longer connected');
     let res: Response;
     let text: string;
     try {
-      res = await go(url, {
-        method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': raw?.type ?? 'application/json' }) }, ...(body && { body: raw ? new Uint8Array(raw.bytes) : JSON.stringify(body) }),
+      [res, text] = await whileConnected(account, async (gone) => {
+        const res = await go(url, {
+          method, redirect: 'error', signal: AbortSignal.any([AbortSignal.timeout(ms), gone]), headers: { authorization: `Bearer ${token}`, ...(body && { 'content-type': raw?.type ?? 'application/json' }) }, ...(body && { body: raw ? new Uint8Array(raw.bytes) : JSON.stringify(body) }),
+        });
+        return [res, await readText(res, 60_000_000)] as const; // a mail with its files
       });
-      text = await readText(res, 60_000_000); // a mail with its files
-    } catch {
+    } catch (err) {
+      if (err instanceof GoogleStopped) throw err;
       throw new GoogleTrouble('Google could not be reached', true);
     }
     if (res.status === 401) {
@@ -140,7 +166,7 @@ export async function googleBusy(setup: GoogleSetup, key: Buffer, account: Googl
 }
 
 interface Due {
-  booking_id: string; account_id: string; workspace_id: string; refresh_token: Uint8Array; lease: number; wanted: boolean; there: boolean; meet: boolean; starts_at: string | Date; ends_at: string | Date;
+  booking_id: string; account_id: string; workspace_id: string; user_id: string; refresh_token: Uint8Array; lease: number; wanted: boolean; there: boolean; meet: boolean; starts_at: string | Date; ends_at: string | Date;
   title: string; location: string | null; name: string; email: string;
 }
 interface CalendarEvent { hangoutLink?: string; conferenceData?: { entryPoints?: { entryPointType?: string; uri?: string }[]; createRequest?: { status?: { statusCode?: string } } } }
@@ -148,13 +174,16 @@ interface CalendarEvent { hangoutLink?: string; conferenceData?: { entryPoints?:
 /** Nothing is put in later than this after it was taken in hand: another worker may have settled it by then (calendar_claim leaves two minutes). */
 const WRITE_WITHIN = 60_000;
 
-// Ours to choose (a-v and 0-9), so a lost answer never makes a second event.
-const eventId = (booking: string) => booking.replaceAll('-', '');
+/**
+ * Ours to choose (a-v and 0-9), so a lost answer never makes a second event. One for each host: two of them may share a
+ * calendar, and taking the meeting out for one must not take it from the other.
+ */
+export const eventId = (booking: string, host: string): string => createHash('sha256').update(`${booking}.${host}`).digest('hex').slice(0, 32);
 
 /** Takes a meeting out of a calendar; its visitor hears so from Google. False: try again. */
-async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'booking_id' | 'account_id' | 'refresh_token'>, there: boolean, go: typeof fetch, still?: () => Promise<boolean>): Promise<boolean> {
+async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'booking_id' | 'account_id' | 'user_id' | 'refresh_token'>, there: boolean, go: typeof fetch, still: () => Promise<boolean>): Promise<boolean> {
   const account: GoogleAccount = { id: d.account_id, refresh_token: d.refresh_token, still };
-  const at = `calendars/primary/events/${eventId(d.booking_id)}`;
+  const at = `calendars/primary/events/${eventId(d.booking_id, d.user_id)}`;
   if (!there) {
     // Never written as far as we know, but an answer may have been lost.
     const seen = await call(setup, key, account, 'GET', at, undefined, go);
@@ -165,7 +194,7 @@ async function removeEvent(setup: GoogleSetup, key: Buffer, d: Pick<Due, 'bookin
 
 async function writeEvent(setup: GoogleSetup, key: Buffer, d: Due, go: typeof fetch, taken: number, still: () => Promise<boolean>): Promise<{ result: 'done' | 'retry'; there: boolean; meet: string | null }> {
   const account: GoogleAccount = { id: d.account_id, refresh_token: d.refresh_token, still };
-  const id = eventId(d.booking_id);
+  const id = eventId(d.booking_id, d.user_id);
   const at = `calendars/primary/events/${id}`;
   if (!d.wanted) {
     return (await removeEvent(setup, key, d, d.there, go, still)) ? { result: 'done', there: false, meet: null } : { result: 'retry', there: d.there, meet: null };
@@ -209,9 +238,10 @@ export async function runCalendar(db: Db, setup: GoogleSetup, key: Buffer, go: t
 
 /** Takes meetings out of calendars that were disconnected while something still had to come out. */
 async function clearCalendars(db: Db, setup: GoogleSetup, key: Buffer, go: typeof fetch): Promise<number> {
-  const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_leftover_claim(10)`))) as unknown as { rows: Pick<Due, 'booking_id' | 'account_id' | 'workspace_id' | 'refresh_token' | 'lease'>[] };
+  const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from calendar_leftover_claim(10)`))) as unknown as { rows: Pick<Due, 'booking_id' | 'account_id' | 'workspace_id' | 'user_id' | 'refresh_token' | 'lease'>[] };
   await Promise.all(rows.map(async (l) => {
-    const result = await removeEvent(setup, key, l, false, go).then((gone) => (gone ? 'done' : 'retry'), (err: unknown) => (err instanceof GoogleRefused ? 'refused' : 'retry'));
+    const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select calendar_leftover_still(${l.booking_id}::uuid, ${l.account_id}::uuid, ${l.lease}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
+    const result = await removeEvent(setup, key, l, false, go, still).then((gone) => (gone ? 'done' : 'retry'), (err: unknown) => (err instanceof GoogleRefused ? 'refused' : 'retry'));
     await asJobRunner(db, (tx) => tx.execute(sql`select calendar_leftover_done(${l.booking_id}::uuid, ${l.account_id}::uuid, ${l.lease}, ${result})`));
   }));
   return rows.length;

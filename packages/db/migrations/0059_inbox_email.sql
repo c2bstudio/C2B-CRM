@@ -236,11 +236,26 @@ create function mail_claim(p_limit integer) returns table (id uuid, workspace_id
       from due where g.id = due.id returning g.id, g.workspace_id, g.user_id, g.email::text, g.refresh_token, g.mail_history, g.mail_page, g.mail_all, g.mail_lease, g.mail_tries
   $$;
 
+/** Whether the mailbox may still be read by the worker that has it in hand. As calendar_still(). */
+create function mail_read_still(p_account uuid, p_lease integer) returns boolean
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  ws uuid;
+begin
+  select g.workspace_id into ws from google_accounts g where g.id = p_account and g.mail and not g.broken and g.mail_lease = p_lease for share;
+  if not found then return false; end if;
+  perform account_call(ws, p_account, p_account, 'read', p_lease::text);
+  return true;
+end $$;
+
 /** Where the reading got to; p_history null leaves it as it was, after trouble. */
 create function mail_read(p_account uuid, p_lease integer, p_history text, p_page text, p_again boolean) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
+    delete from account_calls c where c.account_id = p_account and c.item_id = p_account and c.kind = 'read' and c.claim = p_lease::text;
     update google_accounts g set mail_history = coalesce(p_history, g.mail_history), mail_page = case when p_history is null then g.mail_page else p_page end,
         mail_tries = case when p_history is null then g.mail_tries + 1 else 0 end, mail_at = case when p_history is null then g.mail_at else now() end,
         mail_next_at = now() + case when p_history is null then least(interval '1 hour', interval '30 seconds' * power(2, least(g.mail_tries, 7))) when p_again then interval '5 seconds' else interval '25 seconds' end
@@ -452,8 +467,7 @@ begin
     where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and c.account_id is not distinct from p_account;
   if not found then return false; end if;
   if p_account is not null then
-    insert into account_calls (workspace_id, account_id, item_id, kind, until) values (ws, p_account, p_id, 'mail', now() + interval '95 seconds')
-      on conflict (account_id, item_id) do update set until = excluded.until;
+    perform account_call(ws, p_account, p_id, 'mail', p_lease::text);
   end if;
   return true;
 end $$;
@@ -469,7 +483,7 @@ create or replace function webhook_calls_out(p_webhook uuid, p_claims uuid[]) re
     union all
     select c.id from account_calls c where c.workspace_id = app_workspace_id() and c.until > now()
       and case when p_claims is not null then c.id = any (p_claims)
-        else p_webhook is null and not exists (select from google_accounts g where g.workspace_id = c.workspace_id and g.id = c.account_id and case c.kind when 'mail' then g.mail else g.calendar end) end
+        else p_webhook is null and not exists (select from google_accounts g where g.workspace_id = c.workspace_id and g.id = c.account_id and case when c.kind in ('mail', 'read') then g.mail else g.calendar end) end
   $$;
 
 /** How it went: 'sent', 'failed' (for good) or 'retry' (for about an hour). Used by every channel. */
@@ -481,7 +495,7 @@ declare
   m messages;
   waits interval[] := array['30 seconds', '2 minutes', '10 minutes', '20 minutes', '30 minutes'];
 begin
-  delete from account_calls c where c.item_id = p_id and c.kind <> 'calendar';
+  delete from account_calls c where c.item_id = p_id and c.claim = p_lease::text;
   select * into m from messages x where x.id = p_id for update;
   -- Our own mail can come back from Gmail before we hear that it went.
   if not found or m.lease <> p_lease or m.delivery <> 'queued' then return; end if;
@@ -498,7 +512,7 @@ end $$;
 /**
  * Mail from the workspace's own address goes out in our name, so an owner has to be known first, and a day has its limits
  * (as in email_limit): all workspaces share one sender, and anyone may sign up and write to any address. Also notes who it goes to.
- * One that is tried again counts again.
+ * One that is tried again counts again. From someone's own Gmail only they send.
  */
 create function mail_needs_owner() returns trigger
   language plpgsql volatile security definer
@@ -506,9 +520,14 @@ create function mail_needs_owner() returns trigger
   as $$
 declare
   ours boolean;
+  account uuid;
 begin
-  select case when tg_op = 'INSERT' then c.email else new.to_email end, c.account_id is null into new.to_email, ours
-    from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email';
+  -- Held (as whoever writes to it holds it): disconnecting takes the mailbox off it, and connecting puts one on, maybe someone else's.
+  select case when tg_op = 'INSERT' then c.email else new.to_email end, c.account_id is null, c.account_id into new.to_email, ours, account
+    from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'email' for no key update;
+  if account is not null and not exists (select from google_accounts g where g.id = account and g.user_id = app_actor_id()) then
+    raise exception using errcode = 'CP004', message = 'This mailbox was connected by someone else in the meantime. Load the conversation again.';
+  end if;
   new.sent_by := case when ours then app_actor_id() end;
   if ours is not true then return new; end if;
   if not owner_confirmed(new.workspace_id) then
@@ -635,7 +654,7 @@ declare f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (array['mail_claim', 'mail_read', 'mail_wanted', 'mail_in', 'mail_out_claim', 'message_out_done', 'ses_received', 'channel_event_claim', 'channel_event_done', 'channel_event_sweep', 'mail_needs_owner', 'mail_again',
-      'mail_out_still', 'mail_waiting', 'mail_trial_due', 'mail_trial_there', 'mail_trial_done', 'mail_intake_works']) loop
+      'mail_out_still', 'mail_read_still', 'mail_waiting', 'mail_trial_due', 'mail_trial_there', 'mail_trial_done', 'mail_intake_works']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     continue when f::text like 'mail_needs_owner%' or f::text like 'mail_again%';

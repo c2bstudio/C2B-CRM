@@ -130,10 +130,12 @@ export class GoogleService {
     const [due] = await withoutTenant(this.db, async (tx) => rows<{ id: string; refresh_token: Uint8Array; until: string | Date; claim: string }>(await tx.execute(sql`select * from calendar_due(${pageId}::uuid, ${seconds})`)));
     if (!due) return;
     try {
-      const busy = await googleBusy(this.setup, this.key, due, new Date(due.until));
+      const still = async () => rows<{ ok: boolean }>(await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_due_still(${due.id}::uuid, ${due.claim}) as ok`)))[0]!.ok;
+      const busy = await googleBusy(this.setup, this.key, { ...due, still }, new Date(due.until));
       await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${due.claim}, ${new Date(due.until).toISOString()}::timestamptz, ${JSON.stringify(busy)}::jsonb)`));
     } catch (err) {
       if (err instanceof GoogleRefused) await withoutTenant(this.db, (tx) => tx.execute(sql`select google_refused(${due.id}::uuid, ${due.refresh_token})`));
+      await withoutTenant(this.db, (tx) => tx.execute(sql`select calendar_read(${due.id}::uuid, ${due.claim}, ${new Date(due.until).toISOString()}::timestamptz, null)`)).catch(() => {}); // its note ends by itself
       this.log.warn(`calendar not read: ${err instanceof Error ? err.message.split('\n')[0] : 'unknown'}`);
     }
   }
