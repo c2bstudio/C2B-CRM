@@ -1,3 +1,5 @@
+import { setTimeout } from 'node:timers/promises';
+
 /** An account someone connected (Google, WhatsApp) can go at any moment: nothing more is asked of the service with it then. */
 
 /** The account went while this was in hand. */
@@ -27,6 +29,7 @@ export async function whileConnected<T>(still: Still, work: (gone: AbortSignal) 
     return await work(gone.signal);
   } finally {
     clearInterval(timer);
-    await look; // or it would note the call as out after it ended
+    // Or it would note the call as out after it ended. Not for ever: the answer we have still has to be written down.
+    await Promise.race([look, setTimeout(4 * LOOK_EVERY, undefined, { ref: false })]);
   }
 }

@@ -159,7 +159,7 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
 // Reports -----------------------------------------------------------------------------
 export type SmsReport =
   | { kind: 'status'; id: string; phone: string; status: 'sent' | 'delivered' | 'failed' | 'rejected'; error: string | null; blocked: boolean }
-  | { kind: 'word'; phone: string; state: 'in' | 'out' };
+  | { kind: 'stop'; phone: string };
 
 const same = (x: string, y: string) => timingSafeEqual(createHash('sha256').update(x).digest(), createHash('sha256').update(y).digest());
 const indian = (v: unknown): string | null => {
@@ -180,8 +180,8 @@ export function readSmsReport(key: string, body: unknown): SmsReport[] | null {
   if (!phone) return [];
   if (typeof b.text === 'string' && b.text) {
     const words = b.text.trim().toUpperCase().split(/\s+/).map((w) => w.replace(/\W+$/, ''));
-    // STOP counts with words after it; START only alone, as "Start date please" is no consent.
-    return words[0] === 'STOP' || words[0] === 'UNSUBSCRIBE' ? [{ kind: 'word', phone, state: 'out' }] : words.length === 1 && words[0] === 'START' ? [{ kind: 'word', phone, state: 'in' }] : [];
+    // It counts with words after it. A START does nothing: MSG91 does not say when it was written, so it could be older than a STOP.
+    return words[0] === 'STOP' || words[0] === 'UNSUBSCRIBE' ? [{ kind: 'stop', phone }] : [];
   }
   const status = STATUS[String(b.status)];
   if (!status || typeof b.CRQID !== 'string' || !UUID.test(b.CRQID)) return [];

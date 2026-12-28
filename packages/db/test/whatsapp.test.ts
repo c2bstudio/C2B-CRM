@@ -199,12 +199,21 @@ it('saves what comes in once, with its file, for the person it is from', async (
   expect((await conv()).preview).toContain('Location: Office');
   await wrote({ text: { body: 'New here' } }, '14155550100');
   expect(await all("select name, contact_id from conversations where phone = '+14155550100'")).toEqual([{ name: null, contact_id: null }]);
-  // Three in the same second, told at once, stay in order; also STOP and then START.
+  // Three in the same second, told at once, stay in order. Nobody can tell whether the START and the last one came after the STOP, so they do not take it back.
   const second = String(Math.floor(Date.now() / 1000));
   await told(hook({ messages: ['stop', 'start', 'Ready?'].map((body, i) => ({ id: `row${i}`, from: '14155550100', timestamp: second, type: 'text', text: { body } })) }));
   await read();
   expect((await all<{ body: string }>("select body from messages where external_id like 'wa:row%' order by created_at, id")).map((m) => m.body)).toEqual(['stop', 'start', 'Ready?']);
-  expect(await all('select state from channel_consents')).toEqual([{ state: 'in' }]);
+  expect(await all('select state from channel_consents')).toEqual([{ state: 'out' }]);
+  const theirs = () => all("select answer_until is null as closed from conversations where phone = '+14155550100'");
+  expect(await theirs()).toEqual([{ closed: true }]);
+  // A second later it is clear.
+  await pg.query("update channel_consents set said_at = said_at - interval '1 second'");
+  for (const [i, body] of ['Hello again', 'start'].entries()) {
+    await told(hook({ messages: [{ id: `later${i}`, from: '14155550100', timestamp: second, type: 'text', text: { body } }] }));
+    await read();
+    expect([await theirs(), await all('select state from channel_consents')]).toEqual([[{ closed: false }], [{ state: i ? 'in' : 'out' }]]);
+  }
   await pg.query('delete from channel_consents');
   await wrote({ text: { body: 'x' } }, 'not a number');
   expect(await all('select 1 from channel_events')).toHaveLength(0);
@@ -389,6 +398,7 @@ it('sends only templates after 24 hours, and nothing after STOP', async () => {
   expect((await conv()).answer_until).toBeNull();
   expect(await all('select state from channel_consents')).toEqual([{ state: 'out' }]);
   // They write again: that can be answered by hand, and nothing else goes.
+  await pg.query("update channel_consents set said_at = said_at - interval '2 seconds'");
   await wrote({ text: { body: 'Is my order ready?' } });
   const reply = await answer('Yes, it is.');
   await send();

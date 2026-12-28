@@ -376,6 +376,8 @@ declare
   conv conversations;
   who text := p_message ->> 'phone';
   at timestamptz := least((p_message ->> 'at')::timestamptz, now());
+  -- When Meta says it was written, in whole seconds. `at` is moved below to keep a chat in order, so what counts after a no goes by this.
+  said timestamptz := at;
   words text := p_message ->> 'body';
   room boolean;
   ours boolean;
@@ -415,13 +417,13 @@ begin
   end if;
   -- One read late, as its file could not be fetched at first, takes back nothing they said since. A STOP always counts.
   if p_message ->> 'word' = 'stop' or p_message ->> 'word' = 'start' and at >= coalesce(conv.last_inbound_at, at) then
-    perform consent_note(p_workspace, 'whatsapp', who, case p_message ->> 'word' when 'stop' then 'out' else 'in' end, 'person', at);
+    perform consent_note(p_workspace, 'whatsapp', who, case p_message ->> 'word' when 'stop' then 'out' else 'in' end, 'person', said);
   end if;
   update conversations c set
       preview = case when at >= c.last_message_at then left(regexp_replace(words, '\s+', ' ', 'g'), 200) else c.preview end,
       last_message_at = greatest(c.last_message_at, at), last_inbound_at = greatest(c.last_inbound_at, at),
       -- They asked us to stop: not even an answer, until they write again. One written before that, and read only now, is not "again".
-      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null when not ours or exists (select from channel_consents o where o.workspace_id = p_workspace and o.channel = 'whatsapp' and o.phone = who and o.state = 'out' and o.said_at >= at) then c.answer_until else greatest(c.answer_until, at + interval '24 hours') end,
+      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null when not ours or exists (select from channel_consents o where o.workspace_id = p_workspace and o.channel = 'whatsapp' and o.phone = who and o.state = 'out' and o.said_at >= said) then c.answer_until else greatest(c.answer_until, at + interval '24 hours') end,
       status = 'open', snoozed_until = null, name = coalesce(c.name, nullif(btrim(left(p_message ->> 'name', 100)), '')),
       contact_id = coalesce(c.contact_id, case when c.lead_id is null then contact end), lead_id = coalesce(c.lead_id, case when c.contact_id is null then lead end),
       revision = c.revision + 1

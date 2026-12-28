@@ -263,8 +263,7 @@ it('tries again while MSG91 is down, but never when it may have gone out', async
 it('stops for people who said STOP, and for a text that was deleted', async () => {
   await queue();
   await sendSms(db, setup, go);
-  const word = (state: string) => withoutTenant(db, (tx) => tx.execute(sql`select sms_word(${ASHA}, ${state})`));
-  await word('out');
+  await withoutTenant(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
   calls.length = 0;
   const id = await queue();
   const gone = await queue({ phone: '+919800000003', template: null });
@@ -273,7 +272,7 @@ it('stops for people who said STOP, and for a text that was deleted', async () =
   expect((await state(id)).error).toContain('asked not to');
   expect((await state(gone)).error).toContain('deleted');
   expect(await all('select workspace_id, state, source from channel_consents')).toEqual([{ workspace_id: a.workspaceId, state: 'out', source: 'person' }]);
-  await word('in');
+  await pg.query("update channel_consents set state = 'in', source = 'team'");
   // Nothing more goes out for a workspace that was deleted.
   const closed = await queue();
   await pg.query('update workspaces set deleted_at = now() where id = $1', [a.workspaceId]);
@@ -303,10 +302,11 @@ it('reads reports only with our key', () => {
   expect(report({ status: '99' })).toEqual([]);
   expect(report({ CRQID: '0' })).toEqual([]);
   expect(report({ telNum: '1' })).toEqual([]);
-  expect(report({ text: ' stop. please' })).toEqual([{ kind: 'word', phone: ASHA, state: 'out' }]);
-  expect(report({ text: 'Start' })).toEqual([{ kind: 'word', phone: ASHA, state: 'in' }]);
+  expect(report({ text: ' stop. please' })).toEqual([{ kind: 'stop', phone: ASHA }]);
+  // Nobody tells when it was written, so it could be older than a STOP.
+  expect(report({ text: 'Start' })).toEqual([]);
   expect(report({ text: 'Start date please' })).toEqual([]);
-  expect(report({ text: 'Stop it now' })).toEqual([{ kind: 'word', phone: ASHA, state: 'out' }]);
+  expect(report({ text: 'Stop it now' })).toEqual([{ kind: 'stop', phone: ASHA }]);
   expect(report({ text: 'When do you stop?' })).toEqual([]);
 });
 

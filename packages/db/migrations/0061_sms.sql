@@ -239,8 +239,11 @@ begin
   end loop;
 end $$;
 
-/** Someone wrote STOP or START to the number we all share: it counts for everyone who sent them something in the last 90 days. */
-create function sms_word(p_phone text, p_state text) returns integer
+/**
+ * Someone wrote STOP to the number we all share: it counts for everyone who sent them something in the last 90 days.
+ * There is no such thing for START: we are not told when it was written, so an old one could take back a newer STOP.
+ */
+create function sms_stop(p_phone text) returns integer
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -249,7 +252,7 @@ declare
   n integer := 0;
 begin
   for ws in select distinct m.workspace_id from sms_messages m where m.phone = p_phone and m.created_at > now() - interval '90 days' loop
-    perform consent_note(ws, 'sms', p_phone, p_state, 'person');
+    perform consent_note(ws, 'sms', p_phone, 'out', 'person');
     n := n + 1;
   end loop;
   return n;
@@ -259,7 +262,7 @@ do $$
 declare
   f regprocedure;
   n name;
-  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready', 'sms_told', 'sms_word'];
+  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready', 'sms_told', 'sms_stop'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_claim', 'sms_done', 'sms_unsure_back']) loop
     execute format('revoke all on function %s from public', f);
