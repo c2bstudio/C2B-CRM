@@ -93,8 +93,12 @@ export class BrandService {
     });
   }
 
-  async check(ctx: AuthContext, id: string): Promise<Domain> {
-    return this.change(ctx, id, (tx) => tx.execute(sql`select domain_recheck(${id}::uuid) as ok`));
+  async check(ctx: AuthContext, id: string, meta: RequestMeta): Promise<Domain> {
+    return this.change(ctx, id, async (tx) => {
+      const said = await tx.execute(sql`select domain_recheck(${id}::uuid) as ok`);
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.rechecked', meta, { type: 'domain', id });
+      return said;
+    });
   }
 
   async remove(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {

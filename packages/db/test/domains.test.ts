@@ -3,7 +3,7 @@ import { sql } from 'drizzle-orm';
 import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { newId } from '../src/ids.js';
-import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { checkDomains as check, cloudflareSetup, domainProof, type HttpCall, type TxtCall } from '../src/domains.js';
 import { inkOn, sendEmails, type EmailPost } from '../src/email.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
@@ -65,6 +65,15 @@ it('connects a domain once, and leaves everyone else’s alone', async () => {
   await pg.query(`update domains set status = 'failed' where host = 'app.nila.in'`);
   expect(await add('site', 'app.nila.in', { w: b })).toBe('taken');
   expect(await status()).toBe('removing');
+  // One that worked until lately stays, whatever is wrong with it now.
+  for (const [days, then] of [[13, 'failed'], [15, 'removing']] as const) {
+    await pg.query(`update domains set status = 'failed', worked_at = now() - make_interval(days => $1) where host = 'app.nila.in'`, [days]);
+    expect([await add('site', 'app.nila.in', { w: b }), await status()]).toEqual(['taken', then]);
+  }
+  await pg.query("update domains set status = 'pending', worked_at = null where host = 'app.nila.in'");
+  await asJobRunner(db, (tx) => tx.execute(sql`select domain_checked(${id}::uuid, 'cf', 'active', null, null)`));
+  await asJobRunner(db, (tx) => tx.execute(sql`select domain_checked(${id}::uuid, 'cf', 'failed', null, 'It moved')`));
+  expect(await all('select status, worked_at is not null as worked from domains where id = $1', [id])).toEqual([{ status: 'failed', worked: true }]);
   await pg.query(`update domains set status = $1 where host = 'app.nila.in'`, [before]);
   expect(await add('mail', 'app.nila.in', { w: b, mailbox: 'hello' })).toBe('ok');
   expect(await failsWith(add('mail', 'nila.in', { actor: viewer, mailbox: 'hello' }))).toBe('42501');

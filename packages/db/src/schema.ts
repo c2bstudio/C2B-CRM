@@ -2828,6 +2828,7 @@ export const domains = pgTable('domains', {
   problem: text('problem'),
   askedAt: ts('asked_at').notNull().defaultNow(),
   nextAt: ts('next_at').notNull().defaultNow(),
+  workedAt: ts('worked_at'),
   createdAt: created(),
   updatedAt: updated(),
 }, (t) => [

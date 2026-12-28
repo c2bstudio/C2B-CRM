@@ -73,6 +73,7 @@ it('connects, checks and removes domains, each for who may', async () => {
     expect((await call('DELETE', `/v1/domains/${id}`, undefined, token)).statusCode).toBe(404);
   }
   expect((await call('POST', `/v1/domains/${id}/check`)).statusCode).toBe(200);
+  expect((await pg.query("select from audit_logs where action = 'domain.rechecked' and entity_id = $1", [id])).rows.length).toBe(1);
   expect((await call('PATCH', `/v1/domains/${id}`, { pageId: null, was: null })).statusCode).toBe(400);
 
   const site = (await add({ kind: 'site', host: 'www.nila.test' }, admin)).json() as Domain;
@@ -114,6 +115,20 @@ it('writes account mail in the agency’s name', async () => {
   await call('POST', '/v1/auth/forgot-password', { email: 'elsewhere@brand.test' }, '');
   const [ours] = (await pg.query<{ content: { button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'password_reset' and to_email = 'elsewhere@brand.test'")).rows;
   expect([ours!.content.ours, ours!.content.button.url.startsWith('http://localhost')]).toEqual([true, true]);
+  // The link that confirms an address goes to the agency's domain only while they work with no other agency.
+  const { id: person } = (await me(member)).user;
+  await pg.query('update users set email_verified_at = null where id = $1', [person]);
+  const confirm = async () => {
+    await pg.query('delete from emails where kind = $1', ['verify_email']);
+    expect((await call('POST', '/v1/auth/verify-email/send', undefined, member)).json()).toEqual({ status: 'sent' });
+    const { content } = (await pg.query<{ content: { lines: string[]; button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'verify_email'")).rows[0]!;
+    return [content.button.url.split('/verify-email')[0], content.ours ?? false, content.lines[0]!.includes('Nila Studio')];
+  };
+  expect(await confirm()).toEqual(['https://app.nila.test', false, true]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), elsewhere, person]);
+  expect(await confirm()).toEqual([expect.stringContaining('http://localhost'), true, false]);
+  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [elsewhere, person]);
+  await pg.query('update users set email_verified_at = now() where id = $1', [person]);
 });
 
 it('falls back to our own address and look when they are gone', async () => {

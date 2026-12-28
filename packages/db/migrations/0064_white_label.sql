@@ -40,6 +40,8 @@ create table domains (
   -- When someone last asked for it to be checked: waiting ends two weeks later.
   asked_at     timestamptz not null default now(),
   next_at      timestamptz not null default now(),
+  -- When it was last seen working.
+  worked_at    timestamptz,
   created_at   timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   constraint uq_domains_ws_id unique (workspace_id, id),
@@ -218,8 +220,8 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('domain:' || p_host, 0));
   if exists (select from domains d where d.id = p_id and d.kind = p_kind and d.host = p_host and d.mailbox is not distinct from p_mailbox
     and (d.agency_id = agency or d.workspace_id = app_workspace_id())) then return 'again'; end if;
-  -- One that someone else never got to work does not keep the name: it is taken apart, and is free minutes later.
-  update domains d set status = 'removing', next_at = now() where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail') and d.status = 'failed'
+  -- One that someone else never got to work, or not in two weeks, does not keep the name: it is taken apart, and is free minutes later.
+  update domains d set status = 'removing', next_at = now() where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail') and d.status = 'failed' and (d.worked_at is null or d.worked_at < now() - interval '14 days')
     and d.agency_id is distinct from agency and d.workspace_id is distinct from app_workspace_id();
   if exists (select from domains d where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail')) or exists (select from domains d where d.id = p_id) then return 'taken'; end if;
   begin
@@ -281,7 +283,7 @@ create function domain_checked(p_id uuid, p_provider_id text, p_state text, p_re
   set search_path = public, pg_temp
   as $$
     update domains d set provider_id = coalesce(p_provider_id, d.provider_id), records = coalesce(p_records, d.records),
-      status = s.next, problem = case when p_state is null then d.problem else nullif(left(p_problem, 300), '') end,
+      status = s.next, worked_at = case when s.next = 'active' then now() else d.worked_at end, problem = case when p_state is null then d.problem else nullif(left(p_problem, 300), '') end,
       next_at = now() + case when p_state is null then interval '5 minutes' when s.next = 'active' then interval '1 hour' when s.next = 'failed' then interval '1 day'
         when d.asked_at > now() - interval '1 hour' then interval '1 minute' when d.asked_at > now() - interval '1 day' then interval '10 minutes' else interval '1 hour' end
       from (select x.id, case when p_state is null or x.status = 'removing' then x.status when p_state = 'pending' and x.asked_at < now() - interval '14 days' then 'failed' else p_state end as next

@@ -52,9 +52,9 @@ export class BrandController {
 
   @Post('domains/:id/check')
   @HttpCode(200)
-  async check(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Domain> {
+  async check(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<Domain> {
     await limitDomains(auth.userId);
-    return this.brand.check(auth, id);
+    return this.brand.check(auth, id, requestMeta(req));
   }
 
   @Delete('domains/:id')

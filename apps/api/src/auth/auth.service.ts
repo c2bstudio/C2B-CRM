@@ -256,10 +256,12 @@ export class AuthService {
 
   private async queueVerification(tx: Tx): Promise<VerifyEmailSent> {
     const token = randomBytes(32).toString('base64url');
-    const [w] = rows<{ name: string | null; host: string | null }>(await tx.execute(sql`select my_brand() ->> 'name' as name, workspace_host(app_workspace_id()) as host`));
+    // As with a new password: another agency they also work with does not get this link.
+    const [w] = rows<{ name: string | null; host: string | null }>(await tx.execute(sql`select b.by ->> 'name' as name, b.by ->> 'host' as host from users u, person_brand(u.email) b(by) where u.id = app_actor_id()`));
     const content: EmailContent = {
-      heading: 'Confirm your email address', lines: [`Welcome to ${w!.name ?? 'C2B CRM'}. Confirm this address to start your trial and to write to clients from your workspace.`],
-      button: { label: 'Confirm my email', url: `${w!.host ? `https://${w!.host}` : this.config.WEB_ORIGIN}/verify-email#${token}` },
+      heading: 'Confirm your email address', lines: [`Welcome to ${w?.name ?? 'C2B CRM'}. Confirm this address to start your trial and to write to clients from your workspace.`],
+      button: { label: 'Confirm my email', url: `${w?.host ? `https://${w.host}` : this.config.WEB_ORIGIN}/verify-email#${token}` },
+      ...(!w?.name && { ours: true }),
       note: 'The link works for one hour; the app can send you a new one. If you did not sign up, ignore this email.',
     };
     const [r] = rows<VerifyEmailSent>(await tx.execute(sql`select verify_email_start(${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm your email address', ${JSON.stringify(content)}::jsonb) as status`));
