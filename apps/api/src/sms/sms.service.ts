@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, channelConsents, contacts, eq, isNull, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
+  and, asWebhook, channelConsents, contacts, eq, isNull, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -199,7 +199,7 @@ export class SmsService {
     const told = this.reportKey && readSmsReport(this.reportKey, body);
     if (!told) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     for (const t of told) {
-      await withoutTenant(this.db, (tx) => tx.execute(t.kind === 'stop'
+      await asWebhook(this.db, (tx) => tx.execute(t.kind === 'stop'
         ? sql`select sms_stop(${t.phone})`
         : sql`select sms_told(${t.id}::uuid, ${t.phone}, ${t.status}, ${t.error}, ${t.blocked})`));
     }

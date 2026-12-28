@@ -1,7 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
+  and, asWebhook, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
   whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type MetaSetup, type Tx,
 } from '@c2b/db';
 import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
@@ -285,7 +285,7 @@ export class WhatsappService {
     const wanted = this.setup && raw && `sha256=${createHmac('sha256', this.setup.appSecret).update(raw).digest('hex')}`;
     if (!wanted || typeof signature !== 'string' || !same(signature, wanted)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     const { events, wabas } = splitWebhook(body);
-    if (events.length || wabas.length) await withoutTenant(this.db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
+    if (events.length || wabas.length) await asWebhook(this.db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
   }
 
   /** Runs a call to Meta, and puts what went wrong in words. */

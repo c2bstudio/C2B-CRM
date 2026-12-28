@@ -3,7 +3,7 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, asWebhook, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
@@ -37,7 +37,7 @@ const queue = async (over: { phone?: string; w?: typeof a; template?: string | n
 };
 const state = async (id: string) => (await all<{ status: string; error: string | null; tries: number }>('select status, error, tries from sms_messages where id = $1', [id]))[0]!;
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
-const told = (id: string, status: string, phone = ASHA, blocked = false) => withoutTenant(db, (tx) => tx.execute(sql`select sms_told(${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
+const told = (id: string, status: string, phone = ASHA, blocked = false) => asWebhook(db, (tx) => tx.execute(sql`select sms_told(${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -263,7 +263,9 @@ it('tries again while MSG91 is down, but never when it may have gone out', async
 it('stops for people who said STOP, and for a text that was deleted', async () => {
   await queue();
   await sendSms(db, setup, go);
-  await withoutTenant(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
+  // Nothing a workspace's own request runs as may say what MSG91 says.
+  await expect(withoutTenant(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`))).rejects.toThrow();
+  await asWebhook(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
   calls.length = 0;
   const id = await queue();
   const gone = await queue({ phone: '+919800000003', template: null });

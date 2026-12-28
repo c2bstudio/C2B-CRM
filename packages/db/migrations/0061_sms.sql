@@ -241,6 +241,7 @@ end $$;
 
 /**
  * Someone wrote STOP to the number we all share: it counts for everyone who sent them something in the last 90 days.
+ * One that was cancelled counts too: we cannot always tell that it never left, and a no too many does less harm.
  * There is no such thing for START: we are not told when it was written, so an old one could take back a newer STOP.
  */
 create function sms_stop(p_phone text) returns integer
@@ -262,11 +263,12 @@ do $$
 declare
   f regprocedure;
   n name;
-  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready', 'sms_told', 'sms_stop'];
+  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready'];
+  hook name[] := array['sms_told', 'sms_stop'];
 begin
-  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_claim', 'sms_done', 'sms_unsure_back']) loop
+  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || hook || array['sms_claim', 'sms_done', 'sms_unsure_back']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
-    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' else 'job_runner' end);
+    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' when n = any (hook) then 'webhook_caller' else 'job_runner' end);
   end loop;
 end $$;

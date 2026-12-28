@@ -5,7 +5,7 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { contacts, whatsappAccounts, whatsappTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, asWebhook, withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { storageSetup } from '../src/storage.js';
 import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
@@ -64,7 +64,7 @@ const setup: WhatsappSetup = { key: KEY, go, storage: storageSetup({ S3_BUCKET: 
 const hook = (value: object) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages', value: { metadata: { phone_number_id: NUMBER }, contacts: [{ wa_id: ASHA, profile: { name: 'Asha R' } }], ...value } }] }] });
 const told = async (body: object) => {
   const { events, wabas } = splitWebhook(body);
-  await withoutTenant(db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
+  await asWebhook(db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
 };
 const read = async () => { await pg.query("update channel_events set next_at = now() - interval '1 second'"); return readWhatsapp(db, setup); };
 let n = 0;
@@ -575,4 +575,16 @@ it('does not let a message to the number before open the 24 hours for the new on
   await connect();
   await wrote({ text: { body: 'To this one' } });
   expect((await conv()).answer_until).not.toBeNull();
+  // Nor does a START to it take back a no, while a STOP to it counts.
+  const consent = async (id: string, state: string, body: string) => {
+    await pg.query('delete from channel_consents');
+    await pg.query(`insert into channel_consents (id, workspace_id, channel, phone, state, source, said_at) values ($1, $2, 'whatsapp', $3, $4, 'team', now() - interval '1 minute')`, [newId(), a.workspaceId, `+${ASHA}`, state]);
+    await told(hook({ messages: [{ id, from: ASHA, timestamp: String(Math.floor(Date.now() / 1000) + 1), type: 'text', text: { body } }] }));
+    await connect(a, { number: '1000011' });
+    await read();
+    await connect();
+    return (await all<{ state: string }>('select state from channel_consents'))[0]!.state;
+  };
+  expect(await consent('before2', 'out', 'START')).toBe('out');
+  expect(await consent('before3', 'in', 'STOP')).toBe('out');
 });

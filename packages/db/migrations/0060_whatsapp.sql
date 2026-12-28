@@ -11,6 +11,17 @@
 -- What Meta tells us lands in channel_events and is read by the worker, so a
 -- webhook that is replayed changes nothing.
 
+-- What a provider tells the API is written as a role of its own: a request made for a workspace cannot do it.
+do $$
+begin
+  if not exists (select from pg_roles where rolname = 'webhook_caller') then
+    create role webhook_caller nologin;
+  end if;
+end $$;
+grant webhook_caller to crm_app;
+grant usage on schema public to webhook_caller;
+
+
 create table whatsapp_accounts (
   id           uuid primary key,
   workspace_id uuid not null references workspaces (id) on delete restrict,
@@ -415,8 +426,9 @@ begin
     insert into files (id, workspace_id, conversation_id, name, content_type, size_bytes, status)
       select (x ->> 'id')::uuid, p_workspace, conv.id, x ->> 'name', x ->> 'type', (x ->> 'size')::bigint, 'checking' from jsonb_array_elements(p_message -> 'files') x on conflict (id) do nothing;
   end if;
-  -- One read late, as its file could not be fetched at first, takes back nothing they said since. A STOP always counts.
-  if p_message ->> 'word' = 'stop' or p_message ->> 'word' = 'start' and at >= coalesce(conv.last_inbound_at, at) then
+  -- One read late, as its file could not be fetched at first, takes back nothing they said since, and one to the number before
+  -- allows nothing for this one. A STOP always counts.
+  if p_message ->> 'word' = 'stop' or p_message ->> 'word' = 'start' and ours and at >= coalesce(conv.last_inbound_at, at) then
     perform consent_note(p_workspace, 'whatsapp', who, case p_message ->> 'word' when 'stop' then 'out' else 'in' end, 'person', said);
   end if;
   update conversations c set
@@ -580,14 +592,14 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
   own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (app || own || array['whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
+    and p.proname = any (app || own || array['whatsapp_received', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     continue when n = any (own);
-    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' else 'job_runner' end);
+    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' when n = 'whatsapp_received' then 'webhook_caller' else 'job_runner' end);
   end loop;
 end $$;

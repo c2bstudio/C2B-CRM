@@ -1,6 +1,6 @@
 export * as schema from './schema.js';
 export * from './schema.js';
-export { asJobRunner, enterWorkspace, withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
+export { asJobRunner, asWebhook, enterWorkspace, withTenant, withoutTenant, type Db, type Tx, type TenantContext } from './tenant.js';
 export {
   loadWorkflowRecord, previewWorkflow, runWorkflows, workflowPerson, WORKFLOW_RECORDS,
   type WorkflowPreview, type WorkflowRecord, type WorkflowRecordType, type WorkflowStep,

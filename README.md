@@ -109,7 +109,7 @@ Indian rules (TRAI) want every business registered with a telecom operator's DLT
    ```json
    { "key": "<MSG91_WEBHOOK_KEY>", "CRQID": "{{CRQID}}", "telNum": "{{telNum}}", "status": "{{status}}", "failureReason": "{{failureReason}}" }
    ```
-3. To let people answer STOP, rent a number that receives SMS and have it post `{ "key": "<MSG91_WEBHOOK_KEY>", "telNum": "<their number>", "text": "<what they wrote>" }` to the same address. STOP counts for every workspace that sent them an SMS in the last 90 days. A START does nothing, as MSG91 does not say when it was written: when they agree again, your team notes it on the contact. Without that number, your team notes it on the contact.
+3. To let people answer STOP, rent a number that receives SMS and have it post `{ "key": "<MSG91_WEBHOOK_KEY>", "telNum": "<their number>", "text": "<what they wrote>" }` to the same address. STOP counts for every workspace that sent them an SMS in the last 90 days, or was about to. A START does nothing, as MSG91 does not say when it was written: when they agree again, your team notes it on the contact (while sending is on). Without that number, your team notes it on the contact.
 
 To stop sending for a while, take out `MSG91_AUTH_KEY` only. With `MSG91_WEBHOOK_KEY` left in place, reports and STOPs are still taken, and what is owed is paid back.
 
