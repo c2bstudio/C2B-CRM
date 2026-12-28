@@ -319,7 +319,7 @@ const worker = async <T>(q: string) => { await pg.exec('begin; set local role jo
 
 it('holds what is queued while paused, and cancels it once stopped', async () => {
   const mails = () => worker<{ to_email: string }>('select to_email from email_claim(10)');
-  const texts = () => worker<{ id: string; tries: number; may: string }>('select id, tries, may from sms_claim(10)');
+  const texts = () => worker<{ id: string; lease: number }>('select id, lease from sms_claim(10)');
   const chats = () => worker<{ body: string; may: string }>('select body, may from whatsapp_out_claim(10)');
   const set = (id: string, status: 'paused' | 'running' | 'stopped') =>
     all(`update campaigns set status = $2, pause_reason = case when $2 = 'paused' then 'person' end, finished_at = case when $2 = 'stopped' then now() end where id = $1`, [id, status]);
@@ -355,7 +355,7 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   // Asked once more right before Meta is: a file may have taken a while to load.
   const still = async () => {
     const [m] = await all<{ id: string; lease: number; account: string }>(`select m.id, m.lease, a.id as account from messages m join whatsapp_accounts a on a.workspace_id = m.workspace_id where m.body = 'Hello Asha'`);
-    return (await worker<{ s: string }>(`select whatsapp_out_still('${m!.id}', ${m!.lease}, '${m!.account}', '20001') as s`))[0]!.s;
+    return (await worker<{ s: string }>(`select whatsapp_out_still('${m!.id}', ${m!.lease}, '${m!.account}', '20001', decode(repeat('00', 40), 'hex')) as s`))[0]!.s;
   };
   expect([await chats(), await still()]).toEqual([[{ body: 'Hello Asha', may: 'yes' }], 'yes']);
   await set(mine, 'paused');
@@ -370,22 +370,41 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   expect(await all('select status from emails')).toEqual([{ status: 'cancelled' }]);
   const [sms] = await texts();
   // Asked right before MSG91 and Amazon are: it may have been taken before the stop.
-  const may = async (tries = sms!.tries) => (await worker<{ may: string }>(`select sms_may('${sms!.id}', ${tries}) as may`))[0]!.may;
+  const may = async (lease = sms!.lease) => (await worker<{ may: string }>(`select sms_may('${sms!.id}', ${lease}) as may`))[0]!.may;
   expect(await may()).toBe('halted');
   await set(mine, 'paused');
   // Let go of, and that was no try.
-  expect([await may(99), await may(), await all('select tries, held from sms_messages where id = $1', [sms!.id])]).toEqual(['gone', 'paused', [{ tries: sms!.tries - 1, held: false }]]);
+  expect([await may(99), await may(), await all('select tries, held from sms_messages where id = $1', [sms!.id])]).toEqual(['wait', 'wait', [{ tries: 0, held: false }]]);
   await set(mine, 'running');
-  await pg.query("update sms_messages set tries = tries + 1, next_at = now() + interval '5 minutes' where id = $1", [sms!.id]);
-  expect(await may()).toBe('yes');
+  // Taken by another worker since: the first one, back late, neither sends nor ends it.
+  const [next] = await texts();
+  expect([next!.lease, await may()]).toEqual([sms!.lease + 1, 'wait']);
+  await worker(`select sms_done('${sms!.id}', ${sms!.lease}, 'failed', null, 'Late')`);
+  expect(await all('select status, tries from sms_messages where id = $1', [sms!.id])).toEqual([{ status: 'queued', tries: 1 }]);
+  // Held for less time than it took: let go of, not given up.
+  await pg.query('update sms_messages set next_at = now() where id = $1', [sms!.id]);
+  expect(await may(next!.lease)).toBe('wait');
+  await pg.query("update sms_messages set next_at = now() + interval '5 minutes' where id = $1", [sms!.id]);
   await set(mine, 'stopped');
-  await worker(`select sms_done('${sms!.id}', ${sms!.tries}, 'failed', null, 'Its campaign was stopped.')`);
+  // A stop pays back what no worker has, without MSG91.
+  const settle = () => worker("select sms_settle('Unsure', 'Stopped')");
+  await settle();
+  expect(await balance()).toBe(full - 30);
+  await pg.query('update sms_messages set next_at = now() where id = $1', [sms!.id]);
+  await settle();
+  await settle();
+  expect(await all('select status, error from sms_messages where id = $1', [sms!.id])).toEqual([{ status: 'failed', error: 'Stopped' }]);
   expect(await balance()).toBe(full);
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
-  // Someone who tries it again in the inbox means it.
-  await pg.exec(`update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)`);
+  // Asked for again before the stop, however late it was saved: the stop counts.
+  const ready = () => pg.exec("update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)");
+  await ready();
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
+  // Someone who runs campaigns and tries it again after the stop means it, also when it takes several tries.
+  await pg.exec('update campaign_sends set again = true');
+  await ready();
+  await pg.exec('update messages set tries = 1');
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'yes' }]);
-  await pg.exec(`update messages set next_at = next_at + interval '10 seconds' where body = 'Hello Asha'`);
   expect(await still()).toBe('yes');
   // Nobody means someone who was deleted.
   await pg.exec(`update contacts set deleted_at = now(); update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)`);
@@ -399,9 +418,9 @@ it('sends no SMS to someone deleted while it waited, also when the campaign is p
   await run();
   await all(`update campaigns set status = 'paused', pause_reason = 'person' where id = $1`, [id]);
   await pg.exec(`update contacts set deleted_at = now() where name = 'Bina'`);
-  const [due, ...rest] = await worker<{ id: string; tries: number; phone: string }>('select id, tries, phone from sms_claim(10)');
+  const [due, ...rest] = await worker<{ id: string; lease: number; phone: string }>('select id, lease, phone from sms_claim(10)');
   expect([due!.phone, rest]).toEqual(['+919800000002', []]);
-  expect(await worker(`select sms_may('${due!.id}', ${due!.tries}) as may`)).toEqual([{ may: 'halted' }]);
+  expect(await worker(`select sms_may('${due!.id}', ${due!.lease}) as may`)).toEqual([{ may: 'halted' }]);
 });
 
 it('does not send an email whose campaign was stopped since it was taken, nor lets go of what another worker holds', async () => {
@@ -409,9 +428,9 @@ it('does not send an email whose campaign was stopped since it was taken, nor le
   const id = await campaign([mail()]);
   await run();
   const [e] = await all<{ id: string }>("select id from emails where kind = 'campaign'");
-  const take = () => all("update emails set attempts = 5, next_at = now() + interval '2 minutes'");
+  const take = () => all("update emails set attempts = 5, let_go = 0, next_at = now() + interval '2 minutes'");
   const may = async (attempt = 5) => (await worker<{ ok: boolean }>(`select email_may('${e!.id}', ${attempt}) as ok`))[0]!.ok;
-  const tries = async () => (await all<{ attempts: number }>('select attempts from emails'))[0]!.attempts;
+  const tries = async () => (await all<{ n: number }>('select attempts - let_go as n from emails'))[0]!.n;
   await take();
   expect([await may(4), await may(), await tries()]).toEqual([false, true, 5]);
   await all("insert into email_suppressions (id, workspace_id, email, reason) values (gen_random_uuid(), $1, 'asha@people.test', 'unsubscribe')", [a.workspaceId]);

@@ -95,7 +95,7 @@ Each workspace connects its own WhatsApp number through Meta's Cloud API, and pa
 2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.
 3. Make up a long random text for `WHATSAPP_VERIFY_TOKEN`. Under WhatsApp, Configuration, set the webhook to `https://<api>/v1/webhooks/whatsapp` with that text, and subscribe to `messages`, `message_template_status_update` and `phone_number_quality_update`.
 
-Someone who writes STOP gets nothing more until they write START, or your team notes that they agreed again.
+Someone who writes STOP, or whom your team notes as not wanting messages, gets nothing more: no templates, no campaigns and no answers. When they write to you again after that, someone on the team can answer them by hand for 24 hours, and the inbox says that they opted out. Templates and campaigns stay off until they write START, or your team notes that they agreed again.
 
 ### SMS
 

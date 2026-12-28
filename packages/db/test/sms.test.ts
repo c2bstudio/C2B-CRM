@@ -4,7 +4,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
-import { readSmsReport, sendSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
+import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0061, against a stand-in MSG91.
@@ -172,6 +172,23 @@ it('never sends again what a stopped worker may have sent, and waits when our ac
   await pg.query('update sms_messages set next_at = now()');
   await sendSms(db, setup, go);
   expect((await state(other)).status).toBe('sent');
+});
+
+it('ends what may have gone out also while SMS is switched off', async () => {
+  const id = await queue();
+  await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(1)`));
+  await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${id}::uuid, 1)`));
+  await settleSms(db);
+  expect((await state(id)).status).toBe('queued'); // still being asked
+  await pg.query('update sms_messages set next_at = now()');
+  const paid = await balance();
+  await settleSms(db);
+  expect(await state(id)).toMatchObject({ status: 'failed', error: expect.stringMatching(/do not know/) });
+  expect(await balance()).toBe(paid);
+  await pg.query("update sms_messages set next_at = now() - interval '4 days' where id = $1", [id]);
+  await settleSms(db);
+  await settleSms(db);
+  expect(await balance()).toBeGreaterThan(paid);
 });
 
 it('sends what a worker took but stopped before it asked MSG91', async () => {

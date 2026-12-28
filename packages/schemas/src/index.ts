@@ -1954,6 +1954,8 @@ export interface Conversation {
   phone: string | null;
   /** WhatsApp takes free text until then, 24 hours after they last wrote. */
   answerUntil: string | null;
+  /** WhatsApp only. They asked for no messages. What they write after that can be answered; nothing else goes. */
+  optedOut: boolean;
   contact: { id: string; name: string } | null; lead: { id: string; name: string } | null;
   /** Whether you can answer: an email in a colleague's own mailbox only they can; `late`: only with a WhatsApp template. */
   reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off' | 'late';

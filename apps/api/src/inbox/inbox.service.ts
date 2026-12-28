@@ -32,8 +32,9 @@ const reply = (domain: string | undefined, on: boolean) => sql<Conversation['rep
   when conversations.channel = 'whatsapp' then coalesce((select case when w.broken then 'broken' when conversations.answer_until > now() then 'yes' else 'late' end from whatsapp_accounts w where w.workspace_id = conversations.workspace_id), 'gone')
   when conversations.account_id is not null then coalesce((select case when g.broken then 'broken' when g.mail then 'yes' else 'gone' end from google_accounts g where g.workspace_id = conversations.workspace_id and g.id = conversations.account_id), 'not_yours')
   when conversations.mailbox::text = (select a.local || '@' || ${domain ?? null}::text from mail_addresses a where a.workspace_id = conversations.workspace_id) then ${on ? 'yes' : 'off'} else 'gone' end`;
+const optedOut = sql<boolean>`exists (select from channel_consents o where o.workspace_id = conversations.workspace_id and o.channel = 'whatsapp' and o.phone = conversations.phone and o.state = 'out')`;
 const baseColumns = {
-  subject: conversations.subject, mailbox: conversations.mailbox, phone: conversations.phone, answerUntil: conversations.answerUntil, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
+  subject: conversations.subject, mailbox: conversations.mailbox, phone: conversations.phone, answerUntil: conversations.answerUntil, optedOut, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
   id: conversations.id, channel: conversations.channel, name: conversations.name, email: conversations.email, status, snoozedUntil: conversations.snoozedUntil,
   assigneeId: conversations.assigneeId, preview: conversations.preview, customerWorkspace: conversations.customerWorkspace, rating: conversations.rating, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
   unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: at(sql`conversations.last_message_at`),
@@ -179,7 +180,7 @@ export class InboxService {
     const message = await this.inTenant(ctx, async (tx) => {
       await this.one(tx, id);
       // Whoever may not run campaigns does not undo a stop. The campaign comes before the rest, as in the worker.
-      const [stop] = rows<{ stopped: boolean }>(await tx.execute(sql`select campaign_stopped(${messageId}::uuid) as stopped`));
+      const [stop] = rows<{ stopped: boolean }>(await tx.execute(sql`select campaign_again(${messageId}::uuid) as stopped`));
       if (stop!.stopped) assertCan(ctx.role, 'campaigns.manage');
       // Before the messages, as connecting another number does. It goes from the one that is connected now.
       await tx.execute(sql`select whatsapp_hold()`);

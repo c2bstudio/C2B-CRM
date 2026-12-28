@@ -293,6 +293,17 @@ it('looks once more right before sending, as loading a file takes a while', asyn
   await pg.query('update whatsapp_accounts set number_id = $1', [NUMBER]);
   await send();
   expect([texts(), await message(moved)]).toEqual([before, expect.objectContaining({ delivery: 'failed', error: 'Another number was connected before this was sent.' })]);
+  // The same number connected again meanwhile: not one more request with the old token, and it goes with the new one.
+  const { rows: [old] } = await pg.query<{ s: string }>("select encode(secret, 'hex') as s from whatsapp_accounts");
+  const again = await answer('With the new token', { files: [file] });
+  const uploads = () => calls.filter((c) => c.path.endsWith('/media')).length;
+  const up = uploads();
+  await during("update whatsapp_accounts set secret = decode(repeat('ab', 60), 'hex')");
+  expect([texts(), uploads(), await message(again)]).toEqual([before, up, expect.objectContaining({ delivery: 'queued' })]);
+  expect(await all('select tries, sending from messages where id = $1', [again])).toEqual([{ tries: 0, sending: false }]);
+  await pg.query("update whatsapp_accounts set secret = decode($1, 'hex')", [old!.s]);
+  await send();
+  expect([texts(), (await message(again)).delivery]).toEqual([before + 1, 'sent']);
   // While Meta has it, disconnecting can see that.
   const seen: number[] = [];
   const out = async () => (await pg.query('select 1 from account_calls')).rows.length;
@@ -362,6 +373,17 @@ it('sends only templates after 24 hours, and nothing after STOP', async () => {
   }
   expect((await conv()).answer_until).toBeNull();
   expect(await all('select state from channel_consents')).toEqual([{ state: 'out' }]);
+  // They write again: that can be answered by hand, and nothing else goes.
+  await wrote({ text: { body: 'Is my order ready?' } });
+  const reply = await answer('Yes, it is.');
+  await send();
+  expect((await message(reply)).delivery).toBe('sent');
+  // The team notes a no: from then on not even an answer that waits already.
+  const waits = await answer('One more thing');
+  await pg.query("update channel_consents set state = 'out', source = 'team'");
+  expect((await conv()).answer_until).toBeNull();
+  await send();
+  expect((await message(waits)).delivery).toBe('failed');
   const stopped = await answer('Again', { template });
   await send();
   expect(await message(stopped)).toMatchObject({ delivery: 'failed', error: expect.stringContaining('asked not to') });

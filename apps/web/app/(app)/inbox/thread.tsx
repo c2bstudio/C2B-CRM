@@ -301,7 +301,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {c.channel !== 'chat' && m.direction !== 'note' && (c.channel === 'email' || m.delivery) && (
               <span className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
                 {m.delivery && <span className={m.delivery === 'failed' ? 'text-destructive' : ''}>{DELIVERY[m.delivery]}{m.error && `: ${m.error}`}</span>}
-                {canWrite && m.delivery === 'failed' && (c.reply === 'yes' || (c.reply === 'late' && m.template)) && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
+                {canWrite && m.delivery === 'failed' && (m.template ? !c.optedOut && (c.reply === 'yes' || c.reply === 'late') : c.reply === 'yes') && <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => void retry(m)}><RotateCcw /> Try again</Button>}
                 {canWrite && c.channel === 'email' && <Button type="button" size="sm" variant="ghost" onClick={() => onForward(forward(c, m, authorOf(m)))}><Forward /> Forward</Button>}
               </span>
             )}
@@ -309,7 +309,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
         ))}
       </ol>
       {error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{error.text}</p>}
-      {canWrite && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{(c.channel === 'whatsapp' && CANNOT_WHATSAPP[c.reply]) || CANNOT[c.reply]}</p>}
+      {canWrite && c.optedOut && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm">{c.reply === 'yes' ? 'They asked for no more messages, and wrote to you after that. Answer what they wrote, and nothing else.' : 'They asked for no more messages. You can answer once they write to you again.'}</p>}
+      {canWrite && !(c.optedOut && c.reply === 'late') && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{(c.channel === 'whatsapp' && CANNOT_WHATSAPP[c.reply]) || CANNOT[c.reply]}</p>}
       {canWrite && (
         <form onSubmit={(e) => void send(e)} className="grid min-w-0 grid-cols-1 gap-2 border-t p-4">
           <div className="grid gap-2 sm:grid-cols-2">
@@ -363,7 +364,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
                 <Button type="button" variant="outline" disabled={busy || sending !== null || c.reply !== 'yes' || attached.length >= most} onClick={() => picker.current?.click()}><Paperclip /> {most > 1 ? 'Add files' : 'Add a file'}</Button>
               </>
             )}
-            {kind === 'reply' && c.channel === 'whatsapp' && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" variant="outline" disabled={busy} onClick={() => setPicking(true)}>Send a template</Button>}
+            {kind === 'reply' && c.channel === 'whatsapp' && !c.optedOut && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" variant="outline" disabled={busy} onClick={() => setPicking(true)}>Send a template</Button>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
             <Button type="submit" className="ml-auto" disabled={busy || sending !== null || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>

@@ -81,7 +81,10 @@ it('connects a number: owners and admins only, one workspace each', async () => 
   expect(made.body).not.toContain('tok"');
   // Opened before that one was connected, or with one that is gone by now.
   for (const replaces of [null, '1000008']) expect((await call('POST', '/v1/whatsapp', { ...code, numberId: '1000009', replaces })).json().error.code).toBe('stale');
+  const asks = asked.length;
   expect((await call('POST', '/v1/whatsapp', code, other)).json().error.code).toBe('number_taken');
+  // Found out before anything was changed at Meta.
+  expect(asked.slice(asks)).toEqual(['POST oauth/access_token', 'GET 2000001/phone_numbers']);
   expect((await call('GET', '/v1/whatsapp', undefined, other)).json().account).toBeNull();
 });
 
@@ -173,6 +176,14 @@ it('takes what Meta tells, with its signature only, and lets the team answer', a
   const stranger = items.find((c) => c.phone === '+4915550100200')!;
   // The worker made this one, so its id is not one of ours: it opens all the same.
   expect((await call('GET', `/v1/inbox/${stranger.id}`)).json()).toMatchObject({ name: 'Asha R', contact: null, reply: 'yes', answerUntil: expect.any(String) });
+  // The team notes that they want nothing: not even an answer goes, and the inbox says why.
+  await pg.query("insert into channel_consents (id, workspace_id, channel, phone, state, source) select gen_random_uuid(), workspace_id, 'whatsapp', phone, 'out', 'team' from conversations where id = $1", [stranger.id]);
+  expect((await call('GET', `/v1/inbox/${stranger.id}`)).json()).toMatchObject({ reply: 'late', optedOut: true, answerUntil: null });
+  expect((await call('POST', `/v1/inbox/${stranger.id}/messages`, { id: newId(), kind: 'reply', body: 'Hi' })).statusCode).toBe(409);
+  // They write again, which can be answered.
+  await hook(message('in3', 'One more question', '4915550100200'));
+  await readWhatsapp(db, setup);
+  expect((await call('GET', `/v1/inbox/${stranger.id}`)).json()).toMatchObject({ reply: 'yes', optedOut: true });
   const [last] = ((await call('GET', `/v1/inbox/${stranger.id}/messages`)).json() as MessagePage).items;
   expect((await call('POST', `/v1/inbox/${stranger.id}/read`, { messageId: last!.id })).statusCode).toBe(204);
   expect((await call('GET', `/v1/inbox/${stranger.id}`, undefined, other)).statusCode).toBe(404);

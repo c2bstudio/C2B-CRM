@@ -117,21 +117,24 @@ export async function queueSms(tx: Tx, setup: SmsSetup, m: NewSms): Promise<'ok'
   return paid;
 }
 
-interface Due { id: string; tries: number; phone: string; params: string[]; template: string | null; may: 'yes' | 'unsure' | 'stopped' | 'gone' | 'halted' }
+interface Due { id: string; lease: number; phone: string; params: string[]; template: string | null }
 const UNSURE = 'We do not know whether this was sent. Wait a few minutes before trying again.';
-const MAY = { unsure: UNSURE, stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.', halted: 'Its campaign was stopped, or the contact was deleted.' };
+const MAY = { stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.', halted: 'Its campaign was stopped, or the contact was deleted.' };
+
+/** Ends what may have gone out, and pays back what is owed. Needs no MSG91, so it also runs while that is switched off. */
+export const settleSms = (db: Db): Promise<unknown> => asJobRunner(db, (tx) => tx.execute(sql`select sms_settle(${UNSURE}, ${MAY.halted})`));
 
 /** Sends what waits. Answers how many it tried. */
 export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch): Promise<number> {
-  await asJobRunner(db, (tx) => tx.execute(sql`select sms_unsure_back()`));
+  await settleSms(db);
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(20)`))) as unknown as { rows: Due[] };
   await Promise.all(rows.map(async (m) => {
     let [result, request, error]: ['sent' | 'retry' | 'failed' | 'unsure', string | null, string | null] = ['sent', null, null];
     try {
       // Someone may have stopped it since it was taken.
-      const may = m.may === 'unsure' ? m.may : ((await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${m.id}::uuid, ${m.tries}) as may`))) as unknown as { rows: { may: 'yes' | 'paused' | keyof typeof MAY }[] }).rows[0]!.may;
-      if (may === 'paused') return;
-      if (may !== 'yes') [result, error] = [may === 'unsure' ? 'unsure' : 'failed', MAY[may]];
+      const { may } = ((await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${m.id}::uuid, ${m.lease}) as may`))) as unknown as { rows: { may: 'yes' | 'wait' | keyof typeof MAY }[] }).rows[0]!;
+      if (may === 'wait') return;
+      if (may !== 'yes') [result, error] = ['failed', MAY[may]];
       else {
         const said = await ask(setup, 'flow', { template_id: m.template, short_url: '0', recipients: [{ mobiles: m.phone.slice(1), CRQID: m.id, ...Object.fromEntries(m.params.map((p, i) => [`VAR${i + 1}`, p])) }] }, go);
         // Anything but a plain yes may be either: the report, or three days without one, decides.
@@ -145,7 +148,7 @@ export async function sendSms(db: Db, setup: SmsSetup, go: typeof fetch = fetch)
       else if (err instanceof SmsTrouble) [result, error] = ['retry', 'The SMS service could not be used.'];
       else throw err;
     }
-    await asJobRunner(db, (tx) => tx.execute(sql`select sms_done(${m.id}::uuid, ${m.tries}, ${result}, ${request}, ${error})`));
+    await asJobRunner(db, (tx) => tx.execute(sql`select sms_done(${m.id}::uuid, ${m.lease}, ${result}, ${request}, ${error})`));
   }));
   return rows.length;
 }

@@ -28,7 +28,7 @@ const queue = async (who = a.ownerId, over: { kind?: string; to?: string; subjec
     values (${id}, ${over.ws ?? a.workspaceId}, ${over.kind ?? 'document'}, ${over.to ?? 'c@client.test'}, ${over.subject ?? 'Hello'}, '{"heading":"Hello","lines":["Hi"]}'::jsonb, ${over.optional ?? false}, ${over.by ?? who})`));
   return id;
 };
-const state = async (id: string) => (await pg.query<{ status: string; attempts: number; content: unknown; last_error: string | null; provider_id: string | null }>('select status, attempts, content, last_error, provider_id from emails where id = $1', [id])).rows[0]!;
+const state = async (id: string) => (await pg.query<{ status: string; attempts: number; content: unknown; last_error: string | null; provider_id: string | null }>('select status, attempts, let_go, content, last_error, provider_id from emails where id = $1', [id])).rows[0]!;
 interface Sent { FromEmailAddress: string; EmailTags: { Name: string; Value: string }[]; ReplyToAddresses?: string[]; Destination: { ToAddresses: string[] }; Content: { Simple: { Subject: { Data: string }; Body: { Html: { Data: string }; Text: { Data: string } }; Headers?: { Name: string; Value: string }[] } } }
 async function send(status = 200, answer: () => string = () => JSON.stringify({ MessageId: newId() }), type?: string) {
   const sent: Sent[] = [];
@@ -180,13 +180,13 @@ describe('the queue', () => {
   it('tries again when SES is busy, and gives up on a refusal or after six tries', async () => {
     const busy = await queue();
     await send(429);
-    expect(await state(busy)).toMatchObject({ status: 'pending', last_error: 'ses 429', attempts: 0 }); // our rate, not a try of this email
+    expect(await state(busy)).toMatchObject({ status: 'pending', last_error: 'ses 429', attempts: 1, let_go: 1 }); // our rate, not a try of this email
     expect(await send()).toEqual([]); // not yet
     for (let i = 0; i < 6; i++) {
       await pg.query('update emails set next_at = now() where id = $1', [busy]);
       await send(503);
     }
-    expect(await state(busy)).toMatchObject({ status: 'failed', attempts: 6, content: null });
+    expect(await state(busy)).toMatchObject({ status: 'failed', attempts: 7, content: null });
     const bad = await queue();
     await send(400, undefined, 'SendingPausedException');
     expect(await state(bad)).toMatchObject({ status: 'pending', attempts: 1 });

@@ -413,7 +413,7 @@ export async function queueWhatsapp(tx: Tx, m: NewWhatsapp): Promise<string> {
 export async function sendWhatsapp(db: Db, setup: WhatsappSetup): Promise<number> {
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_out_claim(10)`))) as unknown as { rows: Out[] };
   await Promise.all(rows.map(async (m) => {
-    const sends = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid, ${m.number_id}) as s`))) as unknown as { rows: { s: Sends }[] }).rows[0]!.s;
+    const sends = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid, ${m.number_id}, ${m.secret}) as s`))) as unknown as { rows: { s: Sends }[] }).rows[0]!.s;
     let r = await sendOne(setup, m, async () => (await sends()) === 'yes').catch(async (err: unknown): Promise<Sent> => {
       if (err instanceof Disconnected) return { result: 'retry', error: 'Something changed while this was being sent.' }; // the next look says what
       if (err instanceof MetaRefused) { await refused(db, m.account_id!, m.secret); return { result: 'retry', error: 'Meta no longer lets us in. Connect the number again in Settings.' }; }

@@ -219,6 +219,12 @@ create function whatsapp_waba_free(p_waba text) returns boolean
   set search_path = public, pg_temp
   as $$ select not exists (select from whatsapp_accounts a where a.waba_id = p_waba and a.workspace_id is distinct from app_workspace_id()) $$;
 
+/** Whether a number can be connected here: no other workspace has it. Asked while its account is held, after Meta showed that it is the caller's. */
+create function whatsapp_number_free(p_number text) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$ select not exists (select from whatsapp_accounts a where a.number_id = p_number and a.workspace_id is distinct from app_workspace_id()) $$;
+
 /** The sealed token, for owners and admins of this workspace. */
 create function whatsapp_secret() returns bytea
   language sql stable security definer
@@ -321,6 +327,18 @@ create function consent_note(p_workspace uuid, p_channel text, p_phone text, p_s
     insert into channel_consents (id, workspace_id, channel, phone, state, source) values (gen_random_uuid(), p_workspace, p_channel, p_phone, p_state, p_source)
       on conflict (workspace_id, channel, phone) do update set state = excluded.state, source = excluded.source, noted_by = null
   $$;
+
+/** Whoever says no gets nothing more, not even an answer, until they write again (whatsapp_in opens the 24 hours then) or agree again. */
+create function consent_closes() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  update conversations c set answer_until = null where c.workspace_id = new.workspace_id and c.phone = new.phone and c.answer_until is not null;
+  return null;
+end $$;
+create trigger trg_channel_consents_closes after insert or update of state on channel_consents for each row
+  when (new.channel = 'whatsapp' and new.state = 'out') execute function consent_closes();
 
 /** The sealed token of a workspace's number, for the worker to fetch a file with. */
 create function whatsapp_token(p_workspace uuid) returns table (id uuid, number_id text, secret bytea)
@@ -459,7 +477,7 @@ create function whatsapp_out_claim(p_limit integer) returns table (id uuid, work
       from taken t join conversations c on c.workspace_id = t.workspace_id and c.id = t.conversation_id left join whatsapp_accounts a on a.workspace_id = t.workspace_id
   $$;
 /** Whether a try is still ours to make: asked right before Meta is, as loading a file takes a while. The number may be gone since, or the person may have said stop. */
-create function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text) returns text
+create function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp set lock_timeout = '5s'
   as $$
@@ -533,8 +551,8 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
-  own text[] := array['whatsapp_alert', 'consent_note', 'whatsapp_sender'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_received', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
+  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (app || own || array['whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_asking', 'whatsapp_asked']) loop

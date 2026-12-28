@@ -22,6 +22,8 @@ const templateColumns = {
 };
 
 /** WhatsApp: the workspace's number, its templates, who agreed to messages, and what Meta tells us. */
+const changed = () => refuse('stale', 'Another number was connected or disconnected since you opened this page. Reload to see it.');
+const taken = () => refuse('number_taken', 'This number is connected to another workspace. Disconnect it there first.');
 const busy = () => refuse('whatsapp_busy', 'Something else is being changed in this WhatsApp account. Try again in a minute.');
 
 @Injectable()
@@ -52,11 +54,22 @@ export class WhatsappService {
     const { setup, key } = this.ready();
     // Before Meta's code is spent: it works once.
     const [had] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId }).from(whatsappAccounts));
-    if ((had?.numberId ?? null) !== input.replaces && had?.numberId !== input.numberId) throw refuse('stale', 'Another number was connected or disconnected since you opened this page. Reload to see it.');
+    if ((had?.numberId ?? null) !== input.replaces && had?.numberId !== input.numberId) throw changed();
     const id = had?.id ?? newId();
     const hold: { free?: (() => Promise<unknown>) | null } = {};
     try {
-      return await this.connected(ctx, input, id, setup, key, meta, async () => !!(hold.free = await this.alone(ctx, input.wabaId)));
+      return await this.connected(ctx, input, id, setup, key, meta, async () => {
+        hold.free = await this.alone(ctx, input.wabaId);
+        if (!hold.free) return false;
+        // Nothing is changed at Meta for what could not be saved here. No one else connects this number meanwhile.
+        await this.inTenant(ctx, async (tx) => {
+          const [now] = await tx.select({ numberId: whatsappAccounts.numberId }).from(whatsappAccounts);
+          if ((now?.numberId ?? null) !== input.replaces && now?.numberId !== input.numberId) throw changed();
+          const [r] = rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_number_free(${input.numberId}) as free`));
+          if (!r!.free) throw taken();
+        });
+        return true;
+      });
     } finally {
       await hold.free?.();
     }
@@ -77,7 +90,7 @@ export class WhatsappService {
         return rows<{ claim: string }>(await tx.execute(sql`select c.claim from whatsapp_calls_out() c(claim)`)).map((c) => c.claim);
       });
     } catch (err) {
-      if (pgCode(err) === '23505') throw refuse('number_taken', 'This number is connected to another workspace. Disconnect it there first.');
+      if (pgCode(err) === '23505') throw taken();
       throw err;
     }
     // What was going out from the number before.
@@ -277,6 +290,7 @@ export class WhatsappService {
   private async asking<T>(work: () => Promise<T>, said: (err: MetaSaid) => string): Promise<T> {
     try { return await work(); } catch (err) {
       if (err instanceof MetaSaid) throw new BadRequestException({ error: { code: 'whatsapp_refused', message: said(err).slice(0, 400) } });
+      if (err instanceof ConflictException) throw err; // our own no
       if (err instanceof MetaRefused) throw refuse('cannot_reply', 'Meta no longer lets us in. Connect the number again in Settings.');
       throw new BadGatewayException({ error: { code: 'whatsapp_unreachable', message: 'Meta did not answer. Try again in a minute.' } });
     }

@@ -77,6 +77,8 @@ create table campaign_sends (
   email_id     uuid,
   message_id   uuid,
   sms_id       uuid,
+  -- Someone who runs campaigns sent it again after the stop.
+  again        boolean not null default false,
   created_at   timestamptz not null default now(),
   constraint uq_campaign_sends_ws_id unique (workspace_id, id),
   constraint uq_campaign_sends_contact unique (workspace_id, campaign_id, step, contact_id),
@@ -193,41 +195,71 @@ create or replace function email_expire() returns void
           or exists (select from workspaces w where w.id = e.workspace_id and w.deleted_at is not null))
   $$;
 
-create or replace function sms_claim(p_limit integer) returns table (id uuid, tries integer, phone text, params text[], template text, may text)
+create or replace function sms_claim(p_limit integer) returns table (id uuid, lease integer, phone text, params text[], template text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     with due as (
-      select m.id, m.next_at, m.held from sms_messages m where m.status = 'queued' and m.next_at <= now() and campaign_state(m.workspace_id, m.id) is distinct from 'paused'
+      select m.id from sms_messages m where m.status = 'queued' and not m.held and m.next_at <= now() and campaign_state(m.workspace_id, m.id) is distinct from 'paused'
         -- Advertising that is tried again late waits for the morning.
         and (sms_time('promotional') <= now() or not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id and t.kind = 'promotional'))
       order by m.next_at limit least(p_limit, 200) for update skip locked
-    ), held as (
-      update sms_messages m set tries = m.tries + 1, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*, due.held as cut_off
+    ), taken as (
+      update sms_messages m set tries = m.tries + 1, lease = m.lease + 1, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*
     )
-    select h.id, h.tries, h.phone, h.params, t.provider_id,
-        case when h.cut_off then 'unsure' else 'yes' end
-      from held h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
+    select h.id, h.lease, h.phone, h.params, t.provider_id from taken h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
   $$;
 
-/** Whether one that was taken may go, asked right before MSG91 is. From a yes on it counts as maybe sent. 'paused' is let go of, and that was no try. */
-create function sms_may(p_id uuid, p_tries integer) returns text
+-- Tries that were none. `attempts` tells who holds one, so it only ever goes up.
+alter table emails add column let_go integer not null default 0 check (let_go >= 0);
+
+/**
+ * Whether one that was taken may go, asked right before MSG91 is. From a yes on it counts
+ * as maybe sent. 'wait': it is someone else's by now, or its campaign is paused; it is let
+ * go of, and that was no try.
+ */
+create function sms_may(p_id uuid, p_lease integer) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
-  may text;
+  m sms_messages;
+  campaign text;
 begin
-  perform from sms_messages m where m.id = p_id for update;
-    select coalesce((select case when m.status <> 'queued' or m.tries <> p_tries or m.next_at <= now() then 'gone' when campaign_state(m.workspace_id, m.id) = 'stopped' then 'halted'
-        when exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then 'stopped'
-        when not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id) or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then 'gone'
-        when campaign_state(m.workspace_id, m.id) = 'paused' then 'paused' else 'yes' end from sms_messages m where m.id = p_id), 'gone') into may;
-  if may = 'yes' then update sms_messages m set held = true where m.id = p_id; end if;
-  if may = 'paused' then update sms_messages m set tries = m.tries - 1, next_at = now() where m.id = p_id; end if;
-  return may;
+  select * into m from sms_messages x where x.id = p_id and x.status = 'queued' and x.lease = p_lease and x.next_at > now() for update;
+  if not found then return 'wait'; end if;
+  campaign := campaign_state(m.workspace_id, m.id);
+  if campaign = 'stopped' then return 'halted'; end if;
+  if exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then return 'stopped'; end if;
+  if m.template_id is null or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then return 'gone'; end if;
+  if campaign = 'paused' then
+    update sms_messages x set tries = x.tries - 1, next_at = now() where x.id = p_id;
+    return 'wait';
+  end if;
+  update sms_messages x set held = true where x.id = p_id;
+  return 'yes';
 end $$;
-/** Whether an email of a campaign that was taken may still go. When not, it is let go of, and that was no try: the next look says what becomes of it. */
+
+/** What needs no provider, so it goes on when SMS is switched off: ends what may have gone out, and pays back what a stop kept here. */
+create function sms_settle(p_unsure text, p_halted text) returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  kept uuid;
+begin
+  -- One at a time: it takes several wallets, in no order.
+  if not pg_try_advisory_xact_lock(hashtextextended('sms_settle', 0)) then return; end if;
+  perform sms_unsure_back();
+  update sms_messages m set status = 'failed', held = false, unsure = true, error = p_unsure
+    where m.id in (select x.id from sms_messages x where x.status = 'queued' and x.held and x.next_at <= now() order by x.next_at limit 100 for update skip locked);
+  for kept in update sms_messages m set status = 'failed', error = p_halted
+      where m.id in (select x.id from sms_messages x where x.status = 'queued' and not x.held and x.next_at <= now() and campaign_state(x.workspace_id, x.id) = 'stopped' order by x.next_at limit 100 for update skip locked) returning m.id loop
+    perform wallet_return('sms', 'sms:' || kept);
+  end loop;
+end $$;
+
+/** Whether one may go, asked right before Amazon is. If not it is let go of, and that was no try. */
 create function email_may(p_id uuid, p_attempt integer) returns boolean
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -235,23 +267,32 @@ create function email_may(p_id uuid, p_attempt integer) returns boolean
 declare
   e emails;
 begin
-  select * into e from emails x where x.id = p_id and x.status = 'pending' and x.attempts = p_attempt for update;
+  select * into e from emails x where x.id = p_id and x.status = 'pending' and x.attempts = p_attempt and x.next_at > now() for update;
   if not found then return false; end if;
   if coalesce(campaign_state(e.workspace_id, e.id), '') <> all (array['paused', 'stopped']) and not email_stopped(e.workspace_id, e.to_email, e.optional) then return true; end if;
-  update emails x set attempts = x.attempts - 1, next_at = now() where x.id = p_id;
+  update emails x set let_go = x.let_go + 1, next_at = now() where x.id = p_id;
   return false;
 end $$;
-/** Whether a message is from a campaign that was stopped. Holds the campaign, so it is not stopped right after. */
-create function campaign_stopped(p_message uuid) returns boolean
-  language sql volatile security definer
+
+/**
+ * Whether a message was held back when its campaign was stopped. Then the retry it is
+ * asked for is marked as someone's own decision: only that lets it go after a stop, not
+ * when it was asked. The campaign is held, so a stop at this moment comes before or after.
+ */
+create function campaign_again(p_message uuid) returns boolean
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-    select coalesce((select k.status = 'stopped' from campaigns k where app_role() is not null and k.workspace_id = app_workspace_id()
-      and k.id = (select s.campaign_id from campaign_sends s where s.workspace_id = app_workspace_id() and s.message_id = p_message) for share), false)
-  $$;
-revoke all on function campaign_stopped(uuid) from public;
-alter function campaign_stopped(uuid) owner to auth_definer;
-grant execute on function campaign_stopped(uuid) to app_user;
+begin
+  perform from campaigns k where app_role() is not null and k.workspace_id = app_workspace_id() and k.status = 'stopped'
+    and k.id = (select s.campaign_id from campaign_sends s where s.workspace_id = app_workspace_id() and s.message_id = p_message) for share;
+  if not found then return false; end if;
+  update campaign_sends s set again = true where s.workspace_id = app_workspace_id() and s.message_id = p_message;
+  return true;
+end $$;
+revoke all on function campaign_again(uuid) from public;
+alter function campaign_again(uuid) owner to auth_definer;
+grant execute on function campaign_again(uuid) to app_user;
 
 create or replace function whatsapp_out_claim(p_limit integer) returns table (id uuid, workspace_id uuid, lease integer, body text, template jsonb, phone text, account_id uuid, number_id text, secret bytea,
     may text, wanted integer, files jsonb)
@@ -264,9 +305,8 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
         where m.id in (select x.id from messages x join conversations c on c.workspace_id = x.workspace_id and c.id = x.conversation_id and c.channel = 'whatsapp'
           where x.delivery = 'queued' and (x.sending and x.next_at <= now() or x.next_at < now() - interval '1 day' and campaign_state(x.workspace_id, x.id) is null) order by x.next_at limit 50 for update of x skip locked)
     ), due as (
-      -- One that someone tried again by hand after the campaign was stopped goes.
       select m.id, exists (select from campaign_sends s join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
-          where s.workspace_id = m.workspace_id and s.message_id = m.id and (p.deleted_at is not null or (k.status = 'stopped' and (m.tries > 0 or m.next_at <= k.finished_at)))) as halted
+          where s.workspace_id = m.workspace_id and s.message_id = m.id and (p.deleted_at is not null or (k.status = 'stopped' and not s.again))) as halted
         from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'whatsapp'
         left join whatsapp_accounts a on a.workspace_id = m.workspace_id
         where m.delivery = 'queued' and not m.sending and m.next_at <= now() and a.broken is not true and campaign_state(m.workspace_id, m.id) is distinct from 'paused'
@@ -288,12 +328,13 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
   $$;
 
 /** As in 0060, and its campaign still wants it. */
-create or replace function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text) returns text
+create or replace function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp set lock_timeout = '5s'
   as $$
 declare
   a whatsapp_accounts;
+  campaign text;
 begin
   -- Disconnecting waits for this row, or this for it.
   select x.* into a from messages m join whatsapp_accounts x on x.workspace_id = m.workspace_id where m.id = p_id for share of x;
@@ -305,18 +346,14 @@ begin
         else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
     return 'no';
   end if;
-  -- Loading a file takes a while: its campaign may be paused or stopped since it was taken (fifteen minutes before next_at), or the person deleted.
-  -- One that someone tried again by hand later than the stop goes.
-  if exists (select from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
-      join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
-      where m.id = p_id and m.lease = p_lease and p.deleted_at is null and k.status = 'paused') then
-    -- Let go of, and that was no try. It waits until the campaign goes on.
-    update messages m set sending = false, lease = m.lease + 1, next_at = now() where m.id = p_id;
-    return 'no';
-  end if;
-  if exists (select from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
-      join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
-      where m.id = p_id and (p.deleted_at is not null or k.status = 'stopped' and k.finished_at >= m.next_at - interval '15 minutes 5 seconds')) then
+  -- Loading a file takes a while: its campaign may be stopped since it was taken, or the person deleted.
+  select case when p.deleted_at is not null or k.status = 'stopped' and not s.again then 'stopped' when k.status = 'paused' then 'paused' end into campaign
+    from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
+      join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id where m.id = p_id;
+  if campaign = 'stopped' then return 'no'; end if;
+  -- Paused, or connected again with another token since: let go of, and that was no try. It goes later, with what counts then.
+  if campaign = 'paused' or a.secret is distinct from p_secret then
+    update messages m set sending = false, lease = m.lease + 1, next_at = now() where m.id = p_id and m.lease = p_lease;
     return 'no';
   end if;
   perform account_call(a.workspace_id, a.id, p_id, 'whatsapp', p_lease::text);
@@ -363,16 +400,16 @@ declare
   waits interval[] := array['1 minute', '5 minutes', '30 minutes', '2 hours', '6 hours'];
 begin
   if p_error = 'ses 429' then
-    update emails e set attempts = e.attempts - 1, last_error = p_error, next_at = now() + make_interval(secs => 5 + random() * 55)
+    update emails e set let_go = e.let_go + 1, last_error = p_error, next_at = now() + make_interval(secs => 5 + random() * 55)
       where e.id = p_id and e.status = 'pending' and e.attempts = p_attempt;
     return;
   end if;
   update emails e set
-      status = case when p_error is null then 'sent' when p_final or e.attempts > cardinality(waits) then 'failed' else 'pending' end,
+      status = case when p_error is null then 'sent' when p_final or e.attempts - e.let_go > cardinality(waits) then 'failed' else 'pending' end,
       sent_at = case when p_error is null then now() end,
       provider_id = p_provider, last_error = left(p_error, 60),
-      content = case when p_error is null or p_final or e.attempts > cardinality(waits) then null else e.content end,
-      next_at = case when p_error is null or p_final or e.attempts > cardinality(waits) then e.next_at else now() + waits[e.attempts] end
+      content = case when p_error is null or p_final or e.attempts - e.let_go > cardinality(waits) then null else e.content end,
+      next_at = case when p_error is null or p_final or e.attempts - e.let_go > cardinality(waits) then e.next_at else now() + waits[e.attempts - e.let_go] end
     where e.id = p_id and e.status = 'pending' and e.attempts = p_attempt;
 end $$;
 
@@ -417,7 +454,7 @@ end $$;
 do $$
 declare f regprocedure;
 begin
-  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt', 'sms_may', 'email_may']) loop
+  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt', 'sms_may', 'sms_settle', 'email_may']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     execute format('grant execute on function %s to job_runner', f);

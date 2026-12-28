@@ -61,7 +61,9 @@ create table sms_messages (
   error        text check (btrim(error) <> '' and char_length(error) <= 300),
   request_id   text check (char_length(request_id) <= 100),
   tries        integer not null default 0 check (tries >= 0),
-  -- Being tried now. Still so when it is due again: the worker stopped half way, and it may have gone out.
+  -- Which worker has it: only ever goes up, so one that comes back late changes nothing.
+  lease        integer not null default 0 check (lease >= 0),
+  -- MSG91 is being asked. Still so when it is due again: the worker stopped half way, and it may have gone out.
   held         boolean not null default false,
   -- Nobody knows whether it went out. Its price stays taken until the provider tells, or three days have gone by.
   unsure       boolean not null default false,
@@ -163,41 +165,42 @@ create function sms_time(p_kind text) returns timestamptz
 
 grant execute on function sms_time(text) to app_user, auth_definer;
 
-/** Messages that are due, held for five minutes. may: 'yes', 'unsure' (a try was cut off), 'stopped' or 'gone' (its template was deleted). */
-create function sms_claim(p_limit integer) returns table (id uuid, tries integer, phone text, params text[], template text, may text)
+/** Messages that are due, for five minutes. One that may have gone out already is not among them (sms_settle). */
+create function sms_claim(p_limit integer) returns table (id uuid, lease integer, phone text, params text[], template text)
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     with due as (
-      select m.id, m.next_at, m.held from sms_messages m where m.status = 'queued' and m.next_at <= now()
+      select m.id from sms_messages m where m.status = 'queued' and not m.held and m.next_at <= now()
         -- Advertising that is tried again late waits for the morning.
         and (sms_time('promotional') <= now() or not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id and t.kind = 'promotional'))
       order by m.next_at limit least(p_limit, 200) for update skip locked
-    ), held as (
-      update sms_messages m set tries = m.tries + 1, held = true, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*, due.held as cut_off
+    ), taken as (
+      update sms_messages m set tries = m.tries + 1, lease = m.lease + 1, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*
     )
-    select h.id, h.tries, h.phone, h.params, t.provider_id,
-        case when h.cut_off then 'unsure' when exists (select from channel_consents c where c.workspace_id = h.workspace_id and c.channel = 'sms' and c.phone = h.phone and c.state = 'out') then 'stopped'
-          when t.id is null or exists (select from workspaces w where w.id = h.workspace_id and w.deleted_at is not null) then 'gone' else 'yes' end
-      from held h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
+    select h.id, h.lease, h.phone, h.params, t.provider_id from taken h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
   $$;
 
 /** How a try went: 'sent', 'retry', 'failed' or 'unsure'. What did not go out is paid back. */
-create function sms_done(p_id uuid, p_tries integer, p_result text, p_request text, p_error text) returns void
+create function sms_done(p_id uuid, p_lease integer, p_result text, p_request text, p_error text) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   waits interval[] := array['1 minute', '5 minutes', '30 minutes', '2 hours'];
-  over boolean := p_result = any (array['failed', 'unsure']) or p_result = 'retry' and p_tries > cardinality(waits);
+  tried integer;
+  over boolean;
 begin
+  select m.tries into tried from sms_messages m where m.id = p_id and m.status = 'queued' and m.lease = p_lease for update;
+  if not found then return; end if;
+  over := p_result = any (array['failed', 'unsure']) or p_result = 'retry' and tried > cardinality(waits);
   update sms_messages m set held = false, unsure = p_result = 'unsure',
       status = case when p_result = 'sent' then 'sent' when over then 'failed' else 'queued' end,
       sent_at = case when p_result = 'sent' then now() end, request_id = coalesce(p_request, m.request_id),
       error = case when over then left(coalesce(nullif(btrim(p_error), ''), 'It could not be sent.'), 300) end,
-      next_at = case when p_result = 'retry' and not over then now() + waits[p_tries] else m.next_at end
-    where m.id = p_id and m.status = 'queued' and m.tries = p_tries;
-  if found and over and p_result <> 'unsure' then perform wallet_return('sms', 'sms:' || p_id); end if;
+      next_at = case when p_result = 'retry' and not over then now() + waits[tried] else m.next_at end
+    where m.id = p_id;
+  if over and p_result <> 'unsure' then perform wallet_return('sms', 'sms:' || p_id); end if;
 end $$;
 
 /**
