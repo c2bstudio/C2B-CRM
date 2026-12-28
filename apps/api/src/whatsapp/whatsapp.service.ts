@@ -23,7 +23,7 @@ const templateColumns = {
 
 /** WhatsApp: the workspace's number, its templates, who agreed to messages, and what Meta tells us. */
 const changed = () => refuse('stale', 'Another number was connected or disconnected since you opened this page. Reload to see it.');
-const taken = () => refuse('number_taken', 'This number is connected to another workspace. Disconnect it there first.');
+const taken = () => refuse('number_taken', 'This number is connected to another workspace. Disconnect it there first, and wait a few seconds.');
 const busy = () => refuse('whatsapp_busy', 'Something else is being changed in this WhatsApp account. Try again in a minute.');
 
 @Injectable()
@@ -101,7 +101,7 @@ export class WhatsappService {
 
   async disconnect(ctx: AuthContext, numberId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'whatsapp.manage');
-    const [now] = await this.inTenant(ctx, (tx) => tx.select({ numberId: whatsappAccounts.numberId, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts));
+    const [now] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts));
     if (!now) return callsOver(this.db, ctx, await this.inTenant(ctx, callsOut)); // asked for twice
     if (now.numberId !== numberId) throw changed();
     // Not while it is being connected again: Meta would be changed for a number that is gone, or go on telling us of it.
@@ -110,7 +110,7 @@ export class WhatsappService {
     try {
       const access = await this.access(ctx).catch(() => null);
       const calls = await this.inTenant(ctx, async (tx) => {
-        const [gone] = await tx.delete(whatsappAccounts).where(and(eq(whatsappAccounts.numberId, numberId), eq(whatsappAccounts.wabaId, now.wabaId))).returning({ id: whatsappAccounts.id });
+        const [gone] = await tx.delete(whatsappAccounts).where(and(eq(whatsappAccounts.id, now.id), eq(whatsappAccounts.numberId, numberId), eq(whatsappAccounts.wabaId, now.wabaId))).returning({ id: whatsappAccounts.id });
         if (!gone && (await tx.$count(whatsappAccounts))) throw changed();
         if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
         return callsOut(tx);

@@ -19,14 +19,13 @@ export async function asProvider<T>(db: Db, secret: string, fn: (tx: Tx, token: 
 export type ProviderSecrets = Record<Provider, string | null>;
 export const providerSecrets = (env: NodeJS.ProcessEnv = process.env): ProviderSecrets => ({ meta: env.META_APP_SECRET?.trim() || null, msg91: smsReportKey(env) });
 
-/** Says which secrets count. An earlier one counts for another day, as the API may still have it. Answers how many there are. */
+/** Says which secrets count. An earlier one counts for another day, as the API may still have it; one taken away without a new one ends at once. Answers how many there are. */
 export async function noteProviderSecrets(db: Db, secrets: ProviderSecrets): Promise<number> {
-  const known = (Object.keys(secrets) as Provider[]).filter((p) => secrets[p]);
-  for (const p of known) {
-    const hash = createHash('sha256').update(tokenOf(secrets[p]!)).digest();
-    await asJobRunner(db, (tx) => tx.execute(sql`select provider_token_seen(${p}, ${hash})`));
+  for (const [p, secret] of Object.entries(secrets)) {
+    const hash = secret && createHash('sha256').update(tokenOf(secret)).digest();
+    await asJobRunner(db, (tx) => tx.execute(sql`select provider_token_seen(${p}, ${hash || null}::bytea)`));
   }
-  return known.length;
+  return Object.values(secrets).filter(Boolean).length;
 }
 
 /** The database keeps neither NUL nor half a character: for JSON.parse, before anything is read. */

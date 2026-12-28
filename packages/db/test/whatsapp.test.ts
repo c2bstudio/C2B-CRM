@@ -582,7 +582,8 @@ it('gives what was told to whoever had the number then, and sends nothing past a
   await sendWhatsapp(db, setup);
   const id = await answer('One more');
   const text = (key: string, body: string, ago = 0) => hook({ messages: [{ id: key, from: ASHA, timestamp: String(Math.floor(Date.now() / 1000) - ago), type: 'text', text: { body } }] });
-  const [stop, late] = [text('held1', 'STOP'), text('held2', 'Just before', 1)];
+  const [stop, late] = [text('held1', 'STOP', 8), text('held2', 'Just before', 9)];
+  await pg.exec("update whatsapp_holders set since = since - interval '20 seconds'");
   await told(stop);
   const sent = () => calls.filter((c) => c.path === `${NUMBER}/messages`).length;
   const before = sent();
@@ -590,8 +591,10 @@ it('gives what was told to whoever had the number then, and sends nothing past a
   expect(sent()).toBe(before);
   // Meanwhile the number went to someone else.
   await pg.exec('delete from whatsapp_accounts');
-  await new Promise((done) => setTimeout(done, 1100));
-  await connect(b);
+  // Not within the seconds in which a message could be of either.
+  await expect(connect(b)).rejects.toMatchObject({ cause: { code: '23505' } });
+  await pg.exec("update whatsapp_holders set until = until - interval '6 seconds' where until is not null");
+  expect(await connect(b)).toBe(true);
   await read();
   // Told once more, told only now, and news of what went out before.
   await told(stop);

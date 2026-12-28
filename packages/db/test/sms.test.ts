@@ -307,8 +307,12 @@ it('believes only who knows the secret, not the database login alone', async () 
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
   await pg.exec("update provider_tokens set seen_at = seen_at - interval '2 days'");
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', 'none']);
+  // Its day begins at the change, also when the worker had been down for long. Taken away without a new one, it ends.
   await noteProviderSecrets(db, { meta: null, msg91: reportKey });
-  expect(await all('select from provider_tokens')).toHaveLength(1);
+  expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
+  await noteProviderSecrets(db, { meta: null, msg91: null });
+  expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', '42501']);
+  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
 });
 
 it('reads reports only with our key', () => {

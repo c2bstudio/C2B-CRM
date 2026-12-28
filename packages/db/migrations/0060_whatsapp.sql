@@ -24,14 +24,21 @@ alter table provider_tokens force row level security;
 grant select, insert, update, delete on provider_tokens to auth_definer;
 create policy auth_definer_all on provider_tokens to auth_definer using (true) with check (true);
 
-/** The worker says which one counts, again and again. */
+/** The worker says which one counts, again and again. Null: none does any more. */
 create function provider_token_seen(p_provider text, p_hash bytea) returns void
-  language sql volatile security definer
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-    delete from provider_tokens t where t.provider = p_provider and t.hash <> p_hash and t.seen_at < now() - interval '1 day';
-    insert into provider_tokens as t (provider, hash) values (p_provider, p_hash) on conflict (provider, hash) do update set seen_at = now();
-  $$;
+declare
+  newest bytea := (select t.hash from provider_tokens t where t.provider = p_provider order by t.seen_at desc limit 1);
+begin
+  -- The day the one before still counts begins at the change, however long ago the worker last said so.
+  if newest <> p_hash then update provider_tokens t set seen_at = now() where t.provider = p_provider and t.hash = newest; end if;
+  delete from provider_tokens t where t.provider = p_provider and (p_hash is null or t.hash <> p_hash and t.seen_at < now() - interval '1 day');
+  if p_hash is not null then
+    insert into provider_tokens as t (provider, hash, seen_at) values (p_provider, p_hash, clock_timestamp()) on conflict (provider, hash) do update set seen_at = excluded.seen_at;
+  end if;
+end $$;
 /** Fails unless the token counts: the newest one, and any seen within a day, while the API and the worker get a new secret. */
 create function provider_proven(p_provider text, p_token bytea) returns void
   language plpgsql stable security definer
@@ -107,6 +114,12 @@ create table whatsapp_holders (
 );
 create index idx_whatsapp_holders_number on whatsapp_holders (number_id, since);
 create index idx_whatsapp_holders_until on whatsapp_holders (until) where until is not null;
+-- Meta tells whole seconds, and its clock is not ours. So a number stays free for some seconds before another workspace
+-- gets it, and no message can have been written to both.
+create function whatsapp_just_held(p_number text, p_workspace uuid) returns boolean
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ select exists (select from whatsapp_holders h where h.number_id = p_number and h.workspace_id is distinct from p_workspace and (h.until is null or h.until > clock_timestamp() - interval '5 seconds')) $$;
 create function whatsapp_holds() returns trigger
   language plpgsql security definer
   set search_path = public, pg_temp
@@ -116,7 +129,10 @@ begin
     update whatsapp_holders h set until = clock_timestamp() where h.workspace_id = old.workspace_id and h.number_id = old.number_id and h.until is null;
     delete from whatsapp_holders h where h.until < now() - interval '30 days';
   end if;
-  if tg_op <> 'DELETE' then insert into whatsapp_holders (id, workspace_id, number_id) values (gen_random_uuid(), new.workspace_id, new.number_id); end if;
+  if tg_op <> 'DELETE' then
+    if whatsapp_just_held(new.number_id, new.workspace_id) then raise exception 'the number was just let go of' using errcode = 'unique_violation'; end if;
+    insert into whatsapp_holders (id, workspace_id, number_id) values (gen_random_uuid(), new.workspace_id, new.number_id);
+  end if;
   return null;
 end $$;
 create trigger trg_whatsapp_accounts_holds after insert or delete on whatsapp_accounts for each row execute function whatsapp_holds();
@@ -301,9 +317,10 @@ create function whatsapp_waba_free(p_waba text) returns boolean
 
 /** Whether a number can be connected here: no other workspace has it. Asked while its account is held, after Meta showed that it is the caller's. */
 create function whatsapp_number_free(p_number text) returns boolean
-  language sql stable security definer
+  language sql volatile security definer
   set search_path = public, pg_temp
-  as $$ select not exists (select from whatsapp_accounts a where a.number_id = p_number and a.workspace_id is distinct from app_workspace_id()) $$;
+  as $$ select not exists (select from whatsapp_accounts a where a.number_id = p_number and a.workspace_id is distinct from app_workspace_id())
+    and not whatsapp_just_held(p_number, app_workspace_id()) $$;
 
 /** The sealed token, for owners and admins of this workspace. */
 create function whatsapp_secret() returns bytea
@@ -320,6 +337,7 @@ create function whatsapp_sync_soon() returns void
       where a.workspace_id = app_workspace_id() and app_role() is not null and a.sync_next_at > now()
   $$;
 
+create index idx_messages_wa on messages (external_id) where direction = 'out' and external_id like 'wa:%';
 /**
  * Writes down what Meta told, for the worker to read. p_events: [{number, key, payload, stop, written, ref}].
  * A message goes to whoever had the number when it was written, however late or often it is told. News of one of ours
@@ -340,11 +358,14 @@ begin
         (e -> 'payload') || jsonb_strip_nulls(jsonb_build_object('stop', e ->> 'stop')) || jsonb_build_object('number', e ->> 'number', 'seq', told + n)
       from jsonb_array_elements(p_events) with ordinality t (e, n)
       cross join lateral (
-        select h.workspace_id from whatsapp_holders h where h.number_id = e ->> 'number' and case when e -> 'payload' ? 'message'
-            then h.since < to_timestamp((e ->> 'written')::bigint + 1) and (h.until is null or h.until >= to_timestamp((e ->> 'written')::bigint))
-            else exists (select from messages m where m.workspace_id = h.workspace_id and m.direction = 'out' and m.sent_from = h.number_id
-              and (m.external_id = 'wa:' || (e -> 'payload' -> 'status' ->> 'id') or m.id = (e ->> 'ref')::uuid)) end
-          order by h.since limit 1
+        select case when e -> 'payload' ? 'message' then
+          -- One workspace at most, see whatsapp_just_held().
+          (select h.workspace_id from whatsapp_holders h where h.number_id = e ->> 'number' and h.since < to_timestamp((e ->> 'written')::bigint + 1)
+            and (h.until is null or h.until >= to_timestamp((e ->> 'written')::bigint)) limit 1)
+        else
+          (select m.workspace_id from messages m where m.direction = 'out' and m.sent_from = e ->> 'number'
+            and (m.external_id like 'wa:%' and m.external_id = 'wa:' || (e -> 'payload' -> 'status' ->> 'id') or m.id = (e ->> 'ref')::uuid) limit 1)
+        end as workspace_id
       ) o join workspaces w on w.id = o.workspace_id and w.deleted_at is null
     on conflict do nothing;
 end $$;
@@ -666,7 +687,7 @@ declare
   f regprocedure;
   n text;
   app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold', 'whatsapp_received'];
-  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender', 'stop_waits', 'whatsapp_holds', 'provider_proven'];
+  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender', 'stop_waits', 'whatsapp_holds', 'whatsapp_just_held', 'provider_proven'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (app || own || array['provider_token_seen', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop

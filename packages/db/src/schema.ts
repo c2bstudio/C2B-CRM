@@ -1514,6 +1514,7 @@ export const messages = pgTable('messages', {
   index('idx_messages_sender_day').on(t.sentBy, t.askedAt).where(sql`sent_by is not null`),
   index('idx_messages_sent_to').on(t.toEmail, t.askedAt).where(sql`sent_by is not null`),
   index('idx_messages_ses').on(t.externalId).where(sql`direction = 'out' and external_id like 'ses:%'`),
+  index('idx_messages_wa').on(t.externalId).where(sql`direction = 'out' and external_id like 'wa:%'`),
   check('messages_mentions_check', sql`cardinality(mentions) <= 20`),
   check('ck_messages_author', sql`direction <> 'in' or author_id is null`),
   check('ck_messages_mentions', sql`direction = 'note' or cardinality(mentions) = 0`),
