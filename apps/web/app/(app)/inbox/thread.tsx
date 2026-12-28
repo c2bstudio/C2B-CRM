@@ -403,7 +403,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {kind === 'reply' && assistant.on && messages.length > 0 && (
               <Button type="button" variant="outline" title="What you have written so far tells it what to say" disabled={busy || sending !== null || !assistant.ready || assistant.asking !== null || c.reply !== 'yes' || body.trim().length > 300} onClick={() => void draft(longest)}><Sparkles /> {assistant.asking === 'draft' ? 'Drafting…' : 'Draft an answer'}</Button>
             )}
-            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy || replaced.length > longest} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text{replaced.length > longest && ` (over ${longest.toLocaleString('en-IN')} characters, too long for this message)`}</Button>}
+            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy || replaced.length > longest} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text</Button>}
+            {kind === 'reply' && replaced !== null && replaced.length > longest && <p className="basis-full text-sm text-muted-foreground">The other text is too long for this message, which takes {longest.toLocaleString('en-IN')} characters.</p>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
             <Button type="submit" className="ml-auto" disabled={busy || sending !== null || drafting || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>

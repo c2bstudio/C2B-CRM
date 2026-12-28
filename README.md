@@ -122,7 +122,7 @@ Drafts answers in the inbox, sums up conversations, leads and contacts, and sugg
 - It has no tools: it cannot send, change or look up anything. What it reads is marked as data, and a person reads each answer before anything happens with it.
 - An answer has one price, `AI_PRICE_PAISE` (500 paise by default), paid from the wallet of the workspace's agency, and given back when no answer comes. It reads at most about 12,000 letters and writes at most 4,000 tokens. At $4 and $20 a million tokens that is roughly ₹1.50 for a short question, ₹3.50 for a long one and ₹9 at the very most (an estimate, at ₹88 a dollar): compare it with the real use in the Console after the first weeks.
 - Claude Opus 5.6 needs the provider's 30-day data retention. An account with a zero retention agreement can use it only if the provider made it eligible for this model, or in a workspace of the Console where 30-day retention is switched on. When it refuses a question, the provider may answer it with another Claude model.
-- When it stops answering, it is left alone for two minutes. A screen notices at its next question, switches its buttons off, and looks every half minute whether they work again.
+- When it stops answering, it is left alone for two minutes. A screen notices at its next question and switches its buttons off until the two minutes are over. The next question then shows whether it answers again; one that fails is not charged.
 
 ### Campaigns
 

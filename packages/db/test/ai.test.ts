@@ -80,6 +80,9 @@ it('gives an answer again for a day only', async () => {
   await end(id, true);
   await pg.query("update ai_uses set created_at = now() - interval '25 hours' where id = $1", [id]);
   expect([await begin(id), await balance()]).toEqual(['taken', 700]);
+  // A repeat that fails near the end of the day does not promise another free one.
+  await pg.query("update ai_uses set created_at = now() - interval '23 hours 30 minutes' where id = $1", [id]);
+  expect([await begin(id), await end(id, false, a, 2)]).toEqual(['ok', 'spent']);
 });
 
 it('keeps an answer paid when the person left meanwhile, and gives none that was paid back', async () => {

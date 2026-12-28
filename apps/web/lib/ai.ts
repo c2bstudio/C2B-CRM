@@ -26,8 +26,8 @@ export function useAssistant(canWrite: boolean) {
   const looks = useRef(0);
   const look = useCallback(() => {
     const n = ++looks.current;
-    // Everything works without it. A look that fails counts as one, so the next is planned.
-    api<AiSettings>('/v1/ai').then((s) => { if (live.current && n === looks.current) setSettings(s); }, () => { if (live.current && n === looks.current) setSettings((s) => s && { ...s }); });
+    // Everything works without it. Not known counts as not answering, so the next look is planned.
+    api<AiSettings>('/v1/ai').then((s) => { if (live.current && n === looks.current) setSettings(s); }, () => { if (live.current && n === looks.current) setSettings((s) => s && { ...s, answering: false }); });
   }, []);
   useEffect(() => {
     live.current = true;
@@ -46,15 +46,17 @@ export function useAssistant(canWrite: boolean) {
     const key = JSON.stringify([me.user.id, question]);
     const id = lost.get(key) ?? uuidv7();
     lost.set(key, id);
+    // An answer that comes late, for a screen that was left, does not take the id of a newer question.
+    const over = () => { if (lost.get(key) === id) lost.delete(key); };
     setAsking(question.kind);
     setError(null);
     try {
       const answer = await api<AiAnswer>('/v1/ai/ask', { method: 'POST', body: { ...question, id } });
       if (!live.current) return null;
-      lost.delete(key);
+      over();
       return answer;
     } catch (err) {
-      if (err instanceof ApiFailure && OVER.has(err.code)) lost.delete(key);
+      if (err instanceof ApiFailure && OVER.has(err.code)) over();
       if (live.current) {
         setError(errorMessage(err));
         look(); // it may be resting now, whatever this answer said

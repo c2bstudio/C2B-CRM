@@ -103,7 +103,7 @@ end $$;
 /**
  * How a try ended. 'done': give the answer. 'failed': there is none, and the money went back. 'kept': no answer this time,
  * but it stays paid, so asking again is free.
- * 'spent': the same, and it was the last free try.
+ * 'spent': the same, and there is no free try left.
  * 'unknown': that payment is not here. The person may have left meanwhile: the answer was still given.
  */
 create function ai_end(p_id uuid, p_charge uuid, p_attempt integer, p_ok boolean) returns text
@@ -124,7 +124,8 @@ begin
   -- A newer try has it now.
   if u.tries <> p_attempt then return 'kept'; end if;
   update ai_uses x set running = false, status = case when u.status = 'started' then 'failed' else u.status end where x.id = p_id;
-  if u.status <> 'started' then return case when u.tries < 3 then 'kept' else 'spent' end; end if;
+  -- An hour is left to ask again, so what is promised still holds when they do.
+  if u.status <> 'started' then return case when u.tries < 3 and u.created_at > now() - interval '23 hours' then 'kept' else 'spent' end; end if;
   perform wallet_return('ai', 'ai:' || u.charge);
   return 'failed';
 end $$;
