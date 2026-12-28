@@ -102,7 +102,7 @@ export class AiService {
     // Written down before it is given: what is still open after ten minutes counts as lost, and is paid back.
     const ended = await this.inTenant(ctx, async (tx) => rows<{ said: string }>(await tx.execute(sql`select ai_end(${input.id}::uuid, ${charge}::uuid, ${attempt}, ${answer !== null}) as said`))[0]!.said)
       .catch(() => { this.log.error(`Request ${input.id} was not closed`); return 'unknown'; });
-    if (ended === 'unknown') throw sorry('ai_unsure', 'The answer got lost at the last moment. Ask again in a few minutes: you do not pay twice.');
+    if (ended === 'unknown') throw sorry('ai_unsure', 'The answer got lost at the last moment. Ask again in a few minutes: up to three tries within a day cost one answer.');
     if (ended === 'kept') throw sorry('ai_again', 'The assistant did not answer this time. You paid for this one already, so asking again costs nothing.');
     if (ended === 'spent') throw sorry('ai_spent', 'The assistant did not answer this time either. Asking again is a new question, with its own price.');
     if (answer && ended === 'done') return answer;

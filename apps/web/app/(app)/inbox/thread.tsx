@@ -60,11 +60,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const tried = useRef({ key: '', id: '' });
   /** Files of replies we got no good answer for: any of those may have been saved, also when something else was sent since. */
   const maybeSent = useRef(new Set<string>());
-  /** Who the answer is for: the address on screen when it was begun, until the person was told it changed. */
+  /** Who the answer is for: the address on screen when it was begun, until the person was told it changed. Files and an earlier text are part of it, too. */
   const writtenTo = useRef<string | null | undefined>(undefined);
   useEffect(() => {
-    if (!body.trim() || writtenTo.current === undefined) writtenTo.current = conversation?.email;
-  }, [body, conversation]);
+    if ((!body.trim() && replaced === null && attached.length === 0) || writtenTo.current === undefined) writtenTo.current = conversation?.email;
+  }, [body, replaced, attached, conversation]);
   const gen = useRef(0);
   const box = useRef<HTMLOListElement>(null);
   const atEnd = useRef(true);
@@ -170,12 +170,15 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   /** What is written so far tells the assistant what to say, and can be brought back. */
   async function draft(max: number) {
     const hint = body.trim();
+    const to = writtenTo.current;
     const a = await assistant.ask({ kind: 'draft', about: 'conversation', aboutId: id, ...(hint && { hint }) });
     if (!a || !('text' in a)) return;
     const text = a.text.slice(0, max);
     // A second draft over an unchanged first one still leads back to the person's own words.
     setReplaced((had) => (body === drafted.current ? had : hint || null));
     drafted.current = text;
+    // Meant for whoever it was asked for, also when someone else wrote while it was being drafted.
+    writtenTo.current = to;
     setBody(text);
   }
   async function sumUp() {

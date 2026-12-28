@@ -121,11 +121,12 @@ begin
     update ai_uses x set status = 'done', running = x.running and x.tries <> p_attempt where x.id = p_id;
     return 'done';
   end if;
-  -- A newer try has it now.
-  if u.tries <> p_attempt then return 'kept'; end if;
-  update ai_uses x set running = false, status = case when u.status = 'started' then 'failed' else u.status end where x.id = p_id;
+  -- When a newer try has it now, that one goes on.
+  if u.tries = p_attempt then
+    update ai_uses x set running = false, status = case when u.status = 'started' then 'failed' else u.status end where x.id = p_id;
+  end if;
   -- An hour is left to ask again, so what is promised still holds when they do.
-  if u.status <> 'started' then return case when u.tries < 3 and u.created_at > now() - interval '23 hours' then 'kept' else 'spent' end; end if;
+  if u.status <> 'started' or u.tries <> p_attempt then return case when u.tries < 3 and u.created_at > now() - interval '23 hours' then 'kept' else 'spent' end; end if;
   perform wallet_return('ai', 'ai:' || u.charge);
   return 'failed';
 end $$;
