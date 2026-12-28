@@ -122,7 +122,7 @@ export async function queueSms(tx: Tx, setup: SmsSetup, m: NewSms): Promise<'ok'
 
 interface Due { id: string; lease: number; phone: string; params: string[]; template: string | null }
 const UNSURE = 'We do not know whether this was sent. Wait a few minutes before trying again.';
-const MAY = { stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.', halted: 'Its campaign was stopped, or the contact was deleted.' };
+const MAY = { stopped: 'They asked not to get SMS from you.', gone: 'The text it was made from was deleted.', halted: 'Its campaign was stopped, or the person was deleted or has another number now.' };
 
 /** Ends what may have gone out, and pays back what is owed. Needs no MSG91, so it also runs while that is switched off. */
 export const settleSms = (db: Db): Promise<unknown> => asJobRunner(db, (tx) => tx.execute(sql`select sms_settle(${UNSURE}, ${MAY.halted})`));

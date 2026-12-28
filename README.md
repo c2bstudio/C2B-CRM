@@ -89,7 +89,7 @@ When someone disconnects Google, becomes a viewer or leaves, new mail and busy t
 
 ### WhatsApp
 
-Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API and the worker need the same `META_APP_SECRET` and `MSG91_WEBHOOK_KEY`: the worker tells the database every minute which ones count, and the database takes news from Meta and MSG91 only from who knows them. After a change the one before counts for another day; taking one away without a new one ends it at once.
+Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API and the worker need the same `META_APP_SECRET` and `MSG91_WEBHOOK_KEY`: the worker tells the database every minute which ones count, and the database takes news from Meta and MSG91 only from who knows them. Change them with a deploy: it tells the database before any server has the new one, and the one before counts for another day. One that is taken away without a new one ends when the worker's `providers.note` job next runs well; for MSG91 take out `MSG91_AUTH_KEY` too, as the job fails while only that one is set.
 
 1. At Meta, make an app of type "Business" with the products WhatsApp and Facebook Login for Business. To connect numbers of other businesses, Meta must verify yours, approve you as a tech provider and give the app advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
 2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.
@@ -117,7 +117,7 @@ Advertising goes out from 10 in the morning to 9 in the evening only, and only t
 
 ### Campaigns
 
-The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign, waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives: the last look comes right before each request, and an SMS that was let through but never left the server is paid back after three days. An email whose answer from Amazon got lost is tried again, so in rare cases someone gets one twice. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
+The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign (it pauses once they may no longer run one; what is queued by then belongs to the workspace and stops with Pause or Stop), waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives: the last look comes right before each request, and an SMS that was let through but never left the server is paid back after three days. An email whose answer from Amazon got lost is tried again, so in rare cases someone gets one twice. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
 
 ### Files
 
@@ -184,7 +184,7 @@ The workflow needs, in a `production` environment:
 
 First time on a new server, in this order, with the same variables in your shell:
 
-1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell).
+1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell). Then tell the database which secrets of Meta and MSG91 count: `pnpm --filter @c2b/db note-secrets` (with `WORKER_DATABASE_URL` and those secrets set).
 2. `kamal setup`, then `kamal setup -c config/deploy.web.yml`.
 
 Kamal also needs the three values the workflow fills in itself:

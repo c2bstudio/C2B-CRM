@@ -87,6 +87,8 @@ jobs:
         run: pnpm db:migrate
         env:
           DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+      - name: Tell the database which secrets of Meta and MSG91 count, before a server uses them
+        run: pnpm --filter @c2b/db note-secrets
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'

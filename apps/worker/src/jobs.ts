@@ -166,6 +166,7 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '* * * * *',
     async run(db) {
       const key = credentialsKey();
+      await noteProviderSecrets(db, providerSecrets()); // so a STOP can come in before anything goes out
       return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
     },
   },
@@ -183,6 +184,7 @@ export const scheduledJobs: ScheduledJob[] = [
     async run(db) {
       const setup = smsSetup();
       if (!setup) await settleSms(db); // what was paid is still owed back
+      if (setup) await noteProviderSecrets(db, providerSecrets()); // as above
       return setup ? `tried ${await forMostOfAMinute(() => sendSms(db, setup))} SMS` : 'SMS is not set up';
     },
   },

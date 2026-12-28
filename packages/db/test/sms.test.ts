@@ -293,6 +293,18 @@ it('keeps advertising to the daytime', async () => {
   expect(r!.service && r!.soon && Number(r!.hour) >= 10 && Number(r!.hour) < 21).toBe(true);
 });
 
+it('sends one written to a person only while that is still their number', async () => {
+  const id = await queue();
+  const contact = newId();
+  await pg.query("insert into contacts (id, workspace_id, name, phone) values ($1, $2, 'Asha', $3)", [contact, a.workspaceId, ASHA]);
+  await pg.query("update sms_messages set contact_id = $2, lease = 1, tries = 1, next_at = now() + interval '5 minutes' where id = $1", [id, contact]);
+  const may = async () => (await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${id}::uuid, 1) as may`)) as unknown as { rows: { may: string }[] }).rows[0]!.may;
+  await pg.query("update contacts set phone = '+919800000055' where id = $1", [contact]);
+  expect(await may()).toBe('halted');
+  await pg.query('update contacts set phone = $2 where id = $1', [contact, ASHA]);
+  expect(await may()).toBe('yes');
+});
+
 it('believes only who knows the secret, not the database login alone', async () => {
   const id = await queue();
   const stop = (secret: string) => failsWith(asProvider(db, secret, (tx, token) => tx.execute(sql`select sms_stop(${token}, ${ASHA})`)));

@@ -362,7 +362,7 @@ interface Out {
 }
 interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; error?: string }
 const MOVED = 'Another number was connected before this was sent.';
-const MAY = { gone: 'The number is no longer connected.', moved: MOVED, late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted.' };
+const MAY = { gone: 'The number is no longer connected.', moved: MOVED, late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted or has another number now.' };
 
 /** 'moved': another number was connected since. 'later': something that passes, such as a pause. */
 type Sends = 'yes' | 'no' | 'moved' | 'later';

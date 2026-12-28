@@ -134,12 +134,18 @@ create policy emails_insert on emails for insert to app_user
 drop index idx_emails_due;
 create index idx_emails_due on emails ((kind = 'campaign'), next_at) where status = 'pending';
 
-/** The state of the campaign a queued email, WhatsApp message or SMS is from, 'stopped' for a person deleted since; null for any other. */
+/** Whether a message still goes to who it was written for: they were not deleted, and still have this address or number. The old one may be someone else's by now. */
+create function campaign_reaches(p_address text, p_is_email boolean, p_email text, p_phone text, p_deleted timestamptz) returns boolean
+  language sql immutable
+  set search_path = public, pg_temp
+  as $$ select p_deleted is null and lower(p_address) is not distinct from lower(case when p_is_email then p_email else p_phone end) $$;
+
+/** The state of the campaign a queued email, WhatsApp message or SMS is from, 'stopped' for a person deleted or with another address since; null for any other. */
 create function campaign_state(p_workspace uuid, p_id uuid) returns text
   language sql stable
   set search_path = public, pg_temp
   as $$
-    select case when p.deleted_at is null then c.status else 'stopped' end from campaign_sends s join campaigns c on c.workspace_id = s.workspace_id and c.id = s.campaign_id
+    select case when campaign_reaches(s.address, s.email_id is not null, p.email::text, p.phone, p.deleted_at) then c.status else 'stopped' end from campaign_sends s join campaigns c on c.workspace_id = s.workspace_id and c.id = s.campaign_id
       join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
       where s.workspace_id = p_workspace and (s.email_id = p_id or s.message_id = p_id or s.sms_id = p_id) limit 1
   $$;
@@ -229,7 +235,9 @@ begin
   select * into m from sms_messages x where x.id = p_id and x.status = 'queued' and x.lease = p_lease and x.next_at > now() for update;
   if not found then return 'wait'; end if;
   campaign := campaign_state(m.workspace_id, m.id);
-  if campaign = 'stopped' then return 'halted'; end if;
+  -- One a person sent goes to who they saw as well.
+  if campaign = 'stopped' or exists (select from contacts c where c.workspace_id = m.workspace_id and c.id = m.contact_id and c.phone is distinct from m.phone)
+    or exists (select from leads l where l.workspace_id = m.workspace_id and l.id = m.lead_id and l.phone is distinct from m.phone) then return 'halted'; end if;
   if exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then return 'stopped'; end if;
   if m.template_id is null or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then return 'gone'; end if;
   if campaign = 'paused' then
@@ -307,7 +315,7 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
           where x.delivery = 'queued' and (x.sending and x.next_at <= now() or x.next_at < now() - interval '1 day' and campaign_state(x.workspace_id, x.id) is null) order by x.next_at limit 50 for update of x skip locked)
     ), due as (
       select m.id, exists (select from campaign_sends s join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
-          where s.workspace_id = m.workspace_id and s.message_id = m.id and (p.deleted_at is not null or (k.status = 'stopped' and not s.again))) as halted
+          where s.workspace_id = m.workspace_id and s.message_id = m.id and (not campaign_reaches(s.address, s.email_id is not null, p.email::text, p.phone, p.deleted_at) or (k.status = 'stopped' and not s.again))) as halted
         from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'whatsapp'
         left join whatsapp_accounts a on a.workspace_id = m.workspace_id
         where m.delivery = 'queued' and not m.sending and m.next_at <= now() and a.broken is not true and campaign_state(m.workspace_id, m.id) is distinct from 'paused' and not stop_waits(m.workspace_id, c.phone)
@@ -350,8 +358,8 @@ begin
           else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
       return 'no';
     end if;
-    -- Loading a file takes a while: its campaign may be stopped since it was taken, or the person deleted.
-    select case when p.deleted_at is not null or k.status = 'stopped' and not s.again then 'stopped' when k.status = 'paused' then 'paused' end into campaign
+    -- Loading a file takes a while: its campaign may be stopped since it was taken, or the person deleted or given another number.
+    select case when not campaign_reaches(s.address, s.email_id is not null, p.email::text, p.phone, p.deleted_at) or k.status = 'stopped' and not s.again then 'stopped' when k.status = 'paused' then 'paused' end into campaign
       from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
         join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id where m.id = p_id;
     if campaign = 'stopped' then return 'no'; end if;

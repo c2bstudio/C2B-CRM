@@ -406,22 +406,31 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
   // Someone who runs campaigns and tries it again after the stop means it, also when it takes several tries.
   await pg.exec('update campaign_sends set again = true');
+  const [had] = await all<{ phone: string }>('select phone from contacts');
   await ready();
   await pg.exec('update messages set tries = 1');
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'yes' }]);
   expect(await still()).toBe('yes');
-  // Nobody means someone who was deleted.
+  // Nobody means the number they had before: it may be someone else's.
+  await pg.exec("update contacts set phone = '+919800000099'");
+  expect(await still()).toBe('no');
+  await ready();
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
+  await pg.query('update contacts set phone = $1', [had!.phone]);
+  await ready();
+  expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'yes' }]);
+  // Nor someone who was deleted.
   await pg.exec(`update contacts set deleted_at = now(); update messages set sending = false, tries = 0, next_at = clock_timestamp() where body = 'Hello Asha'; select pg_sleep(0.01)`);
   expect(await chats()).toEqual([{ body: 'Hello Asha', may: 'halted' }]);
 });
 
-it('sends no SMS to someone deleted while it waited, also when the campaign is paused', async () => {
+it.each(["deleted_at = now()", "phone = '+919800000003'", 'phone = null'])('sends no SMS to someone changed while it waited, also when the campaign is paused: %s', async (change) => {
   await person('Asha', { phone: '+919800000001' });
   await person('Bina', { phone: '+919800000002' });
   const id = await campaign([{ waitDays: 0, channel: 'sms', templateId: text, params: ['{name}'] }, mail({ waitDays: 5 })]);
   await run();
   await all(`update campaigns set status = 'paused', pause_reason = 'person' where id = $1`, [id]);
-  await pg.exec(`update contacts set deleted_at = now() where name = 'Bina'`);
+  await pg.exec(`update contacts set ${change} where name = 'Bina'`);
   const [due, ...rest] = await worker<{ id: string; lease: number; phone: string }>('select id, lease, phone from sms_claim(10)');
   expect([due!.phone, rest]).toEqual(['+919800000002', []]);
   expect(await worker(`select sms_may('${due!.id}', ${due!.lease}) as may`)).toEqual([{ may: 'halted' }]);
@@ -444,6 +453,12 @@ it('does not send an email whose campaign was stopped since it was taken, nor le
     await all(`update campaigns set status = $2, pause_reason = case when $2 = 'paused' then 'person' end, finished_at = case when $2 = 'stopped' then now() end where id = $1`, [id, status]);
     await take();
     expect([await may(), await tries()]).toEqual([ok, ok ? 5 : 4]);
+  }
+  // Nor one to an address that is no longer theirs. Written in other letters it is the same one.
+  for (const [email, ok] of [['new@people.test', false], ['Asha@People.test', true]] as const) {
+    await pg.query('update contacts set email = $1', [email]);
+    await take();
+    expect(await may()).toBe(ok);
   }
   await all("update campaigns set held_until = '2030-01-01 00:00:00.123456+00' where id = $1", [id]);
   const held = async () => (await all<{ h: string }>('select held_until::text as h from campaigns where id = $1', [id]))[0]!.h;
