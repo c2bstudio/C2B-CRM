@@ -383,3 +383,21 @@ begin
   perform wallet_return('ai', 'ai:' || u.charge);
   return 'failed';
 end $$;
+
+-- As in 0060. A new secret is always newer than the one before, also on a clock that counts coarsely.
+create or replace function provider_token_seen(p_provider text, p_hash bytea) returns void
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+declare
+  newest bytea := (select t.hash from provider_tokens t where t.provider = p_provider order by t.seen_at desc limit 1);
+begin
+  -- The day the one before still counts begins at the change, however long ago the worker last said so.
+  if newest <> p_hash then update provider_tokens t set seen_at = now() where t.provider = p_provider and t.hash = newest; end if;
+  delete from provider_tokens t where t.provider = p_provider and (t.hash <> p_hash and t.seen_at < now() - interval '1 day' or p_hash is null and t.seen_at < now() - interval '1 hour');
+  if p_hash is not null then
+    insert into provider_tokens as t (provider, hash, seen_at)
+      select p_provider, p_hash, greatest(clock_timestamp(), max(o.seen_at) + interval '1 microsecond') from provider_tokens o where o.provider = p_provider and o.hash <> p_hash
+      on conflict (provider, hash) do update set seen_at = excluded.seen_at;
+  end if;
+end $$;
