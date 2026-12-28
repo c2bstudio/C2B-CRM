@@ -221,13 +221,15 @@ export class BookingsService {
     if (!b || b.status === 'no_show') return;
     const when = new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: b.timeZone }).format(new Date(b.startsAt));
     const place = `${when} (${b.timeZone.replaceAll('_', ' ')})`;
-    const button = { label: 'Move or cancel', url: `${this.config.WEB_ORIGIN}/meeting/${id}#${this.token(id).toString('base64url')}` };
+    const [at] = rows<{ host: string | null }>(await tx.execute(sql`select booking_host(${id}::uuid) as host`));
+    const origin = at?.host ? `https://${at.host}` : this.config.WEB_ORIGIN;
+    const button = { label: 'Move or cancel', url: `${origin}/meeting/${id}#${this.token(id).toString('base64url')}` };
     const who = `${b.pageName} with ${b.host ? `${b.host}, ` : ''}${b.businessName}`;
     const lines = [`Hi ${plainName(b.name)},`, `${who}\n${place}`, ...(b.location ? [`Where: ${b.location}`] : b.meetSoon ? [`Where: online. The Google Meet link comes in an invitation from Google Calendar, and on the page below. If none comes, ask ${b.host ?? b.businessName} where to meet.`] : [])];
     const off = b.status === 'cancelled';
     const subject = off ? `Cancelled: ${b.pageName}` : `Your meeting: ${b.pageName}, ${when}`;
     const content: EmailContent = off
-      ? { heading: 'Your meeting is cancelled', lines, note: 'You can book another time whenever it suits you.', button: { label: 'Book another time', url: `${this.config.WEB_ORIGIN}/f/meet/${b.pageId}` } }
+      ? { heading: 'Your meeting is cancelled', lines, note: 'You can book another time whenever it suits you.', button: { label: 'Book another time', url: `${origin}/f/meet/${b.pageId}` } }
       : { heading: 'Your meeting is booked', lines, button };
     // Written now and sent the day before: the place may be another one by then, so it is read from the page.
     const reminder: EmailContent = { heading: 'Your meeting is tomorrow', lines: [...lines.slice(0, 2), 'Open your meeting to see where it is, or to move or cancel it.'], button: { ...button, label: 'Open your meeting' } };

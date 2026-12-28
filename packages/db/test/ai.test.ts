@@ -50,7 +50,7 @@ it('is paid once, however often the answer is asked for again', async () => {
   expect(await begin(id, { asked: 2 })).toBe('taken'); // another hint is another question
   expect(await begin(id)).toBe('ok');
   expect(await begin(id)).toBe('busy'); // a second try is one at a time too
-  expect(await end(id, false, a, 1)).toBe('kept'); // late, from the first try: the second goes on
+  expect(await end(id, false, a, 1)).toBe('unknown'); // late, from the first try: the second goes on
   expect(await begin(id)).toBe('busy');
   expect(await end(id, false, a, 2)).toBe('kept'); // one answer was given, so it stays paid
   expect([await balance(), await status(id)]).toEqual([700, 'done']);
@@ -68,7 +68,7 @@ it('lets a try that was lost with its server be taken over, paid once', async ()
   await pg.query("update ai_uses set started_at = now() - interval '4 minutes' where id = $1", [id]);
   expect(await begin(id)).toBe('ok');
   expect([await balance(), await status(id)]).toEqual([700, 'started']);
-  expect(await end(id, false, a, 1)).toBe('kept');
+  expect(await end(id, false, a, 1)).toBe('unknown');
   expect([await balance(), await status(id)]).toEqual([700, 'started']);
   expect(await end(id, false, a, 2)).toBe('failed');
   expect([await balance(), await status(id)]).toEqual([1000, 'failed']);
@@ -83,8 +83,8 @@ it('gives an answer again for a day only', async () => {
   // A repeat that fails near the end of the day does not promise another free one.
   await pg.query("update ai_uses set created_at = now() - interval '23 hours 30 minutes' where id = $1", [id]);
   expect([await begin(id), await end(id, false, a, 2)]).toEqual(['ok', 'spent']);
-  // Nor does an earlier try that ends late, while the last one runs.
-  expect([await begin(id), await end(id, false, a, 2), await end(id, true, a, 3)]).toEqual(['ok', 'spent', 'done']);
+  // An earlier try that ends late does not end the question while the last one runs.
+  expect([await begin(id), await end(id, false, a, 2), await end(id, true, a, 3), await end(id, false, a, 2)]).toEqual(['ok', 'unknown', 'done', 'spent']);
 });
 
 it('keeps an answer paid when the person left meanwhile, and gives none that was paid back', async () => {

@@ -9,6 +9,7 @@ import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { limitDocuments } from '../auth/rate-limit.js';
+import { askedHost } from '../brand/host.js';
 import { DocumentsService, type DocumentKind } from './documents.service.js';
 
 const uuid = new IdPipe();
@@ -72,6 +73,6 @@ export class SharedDocumentsController {
   @Header('cache-control', 'no-store')
   async open(@Body(new ZodPipe(openDocumentInput)) body: OpenDocumentInput, @Req() req: FastifyRequest): Promise<PrintDocument> {
     await limitDocuments(req.ip);
-    return this.documents.open(body.token);
+    return this.documents.open(body.token, askedHost(req));
   }
 }

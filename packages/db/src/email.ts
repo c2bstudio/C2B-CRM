@@ -18,6 +18,8 @@ export interface EmailContent {
   button?: { label: string; url: string };
   /** Small print under the button. */
   note?: string;
+  /** In our own name, whatever brand the workspace has. */
+  ours?: true;
 }
 
 export interface EmailSetup {
@@ -54,8 +56,17 @@ export const unsubscribeToken = (linkKey: Buffer, emailId: string): string => cr
 
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
+/** Black or white, whichever reads better on this colour. */
+export function inkOn(color: string): '#ffffff' | '#141414' {
+  const light = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+  };
+  return 1.05 / light(color) >= light(color) / light('#141414') ? '#ffffff' : '#141414';
+}
+
 /** The same words as HTML and as plain text. Styles are inline: many mail apps drop the rest. */
-export function renderEmail(business: string, c: EmailContent, unsubscribe: string | null): { html: string; text: string } {
+export function renderEmail(business: string, c: EmailContent, unsubscribe: string | null, color = '#1c1917'): { html: string; text: string } {
   const p = (style: string, text: string) => `<p style="margin:0 0 16px;${style}">${escape(text).replace(/\n/g, '<br>')}</p>`;
   const foot = unsubscribe ? `You get this because you are in touch with ${business}.` : `Sent for ${business}.`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta name="color-scheme" content="light"></head>
@@ -64,7 +75,7 @@ export function renderEmail(business: string, c: EmailContent, unsubscribe: stri
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;border:1px solid #e7e5e4;border-radius:8px"><tr><td style="padding:28px 24px;font-size:15px;line-height:1.6">
 ${p('font-size:13px;color:#57534e', business)}<h1 style="margin:0 0 16px;font-size:20px;line-height:1.35">${escape(c.heading)}</h1>
 ${c.lines.map((l) => p('', l)).join('\n')}
-${c.button ? `<p style="margin:24px 0"><a href="${escape(c.button.url)}" style="display:inline-block;background:#1c1917;color:#ffffff;text-decoration:none;padding:11px 18px;border-radius:6px;font-weight:600">${escape(c.button.label)}</a></p>
+${c.button ? `<p style="margin:24px 0"><a href="${escape(c.button.url)}" style="display:inline-block;background:${color};color:${inkOn(color)};text-decoration:none;padding:11px 18px;border-radius:6px;font-weight:600">${escape(c.button.label)}</a></p>
 ${p('font-size:13px;color:#57534e;word-break:break-all', `Or open this address: ${c.button.url}`)}` : ''}
 ${c.note ? p('font-size:13px;color:#57534e', c.note) : ''}</td></tr></table>
 <p style="margin:16px 0 0;font-size:12px;color:#57534e">${escape(foot)}${unsubscribe ? ` <a href="${escape(unsubscribe)}" style="color:#57534e">Stop these emails</a>` : ''}</p>
@@ -95,23 +106,37 @@ const postAws: EmailPost = async (url, headers, body) => {
   return { status: res.status, body: await readText(res), type: res.headers.get('x-amzn-errortype') ?? undefined };
 };
 
-interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null }
+interface Due { id: string; workspace_id: string; kind: string; to_email: string; subject: string; content: EmailContent; optional: boolean; attempt: number; business: string; reply_to: string | null;
+  /** The agency's own name, colour, sender and address, where it has them. */
+  brand: string | null; brand_color: string | null; sender: string | null; host: string | null }
 
-/** Our own account mail is from us; everything else reads as from the business, and answers go to it. */
+/** Account mail is from us, or the agency whose name the app carries; everything else reads as from the business, and answers go to it. */
 const OURS = new Set(['invitation', 'password_reset', 'billing', 'verify_email']);
 /** What someone needs to get into their own account. Some of these come with later migrations. */
 const ACCOUNT = new Set(['password_reset', 'verify_email', 'billing']);
 
+/** Our buttons all lead to our own app. One written for an agency's address that no longer works, or is someone else's by now, leads to ours. */
+function hereNow(url: string, webOrigin: string, host: string | null): string {
+  const at = new URL(url);
+  return at.host === host || at.origin === new URL(webOrigin).origin ? url : new URL(at.pathname + at.search + at.hash, webOrigin).href;
+}
+
 export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = postAws): Promise<EmailResult> {
   const unsubscribe = e.optional ? `${e.id}.${unsubscribeToken(setup.linkKey, e.id)}` : null;
-  const { html, text } = renderEmail(OURS.has(e.kind) ? 'C2B CRM' : e.business, e.content, unsubscribe && `${setup.webOrigin}/unsubscribe#${unsubscribe}`);
+  // An agency pays us, so what we write about that is always ours.
+  const ours = e.content.ours || e.kind === 'billing' || (OURS.has(e.kind) && !e.brand);
+  const by = ours ? 'C2B CRM' : OURS.has(e.kind) ? e.brand! : e.business;
+  const content = e.content.button ? { ...e.content, button: { ...e.content.button, url: hereNow(e.content.button.url, setup.webOrigin, e.host) } } : e.content;
+  const { html, text } = renderEmail(by, content, unsubscribe && `${e.host ? `https://${e.host}` : setup.webOrigin}/unsubscribe#${unsubscribe}`, (!ours && e.brand_color) || undefined);
   // An encoded word, so a name in any script or with odd marks is safe in the header.
-  const name = headerName(OURS.has(e.kind) ? 'C2B CRM' : e.business);
-  const region = ACCOUNT.has(e.kind) ? setup.accountRegion : setup.region;
+  const name = headerName(by);
+  const sender = ours ? null : e.sender;
+  // An agency's own domain is only verified where its other mail goes from.
+  const region = ACCOUNT.has(e.kind) && !sender ? setup.accountRegion : setup.region;
   const reports = region === setup.region ? setup.configurationSet : setup.accountConfigurationSet;
   const url = `https://email.${region}.amazonaws.com/v2/email/outbound-emails`;
   const body = JSON.stringify({
-    FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${setup.from}>`,
+    FromEmailAddress: `=?UTF-8?B?${Buffer.from(name).toString('base64')}?= <${sender || setup.from}>`,
     Destination: { ToAddresses: [e.to_email] },
     ...(e.reply_to && !OURS.has(e.kind) && { ReplyToAddresses: [e.reply_to] }),
     ...(reports && { ConfigurationSetName: reports }),
@@ -127,10 +152,14 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
   try {
     const res = await post(url, signAws(setup.key, region, 'ses', 'POST', new URL(url), { 'content-type': 'application/json' }, body), body);
     if (res.status === 200) return { id: sesId(res.body), error: null, final: false };
+    // The agency's domain may have stopped working since it was last looked at: from us, then.
+    // A way into someone's account does not wait for the shared limit either: from us, it has one of its own.
+    if (sender && (res.status === 400 || ACCOUNT.has(e.kind))) return sendEmail(setup, { ...e, sender: null }, post);
     // These two are this email (a bad address); a paused account or a limit answers 400 as well, and passes.
     // So does a sender not verified yet, which is our setup and not this email.
     return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') && !/not verified/i.test(res.body) };
   } catch {
+    if (sender && ACCOUNT.has(e.kind)) return sendEmail(setup, { ...e, sender: null }, post);
     // It may have gone and only the answer was lost. It is sent again all the same: a second copy does less harm than an invitation or password link that never comes.
     return { id: null, error: 'connection', final: false };
   }

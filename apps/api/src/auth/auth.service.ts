@@ -229,9 +229,11 @@ export class AuthService {
   async forgotPassword(email: string): Promise<void> {
     if (!this.config.EMAIL_FROM) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up here. Ask an owner of your workspace for help.' } });
     const token = randomBytes(32).toString('base64url');
+    const [{ by }] = await withoutTenant(this.db, async (tx) => rows<{ by: { name: string; host: string | null } | null }>(await tx.execute(sql`select person_brand(${email}::citext) as by`))) as [{ by: { name: string; host: string | null } | null }];
     const content: EmailContent = {
-      heading: 'Choose a new password', lines: ['Someone, we hope you, asked for a new password for your C2B CRM account.'],
-      button: { label: 'Choose a password', url: `${this.config.WEB_ORIGIN}/reset-password#${token}` },
+      heading: 'Choose a new password', lines: [`Someone, we hope you, asked for a new password for your ${by?.name ?? 'C2B CRM'} account.`],
+      button: { label: 'Choose a password', url: `${by?.host ? `https://${by.host}` : this.config.WEB_ORIGIN}/reset-password#${token}` },
+      ...(!by && { ours: true }),
       note: 'The link works once, for 30 minutes. If it was not you, ignore this email: your password stays as it is.',
     };
     await withoutTenant(this.db, (tx) => tx.execute(sql`select auth_forgot_password(${email}::citext, ${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Choose a new password', ${JSON.stringify(content)}::jsonb)`));
@@ -254,9 +256,12 @@ export class AuthService {
 
   private async queueVerification(tx: Tx): Promise<VerifyEmailSent> {
     const token = randomBytes(32).toString('base64url');
+    // As with a new password: another agency they also work with does not get this link.
+    const [w] = rows<{ name: string | null; host: string | null }>(await tx.execute(sql`select b.by ->> 'name' as name, b.by ->> 'host' as host from users u, person_brand(u.email) b(by) where u.id = app_actor_id()`));
     const content: EmailContent = {
-      heading: 'Confirm your email address', lines: ['Welcome to C2B CRM. Confirm this address to start your trial and to write to clients from your workspace.'],
-      button: { label: 'Confirm my email', url: `${this.config.WEB_ORIGIN}/verify-email#${token}` },
+      heading: 'Confirm your email address', lines: [`Welcome to ${w?.name ?? 'C2B CRM'}. Confirm this address to start your trial and to write to clients from your workspace.`],
+      button: { label: 'Confirm my email', url: `${w?.host ? `https://${w.host}` : this.config.WEB_ORIGIN}/verify-email#${token}` },
+      ...(!w?.name && { ours: true }),
       note: 'The link works for one hour; the app can send you a new one. If you did not sign up, ignore this email.',
     };
     const [r] = rows<VerifyEmailSent>(await tx.execute(sql`select verify_email_start(${sha256(token)}, ${newId()}::uuid, ${newId()}::uuid, 'Confirm your email address', ${JSON.stringify(content)}::jsonb) as status`));
@@ -311,6 +316,7 @@ export class AuthService {
           mustConfirm: users.mustConfirm,
           operator: sql<boolean>`is_operator()`,
           agency: sql<boolean>`my_agency() is not null`,
+          brand: sql<Me['brand']>`my_brand() || jsonb_build_object('logo', my_brand() ->> 'logo' is not null)`,
         })
         .from(users)
         .innerJoin(workspaces, sql`true`)
@@ -325,6 +331,7 @@ export class AuthService {
         role: auth.role,
         operator: row.operator,
         agency: row.agency,
+        brand: row.brand,
         mfaEnabled: row.mfaEnabled,
         mfaSetupRequired: !row.mfaEnabled && (auth.role === 'owner' || auth.role === 'admin'),
         confirmEmail: !!this.config.EMAIL_FROM && row.mustConfirm && !row.emailVerifiedAt && auth.role === 'owner',

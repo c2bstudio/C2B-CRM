@@ -9,6 +9,7 @@ import { GoogleService } from '../google/google.service.js';
 import { BillingService } from '../billing/billing.service.js';
 import { MailService } from '../inbox/mail.service.js';
 import { WhatsappService } from '../whatsapp/whatsapp.service.js';
+import { BrandService } from '../brand/brand.service.js';
 import { AiService } from '../ai/ai.service.js';
 import { SmsService } from '../sms/sms.service.js';
 import { EmailService } from './email.service.js';
@@ -17,12 +18,12 @@ const linkToken = new ZodPipe(unsubscribeInput.shape.token);
 
 @Controller('v1')
 export class EmailController {
-  constructor(private readonly email: EmailService, private readonly files: FilesService, private readonly payments: PaymentsService, private readonly billing: BillingService, private readonly google: GoogleService, private readonly mail: MailService, private readonly whatsapp: WhatsappService, private readonly sms: SmsService, private readonly ai: AiService) {}
+  constructor(private readonly email: EmailService, private readonly files: FilesService, private readonly payments: PaymentsService, private readonly billing: BillingService, private readonly google: GoogleService, private readonly mail: MailService, private readonly whatsapp: WhatsappService, private readonly sms: SmsService, private readonly ai: AiService, private readonly brand: BrandService) {}
 
   /** What this server can do, for pages shown before signing in. */
   @Get('features')
   features(): Features {
-    return { email: this.email.on, files: this.files.on, payments: this.payments.on, billing: this.billing.on, google: this.google.on, mailIn: this.mail.on, whatsapp: this.whatsapp.on, sms: this.sms.on, ai: this.ai.on };
+    return { email: this.email.on, files: this.files.on, payments: this.payments.on, billing: this.billing.on, google: this.google.on, mailIn: this.mail.on, whatsapp: this.whatsapp.on, sms: this.sms.on, ai: this.ai.on, domains: this.brand.webOn };
   }
 
   @Post('email/unsubscribe')

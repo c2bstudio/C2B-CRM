@@ -12,6 +12,7 @@ import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type 
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
 import { EmailService } from '../email/email.service.js';
 import { FilesService } from '../files/files.service.js';
+import { linkBelongs, webOrigin } from '../brand/host.js';
 import { assertCan } from '../permissions.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
@@ -58,15 +59,15 @@ export class PortalService {
     return { token, workspaceId: input.workspaceId };
   }
 
-  async openLink(token: string): Promise<PortalLinkPreview> {
-    const [found] = await withoutTenant(this.db, async (tx) => rows<PortalLinkPreview & Record<string, unknown>>(await tx.execute(sql`select email, business from portal_open_link(${sha(token)})`)));
+  async openLink(token: string, host: string | null): Promise<PortalLinkPreview> {
+    const [found] = await withoutTenant(this.db, async (tx) => !(await linkBelongs(tx, host, sha(token))) ? [] : rows<PortalLinkPreview & Record<string, unknown>>(await tx.execute(sql`select email, business from portal_open_link(${sha(token)})`)));
     if (!found) throw linkClosed();
     return found;
   }
 
   /** Chooses the password a link is for, and signs in. */
   async useLink(link: string, password: string): Promise<PortalSession> {
-    await this.openLink(link); // before the slow hash, so made-up links cost little
+    await this.openLink(link, null); // before the slow hash, so made-up links cost little
     const passwordHash = await hash(password, ARGON);
     const token = newToken();
     const [used] = await withoutTenant(this.db, async (tx) =>
@@ -198,7 +199,7 @@ export class PortalService {
         throw err;
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'contact.portal_link' : 'contact.portal_invited', meta, { type: 'contact', id: contactId, ...(unsure && { diff: { checked: true } }) });
-      const url = `${this.config.WEB_ORIGIN}/portal/link#${token}`;
+      const url = `${await webOrigin(tx, this.config, ctx.workspaceId)}/portal/link#${token}`;
       const [ws] = await tx.select({ name: workspaces.name }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
       const emailed = await this.email.queue(tx, ctx, {
         kind: 'portal_link', to: c.email, aboutId: contactId, subject: reset ? `Choose a new password for ${ws!.name}` : `Your client area at ${ws!.name}`,

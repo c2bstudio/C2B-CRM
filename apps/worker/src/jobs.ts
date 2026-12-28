@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, metaSecrets, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, metaSecrets, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup, checkDomains, cloudflareSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -170,6 +170,14 @@ export const scheduledJobs: ScheduledJob[] = [
       if (!metaSecrets().length) return 'WhatsApp is not set up';
       await noteProviderSecrets(db, providerSecrets());
       return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
+    },
+  },
+  {
+    // Customers' own domains, at Cloudflare and Amazon SES.
+    name: 'domains.check',
+    cron: '* * * * *',
+    async run(db) {
+      return `looked at ${await checkDomains(db, { web: cloudflareSetup(), mail: emailSetup(Buffer.alloc(0)) })} domains`;
     },
   },
   {

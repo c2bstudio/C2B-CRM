@@ -62,6 +62,9 @@ const RULES = {
   // Migration 0063 enforces the same.
   'ai.use': ['owner', 'admin', 'member'],
   'ai.manage': ['owner', 'admin'],
+  // Migration 0064 enforces the same; the brand is for owners of the agency only.
+  'brand.manage': ['owner', 'admin'],
+  'site_domain.manage': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.
   'payments.read': ['owner', 'admin', 'member', 'viewer'],
   'payments.write': ['owner', 'admin', 'member'],

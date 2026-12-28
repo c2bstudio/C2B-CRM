@@ -52,7 +52,9 @@ export function matchTotp(secret: Buffer, code: string, now = Date.now()): numbe
   return found;
 }
 
-export function otpauthUrl(secret: Buffer, account: string, issuer = 'C2B CRM'): string {
+export function otpauthUrl(secret: Buffer, account: string, by = 'C2B CRM'): string {
+  // A colon ends the issuer in this format.
+  const issuer = by.replace(/\s*:\s*/g, ' ').trim() || 'C2B CRM';
   const label = encodeURIComponent(`${issuer}:${account}`);
   const params = new URLSearchParams({ secret: base32Encode(secret), issuer, algorithm: 'SHA1', digits: String(DIGITS), period: String(STEP_SECONDS) });
   return `otpauth://totp/${label}?${params}`;

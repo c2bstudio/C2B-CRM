@@ -319,6 +319,11 @@ it('believes only who knows the secret, not the database login alone', async () 
   // A new secret: the one before counts for a day. The newest goes on counting, also when the worker is down.
   await noteProviderSecrets(db, { meta: [], msg91: ['new secret'] });
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
+  // Never the same time for both, or the one before would count as the newest too.
+  for (let i = 0; i < 40; i++) {
+    await noteProviderSecrets(db, { meta: [], msg91: [i % 2 ? 'new secret' : reportKey] });
+    expect((await all("select from provider_tokens t where t.provider = 'msg91' and t.seen_at = (select max(n.seen_at) from provider_tokens n where n.provider = 'msg91')")).length).toBe(1);
+  }
   await pg.exec("update provider_tokens set seen_at = seen_at - interval '2 days'");
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', 'none']);
   // Its day begins at the change, also when the worker had been down for long. Taken away without a new one, it ends within the hour.

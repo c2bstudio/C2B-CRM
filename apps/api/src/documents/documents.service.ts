@@ -6,6 +6,7 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { EmailService } from '../email/email.service.js';
+import { linkBelongs, webOrigin } from '../brand/host.js';
 import { assertCan } from '../permissions.js';
 
 export type DocumentKind = PrintDocument['kind'];
@@ -131,7 +132,7 @@ export class DocumentsService {
       }).returning(linkColumns);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.shared`, meta, { type: kind, id, diff: { linkId: made!.id, days, ...(doc.assumed && { checked: true }) } });
       // In the fragment, which browsers never send to a server or put in a referrer.
-      const url = `${this.config.WEB_ORIGIN}/share#${token}`;
+      const url = `${await webOrigin(tx, this.config, ctx.workspaceId)}/share#${token}`;
       return { link: toLink(made!), url, emailed: email === true && await this.send(tx, ctx, kind, id, toDocument(doc), url, made!, emailTo) };
     });
   }
@@ -173,9 +174,9 @@ export class DocumentsService {
   }
 
   /** For whoever holds the link. Unknown, expired and turned-off links read the same. */
-  async open(token: string): Promise<PrintDocument> {
+  async open(token: string, host: string | null): Promise<PrintDocument> {
     const [found] = await withoutTenant(this.db, async (tx) =>
-      rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select shared_document(${hashOf(token)}) as doc`)));
+      !(await linkBelongs(tx, host, hashOf(token))) ? [] : rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select shared_document(${hashOf(token)}) as doc`)));
     if (!found?.doc) throw linkClosed();
     return toDocument(found.doc);
   }

@@ -124,7 +124,7 @@ it('sends account mail through a region of its own, which nothing else can use u
   const two = emailSetup(key, { ...env, ACCOUNT_EMAIL_REGION: 'ap-southeast-1', SES_CONFIGURATION_SET: 'reports', ACCOUNT_SES_CONFIGURATION_SET: 'account-reports' })!;
   const went = async (kind: string) => {
     let said = '';
-    await sendEmail(two, { id: newId(), workspace_id: a.workspaceId, kind, to_email: 'c@client.test', subject: 'x', content: { heading: 'x', lines: [] }, optional: false, attempt: 1, business: 'Alpha', reply_to: null } as Parameters<typeof sendEmail>[1],
+    await sendEmail(two, { id: newId(), workspace_id: a.workspaceId, kind, to_email: 'c@client.test', subject: 'x', content: { heading: 'x', lines: [] }, optional: false, attempt: 1, business: 'Alpha', reply_to: null, brand: null, brand_color: null, sender: null, host: null },
       async (url, headers, body) => {
         const signedFor = /\/(ap-[a-z]+-\d)\/ses\//.exec(headers.authorization ?? headers.Authorization ?? '')?.[1];
         said = `${new URL(url).host.split('.')[1]} ${signedFor} ${(JSON.parse(body) as { ConfigurationSetName?: string }).ConfigurationSetName}`;
@@ -134,6 +134,18 @@ it('sends account mail through a region of its own, which nothing else can use u
   };
   for (const kind of ['password_reset', 'verify_email', 'billing']) expect(await went(kind), kind).toBe('ap-southeast-1 ap-southeast-1 account-reports');
   for (const kind of ['workflow', 'document', 'invitation', 'booking']) expect(await went(kind), kind).toBe('ap-south-1 ap-south-1 reports');
+  // An agency's clients hear from its own domain; when that cannot send now, from us through the region that can.
+  let answers: number[] = [];
+  const branded = { id: newId(), workspace_id: a.workspaceId, to_email: 'c@client.test', subject: 'x', content: { heading: 'x', lines: [] }, optional: false, attempt: 1, business: 'Alpha', reply_to: null, brand: 'North', brand_color: null, sender: 'hi@north.test', host: null };
+  const tried = async (kind: string, ...said: number[]) => {
+    const from: string[] = [];
+    answers = said;
+    const { error } = await sendEmail(two, { ...branded, kind }, async (url, _headers, body) => { from.push(`${new URL(url).host.split('.')[1]} ${(JSON.parse(body) as { FromEmailAddress: string }).FromEmailAddress.split(/[<>]/)[1]}`); return { status: answers.shift()!, body: '{}' }; });
+    return [...from, error];
+  };
+  expect(await tried('password_reset', 200)).toEqual(['ap-south-1 hi@north.test', null]);
+  for (const no of [400, 403, 429, 503]) expect(await tried('password_reset', no, 200)).toEqual(['ap-south-1 hi@north.test', 'ap-southeast-1 crm@mail.example.com', null]);
+  expect(await tried('invitation', 429)).toEqual(['ap-south-1 hi@north.test', 'ses 429']);
 });
 
 it('writes safe HTML and the same words as text', () => {
