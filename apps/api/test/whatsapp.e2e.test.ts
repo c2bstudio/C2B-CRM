@@ -177,7 +177,7 @@ it('takes what Meta tells, with its signature only, and lets the team answer', a
   // The worker made this one, so its id is not one of ours: it opens all the same.
   expect((await call('GET', `/v1/inbox/${stranger.id}`)).json()).toMatchObject({ name: 'Asha R', contact: null, reply: 'yes', answerUntil: expect.any(String) });
   // The team notes that they want nothing: not even an answer goes, and the inbox says why.
-  await pg.query("insert into channel_consents (id, workspace_id, channel, phone, state, source) select gen_random_uuid(), workspace_id, 'whatsapp', phone, 'out', 'team' from conversations where id = $1", [stranger.id]);
+  await pg.query("insert into channel_consents (id, workspace_id, channel, phone, state, source, said_at) select gen_random_uuid(), workspace_id, 'whatsapp', phone, 'out', 'team', now() - interval '2 seconds' from conversations where id = $1", [stranger.id]);
   expect((await call('GET', `/v1/inbox/${stranger.id}`)).json()).toMatchObject({ reply: 'late', optedOut: true, answerUntil: null });
   expect((await call('POST', `/v1/inbox/${stranger.id}/messages`, { id: newId(), kind: 'reply', body: 'Hi' })).statusCode).toBe(409);
   // They write again, which can be answered.

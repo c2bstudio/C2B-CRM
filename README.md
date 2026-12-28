@@ -111,11 +111,13 @@ Indian rules (TRAI) want every business registered with a telecom operator's DLT
    ```
 3. To let people answer STOP, rent a number that receives SMS and have it post `{ "key": "<MSG91_WEBHOOK_KEY>", "telNum": "<their number>", "text": "<what they wrote>" }` to the same address. STOP counts for every workspace that sent them an SMS in the last 90 days, START takes it back. Without that number, your team notes it on the contact.
 
+To stop sending for a while, take out `MSG91_AUTH_KEY` only. With `MSG91_WEBHOOK_KEY` left in place, reports and STOPs are still taken, and what is owed is paid back.
+
 Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
 
 ### Campaigns
 
-The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign, waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
+The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign, waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives: the last look comes right before each request. An email whose answer from Amazon got lost is tried again, so in rare cases someone gets one twice. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
 
 ### Files
 

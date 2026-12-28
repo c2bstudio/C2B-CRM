@@ -357,8 +357,8 @@ interface Sent { result: 'sent' | 'retry' | 'failed'; external?: string; error?:
 const MOVED = 'Another number was connected before this was sent.';
 const MAY = { gone: 'The number is no longer connected.', moved: MOVED, late: WHY[131047]!, stopped: 'They asked not to get messages from you.', halted: 'Its campaign was stopped, or the contact was deleted.' };
 
-/** 'moved': another number was connected since. */
-type Sends = 'yes' | 'no' | 'moved';
+/** 'moved': another number was connected since. 'later': something that passes, such as a pause. */
+type Sends = 'yes' | 'no' | 'moved' | 'later';
 
 async function sendOne(setup: WhatsappSetup, m: Out, still: Still): Promise<Sent> {
   if (m.may !== 'yes') return { result: 'failed', error: MAY[m.may] };
@@ -413,8 +413,8 @@ export async function queueWhatsapp(tx: Tx, m: NewWhatsapp): Promise<string> {
 export async function sendWhatsapp(db: Db, setup: WhatsappSetup): Promise<number> {
   const { rows } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from whatsapp_out_claim(10)`))) as unknown as { rows: Out[] };
   await Promise.all(rows.map(async (m) => {
-    const sends = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid, ${m.number_id}, ${m.secret}) as s`))) as unknown as { rows: { s: Sends }[] }).rows[0]!.s;
-    let r = await sendOne(setup, m, async () => (await sends()) === 'yes').catch(async (err: unknown): Promise<Sent> => {
+    const sends = async (out = false) => ((await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid, ${m.number_id}, ${m.secret}, ${out}) as s`))) as unknown as { rows: { s: Sends }[] }).rows[0]!.s;
+    let r = await sendOne(setup, m, async (out) => (await sends(out)) === 'yes').catch(async (err: unknown): Promise<Sent> => {
       if (err instanceof Disconnected) return { result: 'retry', error: 'Something changed while this was being sent.' }; // the next look says what
       if (err instanceof MetaRefused) { await refused(db, m.account_id!, m.secret); return { result: 'retry', error: 'Meta no longer lets us in. Connect the number again in Settings.' }; }
       if (err instanceof MetaSaid) return { result: 'failed', error: why(err.code, err.message) };
@@ -422,8 +422,10 @@ export async function sendWhatsapp(db: Db, setup: WhatsappSetup): Promise<number
       if (err instanceof MetaTrouble && err.unsure) return { result: 'failed', error: 'We do not know whether this was sent. Wait a minute before trying again.' };
       return { result: 'retry', error: 'WhatsApp could not be reached.' };
     });
+    const now = r.result === 'retry' ? await sends() : 'yes';
     // It was written to go from the number before, so it does not go from the new one.
-    if (r.result === 'retry' && (await sends()) === 'moved') r = { result: 'failed', error: MOVED };
+    if (now === 'moved') r = { result: 'failed', error: MOVED };
+    if (now === 'later') return void await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_out_later(${m.id}::uuid, ${m.lease})`));
     await asJobRunner(db, (tx) => tx.execute(sql`select message_out_done(${m.id}::uuid, ${m.lease}, ${r.result}, ${r.external ?? null}, null, null, ${r.error ?? null})`));
   }));
   return rows.length;

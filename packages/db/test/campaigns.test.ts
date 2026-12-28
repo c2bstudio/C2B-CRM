@@ -15,7 +15,7 @@ let b: typeof a;
 let segment = '';
 let text = '';
 let advert = '';
-const setup = { email: true, sms: { authKey: 'k', webhookKey: 'w'.repeat(24), pricePaise: 30 } };
+const setup = { email: true, sms: { authKey: 'k', pricePaise: 30 } };
 const as = <T>(w: typeof a, fn: Parameters<typeof withTenant<T>>[2], actorId = w.ownerId) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
 const all = async <T = Record<string, unknown>>(q: string, p: unknown[] = []) => (await pg.query<T>(q, p)).rows;
 const failsWith = (work: Promise<unknown>) => work.then(() => 'none', (err: { cause?: { code?: string }; code?: string }) => err.cause?.code ?? err.code);
@@ -353,14 +353,14 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   expect(await mails()).toEqual([{ to_email: 'asha@people.test' }]);
   await pg.exec('update emails set next_at = now()');
   // Asked once more right before Meta is: a file may have taken a while to load.
-  const still = async () => {
+  const still = async (out = false) => {
     const [m] = await all<{ id: string; lease: number; account: string }>(`select m.id, m.lease, a.id as account from messages m join whatsapp_accounts a on a.workspace_id = m.workspace_id where m.body = 'Hello Asha'`);
-    return (await worker<{ s: string }>(`select whatsapp_out_still('${m!.id}', ${m!.lease}, '${m!.account}', '20001', decode(repeat('00', 40), 'hex')) as s`))[0]!.s;
+    return (await worker<{ s: string }>(`select whatsapp_out_still('${m!.id}', ${m!.lease}, '${m!.account}', '20001', decode(repeat('00', 40), 'hex'), ${out}) as s`))[0]!.s;
   };
   expect([await chats(), await still()]).toEqual([[{ body: 'Hello Asha', may: 'yes' }], 'yes']);
   await set(mine, 'paused');
-  expect(await still()).toBe('no');
-  expect(await all("select sending, tries from messages where body = 'Hello Asha'")).toEqual([{ sending: false, tries: 0 }]);
+  // One that is out already is left alone: only its answer says how it ended.
+  expect([await still(), await still(true)]).toEqual(['later', 'yes']);
   await set(mine, 'running');
   expect(await still()).toBe('yes');
   await set(mine, 'stopped');

@@ -10,20 +10,23 @@ const HOST = 'https://control.msg91.com/api/v5';
 
 export interface SmsSetup {
   authKey: string;
-  /** Proves that a delivery report comes from the webhook we made. */
-  webhookKey: string;
   /** What one part of an SMS takes from the wallet. */
   pricePaise: number;
+}
+/** Proves that a report comes from the webhook we made. By itself: reports and STOPs are still taken when sending is switched off. */
+export function smsReportKey(env: NodeJS.ProcessEnv = process.env): string | null {
+  const key = env.MSG91_WEBHOOK_KEY?.trim() ?? '';
+  if (key ? key.length < 24 : env.MSG91_AUTH_KEY?.trim()) throw new Error('Invalid environment: MSG91_AUTH_KEY needs MSG91_WEBHOOK_KEY, a random text of at least 24 characters');
+  return key || null;
 }
 /** Null, and SMS off, until MSG91_AUTH_KEY is set. */
 export function smsSetup(env: NodeJS.ProcessEnv = process.env): SmsSetup | null {
   const authKey = env.MSG91_AUTH_KEY?.trim();
   if (!authKey) return null;
-  const webhookKey = env.MSG91_WEBHOOK_KEY?.trim() ?? '';
-  if (webhookKey.length < 24) throw new Error('Invalid environment: MSG91_AUTH_KEY needs MSG91_WEBHOOK_KEY, a random text of at least 24 characters');
+  smsReportKey(env); // never without it
   const pricePaise = Number(env.SMS_PRICE_PAISE?.trim() || 30);
   if (!Number.isInteger(pricePaise) || pricePaise < 1 || pricePaise > 1000) throw new Error('Invalid environment: SMS_PRICE_PAISE must be a whole number of paise');
-  return { authKey, webhookKey, pricePaise };
+  return { authKey, pricePaise };
 }
 
 /** MSG91 said no, and why. */
@@ -170,9 +173,9 @@ const STATUS: Record<string, 'sent' | 'delivered' | 'failed' | 'rejected'> = { 0
  * Reads what our webhook at MSG91 sends. We wrote its body there ourselves (README, SMS), so our own
  * key is in it. Null when the key is wrong; an empty list when there is nothing in it for us.
  */
-export function readSmsReport(setup: SmsSetup, body: unknown): SmsReport[] | null {
+export function readSmsReport(key: string, body: unknown): SmsReport[] | null {
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
-  if (typeof b.key !== 'string' || !same(b.key, setup.webhookKey)) return null;
+  if (typeof b.key !== 'string' || !same(b.key, key)) return null;
   const phone = indian(b.telNum);
   if (!phone) return [];
   if (typeof b.text === 'string' && b.text) {

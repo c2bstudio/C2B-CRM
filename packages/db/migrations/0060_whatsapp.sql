@@ -72,6 +72,8 @@ create table channel_consents (
   -- 'team': someone here noted it; 'person': they wrote START or STOP; 'provider': the network told us.
   source       text not null check (source = any (array['team', 'person', 'provider'])),
   noted_by     uuid,
+  -- When it was said: a message counts as written after a no only when it is later than this. Meta tells whole seconds, so one in the same second does not.
+  said_at      timestamptz not null default now(),
   updated_at   timestamptz not null default now(),
   created_at   timestamptz not null default now(),
   constraint uq_channel_consents_ws_id unique (workspace_id, id),
@@ -116,7 +118,7 @@ alter table notifications add constraint ck_notifications_about check (
 
 grant select (id, workspace_id, waba_id, number_id, phone, name, quality, broken, created_by, synced_at, created_at), delete on whatsapp_accounts to app_user;
 grant select, insert, delete on whatsapp_templates to app_user;
-grant select, insert, update (state, source, noted_by) on channel_consents to app_user;
+grant select, insert, update (state, source, noted_by, said_at) on channel_consents to app_user;
 do $$
 declare t text;
 begin
@@ -200,14 +202,22 @@ create trigger trg_messages_sender_again before update of delivery on messages f
  * Whoever changes one of those, or connects a number, does it alone. Null while someone else is at it; otherwise the id to give back.
  */
 create function whatsapp_waba_take(p_waba text) returns uuid
-  language sql volatile security definer
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
-    insert into account_calls as c (workspace_id, account_id, item_id, kind, claim, until)
-      select app_workspace_id(), '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', p_waba, now() + interval '4 minutes' where app_role() in ('owner', 'admin')
-      on conflict on constraint uq_account_calls_try do update set id = gen_random_uuid(), workspace_id = excluded.workspace_id, until = excluded.until where c.until <= now()
-      returning c.id
-  $$;
+declare
+  took uuid;
+begin
+  if app_role() is null or app_role() not in ('owner', 'admin') then return null; end if;
+  -- One at a time in a workspace too: it has one number, so of two connected at once Meta would be changed for nothing.
+  perform pg_advisory_xact_lock(hashtextextended('waba:' || app_workspace_id()::text, 0));
+  if exists (select from account_calls c where c.workspace_id = app_workspace_id() and c.kind = 'waba' and c.until > now()) then return null; end if;
+  insert into account_calls as c (workspace_id, account_id, item_id, kind, claim, until)
+    values (app_workspace_id(), '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', p_waba, now() + interval '4 minutes')
+    on conflict on constraint uq_account_calls_try do update set id = gen_random_uuid(), workspace_id = excluded.workspace_id, until = excluded.until where c.until <= now()
+    returning c.id into took;
+  return took;
+end $$;
 create function whatsapp_waba_give(p_id uuid) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
@@ -319,13 +329,15 @@ begin
   if worse then perform whatsapp_alert(a.workspace_id); end if;
 end $$;
 
-/** Notes what a number said about messages from us. */
-create function consent_note(p_workspace uuid, p_channel text, p_phone text, p_state text, p_source text) returns void
+/** Notes what a number said about messages from us, and when. A no always counts; a yes only when it came after the no. */
+create function consent_note(p_workspace uuid, p_channel text, p_phone text, p_state text, p_source text, p_at timestamptz default clock_timestamp()) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-    insert into channel_consents (id, workspace_id, channel, phone, state, source) values (gen_random_uuid(), p_workspace, p_channel, p_phone, p_state, p_source)
-      on conflict (workspace_id, channel, phone) do update set state = excluded.state, source = excluded.source, noted_by = null
+    insert into channel_consents as o (id, workspace_id, channel, phone, state, source, said_at) values (gen_random_uuid(), p_workspace, p_channel, p_phone, p_state, p_source, p_at)
+      on conflict (workspace_id, channel, phone) do update set state = excluded.state, source = excluded.source, noted_by = null,
+          said_at = case when o.state = 'out' and excluded.state = 'out' then greatest(o.said_at, excluded.said_at) else excluded.said_at end
+        where excluded.state = 'out' or o.state = 'in' or excluded.said_at > o.said_at
   $$;
 
 /** Whoever says no gets nothing more, not even an answer, until they write again (whatsapp_in opens the 24 hours then) or agree again. */
@@ -403,13 +415,13 @@ begin
   end if;
   -- One read late, as its file could not be fetched at first, takes back nothing they said since. A STOP always counts.
   if p_message ->> 'word' = 'stop' or p_message ->> 'word' = 'start' and at >= coalesce(conv.last_inbound_at, at) then
-    perform consent_note(p_workspace, 'whatsapp', who, case p_message ->> 'word' when 'stop' then 'out' else 'in' end, 'person');
+    perform consent_note(p_workspace, 'whatsapp', who, case p_message ->> 'word' when 'stop' then 'out' else 'in' end, 'person', at);
   end if;
   update conversations c set
       preview = case when at >= c.last_message_at then left(regexp_replace(words, '\s+', ' ', 'g'), 200) else c.preview end,
       last_message_at = greatest(c.last_message_at, at), last_inbound_at = greatest(c.last_inbound_at, at),
-      -- They asked us to stop: not even an answer, until they write again.
-      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null when not ours then c.answer_until else greatest(c.answer_until, at + interval '24 hours') end,
+      -- They asked us to stop: not even an answer, until they write again. One written before that, and read only now, is not "again".
+      answer_until = case when at < c.last_inbound_at then c.answer_until when p_message ->> 'word' is not distinct from 'stop' then null when not ours or exists (select from channel_consents o where o.workspace_id = p_workspace and o.channel = 'whatsapp' and o.phone = who and o.state = 'out' and o.said_at >= at) then c.answer_until else greatest(c.answer_until, at + interval '24 hours') end,
       status = 'open', snoozed_until = null, name = coalesce(c.name, nullif(btrim(left(p_message ->> 'name', 100)), '')),
       contact_id = coalesce(c.contact_id, case when c.lead_id is null then contact end), lead_id = coalesce(c.lead_id, case when c.contact_id is null then lead end),
       revision = c.revision + 1
@@ -431,6 +443,8 @@ declare
   m messages;
   steps text[] := array['queued', 'sent', 'delivered', 'read'];
 begin
+  -- In the order whatsapp_in() takes them: the account, then the person's number.
+  perform 1 from whatsapp_accounts a where a.workspace_id = p_workspace for share;
   select x.* into m from messages x join conversations c on c.workspace_id = x.workspace_id and c.id = x.conversation_id and c.channel = 'whatsapp'
     where x.workspace_id = p_workspace and x.direction = 'out' and (x.external_id = p_external or (x.id = p_marker and x.lease = p_try and x.external_id is null)) limit 1 for update of x;
   if not found then return false; end if;
@@ -439,6 +453,7 @@ begin
       update messages x set delivery = 'failed', sending = false, error = left(coalesce(nullif(btrim(p_error), ''), 'WhatsApp could not deliver it.'), 300), external_id = p_external where x.id = m.id;
     end if;
     if p_stop then
+      perform pg_advisory_xact_lock(hashtextextended('whatsapp:' || p_workspace::text || c.phone, 0)) from conversations c where c.workspace_id = p_workspace and c.id = m.conversation_id;
       perform consent_note(p_workspace, 'whatsapp', (select c.phone from conversations c where c.workspace_id = p_workspace and c.id = m.conversation_id), 'out', 'provider');
     end if;
   elsif (m.delivery = 'failed' and m.external_id is null) or array_position(steps, p_status) > array_position(steps, m.delivery) then
@@ -477,7 +492,7 @@ create function whatsapp_out_claim(p_limit integer) returns table (id uuid, work
       from taken t join conversations c on c.workspace_id = t.workspace_id and c.id = t.conversation_id left join whatsapp_accounts a on a.workspace_id = t.workspace_id
   $$;
 /** Whether a try is still ours to make: asked right before Meta is, as loading a file takes a while. The number may be gone since, or the person may have said stop. */
-create function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea) returns text
+create function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea, p_out boolean) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp set lock_timeout = '5s'
   as $$
@@ -485,18 +500,30 @@ declare
   a whatsapp_accounts;
 begin
   -- Disconnecting waits for this row, or this for it.
-  select x.* into a from messages m join whatsapp_accounts x on x.workspace_id = m.workspace_id where m.id = p_id for share of x;
+  select x.* into a from messages m join whatsapp_accounts x on x.workspace_id = m.workspace_id where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' for share of x;
   if not found then return 'no'; end if;
   if a.number_id <> p_number then return 'moved'; end if;
-  if a.id is distinct from p_account or a.broken or not exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
-      join workspaces w on w.id = m.workspace_id and w.deleted_at is null
-      where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and case when m.template is null then c.answer_until > now()
-        else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
-    return 'no';
+  if a.id is distinct from p_account or exists (select from workspaces w where w.id = a.workspace_id and w.deleted_at is not null) then return 'no'; end if;
+  if not p_out then
+    if a.broken or not exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
+        where m.id = p_id and case when m.template is null then c.answer_until > now()
+          else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
+      return 'no';
+    end if;
+    if a.secret is distinct from p_secret then return 'later'; end if;
   end if;
   perform account_call(a.workspace_id, a.id, p_id, 'whatsapp', p_lease::text);
   return 'yes';
 end $$;
+
+/** Lets go of one that was not sent because of something that passes: that was no try. */
+create function whatsapp_out_later(p_id uuid, p_lease integer) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    delete from account_calls c where c.item_id = p_id and c.kind = 'whatsapp' and c.claim = p_lease::text;
+    update messages m set sending = false, lease = m.lease + 1, next_at = now() where m.id = p_id and m.lease = p_lease and m.delivery = 'queued';
+  $$;
 /** Whether a number may still be read with: it is there, and connected as it was when this began. Notes that a call is out. */
 create function whatsapp_asking(p_account uuid, p_secret bytea, p_claim uuid) returns boolean
   language plpgsql volatile security definer
@@ -555,7 +582,7 @@ declare
   own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (app || own || array['whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_asking', 'whatsapp_asked']) loop
+    and p.proname = any (app || own || array['whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     continue when n = any (own);

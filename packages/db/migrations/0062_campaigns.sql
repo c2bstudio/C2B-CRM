@@ -274,25 +274,26 @@ begin
   return false;
 end $$;
 
-/**
- * Whether a message was held back when its campaign was stopped. Then the retry it is
- * asked for is marked as someone's own decision: only that lets it go after a stop, not
- * when it was asked. The campaign is held, so a stop at this moment comes before or after.
- */
-create function campaign_again(p_message uuid) returns boolean
-  language plpgsql volatile security definer
+/** Whether the campaign of a message was stopped. It is held, so a stop at this moment comes before or after. */
+create function campaign_stopped(p_message uuid) returns boolean
+  language sql volatile security definer
   set search_path = public, pg_temp
   as $$
-begin
-  perform from campaigns k where app_role() is not null and k.workspace_id = app_workspace_id() and k.status = 'stopped'
-    and k.id = (select s.campaign_id from campaign_sends s where s.workspace_id = app_workspace_id() and s.message_id = p_message) for share;
-  if not found then return false; end if;
-  update campaign_sends s set again = true where s.workspace_id = app_workspace_id() and s.message_id = p_message;
-  return true;
-end $$;
-revoke all on function campaign_again(uuid) from public;
+    select coalesce((select k.status = 'stopped' from campaigns k where app_role() is not null and k.workspace_id = app_workspace_id()
+      and k.id = (select s.campaign_id from campaign_sends s where s.workspace_id = app_workspace_id() and s.message_id = p_message) for share), false)
+  $$;
+/** Marks a retry after the stop as the decision of someone who runs campaigns: only that lets it go, not when it was asked. */
+create function campaign_again(p_message uuid) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    update campaign_sends s set again = true where app_role() in ('owner', 'admin') and s.workspace_id = app_workspace_id() and s.message_id = p_message
+      and exists (select from campaigns k where k.workspace_id = s.workspace_id and k.id = s.campaign_id and k.status = 'stopped')
+  $$;
+revoke all on function campaign_stopped(uuid), campaign_again(uuid) from public;
+alter function campaign_stopped(uuid) owner to auth_definer;
 alter function campaign_again(uuid) owner to auth_definer;
-grant execute on function campaign_again(uuid) to app_user;
+grant execute on function campaign_stopped(uuid), campaign_again(uuid) to app_user;
 
 create or replace function whatsapp_out_claim(p_limit integer) returns table (id uuid, workspace_id uuid, lease integer, body text, template jsonb, phone text, account_id uuid, number_id text, secret bytea,
     may text, wanted integer, files jsonb)
@@ -328,7 +329,7 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
   $$;
 
 /** As in 0060, and its campaign still wants it. */
-create or replace function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea) returns text
+create or replace function whatsapp_out_still(p_id uuid, p_lease integer, p_account uuid, p_number text, p_secret bytea, p_out boolean) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp set lock_timeout = '5s'
   as $$
@@ -337,24 +338,23 @@ declare
   campaign text;
 begin
   -- Disconnecting waits for this row, or this for it.
-  select x.* into a from messages m join whatsapp_accounts x on x.workspace_id = m.workspace_id where m.id = p_id for share of x;
+  select x.* into a from messages m join whatsapp_accounts x on x.workspace_id = m.workspace_id where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' for share of x;
   if not found then return 'no'; end if;
   if a.number_id <> p_number then return 'moved'; end if;
-  if a.id is distinct from p_account or a.broken or not exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
-      join workspaces w on w.id = m.workspace_id and w.deleted_at is null
-      where m.id = p_id and m.lease = p_lease and m.delivery = 'queued' and case when m.template is null then c.answer_until > now()
-        else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
-    return 'no';
-  end if;
-  -- Loading a file takes a while: its campaign may be stopped since it was taken, or the person deleted.
-  select case when p.deleted_at is not null or k.status = 'stopped' and not s.again then 'stopped' when k.status = 'paused' then 'paused' end into campaign
-    from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
-      join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id where m.id = p_id;
-  if campaign = 'stopped' then return 'no'; end if;
-  -- Paused, or connected again with another token since: let go of, and that was no try. It goes later, with what counts then.
-  if campaign = 'paused' or a.secret is distinct from p_secret then
-    update messages m set sending = false, lease = m.lease + 1, next_at = now() where m.id = p_id and m.lease = p_lease;
-    return 'no';
+  if a.id is distinct from p_account or exists (select from workspaces w where w.id = a.workspace_id and w.deleted_at is not null) then return 'no'; end if;
+  if not p_out then
+    if a.broken or not exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
+        where m.id = p_id and case when m.template is null then c.answer_until > now()
+          else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then
+      return 'no';
+    end if;
+    -- Loading a file takes a while: its campaign may be stopped since it was taken, or the person deleted.
+    select case when p.deleted_at is not null or k.status = 'stopped' and not s.again then 'stopped' when k.status = 'paused' then 'paused' end into campaign
+      from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
+        join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id where m.id = p_id;
+    if campaign = 'stopped' then return 'no'; end if;
+    -- Paused, or connected again with another token: it goes later, with what counts then.
+    if campaign = 'paused' or a.secret is distinct from p_secret then return 'later'; end if;
   end if;
   perform account_call(a.workspace_id, a.id, p_id, 'whatsapp', p_lease::text);
   return 'yes';

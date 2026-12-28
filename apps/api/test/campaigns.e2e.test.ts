@@ -1,7 +1,7 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { newId, runCampaigns, type Db } from '@c2b/db';
+import { newId, runCampaigns, sql, withTenant, type Db } from '@c2b/db';
 import type { Campaign, CampaignPage } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -117,8 +117,17 @@ it('lets only those who run campaigns send again what a stop held back', async (
   await pg.query("update campaigns set status = 'stopped', starts_at = now(), started_at = now(), finished_at = now() where id = $1", [c.id]);
   const again = (token?: string) => call('POST', `/v1/inbox/${conversation}/messages/${message}/retry`, undefined, token);
   expect((await again(member)).statusCode).toBe(403);
+  // The database does not take it from a member either, and a refused retry leaves no mark.
+  const { rows: [m] } = await pg.query<{ id: string }>("select user_id as id from memberships where workspace_id = $1 and role = 'member'", [ws]);
+  await withTenant(db, { workspaceId: ws, actorId: m!.id }, (tx) => tx.execute(sql`select campaign_again(${message}::uuid)`));
+  const marked = async () => (await pg.query<{ again: boolean }>('select again from campaign_sends where message_id = $1', [message])).rows[0]!.again;
+  expect(await marked()).toBe(false);
   // No number is connected here, which is the next thing an owner hears.
   expect((await again()).json().error.code).toBe('cannot_reply');
+  // One that waits already is no retry: the stop still counts for it.
+  await pg.query("update messages set delivery = 'queued', error = null where id = $1", [message]);
+  expect((await again()).statusCode).toBe(200);
+  expect(await marked()).toBe(false);
 });
 
 it('goes on after a pause when only what is queued is left, whatever became of its texts', async () => {

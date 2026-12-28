@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, channelConsents, contacts, eq, isNull, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
+  and, channelConsents, contacts, eq, isNull, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -24,6 +24,7 @@ const toMessage = (r: Row): SmsMessage => ({
 @Injectable()
 export class SmsService {
   private readonly setup = smsSetup();
+  private readonly reportKey = smsReportKey();
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
 
   get on(): boolean {
@@ -195,7 +196,7 @@ export class SmsService {
   // MSG91 -----------------------------------------------------------------------------
   /** What MSG91 tells about one message, or that someone wrote STOP. */
   async receive(body: unknown): Promise<void> {
-    const told = this.setup && readSmsReport(this.setup, body);
+    const told = this.reportKey && readSmsReport(this.reportKey, body);
     if (!told) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     for (const t of told) {
       await withoutTenant(this.db, (tx) => tx.execute(t.kind === 'word'

@@ -304,6 +304,21 @@ it('looks once more right before sending, as loading a file takes a while', asyn
   await pg.query("update whatsapp_accounts set secret = decode($1, 'hex')", [old!.s]);
   await send();
   expect([texts(), (await message(again)).delivery]).toEqual([before + 1, 'sent']);
+  // The same while Meta has it already: its answer counts, and it does not go twice.
+  const slow = await answer('Out with the old token');
+  const sent = texts();
+  setup.go = (async (input: string | URL, init?: RequestInit) => {
+    if (!String(input).endsWith('/messages')) return own(input, init);
+    const got = await own(input, init);
+    await pg.query("update whatsapp_accounts set secret = decode(repeat('ab', 60), 'hex')");
+    await new Promise((r) => setTimeout(r, 2600)); // longer than between two looks
+    if (init?.signal?.aborted) throw new Error('cut off');
+    return got;
+  }) as typeof fetch;
+  try { await send(); } finally { setup.go = own; }
+  await pg.query("update whatsapp_accounts set secret = decode($1, 'hex')", [old!.s]);
+  await send();
+  expect([texts(), (await message(slow)).delivery]).toEqual([sent + 1, 'sent']);
   // While Meta has it, disconnecting can see that.
   const seen: number[] = [];
   const out = async () => (await pg.query('select 1 from account_calls')).rows.length;
@@ -380,7 +395,15 @@ it('sends only templates after 24 hours, and nothing after STOP', async () => {
   expect((await message(reply)).delivery).toBe('sent');
   // The team notes a no: from then on not even an answer that waits already.
   const waits = await answer('One more thing');
-  await pg.query("update channel_consents set state = 'out', source = 'team'");
+  await pg.query("update channel_consents set state = 'out', source = 'team', said_at = clock_timestamp() - interval '2 seconds'");
+  // Written before that no and read only now, words or a START: it does not count as writing again.
+  const early = String(Math.floor(Date.now() / 1000) - 5);
+  await pg.query("update conversations set last_inbound_at = now() - interval '1 minute'");
+  for (const [i, body] of ['On my way', 'START'].entries()) {
+    await told(hook({ messages: [{ id: `early${i}`, from: ASHA, timestamp: early, type: 'text', text: { body } }] }));
+    await read();
+  }
+  expect(await all('select state, source from channel_consents')).toEqual([{ state: 'out', source: 'team' }]);
   expect((await conv()).answer_until).toBeNull();
   await send();
   expect((await message(waits)).delivery).toBe('failed');
@@ -417,6 +440,7 @@ it('stops when the token was sealed with a server key we no longer have', async 
 });
 
 it('stops when Meta no longer lets us in, and starts over with another number', async () => {
+  await pg.query("update channel_consents set said_at = said_at - interval '2 seconds'");
   await wrote({ text: { body: 'Hi' } });
   await pg.query('update notifications set read_at = now()');
   trouble = 190;
@@ -514,6 +538,9 @@ it('lets one at a time change an account at Meta that several workspaces use', a
   const take = (w = a, actor = w.ownerId) => as(w, async (tx) => ((await tx.execute(sql`select whatsapp_waba_take(${WABA}) as id`)) as unknown as { rows: { id: string | null }[] }).rows[0]!.id, actor);
   const give = (id: string, w = a) => as(w, (tx) => tx.execute(sql`select whatsapp_waba_give(${id}::uuid)`));
   const mine = await take();
+  // Nor two different accounts from one workspace: it has one number.
+  const { rows: [second] } = await as(a, (tx) => tx.execute(sql`select whatsapp_waba_take('99') as id`)) as unknown as { rows: { id: string | null }[] };
+  expect(second!.id).toBeNull();
   expect([await take(a, viewer), typeof mine, await take(), await take(b)]).toEqual([null, 'string', null, null]);
   await give(mine!, b); // not theirs
   expect(await take(b)).toBeNull();

@@ -180,7 +180,7 @@ export class InboxService {
     const message = await this.inTenant(ctx, async (tx) => {
       await this.one(tx, id);
       // Whoever may not run campaigns does not undo a stop. The campaign comes before the rest, as in the worker.
-      const [stop] = rows<{ stopped: boolean }>(await tx.execute(sql`select campaign_again(${messageId}::uuid) as stopped`));
+      const [stop] = rows<{ stopped: boolean }>(await tx.execute(sql`select campaign_stopped(${messageId}::uuid) as stopped`));
       if (stop!.stopped) assertCan(ctx.role, 'campaigns.manage');
       // Before the messages, as connecting another number does. It goes from the one that is connected now.
       await tx.execute(sql`select whatsapp_hold()`);
@@ -201,6 +201,7 @@ export class InboxService {
       }
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
       if (failed) {
+        if (stop!.stopped) await tx.execute(sql`select campaign_again(${messageId}::uuid)`);
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
       }
       const [found] = failed ? [failed] : await tx.select(messageColumns).from(messages).where(of);

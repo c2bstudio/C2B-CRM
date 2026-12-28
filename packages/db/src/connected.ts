@@ -2,8 +2,8 @@
 
 /** The account went while this was in hand. */
 export class Disconnected extends Error {}
-/** Whether a try may go on. It also notes that a request is out (account_call), for fifteen seconds, so disconnecting can wait for it. */
-export type Still = () => Promise<boolean>;
+/** Whether a try may go on. `out`: its request is under way already, so only the account being gone cuts it off. It also notes that a request is out (account_call), for fifteen seconds, so disconnecting can wait for it. */
+export type Still = (out?: boolean) => Promise<boolean>;
 /** How often a request that goes on is asked about again. */
 const LOOK_EVERY = 2_000;
 
@@ -21,7 +21,7 @@ export async function whileConnected<T>(still: Still, work: (gone: AbortSignal) 
     if (Date.now() - seen > 4 * LOOK_EVERY) gone.abort();
     if (look || gone.signal.aborted) return;
     const at = Date.now();
-    look = still().then((ok) => { if (ok) seen = at; else gone.abort(); }, () => {}).finally(() => { look = null; });
+    look = still(true).then((ok) => { if (ok) seen = at; else gone.abort(); }, () => {}).finally(() => { look = null; });
   }, LOOK_EVERY);
   try {
     return await work(gone.signal);

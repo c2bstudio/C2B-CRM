@@ -258,7 +258,9 @@ export class WhatsappService {
       const { phone } = await this.record(tx, entity, id, true);
       if (!phone) throw refuse('no_phone', 'There is no phone number on this record.');
       if (phone !== input.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');
-      const noted = { state: input.state, source: 'team' as const, notedBy: ctx.userId };
+      // What they write themself is noted under the same lock.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('whatsapp:' || app_workspace_id()::text || ${phone}, 0))`);
+      const noted = { state: input.state, source: 'team' as const, notedBy: ctx.userId, saidAt: sql`clock_timestamp()` };
       const [done] = await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: input.channel, phone, ...noted })
         .onConflictDoUpdate({ target: [channelConsents.workspaceId, channelConsents.channel, channelConsents.phone], set: noted, ...(input.state === 'in' && input.seen !== 'out' && { setWhere: eq(channelConsents.state, 'in') }) })
         .returning({ id: channelConsents.id });

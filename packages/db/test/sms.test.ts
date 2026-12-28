@@ -4,7 +4,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
-import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
+import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0061, against a stand-in MSG91.
@@ -14,7 +14,8 @@ let pg: PGlite;
 let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let b: typeof a;
 let text = '';
-const setup = { authKey: 'k', webhookKey: 'w'.repeat(24), pricePaise: 30 };
+const setup = { authKey: 'k', pricePaise: 30 };
+const reportKey = 'w'.repeat(24);
 const ASHA = '+919800000001';
 const as = <T>(w: typeof a, fn: Parameters<typeof withTenant<T>>[2], actorId = w.ownerId) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
 const all = async <T = Record<string, unknown>>(q: string, p: unknown[] = []) => (await pg.query<T>(q, p)).rows;
@@ -53,10 +54,12 @@ it('counts, fills and reads texts', () => {
 });
 
 it('is off without a key, and refuses half a setup', () => {
-  expect(smsSetup({})).toBeNull();
+  expect([smsSetup({}), smsReportKey({})]).toEqual([null, null]);
+  // Sending off, reports on.
+  expect([smsSetup({ MSG91_WEBHOOK_KEY: reportKey }), smsReportKey({ MSG91_WEBHOOK_KEY: reportKey })]).toEqual([null, reportKey]);
   expect(() => smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: 'short' })).toThrow();
-  expect(() => smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: setup.webhookKey, SMS_PRICE_PAISE: '0.5' })).toThrow();
-  expect(smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: setup.webhookKey })).toEqual(setup);
+  expect(() => smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: reportKey, SMS_PRICE_PAISE: '0.5' })).toThrow();
+  expect(smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: reportKey })).toEqual(setup);
 });
 
 it('lets texts in only once the sender id is ready, and only the operator says so', async () => {
@@ -291,9 +294,9 @@ it('keeps advertising to the daytime', async () => {
 
 it('reads reports only with our key', () => {
   const id = newId();
-  const report = (over: object) => readSmsReport(setup, { key: setup.webhookKey, telNum: '919800000001', CRQID: id, status: '1', ...over });
+  const report = (over: object) => readSmsReport(reportKey, { key: reportKey, telNum: '919800000001', CRQID: id, status: '1', ...over });
   expect(report({ key: 'x' })).toBeNull();
-  expect(readSmsReport(setup, null)).toBeNull();
+  expect(readSmsReport(reportKey, null)).toBeNull();
   expect(report({})).toEqual([{ kind: 'status', id, phone: ASHA, status: 'delivered', error: null, blocked: false }]);
   expect(report({ status: '2', failureReason: 'Absent' })).toMatchObject([{ status: 'failed', error: 'It was not delivered: Absent' }]);
   expect(report({ status: '17' })).toMatchObject([{ status: 'rejected', blocked: true }]);
