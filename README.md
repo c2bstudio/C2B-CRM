@@ -120,7 +120,7 @@ Advertising goes out from 10 in the morning to 9 in the evening only, and only t
 Drafts answers in the inbox, sums up conversations, leads and contacts, and suggests lead scores, with Claude Opus 5.6. Off until `ANTHROPIC_API_KEY` is set for the API (make one in the Claude Console), and then off in each workspace until an owner or admin switches it on in Settings, Assistant.
 
 - It has no tools: it cannot send, change or look up anything. What it reads is marked as data, and a person reads each answer before anything happens with it.
-- An answer has one price, `AI_PRICE_PAISE` (500 paise by default), paid from the wallet of the workspace's agency, and given back when no answer comes. It reads at most about 12,000 letters and writes at most 4,000 tokens. At $4 and $20 a million tokens that is roughly ₹1.50 for a short question, ₹3.50 for a long one and ₹9 at the very most (an estimate, at ₹88 a dollar): compare it with the real use in the Console after the first weeks.
+- An answer has one price, `AI_PRICE_PAISE` (500 paise by default), paid from the wallet of the workspace's agency. It is given back only when none was written: one that got lost on its way to the screen stays paid, and asking again without reloading the page is free for a day, up to three tries. It reads at most about 12,000 letters and writes at most 4,000 tokens. At $4 and $20 a million tokens that is roughly ₹1.50 for a short question, ₹3.50 for a long one and ₹9 at the very most (an estimate, at ₹88 a dollar): compare it with the real use in the Console after the first weeks.
 - Claude Opus 5.6 needs the provider's 30-day data retention. An account with a zero retention agreement can use it only if the provider made it eligible for this model, or in a workspace of the Console where 30-day retention is switched on. When it refuses a question, the provider may answer it with another Claude model.
 - When it stops answering, it is left alone for two minutes. A screen notices at its next question and switches its buttons off until the two minutes are over. The next question then shows whether it answers again; one that fails is not charged.
 
@@ -145,6 +145,16 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
 To stop keeping files for good: stop the API, wait half an hour (upload links that were given out stop working, and checks under way end), stop the worker, empty the bucket, and only then deploy without `S3_BUCKET`. Without it the worker removes nothing, so what is still in the bucket stays there. Set it again and the waiting removals go on.
+
+### Own brand and domains
+
+An agency on the Agency plan can put its name, colour and logo in place of ours, and connect an address for the app and one for email. Every paid workspace can connect a domain for its landing pages; it stops opening when the plan ends, while an agency's app address keeps opening, in our name, for the links its clients already have. A domain that stops working is no longer used in links, which go back to our own address. It is only used once a TXT record at `_c2b-crm.<domain>` shows whose it is: a record that still points at us after someone left is no use to the next one who adds the name.
+
+Email domains only need email to be set up: the worker makes them in SES, so its IAM user also needs `ses:CreateEmailIdentity`, `ses:GetEmailIdentity`, `ses:DeleteEmailIdentity`, `ses:TagResource`, and `ses:SendEmail` on every identity. Web domains go through Cloudflare for SaaS:
+
+1. In the Cloudflare zone of our own domain, turn on **SSL/TLS › Custom Hostnames**. Make a proxied record such as `sites.example.com` that leads to the tunnel, and set it as the fallback origin.
+2. Once the web app answers at customers' domains, set `CUSTOM_DOMAIN_TARGET` to that name (API), and `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` for the worker. The token needs only **SSL and Certificates: Edit** on this one zone.
+3. If files are set up, let the bucket's CORS rules accept uploads from any `https` origin. The upload links are signed, so this opens nothing.
 
 ### Logs and tracing
 
@@ -188,8 +198,9 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `ANTHROPIC_API_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `CUSTOM_DOMAIN_TARGET`, `CLOUDFLARE_ZONE_ID`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Variables with a default, or of one feature | `SMS_PRICE_PAISE`, `AI_PRICE_PAISE`, `EMAIL_FROM`, `AWS_REGION`, `SES_CONFIGURATION_SET`, `SES_TOPIC_ARN`, `ACCOUNT_EMAIL_REGION`, `ACCOUNT_SES_CONFIGURATION_SET`, `INBOUND_EMAIL_DOMAIN`, `INBOUND_EMAIL_BUCKET`, `SES_INBOUND_TOPIC_ARN`, `S3_BUCKET`, `S3_ENDPOINT`, `S3_REGION` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `CLOUDFLARE_API_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `ANTHROPIC_API_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

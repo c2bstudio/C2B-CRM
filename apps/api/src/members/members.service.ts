@@ -5,6 +5,7 @@ import {
   and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, plainName, sql, users, workspaces, withoutTenant, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreatedInvitation, Invitation, InvitationPreview, Member, Role } from '@c2b/schemas';
+import { linkBelongs, webOrigin } from '../brand/host.js';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { ARGON, AuthService, pgCode, rows, sha256, type AuthContext, type IssuedSession, type RequestMeta } from '../auth/auth.service.js';
@@ -155,7 +156,7 @@ export class MembersService {
           throw new ConflictException({ error: { code: 'already_invited', message: 'Someone who is not in your agency has invited this person already. Cancel that invitation first if yours should count.' } });
         });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'member.invited', meta, { type: 'invitation', id, diff: { role } });
-      const inviteUrl = `${this.config.WEB_ORIGIN}/invite#${token}`;
+      const inviteUrl = `${await webOrigin(tx, this.config, ctx.workspaceId)}/invite#${token}`;
       const emailed = this.email.on && await this.email.queue(tx, ctx, {
         kind: 'invitation', to: email, aboutId: id, ...await this.invitationText(tx, ctx, inviteUrl),
       });
@@ -167,13 +168,13 @@ export class MembersService {
   }
 
   private async invitationText(tx: Tx, ctx: AuthContext, url: string) {
-    const [who] = await tx.select({ person: users.name, workspace: workspaces.name }).from(users).innerJoin(workspaces, eq(workspaces.id, ctx.workspaceId)).where(eq(users.id, ctx.userId));
+    const [who] = await tx.select({ person: users.name, workspace: workspaces.name, brand: sql<string | null>`my_brand() ->> 'name'` }).from(users).innerJoin(workspaces, eq(workspaces.id, ctx.workspaceId)).where(eq(users.id, ctx.userId));
     // It goes out in our name, to an address anyone may type: a name must not turn into a link.
-    const [person, workspace] = [plainName(who!.person), plainName(who!.workspace)];
+    const [person, workspace, brand] = [who!.person, who!.workspace, who!.brand ?? 'C2B CRM'].map(plainName) as [string, string, string];
     return {
       subject: `${person} invited you to ${workspace}`,
       content: {
-        heading: `Join ${workspace}`, lines: [`${person} invited you to work together in ${workspace} on C2B CRM.`],
+        heading: `Join ${workspace}`, lines: [`${person} invited you to work together in ${workspace}${brand === workspace ? '' : ` on ${brand}`}.`],
         button: { label: 'Accept the invitation', url }, note: 'The link works once, for 7 days. If you did not expect this, you can ignore it.',
       },
     };
@@ -189,9 +190,9 @@ export class MembersService {
   }
 
   /** What the invitation page shows: anyone holding the link may see it. */
-  async preview(token: string): Promise<InvitationPreview> {
+  async preview(token: string, host: string | null): Promise<InvitationPreview> {
     const [p] = await withoutTenant(this.db, async (tx) =>
-      rows<{ workspace_name: string; inviter_name: string | null; email: string; role: Role; expires_at: Date; account_exists: boolean }>(
+      !(await linkBelongs(tx, host, Buffer.from(sha256(token), 'hex'))) ? [] : rows<{ workspace_name: string; inviter_name: string | null; email: string; role: Role; expires_at: Date; account_exists: boolean }>(
         await tx.execute(sql`select * from auth_invitation_preview(${sha256(token)})`),
       ),
     );
@@ -219,7 +220,7 @@ export class MembersService {
 
   /** Someone without an account: creates it with the invited email, joins and signs in, in one transaction. */
   async acceptAsNewUser(token: string, name: string, password: string, meta: RequestMeta): Promise<IssuedSession> {
-    const preview = await this.preview(token);
+    const preview = await this.preview(token, null);
     if (preview.accountExists) throw this.auth.emailTaken();
     const userId = newId();
     const passwordHash = await hash(password, ARGON);

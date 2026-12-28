@@ -147,6 +147,11 @@ const perIpSms = new RateLimiterMemory({ keyPrefix: 'sms_hook_ip', points: 3000,
 export const limitSmsHook = (ip: string) => guard(() => perIpSms.consume(ip));
 
 const perUserAi = new RateLimiterMemory({ keyPrefix: 'ai', points: 20, duration: 5 * 60 });
+/** Asked by our own web server for all its visitors, which it remembers for a minute. */
+const perIpHosts = new RateLimiterMemory({ keyPrefix: 'hosts_ip', points: 6000, duration: 60 });
+export const limitHosts = (ip: string) => guard(() => perIpHosts.consume(ip));
+const perUserDomains = new RateLimiterMemory({ keyPrefix: 'domains_user', points: 30, duration: 60 * 60 });
+export const limitDomains = (userId: string) => guard(() => perUserDomains.consume(userId));
 export const limitAi = (userId: string) => guard(() => perUserAi.consume(userId));
 
 const perUserMails = new RateLimiterMemory({ keyPrefix: 'mail_send', points: 100, duration: 60 * 60 });

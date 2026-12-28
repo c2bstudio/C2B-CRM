@@ -5,6 +5,7 @@ import {
   type ClientAnswer, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
+import { askedHost } from '../brand/host.js';
 import { CONFIG } from '../tokens.js';
 import { isLocal, type Config } from '../config.js';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
@@ -64,7 +65,7 @@ export class PortalSignInController {
   @Header('cache-control', 'no-store')
   async openLink(@Body(new ZodPipe(portalLinkInput)) body: PortalLinkInput, @Req() req: FastifyRequest): Promise<PortalLinkPreview> {
     await limitPortalLinks(req.ip);
-    return this.portal.openLink(body.token);
+    return this.portal.openLink(body.token, askedHost(req));
   }
 
   @Post('link/use')

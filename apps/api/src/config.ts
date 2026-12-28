@@ -24,6 +24,8 @@ const env = z.object({
   /** The domain Amazon SES takes mail for, and the SNS topic it tells us on. Workspace addresses are off without them. */
   INBOUND_EMAIL_DOMAIN: z.string().toLowerCase().regex(/^[a-z0-9.-]{3,190}$/).optional(),
   SES_INBOUND_TOPIC_ARN: z.string().regex(/^arn:aws:sns:[a-z0-9-]+:\d{12}:[\w-]+$/).optional(),
+  /** Where customers point their own domains (a CNAME in our Cloudflare zone). Custom web domains are off when unset; the worker needs the Cloudflare key too. */
+  CUSTOM_DOMAIN_TARGET: z.string().toLowerCase().regex(/^[a-z0-9.-]{3,190}$/).optional(),
   /** Cloudflare Turnstile on sign-up and public forms; off when unset. The web build needs its site key too. */
   TURNSTILE_SECRET_KEY: z.string().min(1).optional(),
   /** Error tracking; off when unset. */

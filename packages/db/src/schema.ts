@@ -2796,7 +2796,64 @@ export const aiUses = pgTable('ai_uses', {
   index('idx_ai_uses_started').on(t.startedAt).where(sql`status = 'started'`),
 ]);
 
+/** An agency's own name, colour and logo, in place of ours. */
+export const brands = pgTable('brands', {
+  agencyId: uuid('agency_id').primaryKey(),
+  name: text('name').notNull(),
+  color: text('color').notNull(),
+  logo: text('logo'),
+  revision: integer('revision').notNull().default(0),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'brands_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('cascade'),
+  check('brands_name_check', sql`btrim(name) = name and name <> '' and char_length(name) <= 60 and name !~ '[[:cntrl:]]'`),
+  check('brands_color_check', sql`color ~ '^#[0-9a-f]{6}$'`),
+  check('brands_logo_check', sql`logo ~ '^data:image/png;base64,[A-Za-z0-9+/]+={0,2}$' and char_length(logo) <= 100000`),
+  check('brands_revision_check', sql`revision >= 0`),
+]);
+
+/** Customers' own domains: for the app, for mail, or for one workspace's pages. */
+export const domains = pgTable('domains', {
+  id: uuid('id').primaryKey(),
+  kind: text('kind', { enum: ['app', 'mail', 'site'] }).notNull(),
+  agencyId: uuid('agency_id'),
+  workspaceId: uuid('workspace_id'),
+  host: text('host').notNull(),
+  mailbox: text('mailbox'),
+  pageId: uuid('page_id'),
+  status: text('status', { enum: ['pending', 'active', 'failed', 'removing'] }).notNull().default('pending'),
+  providerId: text('provider_id'),
+  records: jsonb('records').$type<{ type: 'CNAME' | 'TXT'; name: string; value: string }[]>().notNull().default([]),
+  problem: text('problem'),
+  askedAt: ts('asked_at').notNull().defaultNow(),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'domains_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('cascade'),
+  foreignKey({ name: 'domains_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  foreignKey({ name: 'fk_domains_page', columns: [t.workspaceId, t.pageId], foreignColumns: [landingPages.workspaceId, landingPages.id] }),
+  unique('uq_domains_ws_id').on(t.workspaceId, t.id),
+  uniqueIndex('uq_domains_host').on(t.host, sql`(kind = 'mail')`),
+  uniqueIndex('uq_domains_agency').on(t.agencyId, t.kind).where(sql`agency_id is not null`),
+  uniqueIndex('uq_domains_workspace').on(t.workspaceId).where(sql`workspace_id is not null`),
+  index('idx_domains_due').on(t.nextAt),
+  index('idx_domains_page').on(t.workspaceId, t.pageId).where(sql`page_id is not null`),
+  check('domains_kind_check', sql`kind = any (array['app', 'mail', 'site'])`),
+  check('domains_host_check', sql`host ~ '^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$' and char_length(host) <= 190`),
+  check('domains_mailbox_check', sql`mailbox ~ '^[a-z0-9]([a-z0-9._+-]{0,62}[a-z0-9])?$'`),
+  check('domains_status_check', sql`status = any (array['pending', 'active', 'failed', 'removing'])`),
+  check('domains_provider_id_check', sql`provider_id <> '' and char_length(provider_id) <= 200`),
+  check('domains_records_check', sql`jsonb_typeof(records) = 'array' and char_length(records::text) <= 4000`),
+  check('domains_problem_check', sql`problem <> '' and char_length(problem) <= 300`),
+  check('ck_domains_owner', sql`(kind = 'site') = (workspace_id is not null) and (kind = 'site') = (agency_id is null)`),
+  check('ck_domains_mailbox', sql`(kind = 'mail') = (mailbox is not null)`),
+  check('ck_domains_page', sql`page_id is null or kind = 'site'`),
+]);
+
 export const tables = {
+  brands, domains,
   aiSettings, aiUses,
   campaigns, campaignPeople, campaignSends,
   smsSenders, smsTemplates, smsMessages,

@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -62,6 +62,8 @@ export const me = z.object({
   mfaSetupRequired: z.boolean(),
   /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
   confirmEmail: z.boolean(),
+  /** The agency's own name and look, in place of ours. */
+  brand: z.nullable(z.object({ name: z.string(), color: z.nullable(z.string()), /** There is one, at /brand/logo of the web app. */ logo: z.boolean() })),
   /** This workspace runs the product: its owners and admins see how it is used. */
   operator: z.boolean(),
   /** One of the people of the agency this workspace belongs to. */
@@ -1354,13 +1356,14 @@ const isSmallPng = (url: string): boolean => {
     return n(16) >= 1 && n(16) <= 1200 && n(20) >= 1 && n(20) <= 1200;
   } catch { return false; }
 };
+const logo = z.nullable(z.string().check(z.maxLength(MAX_LOGO_CHARS, 'This logo is too detailed. Use a simpler or smaller picture.'), z.regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, 'Use a picture as the logo'), z.refine(isSmallPng, 'Use a picture as the logo')));
 const blank = (max: number) => z.nullable(z.pipe(z.string().check(z.trim(), z.maxLength(max, `Keep it under ${max} characters`)), z.transform((v) => v || null)));
 export const documentSettingsInput = z.strictObject({
   /** The revision being edited; 0 while nothing was saved yet. */
   expectedRevision: z.int().check(z.minimum(0)),
   template: z.enum(DOCUMENT_TEMPLATES),
   color: z.string().check(z.regex(/^#[0-9a-f]{6}$/, 'Pick a colour')),
-  logo: z.nullable(z.string().check(z.maxLength(MAX_LOGO_CHARS, 'This logo is too detailed. Use a simpler or smaller picture.'), z.regex(/^data:image\/png;base64,[A-Za-z0-9+/]+={0,2}$/, 'Use a picture as the logo'), z.refine(isSmallPng, 'Use a picture as the logo'))),
+  logo,
   invoiceTerms: blank(5000), proposalTerms: blank(5000), bankDetails: blank(1000),
 });
 export type DocumentSettingsInput = z.infer<typeof documentSettingsInput>;
@@ -2483,7 +2486,7 @@ export const updateGoogleInput = z.strictObject({ calendar: z.optional(z.literal
   .check(z.refine((v) => Object.keys(v).length > 0, 'Nothing to change'));
 export type UpdateGoogleInput = z.infer<typeof updateGoogleInput>;
 /** What Google sends back in the address. */
-export const finishGoogleInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), state: z.string().check(z.regex(/^\d{13}\.(?:c|m|cm)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Connect again.')) });
+export const finishGoogleInput = z.strictObject({ code: z.string().check(z.minLength(1), z.maxLength(2000)), state: z.string().check(z.regex(/^\d{13}\.(?:c|m|cm)\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?:\.[A-Za-z0-9_-]{4,260})?$/, 'This link is incomplete. Connect again.')) });
 export type FinishGoogleInput = z.infer<typeof finishGoogleInput>;
 
 // Agency mode --------------------------------------------------------------------------
@@ -2763,3 +2766,53 @@ export type SaveWalletLimitsInput = z.infer<typeof saveWalletLimitsInput>;
 export type WalletLimitsInput = z.infer<typeof walletLimitsInput>;
 export const billingListQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))) });
 export type BillingListQuery = z.infer<typeof billingListQuery>;
+
+// White-label and custom domains ----------------------------------------------
+
+/** What a page shows in place of our own name and look. No colour or logo: only the name changes. */
+export interface Brand { name: string; color: string | null; logo: string | null }
+export const saveBrandInput = z.strictObject({
+  /** The revision being edited; 0 while nothing was saved yet. */
+  expectedRevision: z.int().check(z.minimum(0)),
+  name: z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(60, 'Keep the name under 60 characters'), z.regex(/^[^\p{Cc}]*$/u, 'Keep the name on one line')),
+  color: z.string().check(z.regex(/^#[0-9a-f]{6}$/, 'Pick a colour')),
+  logo,
+});
+export type SaveBrandInput = z.infer<typeof saveBrandInput>;
+export const removeBrandQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(1)) });
+export type RemoveBrandQuery = z.infer<typeof removeBrandQuery>;
+
+/** `shop.example.in`: no https, path or port. People paste whole addresses, so those are cut off. */
+const host = z.pipe(
+  z.string().check(z.maxLength(500)),
+  z.pipe(z.transform((v: string) => v.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/?#].*$/, '').replace(/:\d+$/, '').replace(/\.$/, '')),
+    z.string().check(z.maxLength(190, 'This domain is too long'), z.regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$/, 'Enter a domain like app.example.com'))),
+);
+const mailbox = z.string().check(z.trim(), z.toLowerCase(), z.regex(/^[a-z0-9](?:[a-z0-9._+-]{0,62}[a-z0-9])?$/, 'Enter the part before the @, like hello'));
+/** `app`: the agency's address for the app; `mail`: where its email comes from; `site`: a workspace's landing pages. */
+export const addDomainInput = z.strictObject({ id: v7Id, kind: z.enum(['app', 'mail', 'site']), host, mailbox: z.optional(mailbox), pageId: z.optional(z.nullable(v7Id)) }).check(
+  z.refine((v) => (v.kind === 'mail') === (v.mailbox !== undefined), { error: 'Enter the part before the @', path: ['mailbox'] }),
+  z.refine((v) => v.kind === 'site' || !v.pageId, { error: 'Only a site has a first page', path: ['pageId'] }));
+export type AddDomainInput = z.infer<typeof addDomainInput>;
+export const setDomainInput = z.strictObject({ mailbox: z.optional(mailbox), pageId: z.optional(z.nullable(v7Id)), /** What the screen showed. */ was: z.nullable(z.string().check(z.maxLength(64))) })
+  .check(z.refine((v) => (v.mailbox === undefined) !== (v.pageId === undefined), 'Nothing to change'));
+export type SetDomainInput = z.infer<typeof setDomainInput>;
+export interface Domain {
+  id: string; kind: 'app' | 'mail' | 'site'; host: string; mailbox: string | null; pageId: string | null;
+  /** `failed`: given up or refused; `removing`: out of use, its name is free in a minute. */
+  status: 'pending' | 'active' | 'failed' | 'removing';
+  /** To add at the domain's DNS; for mail, Amazon's follow once it has said which. */
+  records: { type: 'CNAME' | 'TXT'; name: string; value: string }[];
+  problem: string | null;
+}
+export interface SiteDomain { on: boolean; allowed: boolean; domain: Domain | null }
+export interface AgencyBrand {
+  brand: (Brand & { color: string; revision: number }) | null;
+  /** Their plan has it. */
+  allowed: boolean; webOn: boolean; mailOn: boolean; app: Domain | null; mail: Domain | null;
+}
+
+/** Asked by our web server: the customer's domain (none at our own address), and the id in the page's address. */
+export const hostQuery = z.strictObject({ host: z.optional(z.string().check(z.regex(/^[a-z0-9.-]{3,190}$/))), page: z.optional(z.uuid()) });
+export type HostQuery = z.infer<typeof hostQuery>;
+export interface HostPage { kind: 'own' | 'app' | 'site'; home: string | null; shows: boolean; brand: Brand | null }

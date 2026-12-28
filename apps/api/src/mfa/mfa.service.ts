@@ -30,7 +30,8 @@ export class MfaService {
       // Also resets the replay step, so a quick re-enrolment's first code works.
       const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_install_secret(${sealSecret(secret, this.config.MFA_ENCRYPTION_KEY)}) as ok`));
       if (!ok?.ok) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
-      const url = otpauthUrl(secret, u.email);
+      const [by] = rows<{ name: string | null }>(await tx.execute(sql`select my_brand() ->> 'name' as name`));
+      const url = otpauthUrl(secret, u.email, by?.name ?? undefined);
       return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
     });
   }

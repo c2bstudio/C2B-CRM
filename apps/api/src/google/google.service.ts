@@ -47,7 +47,7 @@ export class GoogleService {
   }
 
   /** Where to send the person. The state names this session, so nobody can finish it in another one. */
-  start(ctx: AuthContext, uses: StartGoogleInput): { url: string } {
+  async start(ctx: AuthContext, uses: StartGoogleInput): Promise<{ url: string }> {
     assertCan(ctx.role, 'google.connect');
     const { setup } = this.ready();
     const part = `${Date.now()}.${uses.calendar ? 'c' : ''}${uses.mail ? 'm' : ''}.${randomBytes(16).toString('base64url')}`;

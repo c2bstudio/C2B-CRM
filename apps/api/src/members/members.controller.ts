@@ -14,6 +14,7 @@ import { limitAuth, limitInvites } from '../auth/rate-limit.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta, sendSession } from '../auth/session-cookie.js';
 import { WebhooksService } from '../public-api/webhooks.service.js';
+import { askedHost } from '../brand/host.js';
 import { MembersService } from './members.service.js';
 
 const uuid = new IdPipe();
@@ -79,7 +80,7 @@ export class InvitationsController {
   @HttpCode(200)
   async preview(@Body(new ZodPipe(invitationTokenInput)) body: InvitationTokenInput, @Req() req: FastifyRequest): Promise<InvitationPreview> {
     await limitInvites(clientIp(req));
-    return this.members.preview(body.token);
+    return this.members.preview(body.token, askedHost(req));
   }
 
   @Post('accept')
