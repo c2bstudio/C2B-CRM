@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AiAnswer, AiSettings, AskAiInput } from '@c2b/schemas';
 import { api, ApiFailure } from './api';
 import { errorMessage } from './save';
+import { useSession } from './session';
 import { uuidv7 } from './uuid';
 
 type Question = AskAiInput extends infer Q ? Q extends { id: string } ? Omit<Q, 'id'> : never : never;
@@ -9,13 +10,18 @@ type Question = AskAiInput extends infer Q ? Q extends { id: string } ? Omit<Q, 
 /** Our server is done with the question. After anything else the same id is asked again, or it could be paid twice. */
 const OVER = new Set(['ai_down', 'ai_no_answer', 'ai_spent', 'id_taken']);
 
+/**
+ * Ids by person and question: an answer that got lost on its way, or came when nobody was looking any more, is asked for
+ * again under the same id, and paid once. Kept outside the screens, so leaving one and coming back does not pay twice.
+ */
+const lost = new Map<string, string>();
+
 /** The assistant for one screen. Show nothing where it is not `on`; its buttons wait while it is not `ready`. */
 export function useAssistant(canWrite: boolean) {
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [asking, setAsking] = useState<Question['kind'] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  /** Ids by question: an answer that got lost on its way is asked for again under the same id, and paid once. */
-  const lost = useRef(new Map<string, string>());
+  const { me } = useSession();
   const live = useRef(true);
   const looks = useRef(0);
   const look = useCallback(() => {
@@ -37,20 +43,21 @@ export function useAssistant(canWrite: boolean) {
 
   /** Null when there is no answer, or nobody waits for it any more. */
   async function ask(question: Question): Promise<AiAnswer | null> {
-    const key = JSON.stringify(question);
-    const id = lost.current.get(key) ?? uuidv7();
-    lost.current.set(key, id);
+    const key = JSON.stringify([me.user.id, question]);
+    const id = lost.get(key) ?? uuidv7();
+    lost.set(key, id);
     setAsking(question.kind);
     setError(null);
     try {
       const answer = await api<AiAnswer>('/v1/ai/ask', { method: 'POST', body: { ...question, id } });
-      lost.current.delete(key);
-      return live.current ? answer : null;
+      if (!live.current) return null;
+      lost.delete(key);
+      return answer;
     } catch (err) {
-      if (err instanceof ApiFailure && OVER.has(err.code)) lost.current.delete(key);
+      if (err instanceof ApiFailure && OVER.has(err.code)) lost.delete(key);
       if (live.current) {
         setError(errorMessage(err));
-        if (err instanceof ApiFailure && ['ai_down', 'ai_resting'].includes(err.code)) look();
+        look(); // it may be resting now, whatever this answer said
       }
       return null;
     } finally {

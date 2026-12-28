@@ -6,6 +6,7 @@ import type { AiAnswer } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { useAssistant } from '@/lib/ai';
+import { AssistantNote } from './assistant-note';
 import { formatMoney } from '@/lib/money';
 import { errorMessage } from '@/lib/save';
 
@@ -46,7 +47,7 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
           <Button variant="outline" disabled={busy || !ready} onClick={() => void sumUp()}><ListCollapse /> {asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
           {onScore && <Button variant="outline" disabled={busy || !ready} onClick={() => void judge()}><Gauge /> {asking === 'score' ? 'Reading…' : 'Suggest a score'}</Button>}
         </div>
-        {!ready && <p className="text-sm text-muted-foreground">It does not answer right now. The buttons work again by themselves.</p>}
+        <AssistantNote ready={ready} />
         {(failed ?? error) && <p role="alert" className="text-sm text-destructive">{failed ?? error}</p>}
         <div aria-live="polite" className="grid gap-4">
           {summary && <p className="rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}

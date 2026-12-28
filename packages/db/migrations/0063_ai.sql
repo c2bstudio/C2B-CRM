@@ -63,8 +63,8 @@ create function ai_used() returns integer
   as $$ select count(*)::int from ai_uses u where u.workspace_id = app_workspace_id() and app_role() is not null and u.status <> 'failed'
     and u.created_at >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata' $$;
 
-/** Pays for one answer. 'ok' and which try this is, or why not: 'off', 'limit', 'taken', 'busy', 'empty', 'capped'. */
-create function ai_begin(p_id uuid, p_kind text, p_about uuid, p_paise bigint, p_asked bytea, out said text, out attempt integer)
+/** Pays for one answer. 'ok' with the payment and which try this is, which ai_end() wants back, or why not: 'off', 'limit', 'taken', 'busy', 'empty', 'capped'. */
+create function ai_begin(p_id uuid, p_kind text, p_about uuid, p_paise bigint, p_asked bytea, out said text, out attempt integer, out charge uuid)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -72,7 +72,6 @@ declare
   ws uuid := app_workspace_id();
   s ai_settings;
   u ai_uses;
-  c uuid := gen_random_uuid();
 begin
   said := 'off';
   if app_role() is null or app_role() <> all (array['owner', 'admin', 'member']) then return; end if;
@@ -86,33 +85,38 @@ begin
     if u.workspace_id <> ws or u.user_id is distinct from app_actor_id() or u.kind <> p_kind or u.about_id <> p_about or u.asked is distinct from p_asked or u.status = 'failed' then return; end if;
     -- One that has run for longer than an answer can take was lost with its server.
     if u.running and u.started_at > now() - interval '3 minutes' then said := 'busy'; return; end if;
-    if u.tries >= 3 then return; end if;
+    -- Free again for a day, long before its record is cleared.
+    if u.tries >= 3 or u.created_at < now() - interval '1 day' then return; end if;
     -- One that is 'done' stays so: an answer was given, so a later try that fails gives nothing back.
-    update ai_uses x set tries = x.tries + 1, running = true, started_at = now() where x.id = p_id returning x.tries into attempt;
+    update ai_uses x set tries = x.tries + 1, running = true, started_at = now() where x.id = p_id returning x.tries, x.charge into attempt, charge;
     said := 'ok';
     return;
   end if;
   if ai_used() >= s.monthly_limit then said := 'limit'; return; end if;
-  said := wallet_spend(ws, 'ai', 1, p_paise, 'ai:' || c);
-  if said <> 'ok' then return; end if;
-  insert into ai_uses (id, workspace_id, user_id, kind, about_id, asked, charge) values (p_id, ws, app_actor_id(), p_kind, p_about, p_asked, c);
+  charge := gen_random_uuid();
+  said := wallet_spend(ws, 'ai', 1, p_paise, 'ai:' || charge);
+  if said <> 'ok' then charge := null; return; end if;
+  insert into ai_uses (id, workspace_id, user_id, kind, about_id, asked, charge) values (p_id, ws, app_actor_id(), p_kind, p_about, p_asked, charge);
   attempt := 1;
 end $$;
 
 /**
  * How a try ended. 'done': give the answer. 'failed': there is none, and the money went back. 'kept': no answer this time,
- * but it stays paid, so asking again is free. 'spent': the same, and it was the last free try. The person may have left meanwhile: the answer was still given.
+ * but it stays paid, so asking again is free.
+ * 'spent': the same, and it was the last free try.
+ * 'unknown': that payment is not here. The person may have left meanwhile: the answer was still given.
  */
-create function ai_end(p_id uuid, p_attempt integer, p_ok boolean) returns text
+create function ai_end(p_id uuid, p_charge uuid, p_attempt integer, p_ok boolean) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   u ai_uses;
 begin
-  select * into u from ai_uses x where x.id = p_id and x.workspace_id = app_workspace_id() and (x.user_id = app_actor_id() or x.user_id is null) for update;
+  select * into u from ai_uses x where x.id = p_id and x.charge = p_charge and x.workspace_id = app_workspace_id() and (x.user_id = app_actor_id() or x.user_id is null) for update;
+  if not found then return 'unknown'; end if;
   -- The sweep gave the money back already, so there is no answer to give.
-  if not found or u.status = 'failed' then return 'failed'; end if;
+  if u.status = 'failed' then return 'failed'; end if;
   if p_ok then
     update ai_uses x set status = 'done', running = x.running and x.tries <> p_attempt where x.id = p_id;
     return 'done';
@@ -171,5 +175,5 @@ begin
     execute format('alter function %s owner to auth_definer', f);
   end loop;
 end $$;
-grant execute on function ai_used(), ai_begin(uuid, text, uuid, bigint, bytea), ai_end(uuid, integer, boolean) to app_user;
+grant execute on function ai_used(), ai_begin(uuid, text, uuid, bigint, bytea), ai_end(uuid, uuid, integer, boolean) to app_user;
 grant execute on function ai_sweep() to job_runner;

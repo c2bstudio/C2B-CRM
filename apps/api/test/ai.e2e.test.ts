@@ -167,8 +167,8 @@ it('says so when a question that is paid for gets no answer the second time', as
 
 it('gives no answer that could not be written down', async () => {
   const id = newId();
-  await pg.exec('alter function ai_end(uuid, integer, boolean) rename to ai_end_away');
-  try { expect((await ask({ id })).json().error.code).toBe('ai_unsure'); } finally { await pg.exec('alter function ai_end_away(uuid, integer, boolean) rename to ai_end'); }
+  await pg.exec('alter function ai_end(uuid, uuid, integer, boolean) rename to ai_end_away');
+  try { expect((await ask({ id })).json().error.code).toBe('ai_unsure'); } finally { await pg.exec('alter function ai_end_away(uuid, uuid, integer, boolean) rename to ai_end'); }
   expect((await ask({ id })).json().error.code).toBe('ai_busy');
 });
 

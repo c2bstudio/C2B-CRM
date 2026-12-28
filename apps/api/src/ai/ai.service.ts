@@ -78,12 +78,12 @@ export class AiService {
     const { setup } = this;
     if (!setup) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
     if (Date.now() < this.restUntil) throw resting();
-    const { attempt, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number }> => {
+    const { attempt, charge, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number; charge: string }> => {
       const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary') : await this.record(tx, input.about, input.aboutId);
-      const [r] = rows<{ said: string; attempt: number }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
+      const [r] = rows<{ said: string; attempt: number; charge: string }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
       const why = WHY[r!.said];
       if (why) throw refuse(...why);
-      return { attempt: r!.attempt, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
+      return { attempt: r!.attempt, charge: r!.charge, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
     });
     // Outside the transaction: an answer takes seconds.
     let answer: AiAnswer | null = null;
@@ -100,7 +100,7 @@ export class AiService {
       if (outage) this.restUntil = Date.now() + REST;
     }
     // Written down before it is given: what is still open after ten minutes counts as lost, and is paid back.
-    const ended = await this.inTenant(ctx, async (tx) => rows<{ said: string }>(await tx.execute(sql`select ai_end(${input.id}::uuid, ${attempt}, ${answer !== null}) as said`))[0]!.said)
+    const ended = await this.inTenant(ctx, async (tx) => rows<{ said: string }>(await tx.execute(sql`select ai_end(${input.id}::uuid, ${charge}::uuid, ${attempt}, ${answer !== null}) as said`))[0]!.said)
       .catch(() => { this.log.error(`Request ${input.id} was not closed`); return 'unknown'; });
     if (ended === 'unknown') throw sorry('ai_unsure', 'The answer got lost at the last moment. Ask again in a few minutes: you do not pay twice.');
     if (ended === 'kept') throw sorry('ai_again', 'The assistant did not answer this time. You paid for this one already, so asking again costs nothing.');

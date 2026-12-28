@@ -8,6 +8,7 @@ import { Button } from '@c2b/ui/button';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { useAssistant } from '@/lib/ai';
+import { AssistantNote } from '../assistant-note';
 import { api, ApiFailure, create } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
@@ -306,7 +307,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       {assistant.on && (
         <div className="grid gap-2 border-b px-4 py-3">
           <Button type="button" size="sm" variant="outline" className="w-fit" disabled={!assistant.ready || assistant.asking !== null || messages.length === 0} onClick={() => void sumUp()}><ListCollapse /> {assistant.asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
-          {!assistant.ready && <p className="text-sm text-muted-foreground">The assistant does not answer right now. Its buttons work again by themselves.</p>}
+          <AssistantNote ready={assistant.ready} />
           <div role="status">{summary && <p className="max-h-60 overflow-y-auto rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}</div>
         </div>
       )}
@@ -402,7 +403,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
             {kind === 'reply' && assistant.on && messages.length > 0 && (
               <Button type="button" variant="outline" title="What you have written so far tells it what to say" disabled={busy || sending !== null || !assistant.ready || assistant.asking !== null || c.reply !== 'yes' || body.trim().length > 300} onClick={() => void draft(longest)}><Sparkles /> {assistant.asking === 'draft' ? 'Drafting…' : 'Draft an answer'}</Button>
             )}
-            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text</Button>}
+            {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy || replaced.length > longest} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text{replaced.length > longest && ` (over ${longest.toLocaleString('en-IN')} characters, too long for this message)`}</Button>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>
             <Button type="submit" className="ml-auto" disabled={busy || sending !== null || drafting || !body.trim() || (kind === 'reply' && (c.reply !== 'yes' || attached.some((f) => f.status !== 'ready')))}><Send /> {busy ? 'Saving…' : kind === 'reply' ? 'Send' : 'Add note'}</Button>
           </div>

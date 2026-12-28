@@ -19,7 +19,11 @@ const failsWith = (work: Promise<unknown>) => work.then(() => 'none', (err: { ca
 const about = newId();
 const begin = (id: string, over: { w?: typeof a; kind?: string; about?: string; actor?: string; asked?: number } = {}) =>
   as(over.w ?? a, async (tx) => ((await tx.execute(sql`select said as r from ai_begin(${id}::uuid, ${over.kind ?? 'draft'}, ${over.about ?? about}::uuid, 300, ${Buffer.alloc(32, over.asked ?? 1)})`)) as unknown as { rows: { r: string }[] }).rows[0]!.r, over.actor);
-const end = (id: string, ok: boolean, w = a, attempt = 1) => as(w, async (tx) => ((await tx.execute(sql`select ai_end(${id}::uuid, ${attempt}, ${ok}) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r);
+const charge = async (id: string) => (await all<{ charge: string }>('select charge from ai_uses where id = $1', [id]))[0]!.charge;
+const end = async (id: string, ok: boolean, w = a, attempt = 1, paid?: string) => {
+  const by = paid ?? (await charge(id));
+  return as(w, async (tx) => ((await tx.execute(sql`select ai_end(${id}::uuid, ${by}::uuid, ${attempt}, ${ok}) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r);
+};
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
 const status = async (id: string) => (await all<{ status: string }>('select status from ai_uses where id = $1', [id]))[0]?.status;
 
@@ -70,6 +74,14 @@ it('lets a try that was lost with its server be taken over, paid once', async ()
   expect([await balance(), await status(id)]).toEqual([1000, 'failed']);
 });
 
+it('gives an answer again for a day only', async () => {
+  const id = newId();
+  await begin(id);
+  await end(id, true);
+  await pg.query("update ai_uses set created_at = now() - interval '25 hours' where id = $1", [id]);
+  expect([await begin(id), await balance()]).toEqual(['taken', 700]);
+});
+
 it('keeps an answer paid when the person left meanwhile, and gives none that was paid back', async () => {
   const [left, late] = [newId(), newId()];
   await begin(left);
@@ -85,17 +97,20 @@ it('pays anew for an id whose record is gone, and gives back only that payment',
   const id = newId();
   await begin(id);
   await end(id, true);
+  const before = await charge(id);
   await pg.query("update ai_uses set created_at = now() - interval '14 months' where id = $1", [id]);
   await asJobRunner(db, (tx) => tx.execute(sql`select ai_sweep()`));
   expect(await status(id)).toBeUndefined();
   expect([await begin(id), await balance()]).toEqual(['ok', 400]);
+  // An end that comes late, of the use before it, does not close this one.
+  expect([await end(id, true, a, 1, before), await status(id)]).toEqual(['unknown', 'started']);
   expect([await end(id, false), await balance()]).toEqual(['failed', 700]);
 });
 
 it('gives the money back when there is no answer, once', async () => {
   const id = newId();
   await begin(id);
-  expect(await end(id, false, b)).toBe('failed'); // not theirs: nothing happens
+  expect(await end(id, false, b)).toBe('unknown'); // not theirs: nothing happens
   expect(await status(id)).toBe('started');
   await end(id, false);
   await end(id, false);
