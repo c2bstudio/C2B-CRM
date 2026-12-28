@@ -1,7 +1,7 @@
-import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, asWebhook, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
+  and, callProof, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, noteCall, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
   whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type MetaSetup, type Tx,
 } from '@c2b/db';
 import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
@@ -100,22 +100,25 @@ export class WhatsappService {
 
   async disconnect(ctx: AuthContext, numberId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'whatsapp.manage');
-    const access = await this.access(ctx).catch(() => null);
-    const { waba, calls } = await this.inTenant(ctx, async (tx) => {
-      const [gone] = await tx.delete(whatsappAccounts).where(eq(whatsappAccounts.numberId, numberId)).returning({ id: whatsappAccounts.id, wabaId: whatsappAccounts.wabaId });
-      if (!gone && (await tx.$count(whatsappAccounts))) throw refuse('stale', 'Another number was connected since you opened this page. Reload to see it.');
-      if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
-      return { waba: gone?.wabaId, calls: await callsOut(tx) };
-    });
-    await callsOver(this.db, ctx, calls);
-    if (!access || access.wabaId !== waba) return;
-    // Someone else is at this account: it stays subscribed, and what Meta tells of a number nobody has is dropped.
-    const free = await this.alone(ctx, access.wabaId);
-    if (!free) return;
+    const [now] = await this.inTenant(ctx, (tx) => tx.select({ numberId: whatsappAccounts.numberId, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts));
+    if (!now) return; // asked for twice
+    if (now.numberId !== numberId) throw changed();
+    // Not while it is being connected again: Meta would be changed for a number that is gone, or go on telling us of it.
+    const free = await this.alone(ctx, now.wabaId);
+    if (!free) throw busy();
     try {
-      // Not by any workspace, this one included: it may be connected again by now.
-      const [r] = await withoutTenant(this.db, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
-      if (r?.free) await whatsappForget(access.token, access.wabaId);
+      const access = await this.access(ctx).catch(() => null);
+      const calls = await this.inTenant(ctx, async (tx) => {
+        const [gone] = await tx.delete(whatsappAccounts).where(and(eq(whatsappAccounts.numberId, numberId), eq(whatsappAccounts.wabaId, now.wabaId))).returning({ id: whatsappAccounts.id });
+        if (!gone && (await tx.$count(whatsappAccounts))) throw changed();
+        if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
+        return callsOut(tx);
+      });
+      await callsOver(this.db, ctx, calls);
+      if (access?.wabaId !== now.wabaId) return;
+      // Not by any workspace: someone else at this account goes on being told, and what Meta tells of a number nobody has is dropped.
+      const [r] = await withoutTenant(this.db, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${now.wabaId}) as free`)));
+      if (r?.free) await whatsappForget(access.token, now.wabaId);
     } finally {
       await free();
     }
@@ -281,12 +284,12 @@ export class WhatsappService {
     return challenge;
   }
 
-  /** Meta told us something. It is only written down here; the worker reads it. */
+  /** Meta told us something. It is only written down here; the worker checks and reads it. */
   async receive(raw: Buffer | undefined, signature: unknown, body: unknown): Promise<void> {
-    const wanted = this.setup && raw && `sha256=${createHmac('sha256', this.setup.appSecret).update(raw).digest('hex')}`;
-    if (!wanted || typeof signature !== 'string' || !same(signature, wanted)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    const proof = this.setup && raw && callProof(this.setup.appSecret, raw);
+    if (!proof || typeof signature !== 'string' || !same(signature, `sha256=${proof}`)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     const { events, wabas } = splitWebhook(body);
-    if (events.length || wabas.length) await asWebhook(this.db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
+    if (events.length || wabas.length) await noteCall(this.db, 'meta', raw!, proof);
   }
 
   /** Runs a call to Meta, and puts what went wrong in words. */

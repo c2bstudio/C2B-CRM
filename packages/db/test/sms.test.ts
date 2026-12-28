@@ -3,8 +3,9 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { asJobRunner, asWebhook, withoutTenant, withTenant, type Db } from '../src/tenant.js';
-import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
+import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
+import { callProof, noteCall, readCalls } from '../src/provider-calls.js';
+import { readSmsReport, smsReportBody, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0061, against a stand-in MSG91.
@@ -37,7 +38,7 @@ const queue = async (over: { phone?: string; w?: typeof a; template?: string | n
 };
 const state = async (id: string) => (await all<{ status: string; error: string | null; tries: number }>('select status, error, tries from sms_messages where id = $1', [id]))[0]!;
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
-const told = (id: string, status: string, phone = ASHA, blocked = false) => asWebhook(db, (tx) => tx.execute(sql`select sms_told(${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
+const told = (id: string, status: string, phone = ASHA, blocked = false) => asJobRunner(db, (tx) => tx.execute(sql`select sms_told(${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -265,7 +266,7 @@ it('stops for people who said STOP, and for a text that was deleted', async () =
   await sendSms(db, setup, go);
   // Nothing a workspace's own request runs as may say what MSG91 says.
   await expect(withoutTenant(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`))).rejects.toThrow();
-  await asWebhook(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
+  await asJobRunner(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
   calls.length = 0;
   const id = await queue();
   const gone = await queue({ phone: '+919800000003', template: null });
@@ -293,11 +294,39 @@ it('keeps advertising to the daytime', async () => {
   expect(r!.service && r!.soon && Number(r!.hour) >= 10 && Number(r!.hour) < 21).toBe(true);
 });
 
+it('believes only what is signed with our key, in the worker, once', async () => {
+  const id = await queue();
+  await pg.query("update sms_messages set status = 'sent', sent_at = now() where id = $1", [id]);
+  const body = Buffer.from(JSON.stringify({ telNum: '919800000001', text: 'STOP' }));
+  const keys = { meta: null, msg91: reportKey };
+  const outs = async () => (await all("select from channel_consents where channel = 'sms' and state = 'out'")).length;
+  // What anyone with the API's login could write down.
+  await noteCall(db, 'msg91', body, callProof('another key', body));
+  await noteCall(db, 'meta', body, callProof(reportKey, body));
+  await noteCall(db, 'msg91', body, callProof(reportKey, body));
+  await expect(withoutTenant(db, (tx) => tx.execute(sql`select * from provider_calls`))).rejects.toThrow();
+  await expect(withoutTenant(db, (tx) => tx.execute(sql`select provider_done(${newId()}::uuid, 1)`))).rejects.toThrow();
+  await expect(readCalls(db, { meta: null, msg91: 'another key too' })).rejects.toThrow('not signed');
+  expect(await outs()).toBe(0);
+  // It waits for the next try, also when the key had not reached the worker yet.
+  expect(await readCalls(db, keys)).toBe(0);
+  await pg.exec("update provider_calls set next_at = now() - interval '1 second'");
+  await expect(readCalls(db, keys)).rejects.toThrow('not signed');
+  expect(await outs()).toBe(1);
+  expect(await all('select provider, lease from provider_calls order by provider')).toEqual([{ provider: 'meta', lease: 0 }, { provider: 'msg91', lease: 2 }]);
+  // Late alone drops nothing; failed again and again for days does.
+  await pg.exec("update provider_calls set next_at = now(), created_at = now() - interval '9 days', lease = case provider when 'msg91' then 8 else 0 end");
+  await readCalls(db, keys);
+  expect(await all('select provider from provider_calls')).toEqual([{ provider: 'meta' }]);
+  await pg.exec('delete from provider_calls');
+});
+
 it('reads reports only with our key', () => {
   const id = newId();
-  const report = (over: object) => readSmsReport(reportKey, { key: reportKey, telNum: '919800000001', CRQID: id, status: '1', ...over });
+  const report = (over: object) => { const told = smsReportBody(reportKey, { key: reportKey, telNum: '919800000001', CRQID: id, status: '1', ...over }); expect(String(told)).not.toContain(reportKey); return told && readSmsReport(JSON.parse(String(told))); };
   expect(report({ key: 'x' })).toBeNull();
-  expect(readSmsReport(reportKey, null)).toBeNull();
+  expect(smsReportBody(reportKey, null)).toBeNull();
+  expect(readSmsReport(null)).toEqual([]);
   expect(report({})).toEqual([{ kind: 'status', id, phone: ASHA, status: 'delivered', error: null, blocked: false }]);
   expect(report({ status: '2', failureReason: 'Absent' })).toMatchObject([{ status: 'failed', error: 'It was not delivered: Absent' }]);
   expect(report({ status: '17' })).toMatchObject([{ status: 'rejected', blocked: true }]);

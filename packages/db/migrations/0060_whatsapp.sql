@@ -8,19 +8,50 @@
 --  · Outside that only a template Meta approved, and only to someone who agreed
 --    or wrote to us first. Someone who said STOP gets nothing until they write again.
 --
--- What Meta tells us lands in channel_events and is read by the worker, so a
+-- What Meta tells us is checked by the worker, lands in channel_events and is read there, so a
 -- webhook that is replayed changes nothing.
 
--- What a provider tells the API is written as a role of its own: a request made for a workspace cannot do it.
-do $$
-begin
-  if not exists (select from pg_roles where rolname = 'webhook_caller') then
-    create role webhook_caller nologin;
-  end if;
-end $$;
-grant webhook_caller to crm_app;
-grant usage on schema public to webhook_caller;
+-- What Meta and MSG91 tell the API, word for word, with the proof that came along. Nothing comes of it until the
+-- worker has checked that proof, so the API's own login cannot say what a provider says. It has no workspace yet.
+create table provider_calls (
+  id         uuid primary key,
+  provider   text not null check (provider = any (array['meta', 'msg91'])),
+  body       bytea not null check (octet_length(body) >= 1 and octet_length(body) <= 1048576),
+  proof      text not null check (char_length(proof) = 64),
+  lease      integer not null default 0 check (lease >= 0),
+  next_at    timestamptz not null default now(),
+  created_at timestamptz not null default now()
+);
+create index idx_provider_calls_due on provider_calls (next_at);
+alter table provider_calls enable row level security;
+alter table provider_calls force row level security;
+grant select, insert, update, delete on provider_calls to auth_definer;
+create policy auth_definer_all on provider_calls to auth_definer using (true) with check (true);
 
+create function provider_told(p_provider text, p_body bytea, p_proof text) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ insert into provider_calls (id, provider, body, proof, created_at) values (gen_random_uuid(), p_provider, p_body, p_proof, clock_timestamp()) $$;
+
+/** The oldest that are due. One that failed again and again for three days is dropped; being late alone drops nothing. */
+create function provider_claim(p_providers text[], p_limit integer) returns table (id uuid, provider text, body bytea, proof text, at text, lease integer)
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+#variable_conflict use_column
+begin
+  delete from provider_calls c where c.next_at <= now() and c.lease >= 8 and c.created_at < now() - interval '3 days';
+  return query
+    with due as (
+      select c.id from provider_calls c where c.provider = any (p_providers) and c.next_at <= now() order by c.next_at limit least(p_limit, 20) for update skip locked
+    )
+    update provider_calls c set lease = c.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(c.lease, 8)))
+      from due where c.id = due.id returning c.id, c.provider, c.body, c.proof, to_char(c.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), c.lease;
+end $$;
+create function provider_done(p_id uuid, p_lease integer) returns boolean
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ with gone as (delete from provider_calls c where c.id = p_id and c.lease = p_lease returning 1) select exists (select from gone) $$;
 
 create table whatsapp_accounts (
   id           uuid primary key,
@@ -264,7 +295,7 @@ create function whatsapp_sync_soon() returns void
   $$;
 
 /** Meta told us something: [{number, key, payload}] about messages, and the accounts whose templates or standing changed. */
-create function whatsapp_received(p_events jsonb, p_wabas text[]) returns void
+create function whatsapp_received(p_events jsonb, p_wabas text[], p_at timestamptz) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -272,7 +303,7 @@ create function whatsapp_received(p_events jsonb, p_wabas text[]) returns void
     insert into channel_events (id, workspace_id, kind, key, payload)
       select gen_random_uuid(), a.workspace_id, 'whatsapp', e ->> 'key',
           -- The order they were told in: Meta's own times are whole seconds.
-          (e -> 'payload') || jsonb_build_object('number', e ->> 'number', 'seq', (extract(epoch from clock_timestamp()) * 1000000)::bigint + n)
+          (e -> 'payload') || jsonb_build_object('number', e ->> 'number', 'seq', (extract(epoch from p_at) * 1000000)::bigint + n)
         from jsonb_array_elements(p_events) with ordinality t (e, n)
         join whatsapp_accounts a on a.number_id = e ->> 'number' join workspaces w on w.id = a.workspace_id and w.deleted_at is null
       on conflict do nothing;
@@ -594,14 +625,14 @@ do $$
 declare
   f regprocedure;
   n text;
-  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold'];
+  app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold', 'provider_told'];
   own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
-    and p.proname = any (app || own || array['whatsapp_received', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
+    and p.proname = any (app || own || array['provider_claim', 'provider_done', 'whatsapp_received', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     continue when n = any (own);
-    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' when n = 'whatsapp_received' then 'webhook_caller' else 'job_runner' end);
+    execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' else 'job_runner' end);
   end loop;
 end $$;

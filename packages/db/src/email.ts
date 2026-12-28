@@ -144,7 +144,7 @@ export const sesId = (body: string): string | null => {
 /** Sends what is due, a batch at a time. Answers how many it tried. */
 export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): Promise<number> {
   await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
-  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10)`))) as unknown as { rows: Due[] };
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10, true)`))) as unknown as { rows: Due[] };
   let slow = false;
   await Promise.all(due.map(async (e) => {
     // Someone may have paused or stopped its campaign since it was taken, or unsubscribed.

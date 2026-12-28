@@ -203,7 +203,11 @@ it('holds back while hundreds wait to go out, and lets other emails go first', a
   await all(`insert into emails (id, workspace_id, kind, to_email, subject, content) values ($1, $2, 'password_reset', 'me@people.test', 'Reset', '{}')`, [newId(), a.workspaceId]);
   await all(`insert into emails (id, workspace_id, kind, to_email, subject, content, optional) values ($1, $2, 'campaign', 'late@people.test', 'New', '{}', true)`, [newId(), b.workspaceId]);
   await pg.exec('begin; set local role job_runner');
-  const got = await all<{ kind: string; workspace_id: string }>('select kind, workspace_id from email_claim(3)');
+  // A worker from before campaigns gets none: it would not look at a stop.
+  await pg.exec('savepoint old');
+  expect(await all('select kind from email_claim(3)')).toEqual([{ kind: 'password_reset' }]);
+  await pg.exec('rollback to old');
+  const got = await all<{ kind: string; workspace_id: string }>('select kind, workspace_id from email_claim(3, true)');
   await pg.exec('commit');
   expect(got.map((r) => r.kind).sort()).toEqual(['campaign', 'campaign', 'password_reset']);
   expect(got.filter((r) => r.kind === 'campaign' && r.workspace_id === b.workspaceId)).toHaveLength(1); // five hundred of another do not hold it up
@@ -318,7 +322,7 @@ it('keeps workspaces and roles apart, and the worker functions to the worker', a
 const worker = async <T>(q: string) => { await pg.exec('begin; set local role job_runner'); try { return await all<T>(q); } finally { await pg.exec('commit'); } };
 
 it('holds what is queued while paused, and cancels it once stopped', async () => {
-  const mails = () => worker<{ to_email: string }>('select to_email from email_claim(10)');
+  const mails = () => worker<{ to_email: string }>('select to_email from email_claim(10, true)');
   const texts = () => worker<{ id: string; lease: number }>('select id, lease from sms_claim(10)');
   const chats = () => worker<{ body: string; may: string }>('select body, may from whatsapp_out_claim(10)');
   const set = (id: string, status: 'paused' | 'running' | 'stopped') =>

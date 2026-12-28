@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { credentialsKey, newId, readWhatsapp, sendWhatsapp, type Db } from '@c2b/db';
+import { credentialsKey, newId, readCalls, readWhatsapp, sendWhatsapp, type Db } from '@c2b/db';
 import type { Consents, Conversation, ConversationPage, MessagePage, NotificationList, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -23,9 +23,11 @@ const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: obj
   app.inject({ method, url, payload: body, remoteAddress: `10.60.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const PASSWORD = 'long enough pass';
 const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@wa.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token as string;
-const hook = (body: object, secret = 'app-secret') => {
+const hook = async (body: object, secret = 'app-secret') => {
   const payload = JSON.stringify(body);
-  return app.inject({ method: 'POST', url: '/v1/webhooks/whatsapp', payload, headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}` } });
+  const said = await app.inject({ method: 'POST', url: '/v1/webhooks/whatsapp', payload, headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}` } });
+  await readCalls(db, { meta: 'app-secret', msg91: null });
+  return said;
 };
 const message = (id: string, body: string, from = PHONE.slice(1)) => ({ entry: [{ id: '2000001', changes: [{ field: 'messages', value: { metadata: { phone_number_id: '1000001' }, contacts: [{ wa_id: from, profile: { name: 'Asha R' } }], messages: [{ id, from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }] } }] }] });
 let trouble: Response | null = null;
@@ -252,7 +254,12 @@ it('disconnects', async () => {
   await pg.query('delete from account_calls');
   expect((await first).statusCode).toBe(204);
   expect(asked.at(-1)).not.toBe('DELETE 2000001/subscribed_apps');
-  expect(calls.rows).toHaveLength(1);
+  expect(calls.rows).toHaveLength(2); // and the hold on the account
+  // Not while it is being connected again.
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', waba_id, now() + interval '1 minute' from whatsapp_accounts");
+  expect((await call('DELETE', `/v1/whatsapp?numberId=${numberId}`)).json().error.code).toBe('whatsapp_busy');
+  expect((await call('GET', '/v1/whatsapp')).json().account).not.toBeNull();
+  await pg.query('delete from account_calls');
   await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
   let answered = false;
   const gone = call('DELETE', `/v1/whatsapp?numberId=${numberId}`).then((r) => { answered = true; return r.statusCode; });

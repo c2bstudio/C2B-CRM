@@ -361,7 +361,7 @@ begin
 end $$;
 
 /** Takes emails that are due and holds them for two minutes, so a worker that stops half way leaves them for the next. Sign-in emails first, then each workspace in turn. */
-create or replace function email_claim(p_limit integer)
+create function email_claim(p_limit integer, p_campaigns boolean)
   returns table (id uuid, workspace_id uuid, kind text, to_email text, subject text, content jsonb, optional boolean, attempt integer, business text, reply_to text)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -374,7 +374,7 @@ begin
     due := array(select x.id from emails x join (select q.id, q.kind = any (array['password_reset', 'verify_email']) as first, row_number() over (partition by q.workspace_id order by q.next_at) as turn
         from emails q where q.status = 'pending' and (q.kind = 'campaign') = false and q.next_at <= now()) w on w.id = x.id
       where x.status = 'pending' and x.next_at <= now() order by w.first desc, w.turn, x.next_at limit least(p_limit, 100) for update of x skip locked);
-    if cardinality(due) < least(p_limit, 100) then
+    if p_campaigns and cardinality(due) < least(p_limit, 100) then
       due := due || array(select x.id from emails x join (select q.id, q.kind = any (array['password_reset', 'verify_email']) as first, row_number() over (partition by q.workspace_id order by q.next_at) as turn
         from emails q where q.status = 'pending' and (q.kind = 'campaign') = true and q.next_at <= now()
           and campaign_state(q.workspace_id, q.id) is distinct from 'paused') w on w.id = x.id
@@ -390,6 +390,12 @@ begin
     exit when found;
   end loop;
 end $$;
+-- A worker from before campaigns asks this way. It gets none of them, as it would not look at a pause or a stop before sending.
+create or replace function email_claim(p_limit integer)
+  returns table (id uuid, workspace_id uuid, kind text, to_email text, subject text, content jsonb, optional boolean, attempt integer, business text, reply_to text)
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$ select c.id, c.workspace_id, c.kind, c.to_email, c.subject, c.content, c.optional, c.attempt, c.business, c.reply_to from email_claim(p_limit, false) c $$;
 
 /** Notes how a try went. A final refusal is not tried again; the rest go on for about nine hours. Too many at once is no try at all. */
 create or replace function email_finish(p_id uuid, p_attempt integer, p_provider text, p_error text, p_final boolean) returns void
@@ -454,7 +460,7 @@ end $$;
 do $$
 declare f regprocedure;
 begin
-  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt', 'sms_may', 'sms_settle', 'email_may']) loop
+  for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (array['campaign_claim', 'campaign_release', 'campaign_halt', 'sms_may', 'sms_settle', 'email_may', 'email_claim']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     execute format('grant execute on function %s to job_runner', f);

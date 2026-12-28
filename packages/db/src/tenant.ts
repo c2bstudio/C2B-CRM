@@ -79,17 +79,6 @@ export async function asJobRunner<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promis
 }
 
 /**
- * For what a provider's webhook tells us, once its signature or key was checked. The role reads no table either,
- * and a request made for a workspace cannot take its place.
- */
-export async function asWebhook<T>(db: Db, fn: (tx: Tx) => Promise<T>): Promise<T> {
-  return db.transaction(async (tx) => {
-    await tx.execute(sql`select set_config('role', 'webhook_caller', true)${traceTag()}`);
-    return fn(tx);
-  });
-}
-
-/**
  * Inside withoutTenant(), once the workspace is known (an invitation was
  * accepted, a session moved): limits the rest of the transaction to it, so
  * the auth step and its audit record commit or roll back together.

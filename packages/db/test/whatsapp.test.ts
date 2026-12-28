@@ -5,10 +5,11 @@ import { beforeAll, beforeEach, expect, it } from 'vitest';
 import type { PGlite } from '@electric-sql/pglite';
 import { contacts, whatsappAccounts, whatsappTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
-import { asJobRunner, asWebhook, withTenant, type Db } from '../src/tenant.js';
+import { asJobRunner, withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { storageSetup } from '../src/storage.js';
-import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
+import { callProof, noteCall, readCalls } from '../src/provider-calls.js';
+import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0060, against a stand-in Meta.
@@ -63,8 +64,9 @@ const setup: WhatsappSetup = { key: KEY, go, storage: storageSetup({ S3_BUCKET: 
 
 const hook = (value: object) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages', value: { metadata: { phone_number_id: NUMBER }, contacts: [{ wa_id: ASHA, profile: { name: 'Asha R' } }], ...value } }] }] });
 const told = async (body: object) => {
-  const { events, wabas } = splitWebhook(body);
-  await asWebhook(db, (tx) => tx.execute(sql`select whatsapp_received(${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
+  const raw = Buffer.from(JSON.stringify(body));
+  await noteCall(db, 'meta', raw, callProof('app-secret', raw));
+  await readCalls(db, { meta: 'app-secret', msg91: null });
 };
 const read = async () => { await pg.query("update channel_events set next_at = now() - interval '1 second'"); return readWhatsapp(db, setup); };
 let n = 0;
@@ -563,6 +565,13 @@ it('lets one at a time change an account at Meta that several workspaces use', a
   await give(theirs!, b);
   await give((await take())!);
   expect(await all("select from account_calls where kind = 'waba'")).toEqual([]);
+});
+
+it('takes a message with characters the database cannot keep', async () => {
+  await connect();
+  await wrote({ text: { body: 'Hi\u0000 there\ud83d' } });
+  expect((await conv()).preview).toBe('Hi there');
+  expect(await all('select from provider_calls')).toEqual([]);
 });
 
 it('does not let a message to the number before open the 24 hours for the new one', async () => {

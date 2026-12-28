@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, callKeys, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readCalls, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -143,6 +143,15 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Checks and reads what Meta and MSG91 told the API.
+    name: 'calls.read',
+    cron: '* * * * *',
+    async run(db) {
+      const keys = callKeys();
+      return keys.meta || keys.msg91 ? `read ${await forMostOfAMinute(() => readCalls(db, keys))} calls` : 'neither WhatsApp nor SMS is set up';
+    },
+  },
+  {
     // Reads what Meta told us. Sending is a job of its own, so neither waits for the other.
     name: 'whatsapp.read',
     cron: '* * * * *',
@@ -174,8 +183,9 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '* * * * *',
     async run(db) {
       const setup = smsSetup();
+      const keys = callKeys(); // a STOP that is waiting comes before what is sent
       if (!setup) await settleSms(db); // what was paid is still owed back
-      return setup ? `tried ${await forMostOfAMinute(() => sendSms(db, setup))} SMS` : 'SMS is not set up';
+      return setup ? `tried ${await forMostOfAMinute(async () => (await readCalls(db, keys)) + (await sendSms(db, setup)))} SMS` : 'SMS is not set up';
     },
   },
   {

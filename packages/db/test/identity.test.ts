@@ -147,9 +147,8 @@ describe('connection safety check (audit finding 6)', () => {
 });
 
 it('lets only the worker do work across workspaces', async () => {
-  const { rows: [r] } = await pg.query(`select pg_has_role('crm_app', 'job_runner', 'member') as app, pg_has_role('crm_worker', 'job_runner', 'member') as worker,
-    pg_has_role('crm_app', 'webhook_caller', 'member') as told, pg_has_role('app_user', 'webhook_caller', 'member') as request`);
-  expect(r).toEqual({ app: false, worker: true, told: true, request: false });
+  const { rows: [r] } = await pg.query(`select pg_has_role('crm_app', 'job_runner', 'member') as app, pg_has_role('crm_worker', 'job_runner', 'member') as worker`);
+  expect(r).toEqual({ app: false, worker: true });
 });
 
 it('gives the worker an empty queue of its own and leaves the old worker its own', async () => {

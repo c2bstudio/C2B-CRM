@@ -2418,6 +2418,23 @@ export const mailIntake = pgTable('mail_intake', {
   check('mail_intake_object_check', sql`char_length(object) >= 1 and char_length(object) <= 1024`),
 ]);
 
+/** What Meta and MSG91 told the API, until the worker has checked and read it. */
+export const providerCalls = pgTable('provider_calls', {
+  id: uuid('id').primaryKey(),
+  provider: text('provider', { enum: ['meta', 'msg91'] }).notNull(),
+  body: bytea('body').notNull(),
+  proof: text('proof').notNull(),
+  lease: integer('lease').notNull().default(0),
+  nextAt: ts('next_at').notNull().defaultNow(),
+  createdAt: created(),
+}, (t) => [
+  check('provider_calls_provider_check', sql`provider = any (array['meta', 'msg91'])`),
+  check('provider_calls_body_check', sql`octet_length(body) >= 1 and octet_length(body) <= 1048576`),
+  check('provider_calls_proof_check', sql`char_length(proof) = 64`),
+  check('provider_calls_lease_check', sql`lease >= 0`),
+  index('idx_provider_calls_due').on(t.nextAt),
+]);
+
 /** News from other services that the worker still has to read. */
 export const channelEvents = pgTable('channel_events', {
   id: uuid('id').primaryKey(),
@@ -2732,7 +2749,7 @@ export const tables = {
   campaigns, campaignPeople, campaignSends,
   smsSenders, smsTemplates, smsMessages,
   whatsappAccounts, whatsappTemplates, channelConsents,
-  mailAddresses, savedReplies, channelEvents, mailIntake,
+  mailAddresses, savedReplies, channelEvents, mailIntake, providerCalls,
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
