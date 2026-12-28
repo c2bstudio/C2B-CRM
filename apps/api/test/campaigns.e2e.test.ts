@@ -107,6 +107,20 @@ it('refuses to start what could not be sent', async () => {
   expect((await Promise.all([act(c, 'start'), act(c, 'start')])).map((r) => r.statusCode).sort()).toEqual([200, 409]);
 });
 
+it('lets only those who run campaigns send again what a stop held back', async () => {
+  const c = await make({ steps: [mail] });
+  const [conversation, message] = [newId(), newId()];
+  const ws = (await pg.query<{ w: string }>('select workspace_id as w from campaigns where id = $1', [c.id])).rows[0]!.w;
+  await pg.query(`insert into conversations (id, workspace_id, channel, phone, status, answer_until) values ($1, $2, 'whatsapp', '+919800000071', 'pending', now() + interval '1 hour')`, [conversation, ws]);
+  await pg.query(`insert into messages (id, workspace_id, conversation_id, direction, body, delivery, error) values ($1, $2, $3, 'out', 'Hello', 'failed', 'Its campaign was stopped, or the contact was deleted.')`, [message, ws, conversation]);
+  await pg.query(`insert into campaign_sends (id, workspace_id, campaign_id, contact_id, step, address, message_id) select gen_random_uuid(), $1, $2, id, 0, '+919800000071', $3 from contacts where workspace_id = $1 limit 1`, [ws, c.id, message]);
+  await pg.query("update campaigns set status = 'stopped', starts_at = now(), started_at = now(), finished_at = now() where id = $1", [c.id]);
+  const again = (token?: string) => call('POST', `/v1/inbox/${conversation}/messages/${message}/retry`, undefined, token);
+  expect((await again(member)).statusCode).toBe(403);
+  // No number is connected here, which is the next thing an owner hears.
+  expect((await again()).json().error.code).toBe('cannot_reply');
+});
+
 it('goes on after a pause when only what is queued is left, whatever became of its texts', async () => {
   const c = await make({ steps: [mail] });
   await act(c, 'start');

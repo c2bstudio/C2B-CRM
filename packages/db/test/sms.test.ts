@@ -150,6 +150,7 @@ it('never sends again what a stopped worker may have sent, and waits when our ac
   const id = await queue();
   const before = await balance();
   await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(1)`));
+  await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${id}::uuid, 1)`));
   await pg.query('update sms_messages set next_at = now()');
   await sendSms(db, setup, go);
   expect(calls).toEqual([]);
@@ -171,6 +172,14 @@ it('never sends again what a stopped worker may have sent, and waits when our ac
   await pg.query('update sms_messages set next_at = now()');
   await sendSms(db, setup, go);
   expect((await state(other)).status).toBe('sent');
+});
+
+it('sends what a worker took but stopped before it asked MSG91', async () => {
+  const id = await queue();
+  await asJobRunner(db, (tx) => tx.execute(sql`select * from sms_claim(1)`));
+  await pg.query('update sms_messages set next_at = now()');
+  await sendSms(db, setup, go);
+  expect(await state(id)).toMatchObject({ status: 'sent', tries: 2 });
 });
 
 it('sends once, and follows the reports', async () => {

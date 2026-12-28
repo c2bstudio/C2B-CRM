@@ -203,28 +203,55 @@ create or replace function sms_claim(p_limit integer) returns table (id uuid, tr
         and (sms_time('promotional') <= now() or not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id and t.kind = 'promotional'))
       order by m.next_at limit least(p_limit, 200) for update skip locked
     ), held as (
-      update sms_messages m set tries = m.tries + 1, held = true, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*, due.held as cut_off
+      update sms_messages m set tries = m.tries + 1, next_at = now() + interval '5 minutes' from due where m.id = due.id returning m.*, due.held as cut_off
     )
     select h.id, h.tries, h.phone, h.params, t.provider_id,
         case when h.cut_off then 'unsure' else 'yes' end
       from held h left join sms_templates t on t.workspace_id = h.workspace_id and t.id = h.template_id
   $$;
 
-/** Whether one that was taken may go, asked right before MSG91 is. 'paused' waits. */
+/** Whether one that was taken may go, asked right before MSG91 is. From a yes on it counts as maybe sent. 'paused' is let go of, and that was no try. */
 create function sms_may(p_id uuid, p_tries integer) returns text
-  language sql stable security definer
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
+declare
+  may text;
+begin
+  perform from sms_messages m where m.id = p_id for update;
     select coalesce((select case when m.status <> 'queued' or m.tries <> p_tries or m.next_at <= now() then 'gone' when campaign_state(m.workspace_id, m.id) = 'stopped' then 'halted'
         when exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then 'stopped'
         when not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id) or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then 'gone'
-        when campaign_state(m.workspace_id, m.id) = 'paused' then 'paused' else 'yes' end from sms_messages m where m.id = p_id), 'gone')
-  $$;
-/** Whether an email of a campaign that was taken may still go. When not, the next look puts it right. */
-create function email_may(p_id uuid) returns boolean
-  language sql stable security definer
+        when campaign_state(m.workspace_id, m.id) = 'paused' then 'paused' else 'yes' end from sms_messages m where m.id = p_id), 'gone') into may;
+  if may = 'yes' then update sms_messages m set held = true where m.id = p_id; end if;
+  if may = 'paused' then update sms_messages m set tries = m.tries - 1, next_at = now() where m.id = p_id; end if;
+  return may;
+end $$;
+/** Whether an email of a campaign that was taken may still go. When not, it is let go of, and that was no try: the next look says what becomes of it. */
+create function email_may(p_id uuid, p_attempt integer) returns boolean
+  language plpgsql volatile security definer
   set search_path = public, pg_temp
-  as $$ select coalesce((select coalesce(campaign_state(e.workspace_id, e.id), '') <> all (array['paused', 'stopped']) from emails e where e.id = p_id and e.status = 'pending'), false) $$;
+  as $$
+declare
+  e emails;
+begin
+  select * into e from emails x where x.id = p_id and x.status = 'pending' and x.attempts = p_attempt for update;
+  if not found then return false; end if;
+  if coalesce(campaign_state(e.workspace_id, e.id), '') <> all (array['paused', 'stopped']) and not email_stopped(e.workspace_id, e.to_email, e.optional) then return true; end if;
+  update emails x set attempts = x.attempts - 1, next_at = now() where x.id = p_id;
+  return false;
+end $$;
+/** Whether a message is from a campaign that was stopped. Holds the campaign, so it is not stopped right after. */
+create function campaign_stopped(p_message uuid) returns boolean
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    select coalesce((select k.status = 'stopped' from campaigns k where app_role() is not null and k.workspace_id = app_workspace_id()
+      and k.id = (select s.campaign_id from campaign_sends s where s.workspace_id = app_workspace_id() and s.message_id = p_message) for share), false)
+  $$;
+revoke all on function campaign_stopped(uuid) from public;
+alter function campaign_stopped(uuid) owner to auth_definer;
+grant execute on function campaign_stopped(uuid) to app_user;
 
 create or replace function whatsapp_out_claim(p_limit integer) returns table (id uuid, workspace_id uuid, lease integer, body text, template jsonb, phone text, account_id uuid, number_id text, secret bytea,
     may text, wanted integer, files jsonb)
@@ -282,7 +309,14 @@ begin
   -- One that someone tried again by hand later than the stop goes.
   if exists (select from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
       join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
-      where m.id = p_id and (p.deleted_at is not null or k.status = 'paused' or k.status = 'stopped' and k.finished_at >= m.next_at - interval '15 minutes 5 seconds')) then
+      where m.id = p_id and m.lease = p_lease and p.deleted_at is null and k.status = 'paused') then
+    -- Let go of, and that was no try. It waits until the campaign goes on.
+    update messages m set sending = false, lease = m.lease + 1, next_at = now() where m.id = p_id;
+    return 'no';
+  end if;
+  if exists (select from messages m join campaign_sends s on s.workspace_id = m.workspace_id and s.message_id = m.id join campaigns k on k.workspace_id = s.workspace_id and k.id = s.campaign_id
+      join contacts p on p.workspace_id = s.workspace_id and p.id = s.contact_id
+      where m.id = p_id and (p.deleted_at is not null or k.status = 'stopped' and k.finished_at >= m.next_at - interval '15 minutes 5 seconds')) then
     return 'no';
   end if;
   perform account_call(a.workspace_id, a.id, p_id, 'whatsapp', p_lease::text);

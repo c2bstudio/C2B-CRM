@@ -213,7 +213,7 @@ create function whatsapp_waba_give(p_id uuid) returns void
   set search_path = public, pg_temp
   as $$ delete from account_calls c where c.id = p_id and c.kind = 'waba' and c.workspace_id = app_workspace_id() $$;
 
-/** Whether no other workspace has a number in this account at Meta. */
+/** Whether no other workspace has a number in this account at Meta; asked outside a workspace, whether none has. */
 create function whatsapp_waba_free(p_waba text) returns boolean
   language sql stable security definer
   set search_path = public, pg_temp

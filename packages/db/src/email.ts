@@ -147,8 +147,8 @@ export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): P
   const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10)`))) as unknown as { rows: Due[] };
   let slow = false;
   await Promise.all(due.map(async (e) => {
-    // Someone may have paused or stopped its campaign since it was taken.
-    if (e.kind === 'campaign' && !((await asJobRunner(db, (tx) => tx.execute(sql`select email_may(${e.id}::uuid) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok) return;
+    // Someone may have paused or stopped its campaign since it was taken, or unsubscribed.
+    if (e.kind === 'campaign' && !((await asJobRunner(db, (tx) => tx.execute(sql`select email_may(${e.id}::uuid, ${e.attempt}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok) return;
     const { id, error, final } = await sendEmail(setup, e, post);
     await asJobRunner(db, (tx) => tx.execute(sql`select email_finish(${e.id}::uuid, ${e.attempt}, ${id}, ${error}, ${final})`));
     slow ||= error === 'ses 429';

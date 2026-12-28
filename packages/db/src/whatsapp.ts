@@ -79,8 +79,8 @@ interface NumberSaid { id?: string; display_phone_number?: string; verified_name
 const NUMBER_FIELDS = 'id,display_phone_number,verified_name,quality_rating';
 
 export interface WhatsappGrant { token: string; pin: string; phone: string; name: string }
-/** Trades the code of the sign-up window for a token, and gets the number ready. Null when the code or the number is not one we may use. */
-export async function whatsappConnect(setup: MetaSetup, code: string, wabaId: string, numberId: string, go: typeof fetch = fetch): Promise<WhatsappGrant | null> {
+/** Trades the code of the sign-up window for a token, and gets the number ready. Null when the code or the number is not one we may use. `alone` is asked once they are known to be theirs, before anything is changed there. */
+export async function whatsappConnect(setup: MetaSetup, code: string, wabaId: string, numberId: string, alone: () => Promise<boolean>, go: typeof fetch = fetch): Promise<WhatsappGrant | 'busy' | null> {
   let token: unknown;
   try {
     token = (await graph('', 'POST', 'oauth/access_token', { client_id: setup.appId, client_secret: setup.appSecret, grant_type: 'authorization_code', code }, go)).access_token;
@@ -94,6 +94,7 @@ export async function whatsappConnect(setup: MetaSetup, code: string, wabaId: st
   const number = numbers.find((n) => n.id === numberId);
   const phone = e164(number?.display_phone_number);
   if (!number || !phone) return null;
+  if (!(await alone())) return 'busy';
   await graph(token, 'POST', `${wabaId}/subscribed_apps`, {}, go);
   const pin = String(randomInt(1_000_000)).padStart(6, '0');
   const register = () => graph(token, 'POST', `${numberId}/register`, { messaging_product: 'whatsapp', pin }, go, 30_000);

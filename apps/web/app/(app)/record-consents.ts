@@ -14,10 +14,12 @@ export function useConsents<T>(channel: 'whatsapp' | 'sms', entity: 'contact' | 
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const writing = useRef(false);
+  const missed = useRef(false);
   const gen = useRef(0);
   const url = `/v1/consents/${entity}/${recordId}`;
   const load = useCallback(async () => {
-    if (writing.current) return; // its answer is newer than what we would read now
+    // Its answer is newer than what we would read now. Once it is there we look, as the number may be another one.
+    if (writing.current) { missed.current = true; return; }
     const g = ++gen.current;
     try {
       const on = await check();
@@ -48,7 +50,11 @@ export function useConsents<T>(channel: 'whatsapp' | 'sms', entity: 'contact' | 
     } catch (err) {
       writing.current = false;
       if (g === gen.current) { setError(errorMessage(err)); await load(); } // they may have said something since
-    } finally { writing.current = false; setBusy(false); }
+    } finally {
+      writing.current = false;
+      setBusy(false);
+      if (missed.current) { missed.current = false; void load(); }
+    }
   }
   /** Someone changed the number since this page was opened: nothing is noted or sent until it is on the screen. */
   const moved = got !== null && got.consents.phone !== phone;

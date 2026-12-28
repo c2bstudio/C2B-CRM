@@ -102,10 +102,11 @@ it('connects a number only with a code and ids that belong together', async () =
   expect(metaSetup({})).toBeNull();
   expect(() => metaSetup({ META_APP_ID: '1' })).toThrow('META_APP_SECRET');
   const meta = metaSetup({ META_APP_ID: '1', META_APP_SECRET: 's', WHATSAPP_CONFIG_ID: 'c', WHATSAPP_VERIFY_TOKEN: 'v' })!;
-  expect(await whatsappConnect(meta, 'bad', WABA, NUMBER, go)).toBeNull();
-  expect(await whatsappConnect(meta, 'good', WABA, '9999999', go)).toBeNull();
+  const free = async () => true;
+  expect(await whatsappConnect(meta, 'bad', WABA, NUMBER, free, go)).toBeNull();
+  expect(await whatsappConnect(meta, 'good', WABA, '9999999', free, go)).toBeNull();
   expect(calls.some((c) => c.path.endsWith('/register'))).toBe(false);
-  expect(await whatsappConnect(meta, 'good', WABA, NUMBER, go)).toMatchObject({ token: 'tok', phone: '+919876543210', name: 'Alpha Studio', pin: expect.stringMatching(/^\d{6}$/) });
+  expect(await whatsappConnect(meta, 'good', WABA, NUMBER, free, go)).toMatchObject({ token: 'tok', phone: '+919876543210', name: 'Alpha Studio', pin: expect.stringMatching(/^\d{6}$/) });
   expect(calls.map((c) => c.path)).toEqual(expect.arrayContaining([`${WABA}/subscribed_apps`, `${NUMBER}/register`]));
 
   // Connected again: Meta wants the old PIN, so a new one is set first.
@@ -117,7 +118,14 @@ it('connects a number only with a code and ids that belong together', async () =
     if (path === NUMBER && pin) pinSet = pin;
     return go(input, init);
   }) as typeof fetch;
-  expect((await whatsappConnect(meta, 'good', WABA, NUMBER, again))?.pin).toBe(pinSet);
+  expect(((await whatsappConnect(meta, 'good', WABA, NUMBER, free, again)) as { pin: string }).pin).toBe(pinSet);
+  // Someone else is at that account: nothing is changed there, and no one is asked before the ids are known to be theirs.
+  const before = calls.length;
+  let asked = 0;
+  const taken = async () => { asked++; return false; };
+  expect([await whatsappConnect(meta, 'good', WABA, '9999999', taken, go), asked]).toEqual([null, 0]);
+  expect(await whatsappConnect(meta, 'good', WABA, NUMBER, taken, go)).toBe('busy');
+  expect(calls.slice(before).some((c) => c.path.endsWith('/subscribed_apps') || c.path.endsWith('/register'))).toBe(false);
 
   expect(await connect(a, { actor: viewer })).toBe(false);
   expect(await connect()).toBe(true);

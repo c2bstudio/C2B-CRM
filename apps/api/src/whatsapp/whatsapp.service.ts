@@ -22,6 +22,8 @@ const templateColumns = {
 };
 
 /** WhatsApp: the workspace's number, its templates, who agreed to messages, and what Meta tells us. */
+const busy = () => refuse('whatsapp_busy', 'Something else is being changed in this WhatsApp account. Try again in a minute.');
+
 @Injectable()
 export class WhatsappService {
   private readonly setup = metaSetup();
@@ -52,17 +54,18 @@ export class WhatsappService {
     const [had] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId }).from(whatsappAccounts));
     if ((had?.numberId ?? null) !== input.replaces && had?.numberId !== input.numberId) throw refuse('stale', 'Another number was connected or disconnected since you opened this page. Reload to see it.');
     const id = had?.id ?? newId();
-    const free = await this.alone(ctx, input.wabaId);
+    const hold: { free?: (() => Promise<unknown>) | null } = {};
     try {
-      return await this.connected(ctx, input, id, setup, key, meta);
+      return await this.connected(ctx, input, id, setup, key, meta, async () => !!(hold.free = await this.alone(ctx, input.wabaId)));
     } finally {
-      await free();
+      await hold.free?.();
     }
   }
 
-  private async connected(ctx: AuthContext, input: ConnectWhatsappInput, id: string, setup: MetaSetup, key: Buffer, meta: RequestMeta): Promise<WhatsappSettings> {
-    const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId), (err) => (err.code === 133005 || err.code === 133006 || err.code === 136025
+  private async connected(ctx: AuthContext, input: ConnectWhatsappInput, id: string, setup: MetaSetup, key: Buffer, meta: RequestMeta, alone: () => Promise<boolean>): Promise<WhatsappSettings> {
+    const grant = await this.asking(() => whatsappConnect(setup, input.code, input.wabaId, input.numberId, alone), (err) => (err.code === 133005 || err.code === 133006 || err.code === 136025
       ? 'This number has two-step verification on. Turn it off in WhatsApp Manager, then connect again.' : `Meta did not connect the number: ${err.message}`));
+    if (grant === 'busy') throw busy();
     if (!grant) throw new BadRequestException({ error: { code: 'whatsapp_code', message: 'Meta did not confirm this. Start again.' } });
     const secret = sealCredential(key, whatsappOwner(id), JSON.stringify({ token: grant.token, pin: grant.pin }));
     let calls: string[];
@@ -94,26 +97,24 @@ export class WhatsappService {
     await callsOver(this.db, ctx, calls);
     if (!access || access.wabaId !== waba) return;
     // Someone else is at this account: it stays subscribed, and what Meta tells of a number nobody has is dropped.
-    const free = await this.alone(ctx, access.wabaId).catch(() => null);
+    const free = await this.alone(ctx, access.wabaId);
     if (!free) return;
     try {
-      if (!(await this.shared(ctx, access.wabaId))) await whatsappForget(access.token, access.wabaId);
+      // Not by any workspace, this one included: it may be connected again by now.
+      const [r] = await withoutTenant(this.db, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
+      if (r?.free) await whatsappForget(access.token, access.wabaId);
     } finally {
       await free();
     }
   }
 
-  /** Holds an account at Meta, which other workspaces may use too, while we change something there. Answers how to let go. */
-  private async alone(ctx: AuthContext, wabaId: string): Promise<() => Promise<unknown>> {
+  /** Holds an account at Meta, which other workspaces may use too, while we change something there. Answers how to let go, or null while someone else has it. */
+  private async alone(ctx: AuthContext, wabaId: string): Promise<(() => Promise<unknown>) | null> {
     const [r] = await this.inTenant(ctx, async (tx) => rows<{ id: string | null }>(await tx.execute(sql`select whatsapp_waba_take(${wabaId}) as id`)));
-    if (!r?.id) throw refuse('whatsapp_busy', 'Something else is being changed in this WhatsApp account. Try again in a minute.');
+    if (!r?.id) return null;
     const { id } = r;
     // It runs out by itself.
     return () => this.inTenant(ctx, (tx) => tx.execute(sql`select whatsapp_waba_give(${id}::uuid)`)).catch(() => {});
-  }
-  private async shared(ctx: AuthContext, wabaId: string): Promise<boolean> {
-    const [r] = await this.inTenant(ctx, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${wabaId}) as free`)));
-    return !r?.free;
   }
 
   // Templates -------------------------------------------------------------------------
@@ -158,8 +159,10 @@ export class WhatsappService {
     if (!t) throw notFound('Template');
     const access = await this.access(ctx);
     const free = await this.alone(ctx, access.wabaId);
+    if (!free) throw busy();
     try {
-      if (await this.shared(ctx, access.wabaId)) throw refuse('template_shared', 'Another workspace uses this WhatsApp account too and would lose the template. Delete it in WhatsApp Manager if nobody needs it.');
+      const [r] = await this.inTenant(ctx, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
+      if (!r?.free) throw refuse('template_shared', 'Another workspace uses this WhatsApp account too and would lose the template. Delete it in WhatsApp Manager if nobody needs it.');
       // 100: Meta does not have it any more, which is what was asked for.
       await this.asking(() => whatsappDeleteTemplate(access.token, access.wabaId, t.metaId, t.name).catch((err: unknown) => { if (!(err instanceof MetaSaid && err.code === 100)) throw err; }), (err) => `Meta did not delete it: ${err.message}`);
     } finally {

@@ -107,7 +107,7 @@ it('sends a template to Meta to be approved, and deletes it there', async () => 
   const before = asked.length;
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`)).json().error.code).toBe('whatsapp_busy');
   expect((await call('POST', '/v1/whatsapp', { ...code, replaces: '1000001' })).json().error.code).toBe('whatsapp_busy');
-  expect(asked.length).toBe(before);
+  expect(asked.slice(before)).toEqual(['POST oauth/access_token', 'GET 2000001/phone_numbers']);
   await pg.query('delete from account_calls');
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`, undefined, other)).statusCode).toBe(404);
   expect((await call('DELETE', `/v1/whatsapp/templates/${second}`, undefined, member)).statusCode).toBe(403);
@@ -230,6 +230,17 @@ it('disconnects', async () => {
   expect((await call('DELETE', '/v1/whatsapp')).statusCode).toBe(400);
   expect((await call('DELETE', '/v1/whatsapp?numberId=1')).json().error.code).toBe('stale'); // the one on the screen was replaced
   // A message that is out through it at that moment is waited for.
+  await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
+  const [row] = (await pg.query<Record<string, unknown>>('select id, workspace_id, waba_id, number_id, phone, name, secret from whatsapp_accounts')).rows;
+  // Connected again while that is waited for: Meta goes on telling us.
+  const first = call('DELETE', `/v1/whatsapp?numberId=${numberId}`);
+  await new Promise((done) => setTimeout(done, 700));
+  await pg.query('insert into whatsapp_accounts (id, workspace_id, waba_id, number_id, phone, name, secret) values ($1, $2, $3, $4, $5, $6, $7)', Object.values(row!));
+  const calls = await pg.query('select * from account_calls');
+  await pg.query('delete from account_calls');
+  expect((await first).statusCode).toBe(204);
+  expect(asked.at(-1)).not.toBe('DELETE 2000001/subscribed_apps');
+  expect(calls.rows).toHaveLength(1);
   await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
   let answered = false;
   const gone = call('DELETE', `/v1/whatsapp?numberId=${numberId}`).then((r) => { answered = true; return r.statusCode; });

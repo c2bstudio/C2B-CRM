@@ -360,6 +360,7 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   expect([await chats(), await still()]).toEqual([[{ body: 'Hello Asha', may: 'yes' }], 'yes']);
   await set(mine, 'paused');
   expect(await still()).toBe('no');
+  expect(await all("select sending, tries from messages where body = 'Hello Asha'")).toEqual([{ sending: false, tries: 0 }]);
   await set(mine, 'running');
   expect(await still()).toBe('yes');
   await set(mine, 'stopped');
@@ -372,8 +373,10 @@ it('holds what is queued while paused, and cancels it once stopped', async () =>
   const may = async (tries = sms!.tries) => (await worker<{ may: string }>(`select sms_may('${sms!.id}', ${tries}) as may`))[0]!.may;
   expect(await may()).toBe('halted');
   await set(mine, 'paused');
-  expect([await may(), await may(99)]).toEqual(['paused', 'gone']);
+  // Let go of, and that was no try.
+  expect([await may(99), await may(), await all('select tries, held from sms_messages where id = $1', [sms!.id])]).toEqual(['gone', 'paused', [{ tries: sms!.tries - 1, held: false }]]);
   await set(mine, 'running');
+  await pg.query("update sms_messages set tries = tries + 1, next_at = now() + interval '5 minutes' where id = $1", [sms!.id]);
   expect(await may()).toBe('yes');
   await set(mine, 'stopped');
   await worker(`select sms_done('${sms!.id}', ${sms!.tries}, 'failed', null, 'Its campaign was stopped.')`);
@@ -406,11 +409,18 @@ it('does not send an email whose campaign was stopped since it was taken, nor le
   const id = await campaign([mail()]);
   await run();
   const [e] = await all<{ id: string }>("select id from emails where kind = 'campaign'");
-  const may = async () => (await worker<{ ok: boolean }>(`select email_may('${e!.id}') as ok`))[0]!.ok;
-  expect(await may()).toBe(true);
+  const take = () => all("update emails set attempts = 5, next_at = now() + interval '2 minutes'");
+  const may = async (attempt = 5) => (await worker<{ ok: boolean }>(`select email_may('${e!.id}', ${attempt}) as ok`))[0]!.ok;
+  const tries = async () => (await all<{ attempts: number }>('select attempts from emails'))[0]!.attempts;
+  await take();
+  expect([await may(4), await may(), await tries()]).toEqual([false, true, 5]);
+  await all("insert into email_suppressions (id, workspace_id, email, reason) values (gen_random_uuid(), $1, 'asha@people.test', 'unsubscribe')", [a.workspaceId]);
+  expect([await may(), await tries()]).toEqual([false, 4]);
+  await pg.exec('delete from email_suppressions');
   for (const [status, ok] of [['paused', false], ['stopped', false], ['running', true]] as const) {
     await all(`update campaigns set status = $2, pause_reason = case when $2 = 'paused' then 'person' end, finished_at = case when $2 = 'stopped' then now() end where id = $1`, [id, status]);
-    expect(await may()).toBe(ok);
+    await take();
+    expect([await may(), await tries()]).toEqual([ok, ok ? 5 : 4]);
   }
   await all("update campaigns set held_until = '2030-01-01 00:00:00.123456+00' where id = $1", [id]);
   const held = async () => (await all<{ h: string }>('select held_until::text as h from campaigns where id = $1', [id]))[0]!.h;
