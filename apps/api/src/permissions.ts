@@ -59,6 +59,9 @@ const RULES = {
   // Migration 0062 enforces the same in row-level security.
   'campaigns.read': ['owner', 'admin', 'member', 'viewer'],
   'campaigns.manage': ['owner', 'admin'],
+  // Migration 0063 enforces the same.
+  'ai.use': ['owner', 'admin', 'member'],
+  'ai.manage': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.
   'payments.read': ['owner', 'admin', 'member', 'viewer'],
   'payments.write': ['owner', 'admin', 'member'],

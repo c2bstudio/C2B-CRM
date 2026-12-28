@@ -2757,7 +2757,47 @@ export const campaignSends = pgTable('campaign_sends', {
   index('idx_campaign_sends_sms').on(t.workspaceId, t.smsId).where(sql`sms_id is not null`),
 ]);
 
+export const aiSettings = pgTable('ai_settings', {
+  workspaceId: uuid('workspace_id').primaryKey(),
+  enabled: boolean('enabled').notNull().default(false),
+  monthlyLimit: integer('monthly_limit').notNull().default(200),
+  createdAt: created(),
+  updatedAt: updated(),
+}, (t) => [
+  foreignKey({ name: 'ai_settings_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  check('ai_settings_monthly_limit_check', sql`monthly_limit >= 1 and monthly_limit <= 100000`),
+]);
+
+export const aiUses = pgTable('ai_uses', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  userId: uuid('user_id'),
+  kind: text('kind', { enum: ['draft', 'summary', 'score'] }).notNull(),
+  aboutId: uuid('about_id').notNull(),
+  asked: bytea('asked'),
+  status: text('status', { enum: ['started', 'done', 'failed'] }).notNull().default('started'),
+  charge: uuid('charge').notNull().default(sql`gen_random_uuid()`),
+  tries: integer('tries').notNull().default(1),
+  running: boolean('running').notNull().default(true),
+  startedAt: ts('started_at').notNull().defaultNow(),
+  createdAt: created(),
+}, (t) => [
+  foreignKey({ name: 'ai_uses_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  // "on delete set null (user_id)" in the migration, which Drizzle cannot express.
+  foreignKey({ name: 'fk_ai_uses_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
+  unique('uq_ai_uses_ws_id').on(t.workspaceId, t.id),
+  check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score'])`),
+  check('ai_uses_asked_check', sql`octet_length(asked) = 32`),
+  check('ai_uses_status_check', sql`status = any (array['started', 'done', 'failed'])`),
+  check('ai_uses_tries_check', sql`tries >= 1 and tries <= 3`),
+  index('idx_ai_uses_ws_created').on(t.workspaceId, t.createdAt.desc()),
+  index('idx_ai_uses_user').on(t.workspaceId, t.userId),
+  index('idx_ai_uses_created').on(t.createdAt),
+  index('idx_ai_uses_started').on(t.startedAt).where(sql`status = 'started'`),
+]);
+
 export const tables = {
+  aiSettings, aiUses,
   campaigns, campaignPeople, campaignSends,
   smsSenders, smsTemplates, smsMessages,
   whatsappAccounts, whatsappTemplates, channelConsents,

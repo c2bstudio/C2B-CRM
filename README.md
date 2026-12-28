@@ -89,7 +89,7 @@ When someone disconnects Google, becomes a viewer or leaves, new mail and busy t
 
 ### WhatsApp
 
-Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API and the worker need the same `META_APP_SECRET` and `MSG91_WEBHOOK_KEY`: the worker tells the database every minute which ones count, and the database takes news from Meta and MSG91 only from who knows them. To change one without losing a STOP: put in the new one and the one before with a comma between (`new,before`) and deploy, change it at Meta or MSG91 (there in each webhook, and in what the number for STOPs posts), see that reports and STOPs come in with it, and only then take the one before out with the next deploy. A deploy tells the database first. To switch WhatsApp off, take out `META_APP_ID` together with `META_APP_SECRET` (the API does not start with only the first): nothing goes out then, as no STOP could come in. For SMS take out `MSG91_AUTH_KEY` together with `MSG91_WEBHOOK_KEY`. A secret that was taken out stops counting an hour later, once the worker's `providers.note` job has run well.
+Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API and the worker need the same `META_APP_SECRET` and `MSG91_WEBHOOK_KEY`: the worker tells the database every minute which ones count, and the database takes news from Meta and MSG91 only from who knows them. To change one without losing a STOP: put in the new one and the one before with a comma between (`new,before`) and deploy, change it at Meta or MSG91 (there in each webhook, and in what the number for STOPs posts), see that reports and STOPs come in with it, and only then take the one before out with the next deploy. A deploy tells the database first. To switch WhatsApp off, take out `META_APP_ID` together with `META_APP_SECRET` (the API does not start with only the first): nothing goes out then, as no STOP could come in. For SMS take out `MSG91_AUTH_KEY` together with `MSG91_WEBHOOK_KEY`. A secret still counts for up to a day after it is taken out; when none is left, the last one stops counting after an hour. Both need the worker's `providers.note` job to run well.
 
 1. At Meta, make an app of type "Business" with the products WhatsApp and Facebook Login for Business. To connect numbers of other businesses, Meta must verify yours, approve you as a tech provider and give the app advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
 2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.
@@ -114,6 +114,15 @@ Indian rules (TRAI) want every business registered with a telecom operator's DLT
 To stop sending for a while, take out `MSG91_AUTH_KEY` only. With `MSG91_WEBHOOK_KEY` left in place, reports and STOPs are still taken, and what is owed is paid back.
 
 Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
+
+### Assistant
+
+Drafts answers in the inbox, sums up conversations, leads and contacts, and suggests lead scores, with Claude Opus 5.6. Off until `ANTHROPIC_API_KEY` is set for the API (make one in the Claude Console), and then off in each workspace until an owner or admin switches it on in Settings, Assistant.
+
+- It has no tools: it cannot send, change or look up anything. What it reads is marked as data, and a person reads each answer before anything happens with it.
+- An answer has one price, `AI_PRICE_PAISE` (500 paise by default), paid from the wallet of the workspace's agency, and given back when no answer comes. It reads at most about 12,000 letters and writes at most 4,000 tokens. At $4 and $20 a million tokens that is roughly ₹1.50 for a short question, ₹3.50 for a long one and ₹9 at the very most (an estimate, at ₹88 a dollar): compare it with the real use in the Console after the first weeks.
+- Claude Opus 5.6 needs the provider's 30-day data retention. An account with a zero retention agreement can use it only if the provider made it eligible for this model, or in a workspace of the Console where 30-day retention is switched on. When it refuses a question, the provider may answer it with another Claude model.
+- When it stops answering, it is left alone for two minutes. A screen notices at its next question and switches its buttons off until the two minutes are over. The next question then shows whether it answers again; one that fails is not charged.
 
 ### Campaigns
 
@@ -179,8 +188,8 @@ The workflow needs, in a `production` environment:
 
 | Kind | Name |
 |---|---|
-| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `MSG91_AUTH_KEY`, `MSG91_WEBHOOK_KEY`, `ANTHROPIC_API_KEY`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 

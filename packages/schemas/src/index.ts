@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -2257,6 +2257,34 @@ export type DeleteSeenQuery = z.infer<typeof deleteSeenQuery>;
 export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
 /** Who the rules match now: how many, and the newest few. */
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
+
+// AI assistant ---------------------------------------------------------------------------
+export const AI_KINDS = ['draft', 'summary', 'score'] as const;
+export type AiKind = (typeof AI_KINDS)[number];
+export const saveAiInput = z.strictObject({ enabled: z.boolean(), monthlyLimit: z.number('Enter a number').check(z.int('Use a whole number'), z.minimum(1, 'Allow at least 1 answer'), z.maximum(100_000, 'At most 100,000 answers')) });
+/** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
+export const changeAiInput = z.extend(saveAiInput, { was: saveAiInput });
+export type ChangeAiInput = z.infer<typeof changeAiInput>;
+export interface AiSettings {
+  /** False while this server has no key for it. */
+  on: boolean;
+  enabled: boolean;
+  /** False for a while after it stopped answering: hide the buttons. */
+  answering: boolean;
+  /** What one answer takes from the wallet. */
+  pricePaise: number;
+  monthlyLimit: number; usedThisMonth: number;
+}
+const aiAbout = { id: v7Id, aboutId: anyUuidParam };
+export const askAiInput = z.discriminatedUnion('kind', [
+  z.strictObject({ ...aiAbout, kind: z.literal('draft'), about: z.literal('conversation'), hint: z.optional(z.string().check(z.trim(), z.maxLength(300, 'Keep it under 300 characters'))) }),
+  z.strictObject({ ...aiAbout, kind: z.literal('summary'), about: z.enum(['conversation', 'lead', 'contact']) }),
+  z.strictObject({ ...aiAbout, kind: z.literal('score'), about: z.literal('lead') }),
+]);
+export type AskAiInput = z.infer<typeof askAiInput>;
+/** What a score has to look like when it comes back. */
+export const aiScore = z.object({ score: z.number().check(z.int(), z.minimum(0), z.maximum(100)), reasons: z.array(z.string().check(z.minLength(1), z.maxLength(500))).check(z.minLength(1), z.maxLength(8)) });
+export type AiAnswer = { text: string } | { score: number; reasons: string[] };
 
 // Campaigns ------------------------------------------------------------------------------
 /** What stands for the person in a campaign. `packages/db/src/campaigns.ts` fills the same ones. */

@@ -11,6 +11,7 @@ export {
 } from './webhooks.js';
 export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribeToken, type EmailContent, type EmailPost, type EmailSetup } from './email.js';
 export { inboundSetup, proveInbound, readInbound, readMailboxes, sendAnswers, type InboundSetup, type MailSetup } from './mail.js';
+export { aiSetup, AiTrouble, askAi, type AiQuestion, type AiSetup } from './ai.js';
 export { campaignFill, runCampaigns, type CampaignPause, type CampaignSetup, type CampaignStep } from './campaigns.js';
 export { customFilter, FilterError, hasAnyTag, isDay, likeLiteral, LINK_SQL, matchOption, segmentWhere, type SegmentWhereRules } from './filters.js';
 export { asProvider, keepable, metaSecrets, noteProviderSecrets, providerSecrets } from './provider-token.js';

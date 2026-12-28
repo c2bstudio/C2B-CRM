@@ -5,7 +5,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
   Download, Webhook, Gauge, LifeBuoy, Network, Megaphone
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
@@ -85,6 +85,7 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/mail', label: 'Inbox email', icon: Mail, ready: true },
       { href: '/settings/whatsapp', label: 'WhatsApp', icon: MessageSquareText, ready: true },
       { href: '/settings/sms', label: 'SMS', icon: Smartphone, ready: true },
+      { href: '/settings/ai', label: 'Assistant', icon: Sparkles, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
