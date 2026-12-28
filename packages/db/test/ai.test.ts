@@ -18,8 +18,8 @@ const all = async <T = Record<string, unknown>>(q: string, p: unknown[] = []) =>
 const failsWith = (work: Promise<unknown>) => work.then(() => 'none', (err: { cause?: { code?: string }; code?: string }) => err.cause?.code ?? err.code);
 const about = newId();
 const begin = (id: string, over: { w?: typeof a; kind?: string; about?: string; actor?: string; asked?: number } = {}) =>
-  as(over.w ?? a, async (tx) => ((await tx.execute(sql`select ai_begin(${id}::uuid, ${over.kind ?? 'draft'}, ${over.about ?? about}::uuid, 300, ${Buffer.alloc(32, over.asked ?? 1)}) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r, over.actor);
-const end = (id: string, ok: boolean, w = a) => as(w, (tx) => tx.execute(sql`select ai_end(${id}::uuid, ${ok})`));
+  as(over.w ?? a, async (tx) => ((await tx.execute(sql`select said as r from ai_begin(${id}::uuid, ${over.kind ?? 'draft'}, ${over.about ?? about}::uuid, 300, ${Buffer.alloc(32, over.asked ?? 1)})`)) as unknown as { rows: { r: string }[] }).rows[0]!.r, over.actor);
+const end = (id: string, ok: boolean, w = a, attempt = 1) => as(w, async (tx) => ((await tx.execute(sql`select ai_end(${id}::uuid, ${attempt}, ${ok}) as r`)) as unknown as { rows: { r: string }[] }).rows[0]!.r);
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
 const status = async (id: string) => (await all<{ status: string }>('select status from ai_uses where id = $1', [id]))[0]?.status;
 
@@ -42,22 +42,60 @@ it('is paid once, however often the answer is asked for again', async () => {
   expect(await begin(id)).toBe('ok');
   expect(await balance()).toBe(700);
   expect(await begin(id)).toBe('busy');
-  await end(id, true);
+  expect(await end(id, true)).toBe('done');
   expect(await begin(id, { asked: 2 })).toBe('taken'); // another hint is another question
   expect(await begin(id)).toBe('ok');
-  await end(id, false); // one answer was given, so it stays paid
+  expect(await begin(id)).toBe('busy'); // a second try is one at a time too
+  expect(await end(id, false, a, 1)).toBe('kept'); // late, from the first try: the second goes on
+  expect(await begin(id)).toBe('busy');
+  expect(await end(id, false, a, 2)).toBe('kept'); // one answer was given, so it stays paid
   expect([await balance(), await status(id)]).toEqual([700, 'done']);
   expect(await begin(id)).toBe('ok');
+  expect(await end(id, false, a, 3)).toBe('spent');
   expect(await begin(id)).toBe('taken');
   expect(await balance()).toBe(700);
   expect(await begin(id, { kind: 'summary' })).toBe('taken');
   expect(await begin(id, { about: newId() })).toBe('taken');
 });
 
+it('lets a try that was lost with its server be taken over, paid once', async () => {
+  const id = newId();
+  await begin(id);
+  await pg.query("update ai_uses set started_at = now() - interval '4 minutes' where id = $1", [id]);
+  expect(await begin(id)).toBe('ok');
+  expect([await balance(), await status(id)]).toEqual([700, 'started']);
+  expect(await end(id, false, a, 1)).toBe('kept');
+  expect([await balance(), await status(id)]).toEqual([700, 'started']);
+  expect(await end(id, false, a, 2)).toBe('failed');
+  expect([await balance(), await status(id)]).toEqual([1000, 'failed']);
+});
+
+it('keeps an answer paid when the person left meanwhile, and gives none that was paid back', async () => {
+  const [left, late] = [newId(), newId()];
+  await begin(left);
+  await pg.query('update ai_uses set user_id = null where id = $1', [left]); // what removing a member does
+  expect([await end(left, true), await status(left)]).toEqual(['done', 'done']);
+  await begin(late);
+  await pg.query("update ai_uses set started_at = now() - interval '11 minutes' where id = $1", [late]);
+  await asJobRunner(db, (tx) => tx.execute(sql`select ai_sweep()`));
+  expect([await end(late, true), await balance()]).toEqual(['failed', 700]);
+});
+
+it('pays anew for an id whose record is gone, and gives back only that payment', async () => {
+  const id = newId();
+  await begin(id);
+  await end(id, true);
+  await pg.query("update ai_uses set created_at = now() - interval '14 months' where id = $1", [id]);
+  await asJobRunner(db, (tx) => tx.execute(sql`select ai_sweep()`));
+  expect(await status(id)).toBeUndefined();
+  expect([await begin(id), await balance()]).toEqual(['ok', 400]);
+  expect([await end(id, false), await balance()]).toEqual(['failed', 700]);
+});
+
 it('gives the money back when there is no answer, once', async () => {
   const id = newId();
   await begin(id);
-  await end(id, false, b);
+  expect(await end(id, false, b)).toBe('failed'); // not theirs: nothing happens
   expect(await status(id)).toBe('started');
   await end(id, false);
   await end(id, false);
@@ -109,7 +147,11 @@ it('keeps workspaces and roles apart', async () => {
 });
 
 it('refuses settings and uses that make no sense', async () => {
-  expect(await failsWith(pg.query('update ai_settings set monthly_limit = 0'))).toBe('23514');
+  for (const bad of ['0', '100001']) expect(await failsWith(pg.query(`update ai_settings set monthly_limit = ${bad}`))).toBe('23514');
+  await pg.query('update ai_settings set monthly_limit = 100000');
+  const use = (columns: string, values: string) => failsWith(pg.query(`insert into ai_uses (id, workspace_id, kind, about_id${columns}) values ($1, $2, 'draft', $3${values})`, [newId(), a.workspaceId, about]));
+  for (const [c, v] of [['status', "'gone'"], ['tries', '0'], ['tries', '4'], ['asked', "'\\x00'"]] as const) expect([c, v, await use(`, ${c}`, `, ${v}`)]).toEqual([c, v, '23514']);
+  for (const [c, v] of [['tries', '3'], ['asked', 'null']] as const) expect(await use(`, ${c}`, `, ${v}`)).toBe('none');
   expect(await failsWith(pg.query("insert into ai_uses (id, workspace_id, kind, about_id) values ($1, $2, 'send', $3)", [newId(), a.workspaceId, about]))).toBe('23514');
   expect(await failsWith(pg.query("insert into ai_uses (id, workspace_id, user_id, kind, about_id) values ($1, $2, $3, 'draft', $4)", [newId(), a.workspaceId, b.ownerId, about]))).toBe('23503');
 });

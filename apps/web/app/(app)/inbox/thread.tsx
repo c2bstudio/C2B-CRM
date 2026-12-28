@@ -205,6 +205,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       setMessages((had) => (had?.some((m) => m.id === message.id) ? had : [...(had ?? []), message]));
       setBody('');
       setReplaced(null);
+      drafted.current = null;
       setMentions([]);
       onChanged();
     } catch (err) {
@@ -302,9 +303,10 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
           </div>
         )}
       </header>
-      {assistant.ready && (
+      {assistant.on && (
         <div className="grid gap-2 border-b px-4 py-3">
-          <Button type="button" size="sm" variant="outline" className="w-fit" disabled={assistant.asking !== null || messages.length === 0} onClick={() => void sumUp()}><ListCollapse /> {assistant.asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
+          <Button type="button" size="sm" variant="outline" className="w-fit" disabled={!assistant.ready || assistant.asking !== null || messages.length === 0} onClick={() => void sumUp()}><ListCollapse /> {assistant.asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
+          {!assistant.ready && <p className="text-sm text-muted-foreground">The assistant does not answer right now. Its buttons work again by themselves.</p>}
           <div role="status">{summary && <p className="max-h-60 overflow-y-auto rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}</div>
         </div>
       )}
@@ -397,8 +399,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
               </>
             )}
             {kind === 'reply' && c.channel === 'whatsapp' && !c.optedOut && (c.reply === 'yes' || c.reply === 'late') && <Button type="button" variant="outline" disabled={busy} onClick={() => setPicking(true)}>Send a template</Button>}
-            {kind === 'reply' && assistant.ready && messages.length > 0 && (
-              <Button type="button" variant="outline" title="What you have written so far tells it what to say" disabled={busy || assistant.asking !== null || c.reply !== 'yes' || body.trim().length > 300} onClick={() => void draft(longest)}><Sparkles /> {assistant.asking === 'draft' ? 'Drafting…' : 'Draft an answer'}</Button>
+            {kind === 'reply' && assistant.on && messages.length > 0 && (
+              <Button type="button" variant="outline" title="What you have written so far tells it what to say" disabled={busy || sending !== null || !assistant.ready || assistant.asking !== null || c.reply !== 'yes' || body.trim().length > 300} onClick={() => void draft(longest)}><Sparkles /> {assistant.asking === 'draft' ? 'Drafting…' : 'Draft an answer'}</Button>
             )}
             {kind === 'reply' && replaced !== null && assistant.asking === null && <Button type="button" variant="ghost" disabled={busy} onClick={() => { setReplaced(body); setBody(replaced); }}>Switch to the other text</Button>}
             <span className="text-xs text-muted-foreground max-sm:hidden">Ctrl + Enter sends</span>

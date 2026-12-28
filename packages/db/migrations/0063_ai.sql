@@ -24,8 +24,12 @@ create table ai_uses (
   -- Of what was asked, to tell a question sent again from another one.
   asked        bytea check (octet_length(asked) = 32),
   status       text not null default 'started' check (status = any (array['started', 'done', 'failed'])),
+  -- What it was paid with in the wallet's books. Ours, so an id the browser picks never leads to another payment.
+  charge       uuid not null default gen_random_uuid(),
   -- An answer that got lost on its way may be asked for again without paying again, twice.
   tries        integer not null default 1 check (tries >= 1 and tries <= 3),
+  -- The provider is being asked right now, since started_at.
+  running      boolean not null default true,
   started_at   timestamptz not null default now(),
   created_at   timestamptz not null default now(),
   constraint uq_ai_uses_ws_id unique (workspace_id, id),
@@ -59,8 +63,8 @@ create function ai_used() returns integer
   as $$ select count(*)::int from ai_uses u where u.workspace_id = app_workspace_id() and app_role() is not null and u.status <> 'failed'
     and u.created_at >= date_trunc('month', now() at time zone 'Asia/Kolkata') at time zone 'Asia/Kolkata' $$;
 
-/** Pays for one answer. 'ok', or why not: 'off', 'limit', 'taken', 'busy', 'empty', 'capped'. */
-create function ai_begin(p_id uuid, p_kind text, p_about uuid, p_paise bigint, p_asked bytea) returns text
+/** Pays for one answer. 'ok' and which try this is, or why not: 'off', 'limit', 'taken', 'busy', 'empty', 'capped'. */
+create function ai_begin(p_id uuid, p_kind text, p_about uuid, p_paise bigint, p_asked bytea, out said text, out attempt integer)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -68,37 +72,57 @@ declare
   ws uuid := app_workspace_id();
   s ai_settings;
   u ai_uses;
-  paid text;
+  c uuid := gen_random_uuid();
 begin
-  if app_role() is null or app_role() <> all (array['owner', 'admin', 'member']) then return 'off'; end if;
+  said := 'off';
+  if app_role() is null or app_role() <> all (array['owner', 'admin', 'member']) then return; end if;
   perform pg_advisory_xact_lock(hashtextextended('ai:' || ws::text, 0));
   -- Held, so that nothing starts any more once switching it off is saved.
   select * into s from ai_settings x where x.workspace_id = ws for share;
-  if s.enabled is distinct from true then return 'off'; end if;
+  if s.enabled is distinct from true then return; end if;
   select * into u from ai_uses x where x.id = p_id for update;
   if found then
-    if u.workspace_id <> ws or u.user_id is distinct from app_actor_id() or u.kind <> p_kind or u.about_id <> p_about or u.asked is distinct from p_asked or u.status = 'failed' or u.tries >= 3 then return 'taken'; end if;
-    if u.status = 'started' then return 'busy'; end if;
-    -- Stays 'done': one answer was given, so a later try that fails gives nothing back.
-    update ai_uses x set tries = x.tries + 1 where x.id = p_id;
-    return 'ok';
+    said := 'taken';
+    if u.workspace_id <> ws or u.user_id is distinct from app_actor_id() or u.kind <> p_kind or u.about_id <> p_about or u.asked is distinct from p_asked or u.status = 'failed' then return; end if;
+    -- One that has run for longer than an answer can take was lost with its server.
+    if u.running and u.started_at > now() - interval '3 minutes' then said := 'busy'; return; end if;
+    if u.tries >= 3 then return; end if;
+    -- One that is 'done' stays so: an answer was given, so a later try that fails gives nothing back.
+    update ai_uses x set tries = x.tries + 1, running = true, started_at = now() where x.id = p_id returning x.tries into attempt;
+    said := 'ok';
+    return;
   end if;
-  if ai_used() >= s.monthly_limit then return 'limit'; end if;
-  paid := wallet_spend(ws, 'ai', 1, p_paise, 'ai:' || p_id);
-  if paid <> 'ok' then return paid; end if;
-  insert into ai_uses (id, workspace_id, user_id, kind, about_id, asked) values (p_id, ws, app_actor_id(), p_kind, p_about, p_asked);
-  return 'ok';
+  if ai_used() >= s.monthly_limit then said := 'limit'; return; end if;
+  said := wallet_spend(ws, 'ai', 1, p_paise, 'ai:' || c);
+  if said <> 'ok' then return; end if;
+  insert into ai_uses (id, workspace_id, user_id, kind, about_id, asked, charge) values (p_id, ws, app_actor_id(), p_kind, p_about, p_asked, c);
+  attempt := 1;
 end $$;
 
-/** How it ended. Gives the money back when there was no answer. */
-create function ai_end(p_id uuid, p_ok boolean) returns void
+/**
+ * How a try ended. 'done': give the answer. 'failed': there is none, and the money went back. 'kept': no answer this time,
+ * but it stays paid, so asking again is free. 'spent': the same, and it was the last free try. The person may have left meanwhile: the answer was still given.
+ */
+create function ai_end(p_id uuid, p_attempt integer, p_ok boolean) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
+declare
+  u ai_uses;
 begin
-  update ai_uses x set status = case when p_ok then 'done' else 'failed' end
-    where x.id = p_id and x.workspace_id = app_workspace_id() and x.user_id = app_actor_id() and x.status = 'started';
-  if found and not p_ok then perform wallet_return('ai', 'ai:' || p_id); end if;
+  select * into u from ai_uses x where x.id = p_id and x.workspace_id = app_workspace_id() and (x.user_id = app_actor_id() or x.user_id is null) for update;
+  -- The sweep gave the money back already, so there is no answer to give.
+  if not found or u.status = 'failed' then return 'failed'; end if;
+  if p_ok then
+    update ai_uses x set status = 'done', running = x.running and x.tries <> p_attempt where x.id = p_id;
+    return 'done';
+  end if;
+  -- A newer try has it now.
+  if u.tries <> p_attempt then return 'kept'; end if;
+  update ai_uses x set running = false, status = case when u.status = 'started' then 'failed' else u.status end where x.id = p_id;
+  if u.status <> 'started' then return case when u.tries < 3 then 'kept' else 'spent' end; end if;
+  perform wallet_return('ai', 'ai:' || u.charge);
+  return 'failed';
 end $$;
 
 /** For a server that stopped half way, and for what is more than a year old. */
@@ -113,12 +137,11 @@ begin
   gone := array(select x.id from ai_uses x where x.status = 'started' and x.started_at < now() - interval '10 minutes' order by x.id limit 500 for update skip locked);
   -- All wallets first and in one order: other jobs pay back to several as well.
   perform from wallets w where w.agency_id in (select l.agency_id from credit_ledger l join workspaces k on k.agency_id = l.agency_id join ai_uses x on x.workspace_id = k.id
-    where x.id = any (gone) and l.reason = 'ai' and l.ref = 'ai:' || x.id) order by w.agency_id for update;
-  update ai_uses x set status = 'failed' where x.id = any (gone);
-  foreach lost in array gone loop
+    where x.id = any (gone) and l.reason = 'ai' and l.ref = 'ai:' || x.charge) order by w.agency_id for update;
+  for lost in update ai_uses x set status = 'failed', running = false where x.id = any (gone) returning x.charge loop
     perform wallet_return('ai', 'ai:' || lost);
   end loop;
-  delete from ai_uses x where x.created_at < now() - interval '13 months';
+  delete from ai_uses x where x.created_at < now() - interval '13 months' and x.status <> 'started';
   return cardinality(gone);
 end $$;
 
@@ -148,5 +171,5 @@ begin
     execute format('alter function %s owner to auth_definer', f);
   end loop;
 end $$;
-grant execute on function ai_used(), ai_begin(uuid, text, uuid, bigint, bytea), ai_end(uuid, boolean) to app_user;
+grant execute on function ai_used(), ai_begin(uuid, text, uuid, bigint, bytea), ai_end(uuid, integer, boolean) to app_user;
 grant execute on function ai_sweep() to job_runner;

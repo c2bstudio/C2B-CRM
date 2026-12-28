@@ -2776,7 +2776,9 @@ export const aiUses = pgTable('ai_uses', {
   aboutId: uuid('about_id').notNull(),
   asked: bytea('asked'),
   status: text('status', { enum: ['started', 'done', 'failed'] }).notNull().default('started'),
+  charge: uuid('charge').notNull().default(sql`gen_random_uuid()`),
   tries: integer('tries').notNull().default(1),
+  running: boolean('running').notNull().default(true),
   startedAt: ts('started_at').notNull().defaultNow(),
   createdAt: created(),
 }, (t) => [

@@ -48,7 +48,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
       {settings && !settings.on && <Alert><AlertTitle>The assistant is not set up on this server yet.</AlertTitle></Alert>}
       {settings?.on && (
         <>
-          {!settings.answering && <Alert><AlertTitle>The assistant does not answer right now, so its buttons are hidden. They come back by themselves.</AlertTitle></Alert>}
+          {!settings.answering && <Alert><AlertTitle>The assistant does not answer right now, so its buttons are switched off. They work again by themselves.</AlertTitle></Alert>}
           <Card>
             <CardHeader>
               <CardTitle className="text-base">Use in this workspace</CardTitle>

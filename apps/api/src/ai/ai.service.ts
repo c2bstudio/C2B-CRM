@@ -10,11 +10,14 @@ import { assertCan } from '../permissions.js';
 const MAX_CHARS = 12_000;
 const REST = 2 * 60_000;
 const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const down = () => new ServiceUnavailableException({ error: { code: 'ai_down', message: 'The assistant does not answer right now. You were not charged. Try again in a few minutes.' } });
+const sorry = (code: string, message: string) => new ServiceUnavailableException({ error: { code, message } });
+/** 'ai_down', 'ai_no_answer' (money back) and 'ai_spent' say that the question is over. After the others the same id may be asked again. */
+const down = () => sorry('ai_down', 'The assistant does not answer right now. You were not charged. Try again in a few minutes.');
+const resting = () => sorry('ai_resting', 'The assistant does not answer right now. Try again in a few minutes.');
 const WHY: Record<string, [string, string]> = {
   off: ['ai_off', 'The assistant is switched off for this workspace.'],
   limit: ['ai_limit', 'The monthly limit of the assistant is reached. An owner or admin can raise it in Settings.'],
-  taken: ['id_taken', 'This id is already used'],
+  taken: ['id_taken', 'This question is closed. Ask it again.'],
   busy: ['ai_busy', 'The assistant is still working on this question. Try again in a minute.'],
   empty: ['wallet_empty', 'The wallet is empty. Top it up under Plan and billing.'],
   capped: ['wallet_capped', 'The spending limit of this month is reached.'],
@@ -74,31 +77,36 @@ export class AiService {
     assertCan(ctx.role, 'ai.use');
     const { setup } = this;
     if (!setup) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
-    if (Date.now() < this.restUntil) throw down();
-    const question = await this.inTenant(ctx, async (tx): Promise<AiQuestion> => {
+    if (Date.now() < this.restUntil) throw resting();
+    const { attempt, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number }> => {
       const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary') : await this.record(tx, input.about, input.aboutId);
-      const [r] = rows<{ r: string }>(await tx.execute(sql`select ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)}) as r`));
-      const why = WHY[r!.r];
+      const [r] = rows<{ said: string; attempt: number }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
+      const why = WHY[r!.said];
       if (why) throw refuse(...why);
-      return { task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
+      return { attempt: r!.attempt, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }) };
     });
     // Outside the transaction: an answer takes seconds.
     let answer: AiAnswer | null = null;
+    let outage = false;
     try {
       const text = await askAi(setup, question);
       if (input.kind === 'score') {
         const { score, reasons } = aiScore.parse(JSON.parse(text));
         answer = { score, reasons };
       } else answer = { text: text.slice(0, 10_000) };
-      return answer;
     } catch (err) {
       this.log.warn(err instanceof AiTrouble ? err.message : 'The answer did not have the right form');
-      if (err instanceof AiTrouble && err.down) { this.restUntil = Date.now() + REST; throw down(); }
-      throw new ServiceUnavailableException({ error: { code: 'ai_no_answer', message: 'The assistant had no answer to this one. You were not charged.' } });
-    } finally {
-      // What it left open is given back by the sweep, so this never takes the place of the answer.
-      await this.inTenant(ctx, (tx) => tx.execute(sql`select ai_end(${input.id}::uuid, ${answer !== null})`)).catch(() => this.log.error(`Request ${input.id} was not closed`));
+      outage = err instanceof AiTrouble && err.down;
+      if (outage) this.restUntil = Date.now() + REST;
     }
+    // Written down before it is given: what is still open after ten minutes counts as lost, and is paid back.
+    const ended = await this.inTenant(ctx, async (tx) => rows<{ said: string }>(await tx.execute(sql`select ai_end(${input.id}::uuid, ${attempt}, ${answer !== null}) as said`))[0]!.said)
+      .catch(() => { this.log.error(`Request ${input.id} was not closed`); return 'unknown'; });
+    if (ended === 'unknown') throw sorry('ai_unsure', 'The answer got lost at the last moment. Ask again in a few minutes: you do not pay twice.');
+    if (ended === 'kept') throw sorry('ai_again', 'The assistant did not answer this time. You paid for this one already, so asking again costs nothing.');
+    if (ended === 'spent') throw sorry('ai_spent', 'The assistant did not answer this time either. Asking again is a new question, with its own price.');
+    if (answer && ended === 'done') return answer;
+    throw outage ? down() : sorry('ai_no_answer', 'The assistant had no answer to this one. You were not charged.');
   }
 
   // What it reads ---------------------------------------------------------------------
@@ -113,7 +121,7 @@ export class AiService {
     const lead = about === 'lead';
     // Not their address or number: it does not need them.
     const [r] = rows<Record<string, unknown>>(await tx.execute(lead
-      ? sql`select l.name, l.company_name as company, l.source, l.status, l.details - 'phoneAsTyped' - 'meetLink' as details, l.custom, l.email is not null as "hasEmail", l.phone is not null as "hasPhone", l.created_at as since, now() as today
+      ? sql`select l.name, left(l.notes, 3000) as "recordNotes", l.company_name as company, l.source, l.status, l.details - 'phoneAsTyped' - 'meetLink' as details, l.custom, l.email is not null as "hasEmail", l.phone is not null as "hasPhone", l.created_at as since, now() as today
           from leads l where l.id = ${id} and l.deleted_at is null`
       : sql`select c.name, o.name as company, c.source, c.custom, c.email is not null as "hasEmail", c.phone is not null as "hasPhone", c.created_at as since, now() as today
           from contacts c left join companies o on o.workspace_id = c.workspace_id and o.id = c.company_id and o.deleted_at is null where c.id = ${id} and c.deleted_at is null`));
@@ -142,11 +150,17 @@ export class AiService {
 export function fit(head: Record<string, unknown>, lists: Record<string, object[]>): object {
   const size = (v: unknown) => JSON.stringify(v).length;
   // Form answers and custom fields have limits of their own, but may be long together.
-  const top = Object.fromEntries(Object.entries(head).map(([k, v]) => [k, size(v ?? null) > 4000 ? JSON.stringify(v).slice(0, 4000) : v]));
+  // Counted as it is sent: a quote inside text takes two characters.
+  const cut = (v: unknown, most: number) => {
+    let text = typeof v === 'string' ? v : JSON.stringify(v);
+    while (size(text) > most) text = text.slice(0, Math.floor(text.length * 0.9));
+    return text;
+  };
+  const top = Object.fromEntries(Object.entries(head).map(([k, v]) => [k, size(v ?? null) > 3000 ? cut(v, 3000) : v]));
   const kept = Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, [...v]]));
   let total = size({ ...top, ...kept });
   while (total > MAX_CHARS) {
-    const longest = Object.values(kept).reduce((a, b) => (size(b) > size(a) ? b : a));
+    const longest = Object.values(kept).reduce((a, b) => (size(b) > size(a) ? b : a), []);
     if (!longest.length) break;
     longest.pop();
     total = size({ ...top, ...kept });

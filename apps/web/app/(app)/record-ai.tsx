@@ -11,12 +11,12 @@ import { errorMessage } from '@/lib/save';
 
 /** A summary of a lead or contact, and a score for a lead. Not there while the assistant is off. */
 export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { about: 'lead' | 'contact'; id: string; canWrite: boolean; onScore?: (score: number) => Promise<void>; blocked?: boolean }) {
-  const { ready, pricePaise, asking, error, ask } = useAssistant(canWrite);
+  const { on, ready, pricePaise, asking, error, ask, clearError } = useAssistant(canWrite);
   const [summary, setSummary] = useState<string | null>(null);
   const [score, setScore] = useState<Extract<AiAnswer, { score: number }> | null>(null);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
-  if (!ready) return null;
+  if (!on) return null;
 
   async function sumUp() {
     setFailed(null);
@@ -31,6 +31,7 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
   async function use(n: number) {
     setSaving(true);
     setFailed(null);
+    clearError();
     try { await onScore!(n); setScore(null); } catch (err) { setFailed(errorMessage(err)); } finally { setSaving(false); }
   }
   const busy = asking !== null || saving;
@@ -42,10 +43,11 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
       </CardHeader>
       <CardContent className="grid gap-4">
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" disabled={busy} onClick={() => void sumUp()}><ListCollapse /> {asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
-          {onScore && <Button variant="outline" disabled={busy} onClick={() => void judge()}><Gauge /> {asking === 'score' ? 'Reading…' : 'Suggest a score'}</Button>}
+          <Button variant="outline" disabled={busy || !ready} onClick={() => void sumUp()}><ListCollapse /> {asking === 'summary' ? 'Reading…' : 'Sum up'}</Button>
+          {onScore && <Button variant="outline" disabled={busy || !ready} onClick={() => void judge()}><Gauge /> {asking === 'score' ? 'Reading…' : 'Suggest a score'}</Button>}
         </div>
-        {(error ?? failed) && <p role="alert" className="text-sm text-destructive">{error ?? failed}</p>}
+        {!ready && <p className="text-sm text-muted-foreground">It does not answer right now. The buttons work again by themselves.</p>}
+        {(failed ?? error) && <p role="alert" className="text-sm text-destructive">{failed ?? error}</p>}
         <div aria-live="polite" className="grid gap-4">
           {summary && <p className="rounded-md border bg-muted px-3 py-2 text-sm break-words whitespace-pre-wrap">{summary}</p>}
           {score && (

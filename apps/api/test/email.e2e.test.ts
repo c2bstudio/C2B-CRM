@@ -26,7 +26,7 @@ const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-
 
 beforeAll(async () => {
   // What is set on this computer does not change what is on here.
-  for (const k of ['MSG91_AUTH_KEY', 'META_APP_ID', 'META_APP_SECRET', 'WHATSAPP_CONFIG_ID', 'WHATSAPP_VERIFY_TOKEN']) vi.stubEnv(k, '');
+  for (const k of ['ANTHROPIC_API_KEY', 'MSG91_AUTH_KEY', 'META_APP_ID', 'META_APP_SECRET', 'WHATSAPP_CONFIG_ID', 'WHATSAPP_VERIFY_TOKEN']) vi.stubEnv(k, '');
   ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: `${TOPIC},${SECOND}` } }));
   owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
   await pg.query('update users set email_verified_at = now()');

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AiAnswer, AiSettings, AskAiInput } from '@c2b/schemas';
 import { api, ApiFailure } from './api';
 import { errorMessage } from './save';
@@ -6,7 +6,10 @@ import { uuidv7 } from './uuid';
 
 type Question = AskAiInput extends infer Q ? Q extends { id: string } ? Omit<Q, 'id'> : never : never;
 
-/** The assistant for one screen. `ready` is false where it is off or does not answer: show nothing then. */
+/** Our server is done with the question. After anything else the same id is asked again, or it could be paid twice. */
+const OVER = new Set(['ai_down', 'ai_no_answer', 'ai_spent', 'id_taken']);
+
+/** The assistant for one screen. Show nothing where it is not `on`; its buttons wait while it is not `ready`. */
 export function useAssistant(canWrite: boolean) {
   const [settings, setSettings] = useState<AiSettings | null>(null);
   const [asking, setAsking] = useState<Question['kind'] | null>(null);
@@ -14,11 +17,23 @@ export function useAssistant(canWrite: boolean) {
   /** Ids by question: an answer that got lost on its way is asked for again under the same id, and paid once. */
   const lost = useRef(new Map<string, string>());
   const live = useRef(true);
+  const looks = useRef(0);
+  const look = useCallback(() => {
+    const n = ++looks.current;
+    // Everything works without it. A look that fails counts as one, so the next is planned.
+    api<AiSettings>('/v1/ai').then((s) => { if (live.current && n === looks.current) setSettings(s); }, () => { if (live.current && n === looks.current) setSettings((s) => s && { ...s }); });
+  }, []);
   useEffect(() => {
     live.current = true;
-    if (canWrite) api<AiSettings>('/v1/ai').then((s) => { if (live.current) setSettings(s); }, () => {}); // everything works without
+    if (canWrite) look();
     return () => { live.current = false; };
-  }, [canWrite]);
+  }, [canWrite, look]);
+  // It comes back by itself.
+  useEffect(() => {
+    if (!settings?.on || !settings.enabled || settings.answering) return;
+    const t = setTimeout(look, 30_000);
+    return () => clearTimeout(t);
+  }, [settings, look]);
 
   /** Null when there is no answer, or nobody waits for it any more. */
   async function ask(question: Question): Promise<AiAnswer | null> {
@@ -32,13 +47,16 @@ export function useAssistant(canWrite: boolean) {
       lost.current.delete(key);
       return live.current ? answer : null;
     } catch (err) {
-      // Our server said no: next time is a new question. A gateway that gave up (code 'error') or 'ai_busy' says nothing about the answer.
-      if (err instanceof ApiFailure && err.code !== 'error' && err.code !== 'ai_busy') lost.current.delete(key);
-      if (live.current) setError(errorMessage(err));
+      if (err instanceof ApiFailure && OVER.has(err.code)) lost.current.delete(key);
+      if (live.current) {
+        setError(errorMessage(err));
+        if (err instanceof ApiFailure && ['ai_down', 'ai_resting'].includes(err.code)) look();
+      }
       return null;
     } finally {
       if (live.current) setAsking(null);
     }
   }
-  return { ready: canWrite && !!settings?.on && settings.enabled && settings.answering, pricePaise: settings?.pricePaise ?? 0, asking, error, ask };
+  const on = canWrite && !!settings?.on && settings.enabled;
+  return { on, ready: on && settings.answering, clearError: () => setError(null), pricePaise: settings?.pricePaise ?? 0, asking, error, ask };
 }

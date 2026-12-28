@@ -25,10 +25,12 @@ const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', {
 let text = '';
 let stop = 'end_turn';
 let status = 200;
+let held: Promise<void> | undefined;
 let asked: { system: string; messages: { content: string }[]; output_config: object }[] = [];
 const go = async (input: string | URL, init: RequestInit) => {
   if (new URL(input).host !== 'api.anthropic.com') throw new Error(`Asked ${String(input)}`);
   asked.push(JSON.parse(init.body as string) as (typeof asked)[0]);
+  await held;
   return new Response(JSON.stringify({ stop_reason: stop, content: [{ type: 'text', text }] }), { status });
 };
 const ask = (over: object = {}, token = owner) => call('POST', '/v1/ai/ask', { id: newId(), kind: 'summary', about: 'lead', aboutId: lead, ...over }, token);
@@ -36,6 +38,7 @@ const balance = async () => Number((await pg.query<{ b: string }>('select balanc
 
 beforeAll(async () => {
   vi.stubEnv('ANTHROPIC_API_KEY', 'k');
+  vi.stubEnv('AI_PRICE_PAISE', '500');
   vi.stubGlobal('fetch', go);
   ({ app, pg } = await testApp());
   owner = await signUp('host');
@@ -48,7 +51,7 @@ beforeAll(async () => {
   member = await join('member');
   viewer = await join('viewer');
   workspaceId = (await call('GET', '/v1/auth/me')).json().workspace.id;
-  lead = (await call('POST', '/v1/leads', { name: 'Asha', email: 'asha@secret.test', phone: '+919800000001', source: 'Fair' })).json().id;
+  lead = (await call('POST', '/v1/leads', { name: 'Asha', email: 'asha@secret.test', phone: '+919800000001', source: 'Fair', notes: 'Budget holder is her brother' })).json().id;
   await pg.query(`update leads set details = '{"phoneAsTyped": "98-0000-0002 after 6", "budget": "2 lakh"}' where id = $1`, [lead]);
   contact = (await call('POST', '/v1/contacts', { name: 'Ravi' })).json().id;
   await call('POST', '/v1/notes', { id: newId(), entity: 'lead', recordId: lead, kind: 'note', body: 'Wants a website by March' });
@@ -58,10 +61,12 @@ beforeAll(async () => {
   await pg.query("insert into messages (id, workspace_id, conversation_id, direction, body) values ($1, $2, $3, 'note', 'Difficult customer')", [newId(), workspaceId, conversation]);
   await pg.query('insert into wallets (agency_id, balance_paise) select agency_id, 100000 from workspaces on conflict (agency_id) do update set balance_paise = 100000');
 });
-beforeEach(() => { asked = []; text = 'Hello'; stop = 'end_turn'; status = 200; });
+const turn = (on: boolean) => pg.query('insert into ai_settings (workspace_id, enabled, monthly_limit) values ($1, $2, 200) on conflict (workspace_id) do update set enabled = $2, monthly_limit = 200', [workspaceId, on]);
+beforeEach(async () => { asked = []; text = 'Hello'; stop = 'end_turn'; status = 200; held = undefined; await turn(true); });
 afterAll(async () => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); await app?.close(); });
 
 it('is off until an owner or admin switches it on', async () => {
+  await pg.query('delete from ai_settings');
   expect((await call('GET', '/v1/ai', undefined, '')).statusCode).toBe(401);
   expect((await call('GET', '/v1/features', undefined, '')).json()).toMatchObject({ ai: true });
   expect((await call('GET', '/v1/ai', undefined, viewer)).json()).toEqual({ on: true, enabled: false, answering: true, pricePaise: 500, monthlyLimit: 200, usedThisMonth: 0 });
@@ -95,6 +100,7 @@ it('sums up a lead, a contact and a conversation without addresses', async () =>
   expect((await ask()).statusCode).toBe(200);
   expect(asked[0]!.messages[0]!.content).toContain('Wants a website by March');
   expect(asked[0]!.messages[0]!.content).toContain('2 lakh');
+  expect(asked[0]!.messages[0]!.content).toContain('Budget holder is her brother');
   expect(asked[0]!.messages[0]!.content).not.toMatch(/secret\.test|9800000001|98-0000/);
   expect((await ask({ about: 'contact', aboutId: contact })).statusCode).toBe(200);
   expect((await ask({ about: 'conversation', aboutId: conversation })).statusCode).toBe(200);
@@ -114,7 +120,7 @@ it('scores a lead with reasons, and saves nothing', async () => {
 
 it('refuses viewers, strangers and what does not fit', async () => {
   expect((await ask({}, viewer)).statusCode).toBe(403);
-  await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50, was: { enabled: false, monthlyLimit: 200 } }, other);
+  expect((await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50, was: { enabled: false, monthlyLimit: 200 } }, other)).statusCode).toBe(200);
   expect((await ask({}, other)).statusCode).toBe(404);
   expect((await ask({ aboutId: newId() })).statusCode).toBe(404);
   expect((await ask({ kind: 'score', about: 'contact', aboutId: contact })).statusCode).toBe(400);
@@ -132,7 +138,43 @@ it('charges a repeated question once', async () => {
   expect((await ask({ id, about: 'contact', aboutId: contact })).json().error.code).toBe('id_taken');
 });
 
+it('asks the provider once for a question that comes in twice at once', async () => {
+  let go = () => {};
+  held = new Promise((done) => { go = done; });
+  const id = newId();
+  const before = await balance();
+  const first = ask({ id });
+  await vi.waitFor(() => expect(asked).toHaveLength(1), 10_000);
+  const second = await ask({ id });
+  expect([second.statusCode, second.json().error.code]).toEqual([409, 'ai_busy']);
+  go();
+  expect((await first).json()).toEqual({ text: 'Hello' });
+  expect([asked.length, before - (await balance())]).toEqual([1, 500]);
+  const save = (monthlyLimit: number) => call('PUT', '/v1/ai', { enabled: true, monthlyLimit, was: { enabled: true, monthlyLimit: 200 } });
+  expect((await Promise.all([save(60), save(70)])).map((r) => r.statusCode).sort()).toEqual([200, 409]);
+});
+
+it('says so when a question that is paid for gets no answer the second time', async () => {
+  const id = newId();
+  const before = await balance();
+  await ask({ id });
+  stop = 'refusal';
+  expect((await ask({ id })).json().error.code).toBe('ai_again');
+  stop = 'end_turn';
+  expect((await ask({ id })).json()).toEqual({ text: 'Hello' });
+  expect(await balance()).toBe(before - 500);
+});
+
+it('gives no answer that could not be written down', async () => {
+  const id = newId();
+  await pg.exec('alter function ai_end(uuid, integer, boolean) rename to ai_end_away');
+  try { expect((await ask({ id })).json().error.code).toBe('ai_unsure'); } finally { await pg.exec('alter function ai_end_away(uuid, integer, boolean) rename to ai_end'); }
+  expect((await ask({ id })).json().error.code).toBe('ai_busy');
+});
+
 it('keeps what it reads short', () => {
+  const quotes = fit({ a: '"'.repeat(3000), b: { c: '"'.repeat(9000) }, d: '"'.repeat(2900) }, { messages: [{ text: 'x'.repeat(2000) }] });
+  expect(JSON.stringify(quotes).length).toBeLessThanOrEqual(12_000);
   const long = Array.from({ length: 40 }, (_, i) => ({ i, text: 'x'.repeat(2000) }));
   const out = fit({ name: 'A', details: { a: 'y'.repeat(9000) } }, { messages: long, tasks: [] }) as { messages: { i: number }[] };
   expect(JSON.stringify(out).length).toBeLessThanOrEqual(12_000);
@@ -152,7 +194,7 @@ it('rests after a failure and gives the money back', async () => {
   expect(res.json().error.code).toBe('ai_down');
   expect(await balance()).toBe(before);
   asked = [];
-  expect((await ask()).json().error.code).toBe('ai_down');
+  expect((await ask()).json().error.code).toBe('ai_resting');
   expect(asked).toEqual([]);
   expect((await call('GET', '/v1/ai')).json().answering).toBe(false);
 });
