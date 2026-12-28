@@ -167,11 +167,11 @@ it('takes what Meta tells, with its signature only, and lets the team answer', a
   expect((await app.inject({ url: '/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=verify-me&hub.challenge=4711' })).body).toBe('4711');
   expect((await app.inject({ url: '/v1/webhooks/whatsapp?hub.mode=subscribe&hub.verify_token=wrong&hub.challenge=4711' })).statusCode).toBe(403);
   expect((await hook(message('in1', 'Hello'), 'wrong')).statusCode).toBe(403);
-  expect((await hook({ object: 'whatsapp_business_account', entry: [{ id: '2000001', changes: [] }] }, 'secret-before')).statusCode).toBe(200); // while it is being changed
   expect((await app.inject({ method: 'POST', url: '/v1/webhooks/whatsapp', payload: message('in1', 'Hello') })).statusCode).toBe(403);
   expect((await hook({ entry: 'nonsense' })).statusCode).toBe(200);
   for (let i = 0; i < 2; i++) expect((await hook(message('in1', 'Hello'))).statusCode).toBe(200);
-  expect((await hook(message('in2', 'Who are you?', '4915550100200'))).statusCode).toBe(200);
+  // Signed with the secret of before, while it is being changed.
+  expect((await hook(message('in2', 'Who are you?', '4915550100200'), 'secret-before')).statusCode).toBe(200);
   const setup = { key: credentialsKey()!, storage: null, go: go as typeof fetch };
   expect(await readWhatsapp(db, setup)).toBe(2);
   const { items } = (await call('GET', '/v1/inbox?status=open')).json() as ConversationPage;
@@ -240,14 +240,16 @@ it('keeps to what people said about messages', async () => {
 
 it('disconnects', async () => {
   const { id, numberId } = ((await call('GET', '/v1/whatsapp')).json() as WhatsappSettings).account!;
-  expect((await call('DELETE', `/v1/whatsapp?id=${id}`, undefined, member)).statusCode).toBe(403);
+  expect((await call('DELETE', `/v1/whatsapp?id=${id}&numberId=${numberId}`, undefined, member)).statusCode).toBe(403);
   expect((await call('DELETE', '/v1/whatsapp')).statusCode).toBe(400);
-  expect((await call('DELETE', '/v1/whatsapp?id=00000000-0000-4000-8000-000000000001')).json().error.code).toBe('stale'); // the one on the screen was replaced
+  // The one on the screen was replaced, or is the same number connected anew.
+  expect((await call('DELETE', `/v1/whatsapp?id=${id}&numberId=1000009`)).json().error.code).toBe('stale');
+  expect((await call('DELETE', `/v1/whatsapp?id=${newId()}&numberId=${numberId}`)).json().error.code).toBe('stale');
   // A message that is out through it at that moment is waited for.
   await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
   const [row] = (await pg.query<Record<string, unknown>>('select id, workspace_id, waba_id, number_id, phone, name, secret from whatsapp_accounts')).rows;
   // Connected again while that is waited for: Meta goes on telling us.
-  const first = call('DELETE', `/v1/whatsapp?id=${id}`);
+  const first = call('DELETE', `/v1/whatsapp?id=${id}&numberId=${numberId}`);
   await new Promise((done) => setTimeout(done, 700));
   await pg.query('insert into whatsapp_accounts (id, workspace_id, waba_id, number_id, phone, name, secret) values ($1, $2, $3, $4, $5, $6, $7)', Object.values(row!));
   const calls = await pg.query('select * from account_calls');
@@ -257,12 +259,12 @@ it('disconnects', async () => {
   expect(calls.rows).toHaveLength(2); // and the hold on the account
   // Not while it is being connected again.
   await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, '00000000-0000-0000-0000-000000000000', '00000000-0000-0000-0000-000000000000', 'waba', waba_id, now() + interval '1 minute' from whatsapp_accounts");
-  expect((await call('DELETE', `/v1/whatsapp?id=${id}`)).json().error.code).toBe('whatsapp_busy');
+  expect((await call('DELETE', `/v1/whatsapp?id=${id}&numberId=${numberId}`)).json().error.code).toBe('whatsapp_busy');
   expect((await call('GET', '/v1/whatsapp')).json().account).not.toBeNull();
   await pg.query('delete from account_calls');
   await pg.query("insert into account_calls (workspace_id, account_id, item_id, kind, claim, until) select workspace_id, id, gen_random_uuid(), 'whatsapp', '1', now() + interval '20 seconds' from whatsapp_accounts where number_id = $1", [numberId]);
   let answered = false;
-  const gone = call('DELETE', `/v1/whatsapp?id=${id}`).then((r) => { answered = true; return r.statusCode; });
+  const gone = call('DELETE', `/v1/whatsapp?id=${id}&numberId=${numberId}`).then((r) => { answered = true; return r.statusCode; });
   await new Promise((done) => setTimeout(done, 1200));
   expect(answered).toBe(false);
   await pg.query('delete from account_calls');

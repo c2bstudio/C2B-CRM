@@ -608,6 +608,8 @@ it('gives what was told to whoever had the number then, and sends nothing past a
   expect(await all('select workspace_id, state from channel_consents')).toEqual([{ workspace_id: a.workspaceId, state: 'out' }]);
   await sendWhatsapp(db, setup);
   expect((await message(id)).delivery).toBe('failed');
+  // An API from before WhatsApp cannot say it saved an answer that nobody sends.
+  await expect(pg.query("insert into messages (id, workspace_id, conversation_id, direction, author_id, body) select $1, workspace_id, id, 'out', $2, 'Hi' from conversations where workspace_id = $3 and channel = 'whatsapp' limit 1", [newId(), a.ownerId, a.workspaceId])).rejects.toMatchObject({ code: '23514' });
   // What is written now is theirs.
   await told(text('held3', 'Hello Beta'));
   await read();

@@ -4,7 +4,7 @@ import {
   and, asProvider, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, keepable, leads, messages, MetaRefused, MetaSaid, metaSecrets, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
   whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type MetaSetup, type Tx,
 } from '@c2b/db';
-import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
+import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, RemoveWhatsappQuery, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { clean, InboxService, team } from '../inbox/inbox.service.js';
@@ -100,18 +100,19 @@ export class WhatsappService {
     return this.settings(ctx);
   }
 
-  async disconnect(ctx: AuthContext, id: string, meta: RequestMeta): Promise<void> {
+  async disconnect(ctx: AuthContext, { id, numberId }: RemoveWhatsappQuery, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'whatsapp.manage');
     const [now] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts));
     if (!now) return callsOver(this.db, ctx, await this.inTenant(ctx, callsOut)); // asked for twice
-    if (now.id !== id) throw changed();
+    // Another number in its place keeps the id; the same number connected anew has another one.
+    if (now.id !== id || now.numberId !== numberId) throw changed();
     // Not while it is being connected again: Meta would be changed for a number that is gone, or go on telling us of it.
     const free = await this.alone(ctx, now.wabaId);
     if (!free) throw busy();
     try {
       const access = await this.access(ctx).catch(() => null);
       const calls = await this.inTenant(ctx, async (tx) => {
-        const [gone] = await tx.delete(whatsappAccounts).where(and(eq(whatsappAccounts.id, id), eq(whatsappAccounts.numberId, now.numberId), eq(whatsappAccounts.wabaId, now.wabaId))).returning({ id: whatsappAccounts.id });
+        const [gone] = await tx.delete(whatsappAccounts).where(and(eq(whatsappAccounts.id, id), eq(whatsappAccounts.numberId, numberId), eq(whatsappAccounts.wabaId, now.wabaId))).returning({ id: whatsappAccounts.id });
         if (!gone && (await tx.$count(whatsappAccounts))) throw changed();
         if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp.disconnected', meta, { type: 'whatsapp_account', id: gone.id });
         return callsOut(tx);
@@ -144,30 +145,45 @@ export class WhatsappService {
     });
   }
 
+  /** Changes the templates of the account at Meta that is connected, while nobody connects another one or changes them too. */
+  private async withTemplates<T>(ctx: AuthContext, fn: (access: { id: string; wabaId: string; token: string }) => Promise<T>): Promise<T> {
+    const { wabaId } = await this.access(ctx);
+    const free = await this.alone(ctx, wabaId);
+    if (!free) throw busy();
+    try {
+      const access = await this.access(ctx);
+      if (access.wabaId !== wabaId) throw changed();
+      return await fn(access);
+    } finally {
+      await free();
+    }
+  }
+
   async createTemplate(ctx: AuthContext, input: CreateWhatsappTemplateInput, meta: RequestMeta): Promise<WhatsappTemplate> {
     assertCan(ctx.role, 'whatsapp.manage');
-    const access = await this.access(ctx);
     const taken = () => refuse('name_taken', 'There is a template with this name and language. Pick another name.');
     const [had] = await this.inTenant(ctx, (tx) => tx.select({ id: whatsappTemplates.id }).from(whatsappTemplates).where(and(eq(whatsappTemplates.name, input.name), eq(whatsappTemplates.language, input.language))));
     if (had) throw taken();
     const footer = input.footer ?? null;
-    const made = await this.asking(() => whatsappCreateTemplate(access.token, access.wabaId, { ...input, footer }), (err) => {
-      // An answer that got lost: Meta has it, and the next look there brings it here.
-      if (err.sub === 2388024) throw taken();
-      return `Meta did not take this template: ${err.message}`;
-    });
-    return this.inTenant(ctx, async (tx) => {
-      // Made in the account of a moment ago: it does not go under another one connected since.
-      await tx.execute(sql`select whatsapp_hold()`);
-      const [now] = await tx.select({ wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts).where(eq(whatsappAccounts.id, access.id));
-      if (now?.wabaId !== access.wabaId) throw refuse('stale', 'Another number was connected meanwhile. Reload to see it.');
-      const [t] = await tx.insert(whatsappTemplates).values({
-        id: newId(), workspaceId: ctx.workspaceId, accountId: access.id, metaId: made.metaId, name: input.name, language: input.language, category: made.category as WhatsappTemplate['category'], status: made.status as WhatsappTemplate['status'],
-        body: input.body, footer, params: templateParams(input.body), usable: true,
-      }).onConflictDoNothing().returning(templateColumns);
-      if (!t) throw taken();
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.created', meta, { type: 'whatsapp_template', id: t.id });
-      return t;
+    return this.withTemplates(ctx, async (access) => {
+      const made = await this.asking(() => whatsappCreateTemplate(access.token, access.wabaId, { ...input, footer }), (err) => {
+        // An answer that got lost: Meta has it, and the next look there brings it here.
+        if (err.sub === 2388024) throw taken();
+        return `Meta did not take this template: ${err.message}`;
+      });
+      return this.inTenant(ctx, async (tx) => {
+        // Made in the account of a moment ago: it does not go under another one connected since.
+        await tx.execute(sql`select whatsapp_hold()`);
+        const [now] = await tx.select({ wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts).where(eq(whatsappAccounts.id, access.id));
+        if (now?.wabaId !== access.wabaId) throw refuse('stale', 'Another number was connected meanwhile. Reload to see it.');
+        const [t] = await tx.insert(whatsappTemplates).values({
+          id: newId(), workspaceId: ctx.workspaceId, accountId: access.id, metaId: made.metaId, name: input.name, language: input.language, category: made.category as WhatsappTemplate['category'], status: made.status as WhatsappTemplate['status'],
+          body: input.body, footer, params: templateParams(input.body), usable: true,
+        }).onConflictDoNothing().returning(templateColumns);
+        if (!t) throw taken();
+        await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.created', meta, { type: 'whatsapp_template', id: t.id });
+        return t;
+      });
     });
   }
 
@@ -175,17 +191,12 @@ export class WhatsappService {
     assertCan(ctx.role, 'whatsapp.manage');
     const [t] = await this.inTenant(ctx, (tx) => tx.select({ metaId: whatsappTemplates.metaId, name: whatsappTemplates.name }).from(whatsappTemplates).where(eq(whatsappTemplates.id, id)));
     if (!t) throw notFound('Template');
-    const access = await this.access(ctx);
-    const free = await this.alone(ctx, access.wabaId);
-    if (!free) throw busy();
-    try {
+    await this.withTemplates(ctx, async (access) => {
       const [r] = await this.inTenant(ctx, async (tx) => rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_waba_free(${access.wabaId}) as free`)));
       if (!r?.free) throw refuse('template_shared', 'Another workspace uses this WhatsApp account too and would lose the template. Delete it in WhatsApp Manager if nobody needs it.');
       // 100: Meta does not have it any more, which is what was asked for.
       await this.asking(() => whatsappDeleteTemplate(access.token, access.wabaId, t.metaId, t.name).catch((err: unknown) => { if (!(err instanceof MetaSaid && err.code === 100)) throw err; }), (err) => `Meta did not delete it: ${err.message}`);
-    } finally {
-      await free();
-    }
+    });
     await this.inTenant(ctx, async (tx) => {
       await tx.delete(whatsappTemplates).where(eq(whatsappTemplates.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'whatsapp_template.deleted', meta, { type: 'whatsapp_template', id });

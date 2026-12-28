@@ -280,6 +280,18 @@ begin
     where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'whatsapp');
   return new;
 end $$;
+-- An API from before WhatsApp would save an answer here and never send it. It is refused, not said to be saved.
+create function whatsapp_unsent() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from conversations c where c.workspace_id = new.workspace_id and c.id = new.conversation_id and c.channel = 'whatsapp') then
+    raise exception 'an answer on WhatsApp has to be queued' using errcode = 'check_violation';
+  end if;
+  return new;
+end $$;
+create trigger trg_messages_unsent before insert on messages for each row when (new.direction = 'out' and new.delivery is null) execute function whatsapp_unsent();
 create trigger trg_messages_sender_new before insert on messages for each row when (new.delivery = 'queued') execute function whatsapp_sender();
 create trigger trg_messages_sender_again before update of delivery on messages for each row when (old.delivery = 'failed' and new.delivery = 'queued') execute function whatsapp_sender();
 
@@ -687,7 +699,7 @@ declare
   f regprocedure;
   n text;
   app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold', 'whatsapp_received'];
-  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender', 'stop_waits', 'whatsapp_holds', 'whatsapp_just_held', 'provider_proven'];
+  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender', 'whatsapp_unsent', 'stop_waits', 'whatsapp_holds', 'whatsapp_just_held', 'provider_proven'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (app || own || array['provider_token_seen', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop
