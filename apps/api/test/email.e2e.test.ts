@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { newId, unsubscribeToken, webhookKey, type EmailContent } from '@c2b/db';
 import type { Booking, BookingReceipt } from '@c2b/schemas';
 import { EmailService } from '../src/email/email.service.js';
@@ -25,14 +25,16 @@ const mails = async (kind: string) => (await pg.query<Row>(`select id, kind, to_
 const signIn = (email: string, password: string) => call('POST', '/v1/auth/sign-in', { email, password }, '');
 
 beforeAll(async () => {
+  // What is set on this computer does not change what is on here.
+  for (const k of ['MSG91_AUTH_KEY', 'META_APP_ID', 'META_APP_SECRET', 'WHATSAPP_CONFIG_ID', 'WHATSAPP_VERIFY_TOKEN']) vi.stubEnv(k, '');
   ({ app, pg } = await testApp({ config: { EMAIL_FROM: 'crm@mail.example.com', SES_TOPIC_ARN: `${TOPIC},${SECOND}` } }));
   owner = (await call('POST', '/v1/auth/sign-up', { name: 'Mira', email: 'mira@mail.test', password: PASSWORD, workspaceName: 'Mira Studio' }, '')).json().token;
   await pg.query('update users set email_verified_at = now()');
 });
-afterAll(() => app?.close());
+afterAll(async () => { vi.unstubAllEnvs(); await app?.close(); });
 
 it('emails an invitation with the same link the inviter sees', async () => {
-  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false, payments: true, billing: false, google: false, mailIn: false });
+  expect((await call('GET', '/v1/features', undefined, '')).json()).toEqual({ email: true, files: false, payments: true, billing: false, google: false, mailIn: false, whatsapp: false, sms: false });
   const res = (await call('POST', '/v1/invitations', { email: 'new@mail.test', role: 'member' })).json();
   expect(res.emailed).toBe(true);
   const [mail] = await mails('invitation');

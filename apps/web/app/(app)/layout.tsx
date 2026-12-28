@@ -5,8 +5,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
   BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessagesSquare, Workflow,
-  Download, Webhook, Gauge, LifeBuoy, Network
+  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
+  Download, Webhook, Gauge, LifeBuoy, Network, Megaphone
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -63,7 +63,7 @@ const SECTIONS: NavSection[] = [
       { href: '/retainers', label: 'Retainers', icon: Repeat, ready: true },
     ],
   },
-  { items: [{ href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
+  { items: [{ href: '/campaigns', label: 'Campaigns', icon: Megaphone, ready: true }, { href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
   {
     label: 'Settings',
     items: [
@@ -83,6 +83,8 @@ const SECTIONS: NavSection[] = [
       { href: '/settings/booking', label: 'Booking pages', icon: CalendarClock, ready: true },
       { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
       { href: '/settings/mail', label: 'Inbox email', icon: Mail, ready: true },
+      { href: '/settings/whatsapp', label: 'WhatsApp', icon: MessageSquareText, ready: true },
+      { href: '/settings/sms', label: 'SMS', icon: Smartphone, ready: true },
       { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
       { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
       { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
@@ -274,6 +276,8 @@ function notice(n: Notification): { title: string; text: string; href: string } 
       text: `${{ booking_new: 'Booked a meeting', booking_moved: 'Moved the meeting', booking_cancelled: 'Meeting cancelled' }[n.kind]} · ${new Date(n.booking.startsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
     };
     case 'google_broken': return { title: 'Your Google account is disconnected', text: 'Your calendar and mail are no longer in step. Connect it again.', href: '/settings/google' };
+    case 'whatsapp_alert': return { title: 'WhatsApp needs a look', text: 'Your number, its quality at Meta or a template changed.', href: '/settings/whatsapp' };
+    case 'campaign_paused': return { title: 'A campaign is paused', text: 'It could not go on by itself. Open it to see why.', href: '/campaigns' };
     case 'support_reply': return { title: 'Your question was answered', text: 'Help and feedback', href: '/help' };
     case 'message_new': return { title: n.conversation.name ?? 'Website visitor', text: n.conversation.preview, href: `/inbox?c=${n.conversation.id}` };
   }

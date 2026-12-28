@@ -144,10 +144,16 @@ export const sesId = (body: string): string | null => {
 /** Sends what is due, a batch at a time. Answers how many it tried. */
 export async function sendEmails(db: Db, setup: EmailSetup, post?: EmailPost): Promise<number> {
   await asJobRunner(db, (tx) => tx.execute(sql`select email_expire()`));
-  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10)`))) as unknown as { rows: Due[] };
+  const { rows: due } = (await asJobRunner(db, (tx) => tx.execute(sql`select * from email_claim(10, true)`))) as unknown as { rows: Due[] };
+  let slow = false;
   await Promise.all(due.map(async (e) => {
+    // Someone may have paused or stopped its campaign since it was taken, or unsubscribed.
+    if (e.kind === 'campaign' && !((await asJobRunner(db, (tx) => tx.execute(sql`select email_may(${e.id}::uuid, ${e.attempt}) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok) return;
     const { id, error, final } = await sendEmail(setup, e, post);
     await asJobRunner(db, (tx) => tx.execute(sql`select email_finish(${e.id}::uuid, ${e.attempt}, ${id}, ${error}, ${final})`));
+    slow ||= error === 'ses 429';
   }));
+  // Over our rate at SES, or over the day's limit: hold back a little.
+  if (slow) await new Promise((r) => setTimeout(r, 1000));
   return due.length;
 }

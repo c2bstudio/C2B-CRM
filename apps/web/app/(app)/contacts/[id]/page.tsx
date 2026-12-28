@@ -18,6 +18,7 @@ import { forgetTags, TagPicker } from '../../tags';
 import { Timeline } from '../../timeline';
 import { FilesPanel } from '../../files-panel';
 import { RecordMail } from '../../record-mail';
+import { RecordSms } from '../../record-sms';
 import { TaskPanel } from '../../task-list';
 import { PortalAccessCard } from '../../portal-access';
 
@@ -181,7 +182,8 @@ function ContactView({ id }: { id: string }) {
       </div>
 
       <TaskPanel key={`tasks/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
-      <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} email={contact.email} canWrite={canWrite} />
+      <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} email={contact.email} phone={contact.phone} canWrite={canWrite} />
+      <RecordSms key={`sms/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} phone={contact.phone} canWrite={canWrite} />
       <FilesPanel key={`files/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
       <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} />
     </div>

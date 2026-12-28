@@ -43,7 +43,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -1284,7 +1284,7 @@ export type Notification = { id: string; createdAt: string; readAt: string | nul
   | { kind: 'lead_new'; lead: { id: string; name: string } }
   | { kind: 'message_new'; conversation: { id: string; name: string | null; preview: string } }
   | { kind: 'booking_new' | 'booking_moved' | 'booking_cancelled'; booking: { id: string; name: string; startsAt: string } }
-  | { kind: 'support_reply' | 'google_broken' });
+  | { kind: 'support_reply' | 'google_broken' | 'whatsapp_alert' | 'campaign_paused' });
 export interface NotificationList {
   unread: number; items: Notification[];
   /** Open conversations with something I have not read, counted up to 100. */
@@ -1943,16 +1943,22 @@ export const sendMessageInput = z.strictObject({
   mentions: z._default(z.array(v7Id).check(z.maxLength(20, 'Mention at most 20 people')), []),
 }).check(z.refine((v) => v.kind === 'note' || v.mentions.length === 0, 'Only notes can mention people'), z.refine((v) => v.kind === 'reply' || v.fileIds.length === 0, 'A note has no files'));
 export type SendMessageInput = z.infer<typeof sendMessageInput>;
-export const readConversationInput = z.strictObject({ messageId: v7Id });
+export const readConversationInput = z.strictObject({ messageId: anyUuidParam });
 export type ReadConversationInput = z.infer<typeof readConversationInput>;
 
 export interface Conversation {
-  id: string; channel: 'chat' | 'email'; name: string | null; email: string | null;
+  id: string; channel: 'chat' | 'email' | 'whatsapp'; name: string | null; email: string | null;
   /** Only an email has a subject and an address of ours. */
   subject: string | null; mailbox: string | null;
+  /** WhatsApp only. */
+  phone: string | null;
+  /** WhatsApp takes free text until then, 24 hours after they last wrote. */
+  answerUntil: string | null;
+  /** WhatsApp only. They asked for no messages. What they write after that can be answered; nothing else goes. */
+  optedOut: boolean;
   contact: { id: string; name: string } | null; lead: { id: string; name: string } | null;
-  /** Whether you can answer: an email in a colleague's own mailbox only they can. */
-  reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off';
+  /** Whether you can answer: an email in a colleague's own mailbox only they can; `late`: only with a WhatsApp template. */
+  reply: 'yes' | 'not_yours' | 'broken' | 'gone' | 'off' | 'late';
   status: ConversationStatus; snoozedUntil: string | null; assigneeId: string | null;
   preview: string; lastMessageAt: string; unread: boolean; mentioned: boolean; createdAt: string; revision: number;
   /** Set when someone asked from inside the app: the workspace they are in, and what they thought of the help. */
@@ -1965,6 +1971,8 @@ export interface Message {
   id: string; direction: 'in' | 'out' | 'note'; authorId: string | null; body: string; mentions: string[]; createdAt: string;
   /** Who wrote it, by the email itself. */
   sender: string | null;
+  /** A WhatsApp template, which may go at any time. */
+  template: boolean;
   /** How far an answer got; null in the website chat. */
   delivery: Delivery | null; error: string | null;
   files: MessageFile[];
@@ -2011,6 +2019,133 @@ export type RemoveSavedReplyQuery = z.infer<typeof removeSavedReplyQuery>;
 export type CreateSavedReplyInput = z.infer<typeof createSavedReplyInput>;
 export interface SavedReply { id: string; name: string; body: string; revision: number }
 export const MAX_SAVED_REPLIES = 200;
+
+// WhatsApp ----------------------------------------------------------------------------
+const metaId = z.string().check(z.regex(/^\d{5,30}$/, 'Invalid id'));
+/** What Meta's sign-up window gives back. */
+/** `replaces`: the number that was on the screen, null for none. Another one may be connected by now. */
+export const connectWhatsappInput = z.strictObject({ replaces: z.nullable(metaId), code: z.string().check(z.minLength(1), z.maxLength(2000)), wabaId: metaId, numberId: metaId });
+export type ConnectWhatsappInput = z.infer<typeof connectWhatsappInput>;
+export interface WhatsappSettings {
+  /** What the sign-up window needs; null while this server has no app at Meta. */
+  signUp: { appId: string; configId: string } | null;
+  account: { id: string; numberId: string; phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
+}
+/** Names the number that was on the screen: another one may be connected by now. */
+export const removeWhatsappQuery = z.strictObject({ id: z.uuid({ version: 'v7' }), numberId: metaId });
+export type RemoveWhatsappQuery = z.infer<typeof removeWhatsappQuery>;
+export const WHATSAPP_LANGUAGES: Readonly<Record<string, string>> = {
+  en: 'English', en_US: 'English (US)', en_GB: 'English (UK)', hi: 'Hindi', bn: 'Bengali', gu: 'Gujarati', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', ur: 'Urdu',
+};
+/** The numbered blanks of a text, {{1}} and so on, in order. */
+export const templateBlanks = (body: string): number[] => [...new Set([...body.matchAll(/\{\{\s*(\d{1,3})\s*\}\}/g)].map((m) => Number(m[1])))].sort((a, b) => a - b);
+/** What fills a blank: one line, as Meta wants it. */
+const blankText = z.string().check(z.overwrite((v) => v.replace(/\s+/g, ' ')), z.trim(), z.minLength(1, 'Fill in every blank'), z.maxLength(500, 'Keep what goes in a blank under 500 characters'));
+export const createWhatsappTemplateInput = z.strictObject({
+  name: z.string().check(z.trim(), z.regex(/^[a-z0-9_]{1,100}$/, 'Use small letters, numbers and _ in the name, like order_ready')),
+  language: z.string().check(z.refine((v) => Object.hasOwn(WHATSAPP_LANGUAGES, v), 'Pick a language')),
+  category: z.enum(['marketing', 'utility']),
+  body: z.string().check(z.trim(), z.minLength(1, 'Write the message'), z.maxLength(1024, 'Keep the message under 1,024 characters')),
+  footer: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(60, 'Keep the last line under 60 characters'), z.refine((v) => !v.includes('{{'), 'The last line cannot have blanks')))),
+  /** One for each blank, so that Meta sees what goes there. */
+  examples: z._default(z.array(blankText).check(z.maxLength(20)), []),
+}).check(
+  z.refine((v) => templateBlanks(v.body).every((n, i) => n === i + 1) && !v.body.replace(/\{\{\s*\d{1,3}\s*\}\}/g, '').includes('{{'), 'Number the blanks {{1}}, {{2}} and so on'),
+  z.refine((v) => templateBlanks(v.body).length === v.examples.length, 'Give an example for every blank'),
+  z.refine((v) => !/^\{\{[^}]*\}\}|\{\{[^}]*\}\}[.!?]?$/.test(v.body), 'WhatsApp wants words before the first blank and after the last'),
+);
+export type CreateWhatsappTemplateInput = z.infer<typeof createWhatsappTemplateInput>;
+export interface WhatsappTemplate {
+  id: string; name: string; language: string; category: 'marketing' | 'utility' | 'authentication'; status: 'pending' | 'approved' | 'rejected' | 'paused' | 'disabled'; reason: string | null;
+  body: string; footer: string | null; params: string[];
+  /** False for one with parts we cannot fill, such as a picture on top. */
+  usable: boolean;
+}
+export const whatsappTemplatesQuery = z.strictObject({ again: z.optional(z.enum(['true', 'false'])) });
+export type WhatsappTemplatesQuery = z.infer<typeof whatsappTemplatesQuery>;
+/** The number that was on the screen. Without it nobody can say that they agreed: it may be another one by now. */
+const seenPhone = z.optional(phone);
+export const sendWhatsappInput = z.strictObject({
+  /** For a new conversation; one there already with this person is used instead. */
+  id: v7Id,
+  messageId: v7Id,
+  to: z.union([z.strictObject({ contactId: anyUuidParam }), z.strictObject({ leadId: anyUuidParam }), z.strictObject({ conversationId: anyUuidParam })]),
+  templateId: anyUuidParam,
+  params: z._default(z.array(blankText).check(z.maxLength(20)), []),
+  /** The sender says that this person agreed to get messages. Needed the first time. */
+  agreed: z._default(z.boolean(), false),
+  phone: seenPhone,
+});
+export type SendWhatsappInput = z.infer<typeof sendWhatsappInput>;
+export const consentEntity = z.enum(['contact', 'lead']);
+export type ConsentEntity = z.infer<typeof consentEntity>;
+/** seen: the revision that was on the screen, if there was one. A STOP that came since is not undone by "they agreed". */
+export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']), seen: nullable(z.number().check(z.int(), z.minimum(0), z.maximum(2_147_483_647))), phone });
+export type SetConsentInput = z.infer<typeof setConsentInput>;
+export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string; revision: number }
+/** What someone said about messages to their phone; null: they never said. */
+export interface Consents { phone: string | null; whatsapp: Consent | null; sms: Consent | null }
+
+// SMS ---------------------------------------------------------------------------------
+/** The kinds of blank a DLT register knows. `packages/db/src/sms.ts` fills the same ones. */
+export const SMS_BLANK = /\{#(?:var|numeric|alphanumeric|url|urlott|cbn|email)#\}/g;
+export const smsBlankCount = (body: string): number => body.match(SMS_BLANK)?.length ?? 0;
+const dltNumber = (what: string) => z.string().check(z.trim(), z.regex(/^\d{10,25}$/, `Copy the ${what} from your DLT account: numbers only`));
+export const saveSmsSenderInput = z.strictObject({
+  header: z.string().check(z.trim(), z.toUpperCase(), z.regex(/^([A-Z]{6}|\d{6})$/, 'A sender id has 6 letters, like CODBLD, or 6 numbers for advertising')),
+  entityId: dltNumber('entity id'),
+  /** What was there on the screen: another one takes its texts along. */
+  seen: z.nullable(z.strictObject({ header: z.string().check(z.maxLength(20)), entityId: z.string().check(z.maxLength(25)) })),
+});
+export type SaveSmsSenderInput = z.infer<typeof saveSmsSenderInput>;
+export interface SmsSettings {
+  /** False while this server has no account to send with. */
+  on: boolean;
+  /** What one part of an SMS takes from the wallet. */
+  pricePaise: number;
+  /** `ready`: it is added at the provider, so texts can be added and sent. */
+  sender: { header: string; entityId: string; ready: boolean } | null;
+}
+export const createSmsTemplateInput = z.strictObject({
+  id: v7Id,
+  name: z.string().check(z.trim(), z.minLength(1, 'Give it a name'), z.maxLength(100)),
+  kind: z.enum(['service', 'promotional']),
+  dltId: dltNumber('template id'),
+  /** Word for word as registered. */
+  body: z.string().check(z.trim(), z.minLength(1, 'Paste the text as it was approved'), z.maxLength(1000)),
+}).check(
+  z.refine((v) => smsBlankCount(v.body) <= 20, 'At most 20 blanks'),
+  z.refine((v) => !/\{#|#\}/.test(v.body.replace(SMS_BLANK, '')), 'Write each blank as {#var#}'),
+);
+export type CreateSmsTemplateInput = z.infer<typeof createSmsTemplateInput>;
+export interface SmsTemplate { id: string; name: string; kind: 'service' | 'promotional'; dltId: string; body: string; blanks: number }
+export const sendSmsInput = z.strictObject({
+  id: v7Id,
+  to: z.union([z.strictObject({ contactId: anyUuidParam }), z.strictObject({ leadId: anyUuidParam })]),
+  templateId: anyUuidParam,
+  params: z._default(z.array(z.string().check(z.overwrite((v) => v.replace(/\s+/g, ' ')), z.trim(), z.minLength(1, 'Fill in every blank'), z.maxLength(40, 'A blank takes at most 40 characters'))).check(z.maxLength(20)), []),
+  /** The sender says that this person agreed to advertising by SMS. Needed the first time. */
+  agreed: z._default(z.boolean(), false),
+  phone: seenPhone,
+});
+export type SendSmsInput = z.infer<typeof sendSmsInput>;
+export interface SmsMessage {
+  id: string; phone: string; body: string; parts: number; costPaise: number; status: 'queued' | 'sent' | 'delivered' | 'failed'; error: string | null;
+  /** When it goes out, while it waits. */
+  sendsAt: string | null;
+  author: string | null; createdAt: string;
+}
+export const listSmsQuery = z.strictObject({
+  contactId: z.optional(anyUuidParam), leadId: z.optional(anyUuidParam),
+  cursor: z.optional(z.string().check(z.maxLength(200))),
+  limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30),
+}).check(z.refine((v) => !(v.contactId && v.leadId), 'Pick a contact or a lead, not both'));
+export type ListSmsQuery = z.infer<typeof listSmsQuery>;
+export interface SmsPage { items: SmsMessage[]; nextCursor: string | null }
+/** A sender id that whoever runs the server still has to add at the provider. */
+export interface WaitingSmsSender { workspaceId: string; workspace: string; header: string; entityId: string; since: string }
+export const smsSenderReadyInput = z.strictObject({ header: z.string().check(z.maxLength(6)), entityId: z.string().check(z.maxLength(30)) });
+export type SmsSenderReadyInput = z.infer<typeof smsSenderReadyInput>;
 
 /** What a visitor sends. The first message starts the conversation. */
 export const visitorMessageInput = z.strictObject({
@@ -2122,6 +2257,56 @@ export type DeleteSeenQuery = z.infer<typeof deleteSeenQuery>;
 export interface Segment { id: string; name: string; rules: SegmentRules; revision: number }
 /** Who the rules match now: how many, and the newest few. */
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
+
+// Campaigns ------------------------------------------------------------------------------
+/** What stands for the person in a campaign. `packages/db/src/campaigns.ts` fills the same ones. */
+export const CAMPAIGN_FIELDS = { name: 'Full name', first_name: 'First name', company: 'Company', business: 'Your business' } as const;
+const campaignWait = z.number('Enter a number of days').check(z.int('Use whole days'), z.minimum(0, 'Use 0 days or more'), z.maximum(90, 'At most 90 days between messages'));
+const campaignFillText = (what: string, max: number) => z.string().check(z.trim(), z.minLength(1, `Write the ${what}`), z.maxLength(max, `Keep the ${what} under ${max.toLocaleString('en')} characters`));
+const campaignParams = z.array(blankText).check(z.maxLength(20));
+export const campaignStep = z.discriminatedUnion('channel', [
+  z.strictObject({ channel: z.literal('email'), waitDays: campaignWait, subject: campaignFillText('subject', 200).check(z.refine((v) => !/[\r\n]/.test(v), 'Keep the subject on one line')), body: campaignFillText('message', 5000) }),
+  z.strictObject({ channel: z.literal('whatsapp'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a template' }), params: campaignParams }),
+  z.strictObject({ channel: z.literal('sms'), waitDays: campaignWait, templateId: z.uuid({ error: 'Pick a text' }), params: campaignParams }),
+]);
+export type CampaignStep = z.infer<typeof campaignStep>;
+const campaignSteps = z.array(campaignStep).check(z.minLength(1, 'Add a message'), z.maxLength(10, 'At most 10 messages'), z.refine((s) => !s[0] || s[0].waitDays === 0, 'The first message goes out when the campaign starts'));
+const campaignContent = { name: z.string().check(z.trim(), z.minLength(1, 'Name the campaign'), z.maxLength(100)), segmentId: z.uuid({ error: 'Pick a segment' }), steps: campaignSteps };
+const campaignRevision = z.number().check(z.int(), z.minimum(0));
+export const createCampaignInput = z.strictObject({ id: v7Id, ...campaignContent });
+export type CreateCampaignInput = z.infer<typeof createCampaignInput>;
+export const updateCampaignInput = z.strictObject({ ...campaignContent, expectedRevision: campaignRevision });
+export type UpdateCampaignInput = z.infer<typeof updateCampaignInput>;
+export const removeCampaignQuery = z.strictObject({ expectedRevision: z.coerce.number().check(z.int(), z.minimum(0)) });
+export type RemoveCampaignQuery = z.infer<typeof removeCampaignQuery>;
+/** draft: takes a scheduled one back. */
+export const campaignActionInput = z.discriminatedUnion('action', [
+  z.strictObject({ action: z.literal('start'), expectedRevision: campaignRevision, startsAt: z.optional(z.iso.datetime({ error: 'Pick a date and time' })) }),
+  z.strictObject({ action: z.enum(['draft', 'pause', 'resume', 'stop']), expectedRevision: campaignRevision }),
+]);
+export type CampaignActionInput = z.infer<typeof campaignActionInput>;
+export const listCampaignsQuery = z.strictObject({ cursor: z.optional(z.string().check(z.maxLength(200))), limit: z._default(z.coerce.number().check(z.int(), z.minimum(1), z.maximum(100)), 30) });
+export type ListCampaignsQuery = z.infer<typeof listCampaignsQuery>;
+export type CampaignStatus = 'draft' | 'scheduled' | 'running' | 'paused' | 'done' | 'stopped';
+export type CampaignPauseReason = 'person' | 'wallet_empty' | 'wallet_capped' | 'segment' | 'channel' | 'sender' | 'confirm_email';
+export type CampaignSkip = 'no_address' | 'no_consent' | 'same_address' | 'blank' | 'bounced';
+export interface CampaignSummary {
+  id: string; name: string; segment: { id: string; name: string; deleted: boolean }; status: CampaignStatus; pauseReason: CampaignPauseReason | null;
+  /** How many messages it has. */
+  length: number;
+  /** Who was in the segment when it started; 0 before. */
+  people: number;
+  startsAt: string | null; finishedAt: string | null; createdAt: string;
+}
+export interface CampaignPage { items: CampaignSummary[]; nextCursor: string | null }
+export interface CampaignStepReport { waiting: number; sent: number; failed: number; skipped: Partial<Record<CampaignSkip, number>> }
+export interface Campaign extends CampaignSummary {
+  steps: CampaignStep[]; revision: number;
+  /** One for each message. */
+  report: CampaignStepReport[];
+  /** Where the people are. */
+  now: { active: number; done: number; optedOut: number; deleted: number };
+}
 
 // Landing pages ------------------------------------------------------------------------
 const blockText = (max: number, message: string) => z.string().check(z.trim(), z.minLength(1, message), z.maxLength(max));

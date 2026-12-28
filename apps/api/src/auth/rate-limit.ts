@@ -138,6 +138,14 @@ export const limitBilling = (userId: string) => guard(() => perUserBilling.consu
 const perUserGoogle = new RateLimiterMemory({ keyPrefix: 'google', points: 20, duration: 15 * 60 });
 export const limitGoogle = (userId: string) => guard(() => perUserGoogle.consume(userId));
 
+/** Meta calls from many addresses, each with a lot to tell. */
+const perIpWhatsapp = new RateLimiterMemory({ keyPrefix: 'whatsapp_hook_ip', points: 3000, duration: 60 });
+export const limitWhatsappHook = (ip: string) => guard(() => perIpWhatsapp.consume(ip));
+
+/** One report for each SMS that goes out. */
+const perIpSms = new RateLimiterMemory({ keyPrefix: 'sms_hook_ip', points: 3000, duration: 60 });
+export const limitSmsHook = (ip: string) => guard(() => perIpSms.consume(ip));
+
 const perUserMails = new RateLimiterMemory({ keyPrefix: 'mail_send', points: 100, duration: 60 * 60 });
 export const limitMail = (userId: string) => guard(() => perUserMails.consume(userId));
 

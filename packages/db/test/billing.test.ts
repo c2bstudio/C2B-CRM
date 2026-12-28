@@ -183,7 +183,7 @@ it('lets the plan paid last take the place of the others, whichever was begun fi
 
 it('drops an answer that is older than the one stored', async () => {
   const id = (await start())!;
-  const [{ t }] = (await job(sql`select now()::text as t`)) as [{ t: string }];
+  const [{ t }] = (await job(sql`select (now() - interval '1 second')::text as t`)) as [{ t: string }];
   await told(id, 'active', { plan: 'growth' });
   expect((await job(sql`select subscription_told(${id}::uuid, ${`sub_${id.slice(-8)}`}, 'active', 'starter', 'monthly', now(), null, ${t}::timestamptz) as ok`))[0]!.ok).toBe(true);
   expect(await planNow()).toBe('growth');

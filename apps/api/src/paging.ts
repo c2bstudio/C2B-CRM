@@ -3,9 +3,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { and, companies, contacts, eq, isNull, memberships, projects, sql, type Tx } from '@c2b/db';
 
 // Shared by the contacts and companies lists.
-
-/** Escapes LIKE wildcards, so a search for "50%" means those characters. */
-export const likeLiteral = (s: string) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
+export { likeLiteral } from '@c2b/db';
 
 /**
  * Keyset paging on (created_at, id), newest first. The cursor carries

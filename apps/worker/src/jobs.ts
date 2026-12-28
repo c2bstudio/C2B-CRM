@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readInbound, readMailboxes, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, metaSecrets, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -143,12 +143,60 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    // Until it has run, the database takes nothing from Meta or MSG91, and they are told to try again.
+    name: 'providers.note',
+    cron: '* * * * *',
+    async run(db) {
+      return `noted ${await noteProviderSecrets(db, providerSecrets())} secrets`;
+    },
+  },
+  {
+    // Reads what Meta told us. Sending is a job of its own, so neither waits for the other.
+    name: 'whatsapp.read',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      if (!key) return 'credentials are not set up';
+      const setup = { key, storage: storageSetup() };
+      return `read ${await forMostOfAMinute(async () => (await readWhatsapp(db, setup)) + (await syncWhatsapp(db, setup)))} events and numbers`;
+    },
+  },
+  {
+    name: 'whatsapp.send',
+    cron: '* * * * *',
+    async run(db) {
+      const key = credentialsKey();
+      // Without the secret no STOP could come in, so nothing goes out either. Known to the database first, for the same reason.
+      if (!metaSecrets().length) return 'WhatsApp is not set up';
+      await noteProviderSecrets(db, providerSecrets());
+      return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
+    },
+  },
+  {
+    name: 'campaigns.run',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = { email: Boolean(process.env.EMAIL_FROM?.trim()), sms: smsSetup() };
+      return `dealt with ${await forMostOfAMinute(() => runCampaigns(db, setup))} people`;
+    },
+  },
+  {
+    name: 'sms.send',
+    cron: '* * * * *',
+    async run(db) {
+      const setup = smsSetup();
+      if (!setup) await settleSms(db); // what was paid is still owed back
+      if (setup) await noteProviderSecrets(db, providerSecrets()); // as above
+      return setup ? `tried ${await forMostOfAMinute(() => sendSms(db, setup))} SMS` : 'SMS is not set up';
+    },
+  },
+  {
     // Every hour: it also ends the keys kept for cleaning up a calendar, when Google is no longer set up here.
     name: 'mail.sweep',
     cron: '11 * * * *',
     async run(db) {
       const res = (await asJobRunner(db, (tx) => tx.execute(sql`select channel_event_sweep() as removed`))) as unknown as { rows: { removed: number }[] };
-      return `gave up on ${res.rows[0]?.removed ?? 0} emails that could not be read`;
+      return `gave up on ${res.rows[0]?.removed ?? 0} emails and events that could not be read`;
     },
   },
   {

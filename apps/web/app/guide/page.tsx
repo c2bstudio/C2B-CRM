@@ -53,6 +53,7 @@ const TOPICS: { id: string; title: string; intro: string; steps: string[] }[] = 
       'Open Workflows and start from a template, such as calling new leads fast.',
       'Change the steps, then test it on a real record. A test changes nothing.',
       'Publish it. The page shows each run, and says why if one stopped.',
+      'To write to many people at once, save a segment under Contacts and send it a campaign, one message or a few days apart.',
     ],
   },
   {

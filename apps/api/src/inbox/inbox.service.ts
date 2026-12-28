@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, memberships, messages, newId, sql, withoutTenant, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, fillTemplate, memberships, messages, newId, sql, withoutTenant, withTenant, whatsappTemplates, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   ChatWidget, Conversation, ConversationPage, ListConversationsQuery, Message, MessagePage, PublicChat, SaveChatWidgetInput, SendMessageInput, UpdateConversationInput,
   VisitorMessage, VisitorMessageInput, VisitorReceipt,
@@ -29,17 +29,19 @@ const about = (table: 'contacts' | 'leads', column: string) => sql<{ id: string;
   where r.workspace_id = conversations.workspace_id and r.id = conversations.${sql.identifier(column)} and r.deleted_at is null)`;
 /** Row-level security shows a person only their own Google account, so a colleague's reads as not theirs. */
 const reply = (domain: string | undefined, on: boolean) => sql<Conversation['reply']>`case when conversations.channel = 'chat' then 'yes'
+  when conversations.channel = 'whatsapp' then coalesce((select case when w.broken then 'broken' when conversations.answer_until > now() then 'yes' else 'late' end from whatsapp_accounts w where w.workspace_id = conversations.workspace_id), 'gone')
   when conversations.account_id is not null then coalesce((select case when g.broken then 'broken' when g.mail then 'yes' else 'gone' end from google_accounts g where g.workspace_id = conversations.workspace_id and g.id = conversations.account_id), 'not_yours')
   when conversations.mailbox::text = (select a.local || '@' || ${domain ?? null}::text from mail_addresses a where a.workspace_id = conversations.workspace_id) then ${on ? 'yes' : 'off'} else 'gone' end`;
+const optedOut = sql<boolean>`exists (select from channel_consents o where o.workspace_id = conversations.workspace_id and o.channel = 'whatsapp' and o.phone = conversations.phone and o.state = 'out')`;
 const baseColumns = {
-  subject: conversations.subject, mailbox: conversations.mailbox, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
+  subject: conversations.subject, mailbox: conversations.mailbox, phone: conversations.phone, answerUntil: conversations.answerUntil, optedOut, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
   id: conversations.id, channel: conversations.channel, name: conversations.name, email: conversations.email, status, snoozedUntil: conversations.snoozedUntil,
   assigneeId: conversations.assigneeId, preview: conversations.preview, customerWorkspace: conversations.customerWorkspace, rating: conversations.rating, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
   unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: at(sql`conversations.last_message_at`),
 };
 const messageColumns = {
   id: messages.id, direction: messages.direction, authorId: messages.authorId, body: messages.body, mentions: messages.mentions, createdAt: messages.createdAt,
-  sender: messages.sender, delivery: messages.delivery, error: messages.error, fileIds: messages.fileIds,
+  sender: messages.sender, template: sql<boolean>`messages.template is not null`, delivery: messages.delivery, error: messages.error, fileIds: messages.fileIds,
 };
 const widgetColumns = { id: chatWidgets.id, enabled: chatWidgets.enabled, greeting: chatWidgets.greeting, assign: chatWidgets.assign, revision: chatWidgets.revision };
 type MessageRow = Omit<Message, 'createdAt' | 'files'> & { createdAt: Date; fileIds: string[] };
@@ -61,10 +63,11 @@ export const visitor = (conversationId: string) => `visitor:${conversationId}`;
 
 const CANNOT: Record<Exclude<Conversation['reply'], 'yes'>, string> = {
   not_yours: 'This is in a colleague’s own mailbox, so only they can answer it.', broken: 'Google no longer lets us in. Connect it again in Settings.',
-  gone: 'The mailbox this came to is no longer connected.', off: 'Sending email is not set up on this server yet.',
+  gone: 'The mailbox this came to is no longer connected.', off: 'Sending email is not set up on this server yet.', late: 'More than 24 hours passed since they last wrote, so WhatsApp only takes a template.',
 };
-export function assertReply(reply: Conversation['reply']): void {
-  if (reply !== 'yes') throw new ConflictException({ error: { code: 'cannot_reply', message: CANNOT[reply] } });
+const CANNOT_WHATSAPP: Partial<typeof CANNOT> = { broken: 'Meta no longer lets us in. Connect the number again in Settings.', gone: 'No WhatsApp number is connected any more.' };
+export function assertReply({ reply, channel }: Pick<Conversation, 'reply' | 'channel'>): void {
+  if (reply !== 'yes') throw new ConflictException({ error: { code: 'cannot_reply', message: (channel === 'whatsapp' && CANNOT_WHATSAPP[reply]) || CANNOT[reply] } });
 }
 /** Only checked files of this workspace go out, and no receipts: not everyone may see those. */
 export async function checkFiles(tx: Tx, ids: string[]): Promise<void> {
@@ -136,24 +139,30 @@ export class InboxService {
     const saved = await this.inTenant(ctx, async (tx) => {
       const [conversation] = await tx.select({ channel: conversations.channel, email: conversations.email, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
       if (!conversation) throw notFound();
-      const mail = direction === 'out' && conversation.channel === 'email';
-      if (input.fileIds.length && !mail) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email' } });
+      // The chat shows it at once; the others are sent by the worker.
+      const queued = direction === 'out' && conversation.channel !== 'chat';
+      if (input.fileIds.length && !queued) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email or a WhatsApp message' } });
+      if (queued && conversation.channel === 'whatsapp') {
+        if (input.fileIds.length > 1) throw new BadRequestException({ error: { code: 'one_file', message: 'WhatsApp takes one file with a message. Send them one by one.' } });
+        const most = input.fileIds.length ? 1024 : 4096;
+        if (body.length > most) throw new BadRequestException({ error: { code: 'too_long', message: `Keep it under ${most.toLocaleString('en')} characters for WhatsApp${input.fileIds.length ? ' when a file goes with it' : ''}.` } });
+      }
       const [had] = await tx.select({ ...messageColumns, to: messages.toEmail }).from(messages).where(and(eq(messages.id, input.id), eq(messages.conversationId, id)));
       if (had) {
         if (had.direction !== direction || had.body !== body || had.authorId !== ctx.userId || had.fileIds.join() !== input.fileIds.join()
-          || had.mentions.toSorted().join() !== mentions.toSorted().join() || (mail && had.to?.toLowerCase() !== input.to?.toLowerCase())) throw idTaken();
+          || had.mentions.toSorted().join() !== mentions.toSorted().join() || (conversation.channel === 'email' && direction === 'out' && had.to?.toLowerCase() !== input.to?.toLowerCase())) throw idTaken();
         return { message: (await toMessages(tx, [had]))[0]!, created: false };
       }
       if (mentions.length) await this.checkMembers(tx, mentions);
-      if (mail) {
-        assertReply(conversation.reply);
+      if (queued) {
+        assertReply(conversation);
         await limitMail(ctx.userId); // website chats have no such limit
         await checkFiles(tx, input.fileIds);
         if (conversation.channel === 'email' && input.to?.toLowerCase() !== conversation.email?.toLowerCase())
           throw new ConflictException({ error: { code: 'stale', message: 'Someone else in this conversation wrote meanwhile, so your answer would go to them. Check the address, then send it again.' } });
       }
       const [made] = await tx.insert(messages).values({
-        id: input.id, workspaceId: ctx.workspaceId, conversationId: id, direction, authorId: ctx.userId, body, mentions, createdAt: sql`clock_timestamp()`, ...(mail && { delivery: 'queued' as const, fileIds: input.fileIds }),
+        id: input.id, workspaceId: ctx.workspaceId, conversationId: id, direction, authorId: ctx.userId, body, mentions, createdAt: sql`clock_timestamp()`, ...(queued && { delivery: 'queued' as const, fileIds: input.fileIds }),
       }).onConflictDoNothing().returning(messageColumns);
       if (!made) throw idTaken(); // an id of another workspace
       await tx.update(conversations).set({ lastMessageAt: made.createdAt, ...(direction === 'out' && { preview: Array.from(body.replace(/\s+/g, ' ')).slice(0, 200).join('') }) }).where(eq(conversations.id, id));
@@ -170,15 +179,29 @@ export class InboxService {
     assertCan(ctx.role, 'inbox.write');
     const message = await this.inTenant(ctx, async (tx) => {
       await this.one(tx, id);
+      // Whoever may not run campaigns does not undo a stop. The campaign comes before the rest, as in the worker.
+      const [stop] = rows<{ stopped: boolean }>(await tx.execute(sql`select campaign_stopped(${messageId}::uuid) as stopped`));
+      if (stop!.stopped) assertCan(ctx.role, 'campaigns.manage');
+      // Before the messages, as connecting another number does. It goes from the one that is connected now.
+      await tx.execute(sql`select whatsapp_hold()`);
       const of = and(eq(messages.id, messageId), eq(messages.conversationId, id));
-      const [had] = await tx.select({ delivery: messages.delivery }).from(messages).where(of).for('update');
+      const [had] = await tx.select({ delivery: messages.delivery, template: messages.template, body: messages.body }).from(messages).where(of).for('update');
       if (had?.delivery === 'failed') {
         // Held, as its mailbox may be disconnected right now. Whose it is by now is checked by the database (mail_needs_owner).
-        const [c] = await tx.select({ reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
-        assertReply(c!.reply);
+        const [c] = await tx.select({ channel: conversations.channel, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
+        // A template may go at any time; whether they want it is checked when it goes.
+        if (c!.reply !== 'late' || !had.template) assertReply(c!);
+        if (had.template) {
+          const { name, language, params } = had.template;
+          const [t] = await tx.select({ body: whatsappTemplates.body, footer: whatsappTemplates.footer }).from(whatsappTemplates)
+            .where(and(eq(whatsappTemplates.name, name), eq(whatsappTemplates.language, language), eq(whatsappTemplates.status, 'approved'), eq(whatsappTemplates.usable, true)));
+          // Approved for this number, and still the words that are on the screen.
+          if (!t || fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '') !== had.body) throw new ConflictException({ error: { code: 'template_not_ready', message: 'Its template was changed or cannot be used any more. Send a new message instead.' } });
+        }
       }
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
       if (failed) {
+        if (stop!.stopped) await tx.execute(sql`select campaign_again(${messageId}::uuid)`);
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
       }
       const [found] = failed ? [failed] : await tx.select(messageColumns).from(messages).where(of);
@@ -311,8 +334,8 @@ export class InboxService {
     if (found.length !== ids.length) throw new BadRequestException({ error: { code: 'invalid_member', message: canWrite ? 'Pick someone in the team who can answer' : 'Someone mentioned is not in the team' } });
   }
 
-  private readonly toConversation = ({ at: _at, ...c }: Omit<Conversation, 'snoozedUntil' | 'lastMessageAt' | 'createdAt'> & { at: string; snoozedUntil: Date | null; lastMessageAt: Date; createdAt: Date }): Conversation => ({
-    ...c, snoozedUntil: c.status === 'snoozed' ? c.snoozedUntil?.toISOString() ?? null : null, lastMessageAt: c.lastMessageAt.toISOString(), createdAt: c.createdAt.toISOString(),
+  private readonly toConversation = ({ at: _at, ...c }: Omit<Conversation, 'snoozedUntil' | 'answerUntil' | 'lastMessageAt' | 'createdAt'> & { at: string; snoozedUntil: Date | null; answerUntil: Date | null; lastMessageAt: Date; createdAt: Date }): Conversation => ({
+    ...c, snoozedUntil: c.status === 'snoozed' ? c.snoozedUntil?.toISOString() ?? null : null, answerUntil: c.answerUntil?.toISOString() ?? null, lastMessageAt: c.lastMessageAt.toISOString(), createdAt: c.createdAt.toISOString(),
   });
 
   private async one(tx: Tx, id: string): Promise<Conversation> {

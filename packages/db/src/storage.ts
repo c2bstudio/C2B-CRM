@@ -45,6 +45,7 @@ const text = (b: Buffer) => {
   // Not UTF-8 is fine (old spreadsheets write Windows letters); a page of markup is not text.
   return !/^\s*<(!doctype|html|script|svg|\?xml)/i.test(b.subarray(0, 1024).toString('latin1').replace(/^\u00ef\u00bb\u00bf/, ''));
 };
+const mp4 = (b: Buffer) => b.subarray(4, 8).toString('latin1') === 'ftyp';
 const OFFICE = 'application/vnd.openxmlformats-officedocument.';
 export const FILE_KINDS: Record<string, (b: Buffer) => boolean> = {
   'application/pdf': (b) => b.subarray(0, 1024).includes('%PDF-'),
@@ -56,6 +57,14 @@ export const FILE_KINDS: Record<string, (b: Buffer) => boolean> = {
   [`${OFFICE}spreadsheetml.sheet`]: office('xl'),
   [`${OFFICE}presentationml.presentation`]: office('ppt'),
   'application/zip': zip,
+  // What people send over WhatsApp.
+  'audio/ogg': (b) => b.subarray(0, 4).toString('latin1') === 'OggS',
+  'audio/mpeg': (b) => b.subarray(0, 3).toString('latin1') === 'ID3' || (b[0] === 0xff && (b[1]! & 0xe0) === 0xe0),
+  'audio/aac': (b) => b[0] === 0xff && (b[1]! & 0xf0) === 0xf0,
+  'audio/amr': (b) => b.subarray(0, 5).toString('latin1') === '#!AMR',
+  'audio/mp4': mp4,
+  'video/mp4': mp4,
+  'video/3gpp': mp4,
   'text/plain': text,
   'text/csv': text,
 };
@@ -101,14 +110,14 @@ export const clamScan = ({ host, port }: ScannerSetup): VirusScan => (body) => n
   socket.write(Buffer.alloc(4));
 });
 
-async function call(s: StorageSetup, go: StorageFetch, method: 'GET' | 'PUT' | 'DELETE', url: URL, body?: Buffer, contentType?: string, at?: Date): Promise<Response> {
+async function call(s: StorageSetup, go: StorageFetch, method: 'GET' | 'PUT' | 'DELETE', url: URL, body?: Buffer, contentType?: string, at?: Date, gone?: AbortSignal): Promise<Response> {
   const headers = signAws(s.key, s.region, 's3', method, url, contentType ? { 'content-type': contentType } : {}, body ?? '', at);
-  return go(url, { method, headers, ...(body && { body: new Uint8Array(body) }), signal: AbortSignal.timeout(60_000), redirect: 'error' });
+  return go(url, { method, headers, ...(body && { body: new Uint8Array(body) }), signal: AbortSignal.any([AbortSignal.timeout(60_000), ...(gone ? [gone] : [])]), redirect: 'error' });
 }
 
 /** Puts bytes we took in ourselves where the browser puts an upload, to be checked like one. */
-export async function putIncoming(s: StorageSetup, workspaceId: string, fileId: string, body: Buffer, contentType: string, go: StorageFetch = fetch): Promise<void> {
-  const res = await call(s, go, 'PUT', incomingUrl(s, workspaceId, fileId), body, contentType);
+export async function putIncoming(s: StorageSetup, workspaceId: string, fileId: string, body: Buffer, contentType: string, go: StorageFetch = fetch, gone?: AbortSignal): Promise<void> {
+  const res = await call(s, go, 'PUT', incomingUrl(s, workspaceId, fileId), body, contentType, undefined, gone);
   await res.body?.cancel();
   if (!res.ok) throw new Error(`storage answered ${res.status}`);
 }

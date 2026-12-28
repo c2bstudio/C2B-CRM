@@ -6,7 +6,8 @@ import { bookingPages, googleAccounts } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { withTenant, withoutTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
-import { eventId, googleBusy, googleCall, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, GoogleStopped, runCalendar } from '../src/google.js';
+import { Disconnected } from '../src/connected.js';
+import { eventId, googleBusy, googleCall, googleConsentUrl, googleExchange, googleOwner, GoogleRefused, googleSetup, runCalendar } from '../src/google.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0058, against a stand-in Google.
@@ -509,7 +510,7 @@ it('asks before every request, and cuts off one that goes on when the account is
   const at = { ...sealed, refresh_token: sealCredential(KEY, googleOwner(sealed.id), 'refresh-1') };
   let calls = 0;
   const counting = ((input: string, init: RequestInit) => { calls++; return google(input, init); }) as typeof fetch;
-  await expect(googleBusy(setup, KEY, { ...at, still: async () => false }, new Date(Date.now() + 86_400_000), counting)).rejects.toBeInstanceOf(GoogleStopped);
+  await expect(googleBusy(setup, KEY, { ...at, still: async () => false }, new Date(Date.now() + 86_400_000), counting)).rejects.toBeInstanceOf(Disconnected);
   expect(calls).toBe(0); // not even for a new token
   let there = true;
   const slow = ((input: string, init: RequestInit) => {

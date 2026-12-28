@@ -62,7 +62,7 @@ Email goes through Amazon SES (API, no SMTP). It is off until `EMAIL_FROM` is se
 3. Set `EMAIL_FROM`, `WEB_ORIGIN` and `API_ORIGIN` (the API's public https address, for one-click unsubscribe) for the worker, and `EMAIL_FROM` for the API.
 4. Make an SNS topic with **signature version 2**, a SES configuration set that sends bounces and complaints to it (`SES_CONFIGURATION_SET` for the worker), and set `SES_TOPIC_ARN` for the API. Then subscribe `https://<api>/v1/email/ses` to the topic with raw message delivery off; the API confirms it. Do the same in the second region: its configuration set goes into `ACCOUNT_SES_CONFIGURATION_SET`, and its topic into `SES_TOPIC_ARN` after the first one and a comma.
 
-An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for. What people write in the inbox from the workspace's own address has limits of its own: 20 a day to one address (60 from everyone together), and 200 a day for a workspace and for a person; mail from their own Gmail does not count. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
+An address that bounces or complains gets nothing more from that workspace, except a password reset its owner asks for or the link that confirms a new account. What people write in the inbox from the workspace's own address has limits of its own: 20 a day to one address (60 from everyone together), and 200 a day for a workspace and for a person; mail from their own Gmail does not count. One address gets at most ten emails a day sent by hand from one workspace or person, and thirty from all of them together; workflows and meetings count the same way, each on their own, and reminders of a meeting apart from its other emails, so that a day of changes does not cost someone the reminder.
 
 Both regions belong to one AWS account. Should Amazon pause the whole account, password resets stop as well: set a CloudWatch alarm on the bounce and complaint rates in both.
 
@@ -85,7 +85,39 @@ People connect their own Google account for their calendar (booking pages) and t
 
 The worker looks for new mail about every 25 seconds. Only mail with people who are contacts or leads comes in, and answers from people someone wrote to from the inbox, unless the owner of the mailbox chooses all of it. The rest of a thread stays in Gmail, also when such a person is in copy.
 
-When someone disconnects Google, becomes a viewer or leaves, new mail and busy times stop at once. What was being asked of Google at that moment is waited for, up to twelve seconds; a large email or file that takes longer is cut off. An email Gmail had already taken by then cannot be called back. For two days (and at most an hour more) the token is kept to take meetings out of that calendar that are cancelled, passed to someone else, or moved because the person connected another account. After that the old events stay. The coming meetings go into the new calendar; connected within those two days they get a new Meet link, later they keep the one they had. We do not revoke our access at Google, as that would end it in the person's other workspaces too: they can at `myaccount.google.com/connections`.
+When someone disconnects Google, becomes a viewer or leaves, new mail and busy times stop at once. What was being asked of Google at that moment is waited for, up to twelve seconds; a large email or file that takes longer is cut off (what was stored of it goes with the bucket's rule for `incoming/`). An email Gmail had already taken by then cannot be called back. For two days (and at most an hour more) the token is kept to take meetings out of that calendar that are cancelled, passed to someone else, or moved because the person connected another account. After that the old events stay. The coming meetings go into the new calendar; connected within those two days they get a new Meet link, later they keep the one they had. We do not revoke our access at Google, as that would end it in the person's other workspaces too: they can at `myaccount.google.com/connections`.
+
+### WhatsApp
+
+Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API and the worker need the same `META_APP_SECRET` and `MSG91_WEBHOOK_KEY`: the worker tells the database every minute which ones count, and the database takes news from Meta and MSG91 only from who knows them. To change one without losing a STOP: put in the new one and the one before with a comma between (`new,before`) and deploy, change it at Meta or MSG91 (there in each webhook, and in what the number for STOPs posts), see that reports and STOPs come in with it, and only then take the one before out with the next deploy. A deploy tells the database first. To switch WhatsApp off, take out `META_APP_ID` together with `META_APP_SECRET` (the API does not start with only the first): nothing goes out then, as no STOP could come in. For SMS take out `MSG91_AUTH_KEY` together with `MSG91_WEBHOOK_KEY`. A secret that was taken out stops counting an hour later, once the worker's `providers.note` job has run well.
+
+1. At Meta, make an app of type "Business" with the products WhatsApp and Facebook Login for Business. To connect numbers of other businesses, Meta must verify yours, approve you as a tech provider and give the app advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
+2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.
+3. Make up a long random text for `WHATSAPP_VERIFY_TOKEN`. Under WhatsApp, Configuration, set the webhook to `https://<api>/v1/webhooks/whatsapp` with that text, and subscribe to `messages`, `message_template_status_update` and `phone_number_quality_update`.
+
+Someone who writes STOP, or whom your team notes as not wanting messages, gets nothing more: no templates, no campaigns and no answers. When they write to you again after that, someone on the team can answer them by hand for 24 hours, and the inbox says that they opted out. Templates and campaigns stay off until they write START, or your team notes that they agreed again.
+
+### SMS
+
+SMS go to Indian mobile numbers through one MSG91 account that all workspaces share. Each one is paid from the wallet of the workspace's agency (`SMS_PRICE_PAISE` for each part), so billing must be set up too. Off until `MSG91_AUTH_KEY` and `MSG91_WEBHOOK_KEY` are set (API and worker).
+
+Indian rules (TRAI) want every business registered with a telecom operator's DLT portal, with its sender id and each text approved there. So a workspace first names its sender id and entity id in Settings, SMS. It then shows under Product metrics for whoever runs the server: add it at MSG91, then press "It is added". After that the workspace adds its approved texts, and only those can be sent.
+
+1. At MSG91, make an auth key for `MSG91_AUTH_KEY`, and make up a random text of at least 24 characters for `MSG91_WEBHOOK_KEY`. If you limit the key to IP addresses, add the server's.
+2. Under SMS, Webhook (New), make one webhook for each of the events "On Report Received", "Failed", "Delivered" and "Rejected", to `https://<api>/v1/webhooks/msg91`, as JSON, with this body (your own key in the first line):
+
+   ```json
+   { "key": "<MSG91_WEBHOOK_KEY>", "CRQID": "{{CRQID}}", "telNum": "{{telNum}}", "status": "{{status}}", "failureReason": "{{failureReason}}" }
+   ```
+3. To let people answer STOP, rent a number that receives SMS and have it post `{ "key": "<MSG91_WEBHOOK_KEY>", "telNum": "<their number>", "text": "<what they wrote>" }` to the same address. STOP counts for every workspace that sent them an SMS in the last 90 days, or was about to. A START does nothing, as MSG91 does not say when it was written: when they agree again, your team notes it on the contact (while sending is on). Without that number, your team notes it on the contact.
+
+To stop sending for a while, take out `MSG91_AUTH_KEY` only. With `MSG91_WEBHOOK_KEY` left in place, reports and STOPs are still taken, and what is owed is paid back.
+
+Advertising goes out from 10 in the morning to 9 in the evening only, and only to people who agreed.
+
+### Campaigns
+
+The worker's `campaigns.run` job sends them, a hundred people at a time, over whichever of the channels above are set up. It works as whoever started the campaign (it pauses once they may no longer run one; what is queued by then belongs to the workspace and stops with Pause or Stop), waits while 500 messages of that workspace are still to go out, and lets every other email go first. An agency's workspaces together get at most 500 campaign emails a day on the free plan (also while trying a bigger one) and 10,000 on a paid one; whoever is left gets theirs the next day. Pause also holds what is queued already, and Stop cancels it (an SMS is paid back); only what was being sent at that moment still arrives: the last look comes right before each request, and an SMS that was let through but never left the server is paid back after three days. An email whose answer from Amazon got lost is tried again, so in rare cases someone gets one twice. A campaign that cannot go on (an empty wallet, a template that is gone) is paused, and the owners and admins see it in the bell. New SES accounts have a low sending limit: ask Amazon to raise it before the first big campaign.
 
 ### Files
 
@@ -148,11 +180,11 @@ The workflow needs, in a `production` environment:
 | Kind | Name |
 |---|---|
 | Variables | `KAMAL_HOST`, `API_HOST`, `WEB_HOST`, `WEB_ORIGIN`, `NEXT_PUBLIC_API_URL`, `NEXT_PUBLIC_SENTRY_DSN`, `NEXT_PUBLIC_TURNSTILE_SITE_KEY` |
-| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
+| Secrets | `DEPLOY_SSH_KEY`, `DATABASE_URL` (crm_app via the pooler), `WORKER_DATABASE_URL` (crm_worker, the same way), `MIGRATION_DATABASE_URL` (owner, direct), `SESSION_SECRET`, `MFA_ENCRYPTION_KEY`, `WEBHOOK_SIGNING_KEY`, `CREDENTIALS_KEY`, `TURNSTILE_SECRET_KEY`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `META_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`, `BILLING_RAZORPAY_KEY_ID`, `BILLING_RAZORPAY_KEY_SECRET`, `BILLING_RAZORPAY_WEBHOOK_SECRET`, `BILLING_SELLER_NAME`, `BILLING_SELLER_GSTIN`, `BILLING_SELLER_ADDRESS`, `PUSH_PRIVATE_KEY`, `SENTRY_DSN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`, `S3_API_ACCESS_KEY_ID`, `S3_API_SECRET_ACCESS_KEY` |
 
 First time on a new server, in this order, with the same variables in your shell:
 
-1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell).
+1. Migrate with the owner login, as the workflow does: `DATABASE_URL="$MIGRATION_DATABASE_URL" pnpm db:migrate` (with `MIGRATION_DATABASE_URL` set in your shell). Then tell the database which secrets of Meta and MSG91 count: `pnpm --filter @c2b/db note-secrets` (with `WORKER_DATABASE_URL` and those secrets set).
 2. `kamal setup`, then `kamal setup -c config/deploy.web.yml`.
 
 Kamal also needs the three values the workflow fills in itself:

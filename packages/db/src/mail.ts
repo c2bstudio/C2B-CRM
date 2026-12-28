@@ -3,7 +3,8 @@ import { sql } from 'drizzle-orm';
 import { readBytes, readText } from './answer.js';
 import { signAws, type AwsKey } from './aws.js';
 import { sesId, type EmailPost, type EmailSetup } from './email.js';
-import { googleCall, GoogleRefused, GoogleStopped, GoogleTrouble, stillConnected, type GoogleAccount, type GoogleSetup } from './google.js';
+import { Disconnected, stillConnected, whileConnected, type Still } from './connected.js';
+import { googleCall, GoogleRefused, GoogleTrouble, type GoogleAccount, type GoogleSetup } from './google.js';
 import { decodeWords, htmlToText, oneLine, readAddresses, readIds, readMail, tidyText, writeMail, type MailFile } from './mime.js';
 import { FILE_KINDS, putIncoming, readStored, type StorageSetup } from './storage.js';
 import { asJobRunner, type Db } from './tenant.js';
@@ -33,7 +34,7 @@ const ENDINGS: Record<string, string> = {
 };
 export interface KeptFile { id: string; name: string; type: string; size: number }
 /** Keeps what may be kept, and names what was not. */
-export async function keepFiles(setup: Pick<MailSetup, 'storage' | 'go'>, workspaceId: string, of: string, files: { name: string; size: number; type?: string; read: () => Promise<Buffer> }[]): Promise<{ kept: KeptFile[]; left: string[] }> {
+export async function keepFiles(setup: Pick<MailSetup, 'storage' | 'go'>, workspaceId: string, of: string, files: { name: string; size: number; type?: string; read: () => Promise<Buffer> }[], still?: Still): Promise<{ kept: KeptFile[]; left: string[] }> {
   const kept: KeptFile[] = [];
   const left: string[] = [];
   for (const [i, f] of files.entries()) {
@@ -44,7 +45,10 @@ export async function keepFiles(setup: Pick<MailSetup, 'storage' | 'go'>, worksp
     const body = await f.read();
     if (!body.length || body.length > MAX_FILE) { left.push(name); continue; }
     const id = fileId(`${workspaceId}.${of}.${i}`);
-    await putIncoming(setup.storage, workspaceId, id, body, type, setup.go);
+    const { storage, go } = setup;
+    const put = (gone?: AbortSignal) => putIncoming(storage, workspaceId, id, body, type, go, gone);
+    // From a connected account: storing stops with it too. What was stored all the same has no record, and goes with the rule for incoming/.
+    await (still ? whileConnected(still, put) : put());
     kept.push({ id, name, type, size: body.length });
   }
   return { kept, left };
@@ -107,7 +111,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
       try {
         await bringOne(m);
       } catch (err) {
-        if (box.tries < GIVE_UP_AFTER || err instanceof GoogleRefused || err instanceof GoogleStopped) throw err;
+        if (box.tries < GIVE_UP_AFTER || err instanceof GoogleRefused || err instanceof Disconnected) throw err;
         // It is still in Gmail; the ones after it matter more.
         await bringOne(m, true).catch(() => {});
       }
@@ -125,7 +129,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
         const attachment = p.body?.attachmentId;
         files.push({ name: decodeWords(p.filename || 'file'), size: p.body?.size ?? 0, type: p.mimeType, read: async () => {
           const data = attachment ? ((await ask(`messages/${m.id}/attachments/${attachment}`, 60_000)).body.data as string | undefined) : p.body?.data;
-          await stillConnected(box); // before a copy is kept
+          await stillConnected(box.still); // before a copy is kept
           return Buffer.from(data ?? '', 'base64url');
         } });
       } else if (p.body?.data && p.mimeType?.startsWith('text/')) (p.mimeType === 'text/html' ? html : plain).push(Buffer.from(p.body.data, 'base64url').toString('utf8'));
@@ -137,7 +141,7 @@ async function readMailbox(db: Db, setup: MailSetup & { google: GoogleSetup; key
     const other = mine ? readAddresses(h.get('to'))[0] ?? null : readAddresses(h.get('reply-to'))[0] ?? from;
     // The mailbox, not the connection: connected again, it is not all new.
     const external = `${box.email.toLowerCase()}:${m.id}`;
-    const { kept, left } = bare ? { kept: [], left: files.map((f) => f.name) } : await keepFiles(setup, box.workspace_id, external, files);
+    const { kept, left } = bare ? { kept: [], left: files.map((f) => f.name) } : await keepFiles(setup, box.workspace_id, external, files, box.still);
     await save(db, box.workspace_id, box.id, {
       external, thread: m.threadId, rfc: readIds(h.get('message-id'))[0] ?? null, refs: [], mine, name: other && (other.name ?? (from?.email === other.email ? from.name : null)), email: other?.email ?? null,
       sender: from && (from.name ?? from.email), subject: oneLine(decodeWords(h.get('subject') ?? ''), 300), body: leftOut(tidyText(plain.join('\n').trim() ? plain.join('\n') : htmlToText(html.join('\n'))), left),
@@ -332,7 +336,7 @@ export async function sendAnswers(db: Db, setup: MailSetup, email: EmailSetup | 
     const still = async () => ((await asJobRunner(db, (tx) => tx.execute(sql`select mail_out_still(${m.id}::uuid, ${m.lease}, ${m.account_id}::uuid) as ok`))) as unknown as { rows: { ok: boolean }[] }).rows[0]!.ok;
     const r = await sendOne(setup, email, m, post, still).catch(async (err: unknown): Promise<Sent> => {
       if (err instanceof GoogleRefused) await asJobRunner(db, (tx) => tx.execute(sql`select google_refused(${m.account_id}::uuid, ${m.refresh_token})`));
-      if (err instanceof GoogleStopped) return GONE;
+      if (err instanceof Disconnected) return GONE;
       // Never twice: when it may have gone, a person decides. If it did, Gmail tells us and it turns to sent by itself.
       if (err instanceof GoogleTrouble && err.unsure) return { result: 'failed', error: UNSURE };
       return { result: 'retry', error: err instanceof GoogleRefused ? 'Google no longer lets us in. Connect it again in Settings.' : 'It could not be sent right now.' };

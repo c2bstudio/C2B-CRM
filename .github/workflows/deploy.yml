@@ -37,6 +37,10 @@ jobs:
       TURNSTILE_SECRET_KEY: ${{ secrets.TURNSTILE_SECRET_KEY }}
       GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
       GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+      META_APP_SECRET: ${{ secrets.META_APP_SECRET }}
+      WHATSAPP_VERIFY_TOKEN: ${{ secrets.WHATSAPP_VERIFY_TOKEN }}
+      MSG91_AUTH_KEY: ${{ secrets.MSG91_AUTH_KEY }}
+      MSG91_WEBHOOK_KEY: ${{ secrets.MSG91_WEBHOOK_KEY }}
       BILLING_RAZORPAY_KEY_ID: ${{ secrets.BILLING_RAZORPAY_KEY_ID }}
       BILLING_RAZORPAY_KEY_SECRET: ${{ secrets.BILLING_RAZORPAY_KEY_SECRET }}
       BILLING_RAZORPAY_WEBHOOK_SECRET: ${{ secrets.BILLING_RAZORPAY_WEBHOOK_SECRET }}
@@ -53,6 +57,9 @@ jobs:
       ACCOUNT_SES_CONFIGURATION_SET: ${{ vars.ACCOUNT_SES_CONFIGURATION_SET }}
       SES_TOPIC_ARN: ${{ vars.SES_TOPIC_ARN }}
       INBOUND_EMAIL_DOMAIN: ${{ vars.INBOUND_EMAIL_DOMAIN }}
+      META_APP_ID: ${{ vars.META_APP_ID }}
+      WHATSAPP_CONFIG_ID: ${{ vars.WHATSAPP_CONFIG_ID }}
+      SMS_PRICE_PAISE: ${{ vars.SMS_PRICE_PAISE || '30' }}
       INBOUND_EMAIL_BUCKET: ${{ vars.INBOUND_EMAIL_BUCKET }}
       SES_INBOUND_TOPIC_ARN: ${{ vars.SES_INBOUND_TOPIC_ARN }}
       S3_ENDPOINT: ${{ vars.S3_ENDPOINT }}
@@ -80,6 +87,8 @@ jobs:
         run: pnpm db:migrate
         env:
           DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
+      - name: Tell the database which secrets of Meta and MSG91 count, before a server uses them
+        run: pnpm --filter @c2b/db note-secrets
       - uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.3'

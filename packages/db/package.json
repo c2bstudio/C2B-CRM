@@ -19,7 +19,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "migrate": "node --env-file-if-exists=../../.env dist/cli-migrate.js"
+    "migrate": "node --env-file-if-exists=../../.env dist/cli-migrate.js",
+    "note-secrets": "node --env-file-if-exists=../../.env dist/cli-secrets.js"
   },
   "dependencies": {
     "@c2b/log": "workspace:*",

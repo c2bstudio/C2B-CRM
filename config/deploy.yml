@@ -21,6 +21,7 @@ servers:
         # A key that can only put uploads in incoming/ and read files/: the API signs links, nothing else.
         - S3_ACCESS_KEY_ID:S3_API_ACCESS_KEY_ID
         - S3_SECRET_ACCESS_KEY:S3_API_SECRET_ACCESS_KEY
+        - WHATSAPP_VERIFY_TOKEN
   job:
     hosts:
       - <%= ENV.fetch("KAMAL_HOST") %>
@@ -73,6 +74,11 @@ env:
     INBOUND_EMAIL_DOMAIN: "<%= ENV.fetch("INBOUND_EMAIL_DOMAIN", "") %>"
     INBOUND_EMAIL_BUCKET: "<%= ENV.fetch("INBOUND_EMAIL_BUCKET", "") %>"
     SES_INBOUND_TOPIC_ARN: "<%= ENV.fetch("SES_INBOUND_TOPIC_ARN", "") %>"
+    # WhatsApp is off while META_APP_ID is empty.
+    META_APP_ID: "<%= ENV.fetch("META_APP_ID", "") %>"
+    WHATSAPP_CONFIG_ID: "<%= ENV.fetch("WHATSAPP_CONFIG_ID", "") %>"
+    # What one part of an SMS takes from a wallet.
+    SMS_PRICE_PAISE: "<%= ENV.fetch("SMS_PRICE_PAISE", "30") %>"
     # Files are off while S3_BUCKET is empty.
     S3_ENDPOINT: "<%= ENV.fetch("S3_ENDPOINT", "") %>"
     S3_REGION: "<%= ENV.fetch("S3_REGION", "auto") %>"
@@ -81,6 +87,9 @@ env:
   secret:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
     - CREDENTIALS_KEY       # the API seals what the worker opens
+    - META_APP_SECRET       # the worker tells the database which secret counts
+    - MSG91_AUTH_KEY
+    - MSG91_WEBHOOK_KEY
     - GOOGLE_CLIENT_ID
     - GOOGLE_CLIENT_SECRET
     - BILLING_RAZORPAY_KEY_ID
