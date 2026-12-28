@@ -158,9 +158,9 @@ it('never sends a password link to an agency that is only one of several', async
   await activate('app.nila.in');
   const of = (email: string) => one(withoutTenant(db, (tx) => tx.execute(sql`select person_brand(${email}::citext) as r`)));
   expect(await of('viewer@dom.test')).toEqual({ name: 'Nila', host: 'app.nila.in' });
-  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), b.workspaceId, manager]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), b.workspaceId, viewer]);
   expect(await of('viewer@dom.test')).toBeNull();
-  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [b.workspaceId, manager]);
+  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [b.workspaceId, viewer]);
   expect(await of('nobody@dom.test')).toBeNull();
 });
 

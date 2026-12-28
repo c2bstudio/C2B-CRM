@@ -2813,7 +2813,10 @@ export interface AgencyBrand {
 }
 
 /** Asked by our web server: the customer's domain (none at our own address), and the id in the page's address. */
-export const hostQuery = z.strictObject({ host: z.optional(z.string().check(z.regex(/^[a-z0-9.-]{3,190}$/))), /** The start of the page's address, as in "f/meet/<id>". */
-  page: z.optional(z.string().check(z.regex(/^(?:p|f|f\/meet|f\/chat|portal|meeting)\/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/))) });
+export const hostQuery = z.strictObject({
+  host: z.optional(z.string().check(z.regex(/^[a-z0-9.-]{3,190}$/))),
+  /** The start of the page's address, as in "f/meet/<id>". */
+  page: z.optional(z.string().check(z.regex(/^(?:p|f|f\/meet|f\/chat|portal|meeting)\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/))),
+});
 export type HostQuery = z.infer<typeof hostQuery>;
 export interface HostPage { kind: 'own' | 'app' | 'site'; home: string | null; shows: boolean; brand: Brand | null }
