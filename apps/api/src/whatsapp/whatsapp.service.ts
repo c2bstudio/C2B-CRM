@@ -63,8 +63,9 @@ export class WhatsappService {
         if (!hold.free) return false;
         // Nothing is changed at Meta for what could not be saved here. No one else connects this number meanwhile.
         await this.inTenant(ctx, async (tx) => {
-          const [now] = await tx.select({ numberId: whatsappAccounts.numberId }).from(whatsappAccounts);
-          if ((now?.numberId ?? null) !== input.replaces && now?.numberId !== input.numberId) throw changed();
+          const [now] = await tx.select({ id: whatsappAccounts.id, numberId: whatsappAccounts.numberId }).from(whatsappAccounts);
+          // Disconnected and connected again since is another connection, which this would not be saved over.
+          if (now?.id !== had?.id || ((now?.numberId ?? null) !== input.replaces && now?.numberId !== input.numberId)) throw changed();
           const [r] = rows<{ free: boolean }>(await tx.execute(sql`select whatsapp_number_free(${input.numberId}) as free`));
           if (!r!.free) throw taken();
         });
@@ -101,7 +102,7 @@ export class WhatsappService {
   async disconnect(ctx: AuthContext, numberId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'whatsapp.manage');
     const [now] = await this.inTenant(ctx, (tx) => tx.select({ numberId: whatsappAccounts.numberId, wabaId: whatsappAccounts.wabaId }).from(whatsappAccounts));
-    if (!now) return; // asked for twice
+    if (!now) return callsOver(this.db, ctx, await this.inTenant(ctx, callsOut)); // asked for twice
     if (now.numberId !== numberId) throw changed();
     // Not while it is being connected again: Meta would be changed for a number that is gone, or go on telling us of it.
     const free = await this.alone(ctx, now.wabaId);
@@ -289,7 +290,7 @@ export class WhatsappService {
     const proof = this.setup && raw && callProof(this.setup.appSecret, raw);
     if (!proof || typeof signature !== 'string' || !same(signature, `sha256=${proof}`)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
     const { events, wabas } = splitWebhook(body);
-    if (events.length || wabas.length) await noteCall(this.db, 'meta', raw!, proof);
+    if (events.length || wabas.length) await noteCall(this.db, 'meta', raw!, proof, { numbers: events.map((e) => e.number), wabas, stops: events.flatMap((e) => e.stop ?? []) });
   }
 
   /** Runs a call to Meta, and puts what went wrong in words. */

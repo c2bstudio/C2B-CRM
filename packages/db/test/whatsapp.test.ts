@@ -9,7 +9,7 @@ import { asJobRunner, withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { storageSetup } from '../src/storage.js';
 import { callProof, noteCall, readCalls } from '../src/provider-calls.js';
-import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
+import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0060, against a stand-in Meta.
@@ -63,9 +63,10 @@ const go = (async (input: string | URL, init: RequestInit = {}) => {
 const setup: WhatsappSetup = { key: KEY, go, storage: storageSetup({ S3_BUCKET: 'crm-files', S3_ENDPOINT: 'https://s3.test', S3_ACCESS_KEY_ID: 'AK', S3_SECRET_ACCESS_KEY: 'shh' }) };
 
 const hook = (value: object) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages', value: { metadata: { phone_number_id: NUMBER }, contacts: [{ wa_id: ASHA, profile: { name: 'Asha R' } }], ...value } }] }] });
+const came = (raw: Buffer) => { const { events, wabas } = splitWebhook(JSON.parse(raw.toString())); return noteCall(db, 'meta', raw, callProof('app-secret', raw), { numbers: events.map((e) => e.number), wabas, stops: events.flatMap((e) => e.stop ?? []) }); };
 const told = async (body: object) => {
   const raw = Buffer.from(JSON.stringify(body));
-  await noteCall(db, 'meta', raw, callProof('app-secret', raw));
+  await came(raw);
   await readCalls(db, { meta: 'app-secret', msg91: null });
 };
 const read = async () => { await pg.query("update channel_events set next_at = now() - interval '1 second'"); return readWhatsapp(db, setup); };
@@ -572,6 +573,34 @@ it('takes a message with characters the database cannot keep', async () => {
   await wrote({ text: { body: 'Hi\u0000 there\ud83d' } });
   expect((await conv()).preview).toBe('Hi there');
   expect(await all('select from provider_calls')).toEqual([]);
+});
+
+it('gives what was told to whoever had the number then, and sends nothing past a STOP that waits', async () => {
+  await connect();
+  await wrote({ text: { body: 'Hello' } });
+  const id = await answer('Hi Asha');
+  const say = (key: string, body: string) => came(Buffer.from(JSON.stringify(hook({ messages: [{ id: key, from: ASHA, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }] }))));
+  await say('held1', 'STOP');
+  const sent = () => calls.filter((c) => JSON.stringify(c).includes(`${NUMBER}/messages`)).length;
+  const before = sent();
+  const waiting = async () => { expect(await sendWhatsapp(db, setup)).toBe(0); expect(sent()).toBe(before); };
+  await waiting(); // written down by the API
+  await readCalls(db, { meta: 'app-secret', msg91: null });
+  await waiting(); // checked, not in the inbox yet
+  // Meanwhile the number went to someone else.
+  await pg.exec('delete from whatsapp_accounts');
+  await connect(b);
+  await read();
+  expect(await all('select workspace_id from messages where external_id = $1', ['wa:held1'])).toEqual([{ workspace_id: a.workspaceId }]);
+  expect(await all('select workspace_id, state from channel_consents')).toEqual([{ workspace_id: a.workspaceId, state: 'out' }]);
+  expect(await all('select from conversations where workspace_id = $1', [b.workspaceId])).toEqual([]);
+  await sendWhatsapp(db, setup);
+  expect((await all<{ delivery: string }>('select delivery from messages where id = $1', [id]))[0]!.delivery).toBe('failed');
+  // What is told of a number nobody has is not kept.
+  await pg.exec('delete from whatsapp_accounts');
+  await say('held2', 'Anyone?');
+  expect(await all('select from provider_calls')).toEqual([]);
+  await pg.exec('delete from channel_consents');
 });
 
 it('does not let a message to the number before open the 24 hours for the new one', async () => {

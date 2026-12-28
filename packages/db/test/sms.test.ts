@@ -301,9 +301,9 @@ it('believes only what is signed with our key, in the worker, once', async () =>
   const keys = { meta: null, msg91: reportKey };
   const outs = async () => (await all("select from channel_consents where channel = 'sms' and state = 'out'")).length;
   // What anyone with the API's login could write down.
-  await noteCall(db, 'msg91', body, callProof('another key', body));
-  await noteCall(db, 'meta', body, callProof(reportKey, body));
-  await noteCall(db, 'msg91', body, callProof(reportKey, body));
+  await noteCall(db, 'msg91', body, callProof('another key', body), { stops: [] });
+  await pg.query("insert into provider_calls (id, provider, body, proof) values ($1, 'meta', $2, $3)", [newId(), body, callProof(reportKey, body)]);
+  await noteCall(db, 'msg91', body, callProof(reportKey, body), { stops: [ASHA] });
   await expect(withoutTenant(db, (tx) => tx.execute(sql`select * from provider_calls`))).rejects.toThrow();
   await expect(withoutTenant(db, (tx) => tx.execute(sql`select provider_done(${newId()}::uuid, 1)`))).rejects.toThrow();
   await expect(readCalls(db, { meta: null, msg91: 'another key too' })).rejects.toThrow('not signed');
@@ -315,10 +315,35 @@ it('believes only what is signed with our key, in the worker, once', async () =>
   expect(await outs()).toBe(1);
   expect(await all('select provider, lease from provider_calls order by provider')).toEqual([{ provider: 'meta', lease: 0 }, { provider: 'msg91', lease: 2 }]);
   // Late alone drops nothing; failed again and again for days does.
-  await pg.exec("update provider_calls set next_at = now(), created_at = now() - interval '9 days', lease = case provider when 'msg91' then 8 else 0 end");
+  await pg.exec("update provider_calls set next_at = now(), created_at = now() - interval '31 days', lease = case provider when 'msg91' then 8 else 0 end");
   await readCalls(db, keys);
   expect(await all('select provider from provider_calls')).toEqual([{ provider: 'meta' }]);
   await pg.exec('delete from provider_calls');
+});
+
+it('sends nothing to someone whose STOP is still to be read', async () => {
+  const id = await queue();
+  const other = await queue({ phone: '+919800000002' });
+  const body = Buffer.from(JSON.stringify({ telNum: '919800000001', text: 'STOP' }));
+  const { rows: [m] } = await pg.query<{ lease: number }>("update sms_messages set lease = 7, tries = 1, next_at = now() + interval '5 minutes' where id = $1 returning lease", [id]);
+  // It comes in after this one was taken, behind more reports than are read in one go.
+  for (let i = 0; i < 25; i++) { const b = Buffer.from(JSON.stringify({ telNum: '919800000003', CRQID: newId(), status: '1' })); await noteCall(db, 'msg91', b, callProof(reportKey, b), { stops: [] }); }
+  await noteCall(db, 'msg91', body, callProof(reportKey, body), { stops: [ASHA] });
+  const may = async () => (await asJobRunner(db, async (tx) => (await tx.execute(sql`select sms_may(${id}::uuid, ${m!.lease}) as may`)) as unknown as { rows: { may: string }[] })).rows[0]!.may;
+  expect(await may()).toBe('wait');
+  expect(await state(id)).toMatchObject({ status: 'queued', tries: 0 });
+  await readCalls(db, { meta: null, msg91: reportKey });
+  expect(await sendSms(db, setup, go)).toBe(1);
+  expect([(await state(id)).status, (await state(other)).status]).toEqual(['queued', 'sent']);
+  // Taken by a reader, and not done yet, is still to be read.
+  await pg.exec("update provider_calls set lease = 1, next_at = now() + interval '2 minutes'");
+  expect(await sendSms(db, setup, go)).toBe(0);
+  await pg.exec('update provider_calls set next_at = now()');
+  await readCalls(db, { meta: null, msg91: reportKey });
+  // Someone we never wrote to is not noted as out: this one was waiting only, so it counts all the same.
+  await sendSms(db, setup, go);
+  expect(await state(id)).toMatchObject({ status: 'failed' });
+  expect(calls).toHaveLength(1);
 });
 
 it('reads reports only with our key', () => {

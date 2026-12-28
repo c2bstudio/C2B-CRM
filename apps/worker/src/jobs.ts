@@ -183,9 +183,8 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '* * * * *',
     async run(db) {
       const setup = smsSetup();
-      const keys = callKeys(); // a STOP that is waiting comes before what is sent
       if (!setup) await settleSms(db); // what was paid is still owed back
-      return setup ? `tried ${await forMostOfAMinute(async () => (await readCalls(db, keys)) + (await sendSms(db, setup)))} SMS` : 'SMS is not set up';
+      return setup ? `tried ${await forMostOfAMinute(() => sendSms(db, setup))} SMS` : 'SMS is not set up';
     },
   },
   {

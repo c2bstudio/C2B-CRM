@@ -18,35 +18,35 @@ create table provider_calls (
   provider   text not null check (provider = any (array['meta', 'msg91'])),
   body       bytea not null check (octet_length(body) >= 1 and octet_length(body) <= 1048576),
   proof      text not null check (char_length(proof) = 64),
+  -- Who had each WhatsApp number when this came: what was written to them never goes to whoever has it by the time it is read.
+  owners     jsonb not null default '{}' check (jsonb_typeof(owners) = 'object'),
+  -- Phones it seems to say no for. Nothing goes to them until it has been read; by itself it changes nothing.
+  stops      text[] not null default '{}' check (cardinality(stops) <= 2000),
   lease      integer not null default 0 check (lease >= 0),
   next_at    timestamptz not null default now(),
   created_at timestamptz not null default now()
 );
 create index idx_provider_calls_due on provider_calls (next_at);
+create index idx_provider_calls_stops on provider_calls using gin (stops);
 alter table provider_calls enable row level security;
 alter table provider_calls force row level security;
 grant select, insert, update, delete on provider_calls to auth_definer;
 create policy auth_definer_all on provider_calls to auth_definer using (true) with check (true);
 
-create function provider_told(p_provider text, p_body bytea, p_proof text) returns void
-  language sql volatile security definer
-  set search_path = public, pg_temp
-  as $$ insert into provider_calls (id, provider, body, proof, created_at) values (gen_random_uuid(), p_provider, p_body, p_proof, clock_timestamp()) $$;
-
-/** The oldest that are due. One that failed again and again for three days is dropped; being late alone drops nothing. */
-create function provider_claim(p_providers text[], p_limit integer) returns table (id uuid, provider text, body bytea, proof text, at text, lease integer)
+/** The oldest that are due. One that failed again and again for a month is dropped; being late alone drops nothing. */
+create function provider_claim(p_providers text[], p_limit integer) returns table (id uuid, provider text, body bytea, proof text, owners jsonb, at text, lease integer)
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 #variable_conflict use_column
 begin
-  delete from provider_calls c where c.next_at <= now() and c.lease >= 8 and c.created_at < now() - interval '3 days';
+  delete from provider_calls c where c.next_at <= now() and c.lease >= 8 and c.created_at < now() - interval '30 days';
   return query
     with due as (
       select c.id from provider_calls c where c.provider = any (p_providers) and c.next_at <= now() order by c.next_at limit least(p_limit, 20) for update skip locked
     )
     update provider_calls c set lease = c.lease + 1, next_at = now() + least(interval '6 hours', interval '2 minutes' * power(2, least(c.lease, 8)))
-      from due where c.id = due.id returning c.id, c.provider, c.body, c.proof, to_char(c.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), c.lease;
+      from due where c.id = due.id returning c.id, c.provider, c.body, c.proof, c.owners, to_char(c.created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'), c.lease;
 end $$;
 create function provider_done(p_id uuid, p_lease integer) returns boolean
   language sql volatile security definer
@@ -150,6 +150,28 @@ alter table messages
 alter table channel_events
   drop constraint channel_events_kind_check,
   add constraint channel_events_kind_check check (kind = any (array['ses', 'whatsapp']));
+create index idx_channel_events_stop on channel_events (workspace_id, (payload ->> 'stop')) where payload ->> 'stop' is not null;
+
+/** p_numbers and p_wabas are the ones it is about, p_stops the phones it says no for. What Meta tells of numbers nobody has here is not kept. */
+create function provider_told(p_provider text, p_body bytea, p_proof text, p_numbers text[], p_wabas text[], p_stops text[]) returns void
+  language sql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+    insert into provider_calls (id, provider, body, proof, owners, stops, created_at)
+      select gen_random_uuid(), p_provider, p_body, p_proof, o.owners, p_stops, clock_timestamp()
+        from (select coalesce(jsonb_object_agg(a.number_id, a.workspace_id), '{}') as owners from whatsapp_accounts a where p_provider = 'meta' and a.number_id = any (p_numbers)) o
+        where p_provider <> 'meta' or o.owners <> '{}' or exists (select from whatsapp_accounts a where a.waba_id = any (p_wabas))
+  $$;
+
+/** Whether this person has said no in something that came in and was not read yet. Ask it before looking at what they said. */
+create function stop_waits(p_workspace uuid, p_channel text, p_phone text) returns boolean
+  language sql stable security definer
+  set search_path = public, pg_temp
+  as $$
+    select exists (select from provider_calls c where c.stops @> array[p_phone] and case p_channel when 'sms' then c.provider = 'msg91'
+          else c.provider = 'meta' and exists (select from jsonb_each_text(c.owners) o where o.value = p_workspace::text) end)
+      or p_channel = 'whatsapp' and exists (select from channel_events e where e.workspace_id = p_workspace and e.payload ->> 'stop' = p_phone and e.kind = 'whatsapp')
+  $$;
 
 alter table notifications drop constraint notifications_kind_check;
 alter table notifications add constraint notifications_kind_check
@@ -295,17 +317,17 @@ create function whatsapp_sync_soon() returns void
   $$;
 
 /** Meta told us something: [{number, key, payload}] about messages, and the accounts whose templates or standing changed. */
-create function whatsapp_received(p_events jsonb, p_wabas text[], p_at timestamptz) returns void
+create function whatsapp_received(p_events jsonb, p_wabas text[], p_at timestamptz, p_owners jsonb) returns void
   language sql volatile security definer
   set search_path = public, pg_temp
   as $$
     update whatsapp_accounts a set sync_next_at = least(a.sync_next_at, now() + interval '10 seconds') where a.waba_id = any (p_wabas);
     insert into channel_events (id, workspace_id, kind, key, payload)
-      select gen_random_uuid(), a.workspace_id, 'whatsapp', e ->> 'key',
+      select gen_random_uuid(), w.id, 'whatsapp', e ->> 'key',
           -- The order they were told in: Meta's own times are whole seconds.
-          (e -> 'payload') || jsonb_build_object('number', e ->> 'number', 'seq', (extract(epoch from p_at) * 1000000)::bigint + n)
+          (e -> 'payload') || jsonb_strip_nulls(jsonb_build_object('stop', e ->> 'stop')) || jsonb_build_object('number', e ->> 'number', 'seq', (extract(epoch from p_at) * 1000000)::bigint + n)
         from jsonb_array_elements(p_events) with ordinality t (e, n)
-        join whatsapp_accounts a on a.number_id = e ->> 'number' join workspaces w on w.id = a.workspace_id and w.deleted_at is null
+        join workspaces w on w.id = (p_owners ->> (e ->> 'number'))::uuid and w.deleted_at is null
       on conflict do nothing;
   $$;
 
@@ -626,7 +648,7 @@ declare
   f regprocedure;
   n text;
   app text[] := array['whatsapp_connect', 'whatsapp_secret', 'whatsapp_sync_soon', 'whatsapp_waba_free', 'whatsapp_number_free', 'whatsapp_waba_take', 'whatsapp_waba_give', 'whatsapp_calls_out', 'whatsapp_hold', 'provider_told'];
-  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender'];
+  own text[] := array['whatsapp_alert', 'consent_note', 'consent_closes', 'whatsapp_sender', 'stop_waits'];
 begin
   for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace
     and p.proname = any (app || own || array['provider_claim', 'provider_done', 'whatsapp_received', 'whatsapp_sync_claim', 'whatsapp_refused', 'whatsapp_synced', 'whatsapp_token', 'message_known', 'whatsapp_in', 'whatsapp_status', 'whatsapp_out_claim', 'whatsapp_out_still', 'whatsapp_out_later', 'whatsapp_asking', 'whatsapp_asked']) loop

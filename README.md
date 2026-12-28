@@ -89,7 +89,7 @@ When someone disconnects Google, becomes a viewer or leaves, new mail and busy t
 
 ### WhatsApp
 
-Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API only writes down what Meta and MSG91 tell it; the worker checks the signature again before anything comes of it.
+Each workspace connects its own WhatsApp number through Meta's Cloud API, and pays Meta for messages directly. Off until `META_APP_ID`, `WHATSAPP_CONFIG_ID`, `WHATSAPP_VERIFY_TOKEN` (API), `META_APP_SECRET` and `CREDENTIALS_KEY` (API and worker) are set. The API only writes down what Meta and MSG91 tell it; the worker checks the signature again before anything comes of it, and nothing goes to someone whose STOP is still to be read. When you change `META_APP_SECRET` or `MSG91_WEBHOOK_KEY`, calls that came in just before are signed with the old one: the job `calls.read` then fails, and reads them once the old one is back for a minute. They are kept for a month.
 
 1. At Meta, make an app of type "Business" with the products WhatsApp and Facebook Login for Business. To connect numbers of other businesses, Meta must verify yours, approve you as a tech provider and give the app advanced access to `whatsapp_business_management` and `whatsapp_business_messaging`.
 2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.

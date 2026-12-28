@@ -200,7 +200,7 @@ create or replace function sms_claim(p_limit integer) returns table (id uuid, le
   set search_path = public, pg_temp
   as $$
     with due as (
-      select m.id from sms_messages m where m.status = 'queued' and not m.held and m.next_at <= now() and campaign_state(m.workspace_id, m.id) is distinct from 'paused'
+      select m.id from sms_messages m where m.status = 'queued' and not m.held and m.next_at <= now() and campaign_state(m.workspace_id, m.id) is distinct from 'paused' and not stop_waits(m.workspace_id, 'sms', m.phone)
         -- Advertising that is tried again late waits for the morning.
         and (sms_time('promotional') <= now() or not exists (select from sms_templates t where t.workspace_id = m.workspace_id and t.id = m.template_id and t.kind = 'promotional'))
       order by m.next_at limit least(p_limit, 200) for update skip locked
@@ -215,8 +215,8 @@ alter table emails add column let_go integer not null default 0 check (let_go >=
 
 /**
  * Whether one that was taken may go, asked right before MSG91 is. From a yes on it counts
- * as maybe sent. 'wait': it is someone else's by now, or its campaign is paused; it is let
- * go of, and that was no try.
+ * as maybe sent. 'wait': it is someone else's by now, its campaign is paused, or a STOP is
+ * still to be read; it is let go of, and that was no try.
  */
 create function sms_may(p_id uuid, p_lease integer) returns text
   language plpgsql volatile security definer
@@ -230,6 +230,11 @@ begin
   if not found then return 'wait'; end if;
   campaign := campaign_state(m.workspace_id, m.id);
   if campaign = 'stopped' then return 'halted'; end if;
+  -- A STOP that is still to be read. Asked before what they said, as it may be read in between.
+  if stop_waits(m.workspace_id, 'sms', m.phone) then
+    update sms_messages x set tries = x.tries - 1, next_at = now() where x.id = p_id;
+    return 'wait';
+  end if;
   if exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then return 'stopped'; end if;
   if m.template_id is null or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then return 'gone'; end if;
   if campaign = 'paused' then
@@ -310,7 +315,7 @@ create or replace function whatsapp_out_claim(p_limit integer) returns table (id
           where s.workspace_id = m.workspace_id and s.message_id = m.id and (p.deleted_at is not null or (k.status = 'stopped' and not s.again))) as halted
         from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id and c.channel = 'whatsapp'
         left join whatsapp_accounts a on a.workspace_id = m.workspace_id
-        where m.delivery = 'queued' and not m.sending and m.next_at <= now() and a.broken is not true and campaign_state(m.workspace_id, m.id) is distinct from 'paused'
+        where m.delivery = 'queued' and not m.sending and m.next_at <= now() and a.broken is not true and campaign_state(m.workspace_id, m.id) is distinct from 'paused' and not stop_waits(m.workspace_id, 'whatsapp', c.phone)
           and (m.next_at >= now() - interval '1 day' or campaign_state(m.workspace_id, m.id) is not null)
           and not exists (select from messages e where e.workspace_id = m.workspace_id and e.conversation_id = m.conversation_id and e.delivery = 'queued' and (e.created_at, e.id) < (m.created_at, m.id)
             and campaign_state(e.workspace_id, e.id) is distinct from 'paused')
@@ -343,6 +348,8 @@ begin
   if a.number_id <> p_number then return 'moved'; end if;
   if a.id is distinct from p_account or exists (select from workspaces w where w.id = a.workspace_id and w.deleted_at is not null) then return 'no'; end if;
   if not p_out then
+    -- A STOP that is still to be read. Asked before what they said, as it may be read in between.
+    if (select stop_waits(m.workspace_id, 'whatsapp', c.phone) from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id where m.id = p_id) then return 'later'; end if;
     if a.broken or not exists (select from messages m join conversations c on c.workspace_id = m.workspace_id and c.id = m.conversation_id
         where m.id = p_id and case when m.template is null then c.answer_until > now()
           else not exists (select from channel_consents o where o.workspace_id = m.workspace_id and o.channel = 'whatsapp' and o.phone = c.phone and o.state = 'out') end) then

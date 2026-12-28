@@ -216,12 +216,13 @@ interface Incoming {
   contacts?: { name?: { formatted_name?: string }; phones?: { phone?: string }[] }[];
 }
 interface Media { id?: string; mime_type?: string; caption?: string; filename?: string }
-interface Status { id: string; status?: string; biz_opaque_callback_data?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] }
+interface Status { id: string; status?: string; recipient_id?: string; biz_opaque_callback_data?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] }
 type Told = { message: Incoming; name: string | null; number?: string } | { status: Status };
 
-/** Takes a webhook apart: one event for each message and status, and the accounts to read again. */
-export function splitWebhook(body: unknown): { events: { number: string; key: string; payload: Told }[]; wabas: string[] } {
-  const events: { number: string; key: string; payload: Told }[] = [];
+interface Event { number: string; key: string; payload: Told; stop?: string }
+/** Takes a webhook apart: one event for each message and status, and the accounts to read again. `stop` is the phone of someone who says no in it. */
+export function splitWebhook(body: unknown): { events: Event[]; wabas: string[] } {
+  const events: Event[] = [];
   const wabas = new Set<string>();
   const list = <T>(v: unknown): T[] => (Array.isArray(v) ? (v as T[]) : []);
   for (const entry of list<{ id?: unknown; changes?: unknown }>((body as { entry?: unknown } | null)?.entry)) {
@@ -229,15 +230,19 @@ export function splitWebhook(body: unknown): { events: { number: string; key: st
       if (change?.field !== 'messages') { if (/^\d{5,30}$/.test(String(entry.id))) wabas.add(String(entry.id)); continue; }
       const v = change.value ?? {};
       const number = String((v.metadata as { phone_number_id?: unknown } | undefined)?.phone_number_id ?? '');
+      if (!/^\d{5,30}$/.test(number)) continue;
+      const no = (says: boolean, phone?: string) => ({ stop: (says && e164(phone)) || undefined });
       const names = new Map(list<{ wa_id?: string; profile?: { name?: string } }>(v.contacts).map((c) => [c.wa_id, c.profile?.name ?? null]));
-      for (const m of list<Incoming>(v.messages)) if (typeof m?.id === 'string' && m.id && m.id.length <= 250) events.push({ number, key: `m:${m.id}`, payload: { message: m, name: names.get(m.from) ?? null } });
-      for (const s of list<Status>(v.statuses)) if (typeof s?.id === 'string' && s.id && s.id.length <= 250) events.push({ number, key: `s:${s.id}:${String(s.status).slice(0, 20)}`, payload: { status: s } });
+      for (const m of list<Incoming>(v.messages)) if (typeof m?.id === 'string' && m.id && m.id.length <= 250) events.push({ number, key: `m:${m.id}`, payload: { message: m, name: names.get(m.from) ?? null }, ...no(STOP.test(saidIn(m)), m.from) });
+      for (const s of list<Status>(v.statuses)) if (typeof s?.id === 'string' && s.id && s.id.length <= 250) events.push({ number, key: `s:${s.id}:${String(s.status).slice(0, 20)}`, payload: { status: s }, ...no(Number(s.errors?.[0]?.code) === 131050, s.recipient_id) });
     }
   }
   return { events, wabas: [...wabas] };
 }
 
 const STOP = /^(stop|stop all|stopall|unsubscribe|opt ?out|stop promotions)[.!]*$/i;
+/** The words that may be a STOP or START. */
+const saidIn = (m: Incoming): string => { const t = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title; return typeof t === 'string' ? oneLine(t, 60) : ''; };
 const START = /^(start|unstop|subscribe|opt ?in)[.!]*$/i;
 const ENDING: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'audio/ogg': 'ogg', 'audio/mpeg': 'mp3', 'audio/mp4': 'm4a', 'audio/aac': 'aac', 'audio/amr': 'amr', 'video/mp4': 'mp4', 'video/3gpp': '3gp' };
 const MEDIA = { image: ['photo', 'Photo'], document: ['document', 'Document'], audio: ['voice-message', 'Voice message'], video: ['video', 'Video'], sticker: ['sticker', 'Sticker'] } as const;
@@ -300,7 +305,7 @@ async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m:
     ?? (m.reaction && (m.reaction.emoji ? `Reacted with ${m.reaction.emoji}` : 'Took their reaction back'))
     ?? (kind ? MEDIA[kind][1] : '[A kind of message that WhatsApp does not pass on.]');
   const words = tidyText(text).trim() || (kind ? MEDIA[kind][1] : '[Empty message]');
-  const said = oneLine(m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title ?? '', 60);
+  const said = saidIn(m);
   const row = {
     number, external, phone, name: name && oneLine(name, 100), body: left.length ? `${words}\n\n[Not kept: ${left.join(', ')}]` : words, at: new Date(Number(m.timestamp) * 1000 || Date.now()).toISOString(),
     word: STOP.test(said) ? 'stop' : START.test(said) ? 'start' : null, files: kept,

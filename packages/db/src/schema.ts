@@ -2424,6 +2424,8 @@ export const providerCalls = pgTable('provider_calls', {
   provider: text('provider', { enum: ['meta', 'msg91'] }).notNull(),
   body: bytea('body').notNull(),
   proof: text('proof').notNull(),
+  owners: jsonb('owners').notNull().default({}),
+  stops: text('stops').array().notNull().default(sql`'{}'`),
   lease: integer('lease').notNull().default(0),
   nextAt: ts('next_at').notNull().defaultNow(),
   createdAt: created(),
@@ -2431,8 +2433,11 @@ export const providerCalls = pgTable('provider_calls', {
   check('provider_calls_provider_check', sql`provider = any (array['meta', 'msg91'])`),
   check('provider_calls_body_check', sql`octet_length(body) >= 1 and octet_length(body) <= 1048576`),
   check('provider_calls_proof_check', sql`char_length(proof) = 64`),
+  check('provider_calls_owners_check', sql`jsonb_typeof(owners) = 'object'`),
+  check('provider_calls_stops_check', sql`cardinality(stops) <= 2000`),
   check('provider_calls_lease_check', sql`lease >= 0`),
   index('idx_provider_calls_due').on(t.nextAt),
+  index('idx_provider_calls_stops').using('gin', t.stops),
 ]);
 
 /** News from other services that the worker still has to read. */
@@ -2454,6 +2459,7 @@ export const channelEvents = pgTable('channel_events', {
   check('channel_events_payload_check', sql`jsonb_typeof(payload) = 'object' and char_length(payload::text) <= 200000`),
   check('channel_events_lease_check', sql`lease >= 0`),
   index('idx_channel_events_due').on(t.kind, t.nextAt),
+  index('idx_channel_events_stop').on(t.workspaceId, sql`(payload ->> 'stop')`).where(sql`payload ->> 'stop' is not null`),
 ]);
 
 export const whatsappAccounts = pgTable('whatsapp_accounts', {

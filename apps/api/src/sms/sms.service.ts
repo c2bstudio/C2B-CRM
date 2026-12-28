@@ -198,7 +198,8 @@ export class SmsService {
   async receive(body: unknown): Promise<void> {
     const told = this.reportKey && smsReportBody(this.reportKey, body);
     if (!told) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
-    if (readSmsReport(body).length) await noteCall(this.db, 'msg91', told, callProof(this.reportKey!, told));
+    const said = readSmsReport(body);
+    if (said.length) await noteCall(this.db, 'msg91', told, callProof(this.reportKey!, told), { stops: said.filter((t) => t.kind === 'stop' || t.blocked).map((t) => t.phone) });
   }
 
   private async one(tx: Tx, id: string): Promise<SmsMessage> {
