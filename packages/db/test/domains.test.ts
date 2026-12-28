@@ -14,6 +14,7 @@ let db: Db;
 let pg: PGlite;
 let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let b: typeof a;
+let manager = '';
 let viewer = '';
 let agency = '';
 const as = <T>(w: typeof a, fn: Parameters<typeof withTenant<T>>[2], actorId = w.ownerId) => withTenant(db, { workspaceId: w.workspaceId, actorId }, fn);
@@ -24,7 +25,7 @@ const add = (kind: string, host: string, over: { id?: string; mailbox?: string |
   one(as(over.w ?? a, (tx) => tx.execute(sql`select domain_add(${over.id ?? newId()}::uuid, ${kind}, ${host}, ${over.mailbox ?? null}, ${over.page ?? null}::uuid) as r`), over.actor));
 const save = (revision: number, over: { w?: typeof a; actor?: string; color?: string } = {}) =>
   one(as(over.w ?? a, (tx) => tx.execute(sql`select brand_save('Nila', ${over.color ?? '#0f766e'}, null, ${revision}) as r`), over.actor));
-const open = (host: string | null, page: string | null = null) => one(withoutTenant(db, (tx) => tx.execute(sql`select host_open(${host}, ${page}::uuid) as r`))) as Promise<{ kind: string; shows: boolean; brand: { name: string } | null; home: string | null } | null>;
+const open = (host: string | null, page: string | null = null, of = 'portal') => one(withoutTenant(db, (tx) => tx.execute(sql`select host_open(${host}, ${page && of}, ${page}::uuid) as r`))) as Promise<{ kind: string; shows: boolean; brand: { name: string } | null; home: string | null } | null>;
 const activate = (host: string) => pg.query("update domains set status = 'active' where host = $1", [host]);
 const row = async (host: string) => (await all<{ status: string; provider_id: string | null; problem: string | null; records: { name: string; value: string }[] }>('select status, provider_id, problem, records from domains where host = $1', [host]))[0];
 
@@ -32,9 +33,12 @@ beforeAll(async () => {
   ({ db, pg } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'alpha');
   b = await seedWorkspaceWithOwner(db, 'beta');
+  manager = newId();
+  await pg.query("insert into users (id, email, name) values ($1, 'manager@dom.test', 'Mo')", [manager]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'admin')", [newId(), a.workspaceId, manager]);
   viewer = newId();
   await pg.query("insert into users (id, email, name) values ($1, 'viewer@dom.test', 'Vi')", [viewer]);
-  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'admin')", [newId(), a.workspaceId, viewer]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), a.workspaceId, viewer]);
   agency = (await all<{ agency_id: string }>('select agency_id from workspaces where id = $1', [a.workspaceId]))[0]!.agency_id;
 });
 beforeEach(() => pg.exec('delete from domains; delete from brands; delete from emails; update billing_state set enforced_until = null'));
@@ -42,13 +46,20 @@ beforeEach(() => pg.exec('delete from domains; delete from brands; delete from e
 it('saves the brand of an agency for its owners only, one change at a time', async () => {
   expect(await save(0)).toBe(true);
   expect(await save(0)).toBe(false);
-  expect(await save(1)).toBe(true);
-  expect(await save(1)).toBe(false);
-  expect(await failsWith(save(2, { actor: viewer }))).toBe('42501');
-  expect(await failsWith(save(2, { color: 'red' }))).toBe('23514');
+  const revision = async () => (await all<{ revision: number }>('select revision from brands'))[0]!.revision;
+  const first = await revision();
+  expect(await save(first)).toBe(true);
+  expect(await save(first)).toBe(false);
+  const second = await revision();
+  for (const actor of [manager, viewer]) expect(await failsWith(save(second, { actor }))).toBe('42501');
+  expect(await failsWith(save(second, { color: 'red' }))).toBe('23514');
+  // Removed and made anew: what was opened before that no longer fits.
+  const remove = (r: number) => one(as(a, (tx) => tx.execute(sql`select brand_remove(${r}) as r`)));
+  expect([await remove(second), await save(0)]).toEqual([true, true]);
+  expect([await save(first), await save(second), await remove(first), await remove(second)]).toEqual([false, false, null, null]);
   expect((await as(b, (tx) => tx.execute(sql`select * from brands`)) as unknown as { rows: unknown[] }).rows).toEqual([]);
   expect(await one(as(b, (tx) => tx.execute(sql`select my_brand() as r`)))).toBeNull();
-  expect(await one(as(a, (tx) => tx.execute(sql`select my_brand() ->> 'name' as r`), viewer))).toBe('Nila');
+  expect(await one(as(a, (tx) => tx.execute(sql`select my_brand() ->> 'name' as r`), manager))).toBe('Nila');
   expect(await failsWith(as(a, (tx) => tx.execute(sql`insert into brands (agency_id, name, color) values (${agency}::uuid, 'x', '#000000')`)))).toBe('42501');
 });
 
@@ -56,6 +67,9 @@ it('connects a domain once, and leaves everyone else’s alone', async () => {
   const id = newId();
   expect(await add('app', 'app.nila.in', { id })).toBe('ok');
   expect(await add('app', 'app.nila.in', { id })).toBe('again');
+  // The same id for something else.
+  expect(await add('app', 'other.nila.in', { id })).toBe('other');
+  expect(await add('site', 'app.nila.in', { id, w: b })).toBe('other');
   expect(await add('app', 'other.nila.in')).toBe('have');
   expect(await add('site', 'app.nila.in', { w: b })).toBe('taken');
   // One that never worked is let go of when someone else asks for the name; one that works is not.
@@ -76,14 +90,23 @@ it('connects a domain once, and leaves everyone else’s alone', async () => {
   expect(await all('select status, worked_at is not null as worked from domains where id = $1', [id])).toEqual([{ status: 'failed', worked: true }]);
   await pg.query(`update domains set status = $1 where host = 'app.nila.in'`, [before]);
   expect(await add('mail', 'app.nila.in', { w: b, mailbox: 'hello' })).toBe('ok');
-  expect(await failsWith(add('mail', 'nila.in', { actor: viewer, mailbox: 'hello' }))).toBe('42501');
-  expect(await add('site', 'www.nila.in', { actor: viewer })).toBe('ok');
+  expect(await failsWith(add('mail', 'nila.in', { actor: manager, mailbox: 'hello' }))).toBe('42501');
+  for (const kind of ['app', 'mail', 'site']) expect(await failsWith(add(kind, 'www.nila.in', { actor: viewer, mailbox: kind === 'mail' ? 'hello' : null }))).toBe('42501');
+  // A page of another workspace.
+  const [page, theirs] = [newId(), newId()];
+  for (const [p, w] of [[page, a], [theirs, b]] as const) await pg.query("insert into landing_pages (id, workspace_id, title) values ($1, $2, 'Home')", [p, w.workspaceId]);
+  const site = newId();
+  expect(await failsWith(add('site', 'www.nila.in', { actor: manager, page: theirs }))).toBe('23503');
+  expect(await add('site', 'www.nila.in', { id: site, actor: manager, page })).toBe('ok');
+  expect(await add('site', 'www.nila.in', { id: site, actor: manager, page })).toBe('again');
+  expect(await add('site', 'www.nila.in', { id: site, actor: manager })).toBe('other');
   expect(await failsWith(add('site', 'Not A Host', { w: b }))).toBe('23514');
   for (const change of [sql`select domain_remove(${id}::uuid) as r`, sql`select domain_recheck(${id}::uuid) as r`, sql`select domain_set(${id}::uuid, null, null, null) as r`]) {
     expect(await one(as(b, (tx) => tx.execute(change)))).toBe(false);
-    expect(await one(as(a, (tx) => tx.execute(change), viewer))).toBe(false);
+    for (const who of [manager, viewer]) expect(await one(as(a, (tx) => tx.execute(change), who))).toBe(false);
   }
-  expect((await as(a, (tx) => tx.execute(sql`select kind from domains`), viewer) as unknown as { rows: unknown[] }).rows).toEqual([{ kind: 'site' }]);
+  expect((await as(a, (tx) => tx.execute(sql`select kind from domains`), manager) as unknown as { rows: unknown[] }).rows).toEqual([{ kind: 'site' }]);
+  expect((await as(a, (tx) => tx.execute(sql`select kind from domains`), viewer) as unknown as { rows: unknown[] }).rows).toEqual([]);
 });
 
 it('goes with the plan', async () => {
@@ -116,6 +139,12 @@ it('shows under a domain only what belongs to it', async () => {
   await activate('www.beta.in');
   expect(await open('www.beta.in', a.workspaceId)).toMatchObject({ kind: 'site', shows: false });
   expect(await open('unknown.in')).toBeNull();
+  // Someone gives their page the id of another's workspace: each address still leads to its own.
+  await pg.query("insert into landing_pages (id, workspace_id, title) values ($1, $2, 'Look-alike')", [b.workspaceId, a.workspaceId]);
+  expect([await open('www.beta.in', b.workspaceId), await open('www.beta.in', b.workspaceId, 'p'), await open('app.nila.in', b.workspaceId, 'p'), await open('app.nila.in', b.workspaceId)].map((r) => r!.shows)).toEqual([true, false, true, false]);
+  expect((await open(null, b.workspaceId))!.brand).toBeNull();
+  expect((await open('www.beta.in', b.workspaceId, 'other'))!.shows).toBe(false);
+  await pg.query('delete from landing_pages where id = $1', [b.workspaceId]);
 
   const hash = createHash('sha256').update('secret').digest();
   await pg.query("insert into invitations (id, workspace_id, email, role, token_hash, expires_at, invited_by) values ($1, $2, 'x@dom.test', 'member', $3, now() + interval '1 day', $4)", [newId(), b.workspaceId, hash.toString('hex'), b.ownerId]);
@@ -129,9 +158,9 @@ it('never sends a password link to an agency that is only one of several', async
   await activate('app.nila.in');
   const of = (email: string) => one(withoutTenant(db, (tx) => tx.execute(sql`select person_brand(${email}::citext) as r`)));
   expect(await of('viewer@dom.test')).toEqual({ name: 'Nila', host: 'app.nila.in' });
-  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), b.workspaceId, viewer]);
+  await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), b.workspaceId, manager]);
   expect(await of('viewer@dom.test')).toBeNull();
-  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [b.workspaceId, viewer]);
+  await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [b.workspaceId, manager]);
   expect(await of('nobody@dom.test')).toBeNull();
 });
 
@@ -202,7 +231,12 @@ it('uses a domain only once its DNS says whose it is', async () => {
   expect((await run(fails('ETIMEOUT'))).status).toBe('pending');
   const { value } = domainProof(agency, 'app.nila.in');
   expect(await run(async () => [['v=spf1 -all'], [value.slice(0, 20), value.slice(20)]])).toMatchObject({ status: 'active', problem: null });
-  expect((await run(fails('ENODATA'))).status).toBe('active'); // looked at once, not every hour
+  // It is looked at every time. No answer changes nothing; a record that is gone, or someone else's, ends it, however long ago it was asked for.
+  await pg.exec("update domains set asked_at = now() - interval '60 days'");
+  expect((await run(fails('ETIMEOUT'))).status).toBe('active');
+  expect(await run(fails('ENODATA'))).toMatchObject({ status: 'pending', problem: expect.stringContaining('TXT') });
+  expect((await run(async () => [[value]])).status).toBe('active');
+  expect((await run(async () => [[domainProof(b.workspaceId, 'app.nila.in').value]])).status).toBe('pending');
 });
 
 it('gives up on a domain nobody points at us, after two weeks', async () => {
@@ -211,6 +245,28 @@ it('gives up on a domain nobody points at us, after two weeks', async () => {
   const go: HttpCall = async (_, { method }) => ({ status: 200, body: JSON.stringify({ success: true, result: method === 'GET' ? [] : { id: 'h', hostname: 'app.nila.in', status: 'pending' } }) });
   await checkDomains(db, { web, mail: null }, go);
   expect((await row('app.nila.in'))!.status).toBe('failed');
+  // Also when Cloudflare does not answer, but never one that worked lately.
+  const silent: HttpCall = () => Promise.reject(new Error('down'));
+  for (const [worked, then] of [['null', 'failed'], ["now() - interval '3 days'", 'pending']] as const) {
+    await pg.exec(`update domains set status = 'pending', next_at = now(), worked_at = ${worked}`);
+    await checkDomains(db, { web, mail: null }, silent);
+    expect((await row('app.nila.in'))!.status).toBe(then);
+  }
+  await pg.exec("update domains set status = 'active', next_at = now(), worked_at = now() - interval '30 days'");
+  await checkDomains(db, { web, mail: null }, silent);
+  expect((await row('app.nila.in'))!.status).toBe('active');
+});
+
+it('forgets a removed domain only once the provider said it is gone', async () => {
+  const go: HttpCall = async () => { throw new Error('Nobody is asked'); };
+  for (const [kind, host] of [['app', 'app.nila.in'], ['mail', 'nila.in']] as const) {
+    await add(kind, host, { mailbox: kind === 'mail' ? 'hello' : null });
+    // Its making was asked for, and the answer lost.
+    await pg.exec("update domains set status = 'removing', next_at = now(), provider_id = null");
+    await checkDomains(db, { web: null, mail: null }, go);
+    expect((await row(host))!.status).toBe('removing');
+    await pg.exec('delete from domains');
+  }
 });
 
 it('makes a mail domain at Amazon, never touching one it did not make', async () => {
@@ -300,6 +356,22 @@ it('sends mail in the agency’s name, from its domain, and account mail for nob
   refuse = '';
   expect([out.length, out[1]![2].includes('crm@ours.test')]).toEqual([2, true]);
   expect((await pg.query("select 1 from emails where status <> 'sent'")).rows).toEqual([]);
+  // The same when Amazon's region for the agency's mail cannot be reached.
+  await queue('password_reset');
+  const regions: string[] = [];
+  await sendEmails(db, setup, async (url) => { regions.push(new URL(url).host.split('.')[1]!); if (regions.length === 1) throw new Error('unreachable'); return { status: 200, body: JSON.stringify({ MessageId: 'm' }) }; });
+  expect(regions).toEqual(['r', 'r2']);
+  expect((await pg.query("select 1 from emails where status <> 'sent'")).rows).toEqual([]);
+  // A link written for the agency's address leads to ours once that address no longer works.
+  const url = 'https://app.nila.in/reset-password#secret';
+  await activate('app.nila.in');
+  await queue('password_reset', { button: { label: 'Go', url } });
+  expect(await sent()).toContain(url);
+  await pg.exec("update domains set status = 'pending' where kind = 'app'");
+  await queue('password_reset', { button: { label: 'Go', url } });
+  said = await sent();
+  expect(said).toContain('https://ours.test/reset-password#secret');
+  expect(said).not.toContain('app.nila.in');
   await queue('password_reset', { ours: true });
   said = await sent();
   expect(said).toContain('crm@ours.test');
@@ -309,5 +381,5 @@ it('sends mail in the agency’s name, from its domain, and account mail for nob
 it('reads its own settings and colours', () => {
   expect(cloudflareSetup({})).toBeNull();
   expect(() => cloudflareSetup({ CLOUDFLARE_API_TOKEN: 'x' })).toThrow();
-  expect([inkOn('#ffffff'), inkOn('#000000'), inkOn('#ffe600'), inkOn('#1d4ed8')]).toEqual(['#141414', '#ffffff', '#141414', '#ffffff']);
+  expect([inkOn('#ffffff'), inkOn('#000000'), inkOn('#ffe600'), inkOn('#1d4ed8'), inkOn('#767676')]).toEqual(['#141414', '#ffffff', '#141414', '#ffffff', '#ffffff']);
 });

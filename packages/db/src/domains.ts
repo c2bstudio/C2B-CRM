@@ -145,9 +145,9 @@ export async function checkDomains(db: Db, setup: { web: CloudflareSetup | null;
     if (d.status === 'removing') {
       // One the provider never heard of only leaves our list. A web domain made in a lost answer is found by name first.
       let gone = false;
-      if (d.kind === 'mail') gone = setup.mail ? await removeMailDomain(setup.mail, d, go) : !d.provider_id;
-      else if (!setup.web) gone = !d.provider_id;
-      else {
+      // Switched off here says nothing about what is still there: it waits until we can ask.
+      if (d.kind === 'mail') gone = !!setup.mail && await removeMailDomain(setup.mail, d, go);
+      else if (setup.web) {
         const id = d.provider_id ?? (await findWebDomain(setup.web, d.host, go));
         gone = id === null || (id !== undefined && await removeWebDomain(setup.web, id, go));
       }
@@ -156,9 +156,10 @@ export async function checkDomains(db: Db, setup: { web: CloudflareSetup | null;
     }
     let said = d.kind === 'mail' ? (setup.mail ? await checkMailDomain(setup.mail, d, go) : noAnswer)
       : setup.web ? await checkWebDomain(setup.web, { host: d.host, providerId: d.provider_id }, go) : noAnswer;
-    if (said.state === 'active' && d.status !== 'active') {
+    // Asked every time: a name can pass to someone else while it still points at us. DNS that does not answer changes nothing.
+    if (said.state === 'active') {
       const proved = await isProved(d.owner, d.host, txt);
-      if (!proved) said = { ...said, state: proved === null ? null : 'pending', problem: 'The TXT record is not there yet. It shows that the domain is yours.' };
+      if (!proved) said = { ...said, state: proved === null ? null : 'pending', problem: 'The TXT record is not there. It shows that the domain is yours, so add it and leave it in place.' };
     }
     const { rows: [kept] } = (await asJobRunner(db, (tx) => tx.execute(sql`select domain_checked(${d.id}::uuid, ${said.providerId}, ${said.state}, ${said.records && JSON.stringify(said.records)}::jsonb, ${said.problem}) as ok`))) as unknown as { rows: { ok: boolean }[] };
     // Taken away while this was being made, perhaps after another worker found nothing to remove: ours to undo.

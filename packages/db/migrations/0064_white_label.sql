@@ -18,6 +18,9 @@ create table brands (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+-- Never the same number twice, so a page opened before a brand was removed does not fit the next one.
+create sequence brand_revisions as integer;
+grant usage on sequence brand_revisions to auth_definer;
 create trigger trg_brands_updated before update on brands for each row execute function set_updated_at();
 
 create table domains (
@@ -40,6 +43,8 @@ create table domains (
   -- When someone last asked for it to be checked: waiting ends two weeks later.
   asked_at     timestamptz not null default now(),
   next_at      timestamptz not null default now(),
+  -- What was first asked for: the same id with something else is refused.
+  create_hash  bytea,
   -- When it was last seen working.
   worked_at    timestamptz,
   created_at   timestamptz not null default now(),
@@ -119,14 +124,18 @@ create function person_brand(p_email citext) returns jsonb
     where brand_of(x.agency) is not null
   $$;
 
-/** The workspace a public page belongs to, by the id in its address. */
-create function page_workspace(p_id uuid) returns uuid
+/** The workspace a public page belongs to, by the kind and id in its address. Ids are chosen by whoever makes the page, so one can exist in two tables. */
+create function page_workspace(p_of text, p_id uuid) returns uuid
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select w.id from workspaces w where w.deleted_at is null and w.id = coalesce(
-      (select x.id from workspaces x where x.id = p_id), (select x.workspace_id from landing_pages x where x.id = p_id), (select x.workspace_id from forms x where x.id = p_id),
-      (select x.workspace_id from booking_pages x where x.id = p_id), (select x.workspace_id from chat_widgets x where x.id = p_id), (select x.workspace_id from bookings x where x.id = p_id))
+    select w.id from workspaces w where w.deleted_at is null and w.id = case p_of
+      when 'portal' then p_id
+      when 'p' then (select x.workspace_id from landing_pages x where x.id = p_id)
+      when 'f' then (select x.workspace_id from forms x where x.id = p_id)
+      when 'f/meet' then (select x.workspace_id from booking_pages x where x.id = p_id)
+      when 'f/chat' then (select x.workspace_id from chat_widgets x where x.id = p_id)
+      when 'meeting' then (select x.workspace_id from bookings x where x.id = p_id) end
   $$;
 
 /** Does this address speak for the workspace? Someone else's page never shows under it. */
@@ -140,18 +149,18 @@ create function host_speaks_for(p_host text, p_workspace uuid) returns boolean
 
 /**
  * What the web server shows at an address, and in whose name. p_host is null at our own
- * address. p_page is the id in the page's address, if it has one: "shows" says whether it
- * belongs here. No row for a domain that is not connected.
+ * address. p_of and p_page are the kind and the id in the page's address, if it has them:
+ * "shows" says whether it belongs here. No row for a domain that is not connected.
  */
-create function host_open(p_host text, p_page uuid) returns jsonb
+create function host_open(p_host text, p_of text, p_page uuid) returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     select case when p_host is null then
-      (select jsonb_build_object('kind', 'own', 'home', null, 'shows', true, 'brand', (select brand_of(w.agency_id) from workspaces w where w.id = page_workspace(p_page))))
+      (select jsonb_build_object('kind', 'own', 'home', null, 'shows', true, 'brand', (select brand_of(w.agency_id) from workspaces w where w.id = page_workspace(p_of, p_page))))
     else
       (select jsonb_build_object('kind', d.kind, 'home', d.page_id,
-          'shows', p_page is null or coalesce(host_speaks_for(p_host, page_workspace(p_page)), false),
+          'shows', p_page is null or coalesce(host_speaks_for(p_host, page_workspace(p_of, p_page)), false),
           'brand', case d.kind when 'app' then brand_of(d.agency_id) else (select jsonb_build_object('name', w.name, 'color', null, 'logo', null) from workspaces w where w.id = d.workspace_id and w.deleted_at is null) end)
         from domains d where d.host = p_host and d.kind <> 'mail' and d.status = 'active'
           and (d.kind = 'app' or domain_allowed((select w.agency_id from workspaces w where w.id = d.workspace_id), 'site')))
@@ -179,9 +188,9 @@ declare
 begin
   if agency is null or not pays_for(agency) then raise exception 'Not an owner of the agency' using errcode = '42501'; end if;
   if p_revision = 0 then
-    insert into brands (agency_id, name, color, logo, revision) values (agency, p_name, p_color, p_logo, 1) on conflict do nothing;
+    insert into brands (agency_id, name, color, logo, revision) values (agency, p_name, p_color, p_logo, nextval('brand_revisions')) on conflict do nothing;
   else
-    update brands b set name = p_name, color = p_color, logo = p_logo, revision = b.revision + 1 where b.agency_id = agency and b.revision = p_revision;
+    update brands b set name = p_name, color = p_color, logo = p_logo, revision = nextval('brand_revisions') where b.agency_id = agency and b.revision = p_revision;
   end if;
   return found;
 end $$;
@@ -206,27 +215,32 @@ create function domain_manager(p_kind text) returns boolean
   set search_path = public, pg_temp
   as $$ select coalesce(case p_kind when 'site' then app_role() in ('owner', 'admin') else pays_for(my_agency()) end, false) $$;
 
-/** Connects a domain: ok, again (the same one, sent twice), have (there is one already), taken or plan. */
+/**
+ * Connects a domain: ok, again (the same one, sent twice), other (this id was used for something else),
+ * have (there is one already), taken or plan. "taken" may have let go of someone's unused claim, so it is kept, not rolled back.
+ */
 create function domain_add(p_id uuid, p_kind text, p_host text, p_mailbox text, p_page uuid) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   agency uuid;
+  asked bytea := sha256(convert_to(jsonb_build_array(p_kind, p_host, p_mailbox, p_page)::text, 'UTF8'));
 begin
   if not domain_manager(p_kind) then raise exception 'Not allowed' using errcode = '42501'; end if;
   select w.agency_id into agency from workspaces w where w.id = app_workspace_id();
   if not domain_allowed(agency, p_kind) then return 'plan'; end if;
   perform pg_advisory_xact_lock(hashtextextended('domain:' || p_host, 0));
-  if exists (select from domains d where d.id = p_id and d.kind = p_kind and d.host = p_host and d.mailbox is not distinct from p_mailbox
-    and (d.agency_id = agency or d.workspace_id = app_workspace_id())) then return 'again'; end if;
+  if exists (select from domains d where d.id = p_id) then
+    return case when exists (select from domains d where d.id = p_id and d.create_hash = asked and (d.agency_id = agency or d.workspace_id = app_workspace_id())) then 'again' else 'other' end;
+  end if;
   -- One that someone else never got to work, or not in two weeks, does not keep the name: it is taken apart, and is free minutes later.
   update domains d set status = 'removing', next_at = now() where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail') and d.status = 'failed' and (d.worked_at is null or d.worked_at < now() - interval '14 days')
     and d.agency_id is distinct from agency and d.workspace_id is distinct from app_workspace_id();
-  if exists (select from domains d where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail')) or exists (select from domains d where d.id = p_id) then return 'taken'; end if;
+  if exists (select from domains d where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail')) then return 'taken'; end if;
   begin
-    insert into domains (id, kind, agency_id, workspace_id, host, mailbox, page_id)
-      values (p_id, p_kind, case when p_kind <> 'site' then agency end, case when p_kind = 'site' then app_workspace_id() end, p_host, p_mailbox, p_page);
+    insert into domains (id, kind, agency_id, workspace_id, host, mailbox, page_id, create_hash)
+      values (p_id, p_kind, case when p_kind <> 'site' then agency end, case when p_kind = 'site' then app_workspace_id() end, p_host, p_mailbox, p_page, asked);
   exception when unique_violation then
     return 'have';
   end;
@@ -276,7 +290,7 @@ create function domain_claim(p_limit integer) returns table (id uuid, kind text,
       where d.id = due.id returning d.id, d.kind, d.host, d.status, d.provider_id, coalesce(d.agency_id, d.workspace_id)
   $$;
 
-/** What the provider said. p_state is null when it did not answer: nothing changes then. */
+/** What the provider said. p_state is null when it did not answer: nothing changes then, but waiting for a new domain still ends two weeks after it was asked for or last worked. */
 -- False when it was taken away meanwhile.
 create function domain_checked(p_id uuid, p_provider_id text, p_state text, p_records jsonb, p_problem text) returns boolean
   language sql volatile security definer
@@ -286,7 +300,7 @@ create function domain_checked(p_id uuid, p_provider_id text, p_state text, p_re
       status = s.next, worked_at = case when s.next = 'active' then now() else d.worked_at end, problem = case when p_state is null then d.problem else nullif(left(p_problem, 300), '') end,
       next_at = now() + case when p_state is null then interval '5 minutes' when s.next = 'active' then interval '1 hour' when s.next = 'failed' then interval '1 day'
         when d.asked_at > now() - interval '1 hour' then interval '1 minute' when d.asked_at > now() - interval '1 day' then interval '10 minutes' else interval '1 hour' end
-      from (select x.id, case when p_state is null or x.status = 'removing' then x.status when p_state = 'pending' and x.asked_at < now() - interval '14 days' then 'failed' else p_state end as next
+      from (select x.id, case when x.status = 'removing' then x.status when coalesce(p_state, x.status) = 'pending' and greatest(x.asked_at, x.worked_at) < now() - interval '14 days' then 'failed' else coalesce(p_state, x.status) end as next
         from domains x where x.id = p_id for update) s
       where d.id = s.id and d.status <> 'removing';
     select exists (select from domains d where d.id = p_id and d.status <> 'removing')
@@ -338,10 +352,10 @@ do $$
 declare
   f text;
   for_app text[] := array['brand_save(text, text, text, integer)', 'brand_remove(integer)', 'domain_add(uuid, text, text, text, uuid)', 'domain_set(uuid, text, uuid, text)', 'domain_recheck(uuid)', 'domain_remove(uuid)',
-    'my_brand()', 'person_brand(citext)', 'workspace_host(uuid)', 'booking_host(uuid)', 'host_open(text, uuid)', 'host_speaks_for_link(text, bytea)', 'domain_allowed(uuid, text)'];
+    'my_brand()', 'person_brand(citext)', 'workspace_host(uuid)', 'booking_host(uuid)', 'host_open(text, text, uuid)', 'host_speaks_for_link(text, bytea)', 'domain_allowed(uuid, text)'];
   for_worker text[] := array['domain_claim(integer)', 'domain_checked(uuid, text, text, jsonb, text)', 'domain_removed(uuid)', 'email_claim(integer, boolean)'];
 begin
-  foreach f in array for_app || for_worker || array['brand_of(uuid)', 'page_workspace(uuid)', 'host_speaks_for(text, uuid)'] loop
+  foreach f in array for_app || for_worker || array['brand_of(uuid)', 'page_workspace(text, uuid)', 'host_speaks_for(text, uuid)'] loop
     execute format('alter function %s owner to auth_definer', f);
     execute format('revoke all on function %s from public', f);
   end loop;

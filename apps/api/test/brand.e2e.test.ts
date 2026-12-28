@@ -1,4 +1,5 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
+import { otpauthUrl } from '../src/mfa/totp.js';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
@@ -64,6 +65,7 @@ it('connects, checks and removes domains, each for who may', async () => {
   expect([made.statusCode, made.json() as Domain]).toMatchObject([201, { host: 'app.nila.test', status: 'pending', records: [{ type: 'CNAME', name: 'app.nila.test', value: 'sites.ours-crm.test' }, { type: 'TXT', name: '_c2b-crm.app.nila.test', value: expect.stringMatching(/^c2b-crm=[0-9a-f]{64}$/) }] }]);
   expect(made.json()).not.toHaveProperty('owner');
   expect((await add({ id })).statusCode).toBe(200);
+  expect((await add({ id, host: 'two.nila.test' })).json().error.code).toBe('id_taken');
   expect((await add({ host: 'two.nila.test' })).json().error.code).toBe('have_one');
   expect((await add({ kind: 'site' }, other)).json().error.code).toBe('host_taken');
   expect((await add({ kind: 'mail', host: 'nila.test', mailbox: 'Hello' })).json()).toMatchObject({ mailbox: 'hello', records: [{ type: 'TXT', name: '_c2b-crm.nila.test' }] });
@@ -72,6 +74,8 @@ it('connects, checks and removes domains, each for who may', async () => {
     expect((await call('POST', `/v1/domains/${id}/check`, undefined, token)).statusCode).toBe(404);
     expect((await call('DELETE', `/v1/domains/${id}`, undefined, token)).statusCode).toBe(404);
   }
+  // Whoever manages no domain at all is told so, not that there is none.
+  for (const [method, path, body] of [['POST', '/check', undefined], ['PATCH', '', { pageId: null, was: null }], ['DELETE', '', undefined]] as const) expect((await call(method, `/v1/domains/${id}${path}`, body, member)).statusCode).toBe(403);
   expect((await call('POST', `/v1/domains/${id}/check`)).statusCode).toBe(200);
   expect((await pg.query("select from audit_logs where action = 'domain.rechecked' and entity_id = $1", [id])).rows.length).toBe(1);
   expect((await call('PATCH', `/v1/domains/${id}`, { pageId: null, was: null })).statusCode).toBe(400);
@@ -88,6 +92,31 @@ it('connects, checks and removes domains, each for who may', async () => {
   expect((await call('GET', '/v1/domains/site', undefined, member)).statusCode).toBe(403);
 });
 
+it('lets one of two changes at the same time through', async () => {
+  const { revision } = ((await call('GET', '/v1/brand')).json() as AgencyBrand).brand!;
+  const names = ['Nila One', 'Nila Two'];
+  const saves = await Promise.all(names.map((name) => call('PUT', '/v1/brand', { ...brand, name, expectedRevision: revision })));
+  expect(saves.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  const now = ((await call('GET', '/v1/brand')).json() as AgencyBrand).brand!;
+  expect(now.name).toBe(names[saves.findIndex((r) => r.statusCode === 200)]);
+  expect((await call('PUT', '/v1/brand', { ...brand, expectedRevision: now.revision })).statusCode).toBe(200);
+
+  const { domain } = (await call('GET', '/v1/domains/site', undefined, admin)).json() as SiteDomain;
+  const pages = [newId(), newId()];
+  for (const id of pages) await call('POST', '/v1/landing-pages', { id, title: 'Page' });
+  const sets = await Promise.all(pages.map((pageId) => call('PATCH', `/v1/domains/${domain!.id}`, { pageId, was: domain!.pageId }, admin)));
+  expect(sets.map((r) => r.statusCode).sort()).toEqual([200, 409]);
+  expect(((await call('GET', '/v1/domains/site', undefined, admin)).json() as SiteDomain).domain!.pageId).toBe(pages[sets.findIndex((r) => r.statusCode === 200)]);
+});
+
+it('lets go of a name nobody got to work, once someone else asks for it', async () => {
+  const [{ status: before }] = (await pg.query<{ status: string }>("select status from domains where host = 'www.nila.test'")).rows as [{ status: string }];
+  await pg.exec("update domains set status = 'failed', worked_at = null where host = 'www.nila.test'");
+  expect((await add({ kind: 'site', host: 'www.nila.test' }, other)).json().error.code).toBe('host_taken');
+  expect((await pg.query("select status from domains where host = 'www.nila.test'")).rows).toEqual([{ status: 'removing' }]);
+  await pg.query("update domains set status = $1 where host = 'www.nila.test'", [before]);
+});
+
 it('leads to the agency’s own address once that works, and shows nobody else’s there', async () => {
   expect(await invite('viewer')).toMatch(/^http:\/\/localhost/);
   expect((await open('host=app.nila.test')).status).toBe(404);
@@ -101,10 +130,17 @@ it('leads to the agency’s own address once that works, and shows nobody else�
   expect((await preview('www.stranger.test')).statusCode).toBeGreaterThanOrEqual(400);
 
   expect((await open('host=app.nila.test')).page).toMatchObject({ kind: 'app', shows: true, brand: { name: 'Nila Studio' } });
-  expect((await open(`host=app.nila.test&page=${elsewhere}`)).page.shows).toBe(false);
-  expect((await open(`page=${workspaceId}`)).page).toMatchObject({ kind: 'own', brand: { name: 'Nila Studio' } });
+  expect((await open(`host=app.nila.test&page=portal/${elsewhere}`)).page.shows).toBe(false);
+  expect((await open(`page=portal/${workspaceId}`)).page).toMatchObject({ kind: 'own', brand: { name: 'Nila Studio' } });
   expect((await open('host=www.nila.test')).page).toMatchObject({ kind: 'site', brand: { name: 'host Studio', color: null } });
-  expect((await open('host=bad host')).status).toBe(400);
+  for (const bad of ['host=bad host', `page=${workspaceId}`, `page=other/${workspaceId}`, `page=portal/${workspaceId}/x`]) expect((await open(bad)).status).toBe(400);
+});
+
+it('names a brand with a colon so that authenticator apps can read it', () => {
+  for (const [name, shown] of [['North: Studio', 'North Studio'], [':', 'C2B CRM'], ['Nila', 'Nila']] as const) {
+    const url = new URL(otpauthUrl(Buffer.alloc(20), 'a@b.test', name));
+    expect([url.searchParams.get('issuer'), decodeURIComponent(url.pathname).split('/').pop()]).toEqual([shown, `${shown}:a@b.test`]);
+  }
 });
 
 it('writes account mail in the agency’s name', async () => {

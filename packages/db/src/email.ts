@@ -58,8 +58,11 @@ const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCode
 
 /** Black or white, whichever reads better on this colour. */
 export function inkOn(color: string): '#ffffff' | '#141414' {
-  const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(color.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
-  return 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.18 ? '#141414' : '#ffffff';
+  const light = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
+  };
+  return 1.05 / light(color) >= light(color) / light('#141414') ? '#ffffff' : '#141414';
 }
 
 /** The same words as HTML and as plain text. Styles are inline: many mail apps drop the rest. */
@@ -112,12 +115,19 @@ const OURS = new Set(['invitation', 'password_reset', 'billing', 'verify_email']
 /** What someone needs to get into their own account. Some of these come with later migrations. */
 const ACCOUNT = new Set(['password_reset', 'verify_email', 'billing']);
 
+/** Our buttons all lead to our own app. One written for an agency's address that no longer works, or is someone else's by now, leads to ours. */
+function hereNow(url: string, webOrigin: string, host: string | null): string {
+  const at = new URL(url);
+  return at.host === host || at.origin === new URL(webOrigin).origin ? url : new URL(at.pathname + at.search + at.hash, webOrigin).href;
+}
+
 export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = postAws): Promise<EmailResult> {
   const unsubscribe = e.optional ? `${e.id}.${unsubscribeToken(setup.linkKey, e.id)}` : null;
   // An agency pays us, so what we write about that is always ours.
   const ours = e.content.ours || e.kind === 'billing' || (OURS.has(e.kind) && !e.brand);
   const by = ours ? 'C2B CRM' : OURS.has(e.kind) ? e.brand! : e.business;
-  const { html, text } = renderEmail(by, e.content, unsubscribe && `${e.host ? `https://${e.host}` : setup.webOrigin}/unsubscribe#${unsubscribe}`, (!ours && e.brand_color) || undefined);
+  const content = e.content.button ? { ...e.content, button: { ...e.content.button, url: hereNow(e.content.button.url, setup.webOrigin, e.host) } } : e.content;
+  const { html, text } = renderEmail(by, content, unsubscribe && `${e.host ? `https://${e.host}` : setup.webOrigin}/unsubscribe#${unsubscribe}`, (!ours && e.brand_color) || undefined);
   // An encoded word, so a name in any script or with odd marks is safe in the header.
   const name = headerName(by);
   const sender = ours ? null : e.sender;
@@ -149,6 +159,7 @@ export async function sendEmail(setup: EmailSetup, e: Due, post: EmailPost = pos
     // So does a sender not verified yet, which is our setup and not this email.
     return { id: null, error: `ses ${res.status}`, final: res.status === 400 && /^(BadRequest|MessageRejected)/.test(res.type ?? '') && !/not verified/i.test(res.body) };
   } catch {
+    if (sender && ACCOUNT.has(e.kind)) return sendEmail(setup, { ...e, sender: null }, post);
     // It may have gone and only the answer was lost. It is sent again all the same: a second copy does less harm than an invitation or password link that never comes.
     return { id: null, error: 'connection', final: false };
   }

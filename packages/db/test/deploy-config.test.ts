@@ -6,11 +6,12 @@ const all = (text: string, rx: RegExp) => [...text.matchAll(rx)].map((m) => m[1]
 
 // A secret that is missing in one of the three stops the deploy after the migrations have run.
 it('hands every secret of the deploy on, once', () => {
-  const wanted = new Set(all(read('config/deploy.yml'), /^\s+- ([A-Z][A-Z0-9_]+)\s*$/gm));
+  // "- NAME", "- NAME:WHERE_IT_IS_FROM", each perhaps with a comment.
+  const wanted = new Set(all(read('config/deploy.yml'), /^\s+- (?:[A-Z][A-Z0-9_]+:)?([A-Z][A-Z0-9_]+)[ \t]*(?:#.*)?$/gm));
   const lines = read('.kamal/secrets');
   const given = all(lines, /^([A-Z][A-Z0-9_]+)=/gm);
   const env = all(read('.github/workflows/deploy.yml'), /^\s+([A-Z][A-Z0-9_]+): /gm);
-  expect(wanted.size).toBeGreaterThan(10);
+  for (const k of ['AWS_ACCESS_KEY_ID', 'CLOUDFLARE_API_TOKEN', 'WORKER_DATABASE_URL']) expect(wanted).toContain(k);
   expect([...wanted].filter((k) => !given.includes(k))).toEqual([]);
   expect(given.filter((k, i) => given.indexOf(k) !== i)).toEqual([]);
   expect(all(lines, /=\$([A-Z][A-Z0-9_]+)\s*$/gm).filter((k) => !env.includes(k))).toEqual([]);

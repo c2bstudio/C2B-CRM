@@ -70,16 +70,20 @@ export class BrandService {
     assertCan(ctx.role, ACTION[input.kind]);
     if (input.kind === 'mail' ? !this.config.EMAIL_FROM : !this.webOn) throw refused('domains_off', 'Domains of your own are not set up on this server yet.');
     if (this.isOurs(input.host)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Use a domain of your own, not one of ours' } });
-    return this.inTenant(ctx, async (tx) => {
+    const done = await this.inTenant(ctx, async (tx) => {
       if (input.kind !== 'site') await this.agency(tx);
       if (input.pageId) await this.page(tx, input.pageId);
       const [r] = rows<{ said: string }>(await tx.execute(sql`select domain_add(${input.id}::uuid, ${input.kind}, ${input.host}, ${input.mailbox ?? null}, ${input.pageId ?? null}::uuid) as said`));
       if (r!.said === 'plan') throw refused('plan_limit', PLAN[input.kind]);
       if (r!.said === 'have') throw refused('have_one', 'There is a domain already. Remove it first.');
-      if (r!.said === 'taken') throw refused('host_taken', 'This domain is already connected here. If it is yours, try again in ten minutes, or write to support.');
+      if (r!.said === 'other') throw refused('id_taken', 'This id is already used for another domain');
+      if (r!.said === 'taken') return null;
       if (r!.said === 'ok') await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.added', meta, { type: 'domain', id: input.id, diff: { fields: ['host'] } });
       return { domain: await this.read(tx, input.id), created: r!.said === 'ok' };
     });
+    // Only now: an error inside would also undo that someone's unused claim to the name was let go.
+    if (!done) throw refused('host_taken', 'This domain is already connected here. If it is yours, try again in ten minutes, or write to support.');
+    return done;
   }
 
   async set(ctx: AuthContext, id: string, { was, ...input }: SetDomainInput, meta: RequestMeta): Promise<Domain> {
@@ -111,12 +115,14 @@ export class BrandService {
 
   /** For the web server: whose page this is, and whether it belongs at this address. */
   async open(host: string | null, page: string | null): Promise<HostPage> {
-    const [r] = await withoutTenant(this.db, async (tx) => rows<{ said: HostPage | null }>(await tx.execute(sql`select host_open(${host}, ${page}::uuid) as said`)));
+    const at = page?.lastIndexOf('/') ?? 0;
+    const [r] = await withoutTenant(this.db, async (tx) => rows<{ said: HostPage | null }>(await tx.execute(sql`select host_open(${host}, ${page?.slice(0, at) ?? null}, ${page?.slice(at + 1) ?? null}::uuid) as said`)));
     if (!r?.said) throw notFound();
     return r.said;
   }
 
   private async change(ctx: AuthContext, id: string, work: (tx: Tx, had: Domain) => Promise<unknown>): Promise<Domain> {
+    assertCan(ctx.role, 'site_domain.manage'); // the least any kind asks for
     return this.inTenant(ctx, async (tx) => {
       const had = await this.read(tx, id); // row-level security shows only those they manage
       assertCan(ctx.role, ACTION[had.kind]);
