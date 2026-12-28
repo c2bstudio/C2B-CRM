@@ -4,8 +4,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
-import { callProof, noteCall, readCalls } from '../src/provider-calls.js';
-import { readSmsReport, smsReportBody, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
+import { asProvider, noteProviderSecrets } from '../src/provider-token.js';
+import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0061, against a stand-in MSG91.
@@ -38,10 +38,11 @@ const queue = async (over: { phone?: string; w?: typeof a; template?: string | n
 };
 const state = async (id: string) => (await all<{ status: string; error: string | null; tries: number }>('select status, error, tries from sms_messages where id = $1', [id]))[0]!;
 const balance = async () => Number((await all<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [a.workspaceId]))[0]!.b);
-const told = (id: string, status: string, phone = ASHA, blocked = false) => asJobRunner(db, (tx) => tx.execute(sql`select sms_told(${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
+const told = (id: string, status: string, phone = ASHA, blocked = false) => asProvider(db, reportKey, (tx, token) => tx.execute(sql`select sms_told(${token}, ${id}::uuid, ${phone}, ${status}, null, ${blocked})`));
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
+  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
   a = await seedWorkspaceWithOwner(db, 'alpha');
   b = await seedWorkspaceWithOwner(db, 'beta');
   await pg.query('insert into wallets (agency_id, balance_paise) select agency_id, 10000 from workspaces on conflict (agency_id) do update set balance_paise = 10000');
@@ -264,9 +265,7 @@ it('tries again while MSG91 is down, but never when it may have gone out', async
 it('stops for people who said STOP, and for a text that was deleted', async () => {
   await queue();
   await sendSms(db, setup, go);
-  // Nothing a workspace's own request runs as may say what MSG91 says.
-  await expect(withoutTenant(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`))).rejects.toThrow();
-  await asJobRunner(db, (tx) => tx.execute(sql`select sms_stop(${ASHA})`));
+  await asProvider(db, reportKey, (tx, token) => tx.execute(sql`select sms_stop(${token}, ${ASHA})`));
   calls.length = 0;
   const id = await queue();
   const gone = await queue({ phone: '+919800000003', template: null });
@@ -294,64 +293,29 @@ it('keeps advertising to the daytime', async () => {
   expect(r!.service && r!.soon && Number(r!.hour) >= 10 && Number(r!.hour) < 21).toBe(true);
 });
 
-it('believes only what is signed with our key, in the worker, once', async () => {
+it('believes only who knows the secret, not the database login alone', async () => {
   const id = await queue();
-  await pg.query("update sms_messages set status = 'sent', sent_at = now() where id = $1", [id]);
-  const body = Buffer.from(JSON.stringify({ telNum: '919800000001', text: 'STOP' }));
-  const keys = { meta: null, msg91: reportKey };
-  const outs = async () => (await all("select from channel_consents where channel = 'sms' and state = 'out'")).length;
-  // What anyone with the API's login could write down.
-  await noteCall(db, 'msg91', body, callProof('another key', body), { stops: [] });
-  await pg.query("insert into provider_calls (id, provider, body, proof) values ($1, 'meta', $2, $3)", [newId(), body, callProof(reportKey, body)]);
-  await noteCall(db, 'msg91', body, callProof(reportKey, body), { stops: [ASHA] });
-  await expect(withoutTenant(db, (tx) => tx.execute(sql`select * from provider_calls`))).rejects.toThrow();
-  await expect(withoutTenant(db, (tx) => tx.execute(sql`select provider_done(${newId()}::uuid, 1)`))).rejects.toThrow();
-  await expect(readCalls(db, { meta: null, msg91: 'another key too' })).rejects.toThrow('not signed');
-  expect(await outs()).toBe(0);
-  // It waits for the next try, also when the key had not reached the worker yet.
-  expect(await readCalls(db, keys)).toBe(0);
-  await pg.exec("update provider_calls set next_at = now() - interval '1 second'");
-  await expect(readCalls(db, keys)).rejects.toThrow('not signed');
-  expect(await outs()).toBe(1);
-  expect(await all('select provider, lease from provider_calls order by provider')).toEqual([{ provider: 'meta', lease: 0 }, { provider: 'msg91', lease: 2 }]);
-  // Late alone drops nothing; failed again and again for days does.
-  await pg.exec("update provider_calls set next_at = now(), created_at = now() - interval '31 days', lease = case provider when 'msg91' then 8 else 0 end");
-  await readCalls(db, keys);
-  expect(await all('select provider from provider_calls')).toEqual([{ provider: 'meta' }]);
-  await pg.exec('delete from provider_calls');
-});
-
-it('sends nothing to someone whose STOP is still to be read', async () => {
-  const id = await queue();
-  const other = await queue({ phone: '+919800000002' });
-  const body = Buffer.from(JSON.stringify({ telNum: '919800000001', text: 'STOP' }));
-  const { rows: [m] } = await pg.query<{ lease: number }>("update sms_messages set lease = 7, tries = 1, next_at = now() + interval '5 minutes' where id = $1 returning lease", [id]);
-  // It comes in after this one was taken, behind more reports than are read in one go.
-  for (let i = 0; i < 25; i++) { const b = Buffer.from(JSON.stringify({ telNum: '919800000003', CRQID: newId(), status: '1' })); await noteCall(db, 'msg91', b, callProof(reportKey, b), { stops: [] }); }
-  await noteCall(db, 'msg91', body, callProof(reportKey, body), { stops: [ASHA] });
-  const may = async () => (await asJobRunner(db, async (tx) => (await tx.execute(sql`select sms_may(${id}::uuid, ${m!.lease}) as may`)) as unknown as { rows: { may: string }[] })).rows[0]!.may;
-  expect(await may()).toBe('wait');
-  expect(await state(id)).toMatchObject({ status: 'queued', tries: 0 });
-  await readCalls(db, { meta: null, msg91: reportKey });
-  expect(await sendSms(db, setup, go)).toBe(1);
-  expect([(await state(id)).status, (await state(other)).status]).toEqual(['queued', 'sent']);
-  // Taken by a reader, and not done yet, is still to be read.
-  await pg.exec("update provider_calls set lease = 1, next_at = now() + interval '2 minutes'");
-  expect(await sendSms(db, setup, go)).toBe(0);
-  await pg.exec('update provider_calls set next_at = now()');
-  await readCalls(db, { meta: null, msg91: reportKey });
-  // Someone we never wrote to is not noted as out: this one was waiting only, so it counts all the same.
-  await sendSms(db, setup, go);
-  expect(await state(id)).toMatchObject({ status: 'failed' });
-  expect(calls).toHaveLength(1);
+  const stop = (secret: string) => failsWith(asProvider(db, secret, (tx, token) => tx.execute(sql`select sms_stop(${token}, ${ASHA})`)));
+  expect(await stop('another secret')).toBe('42501');
+  expect(await failsWith(asProvider(db, reportKey, (tx, token) => tx.execute(sql`select whatsapp_received(${token}, '[]'::jsonb, '{}'::text[])`)))).toBe('42501');
+  expect(await failsWith(asProvider(db, 'another secret', (tx, token) => tx.execute(sql`select sms_told(${token}, ${id}::uuid, ${ASHA}, 'delivered', null, false)`)))).toBe('42501');
+  expect(await failsWith(withoutTenant(db, (tx) => tx.execute(sql`select * from provider_tokens`)))).toBe('42501');
+  expect(await failsWith(withoutTenant(db, (tx) => tx.execute(sql`select provider_token_seen('msg91', sha256('x'))`)))).toBe('42501');
+  expect(await all('select from channel_consents')).toEqual([]);
+  // A new secret: the one before counts for a day. The newest goes on counting, also when the worker is down.
+  await noteProviderSecrets(db, { meta: null, msg91: 'new secret' });
+  expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
+  await pg.exec("update provider_tokens set seen_at = seen_at - interval '2 days'");
+  expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', 'none']);
+  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
+  expect(await all('select from provider_tokens')).toHaveLength(1);
 });
 
 it('reads reports only with our key', () => {
   const id = newId();
-  const report = (over: object) => { const told = smsReportBody(reportKey, { key: reportKey, telNum: '919800000001', CRQID: id, status: '1', ...over }); expect(String(told)).not.toContain(reportKey); return told && readSmsReport(JSON.parse(String(told))); };
+  const report = (over: object) => readSmsReport(reportKey, { key: reportKey, telNum: '919800000001', CRQID: id, status: '1', ...over });
   expect(report({ key: 'x' })).toBeNull();
-  expect(smsReportBody(reportKey, null)).toBeNull();
-  expect(readSmsReport(null)).toEqual([]);
+  expect(readSmsReport(reportKey, null)).toBeNull();
   expect(report({})).toEqual([{ kind: 'status', id, phone: ASHA, status: 'delivered', error: null, blocked: false }]);
   expect(report({ status: '2', failureReason: 'Absent' })).toMatchObject([{ status: 'failed', error: 'It was not delivered: Absent' }]);
   expect(report({ status: '17' })).toMatchObject([{ status: 'rejected', blocked: true }]);

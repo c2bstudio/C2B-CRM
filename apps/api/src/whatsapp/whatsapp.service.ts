@@ -1,7 +1,7 @@
-import { createHash, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, callProof, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, noteCall, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
+  and, asProvider, channelConsents, contacts, conversations, credentialsKey, eq, fillTemplate, isNull, keepable, leads, messages, MetaRefused, MetaSaid, metaSetup, newId, openCredential, queueWhatsapp, sealCredential, splitWebhook, sql, templateParams, whatsappAccounts,
   whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappTemplates, withoutTenant, withTenant, type Db, type MetaSetup, type Tx,
 } from '@c2b/db';
 import type { ConnectWhatsappInput, ConsentEntity, Consents, Conversation, CreateWhatsappTemplateInput, SendWhatsappInput, SetConsentInput, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
@@ -285,12 +285,13 @@ export class WhatsappService {
     return challenge;
   }
 
-  /** Meta told us something. It is only written down here; the worker checks and reads it. */
-  async receive(raw: Buffer | undefined, signature: unknown, body: unknown): Promise<void> {
-    const proof = this.setup && raw && callProof(this.setup.appSecret, raw);
-    if (!proof || typeof signature !== 'string' || !same(signature, `sha256=${proof}`)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
-    const { events, wabas } = splitWebhook(body);
-    if (events.length || wabas.length) await noteCall(this.db, 'meta', raw!, proof, { numbers: events.map((e) => e.number), wabas, stops: events.flatMap((e) => e.stop ?? []) });
+  /** Meta told us something. It is only written down here; the worker reads it. */
+  async receive(raw: Buffer | undefined, signature: unknown): Promise<void> {
+    const secret = this.setup?.appSecret;
+    const wanted = secret && raw && `sha256=${createHmac('sha256', secret).update(raw).digest('hex')}`;
+    if (!wanted || typeof signature !== 'string' || !same(signature, wanted)) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    const { events, wabas } = splitWebhook(JSON.parse(raw!.toString('utf8'), keepable));
+    if (events.length || wabas.length) await asProvider(this.db, secret!, (tx, token) => tx.execute(sql`select whatsapp_received(${token}, ${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
   }
 
   /** Runs a call to Meta, and puts what went wrong in words. */

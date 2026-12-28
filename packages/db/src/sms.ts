@@ -169,15 +169,13 @@ const indian = (v: unknown): string | null => {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const STATUS: Record<string, 'sent' | 'delivered' | 'failed' | 'rejected'> = { 0: 'sent', 1: 'delivered', 2: 'failed', 9: 'rejected', 16: 'rejected', 17: 'rejected', 20: 'rejected', 25: 'rejected' };
 
-/** What our webhook at MSG91 sends, without our key. We wrote its body there ourselves (README, SMS), so the key is in it. Null when that is wrong. */
-export function smsReportBody(key: string, body: unknown): Buffer | null {
+/**
+ * Reads what our webhook at MSG91 sends. We wrote its body there ourselves (README, SMS), so our own
+ * key is in it. Null when the key is wrong; an empty list when there is nothing in it for us.
+ */
+export function readSmsReport(key: string, body: unknown): SmsReport[] | null {
   const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   if (typeof b.key !== 'string' || !same(b.key, key)) return null;
-  return Buffer.from(JSON.stringify({ CRQID: b.CRQID, telNum: b.telNum, status: b.status, failureReason: b.failureReason, text: b.text }));
-}
-/** Reads it. An empty list when there is nothing in it for us. */
-export function readSmsReport(body: unknown): SmsReport[] {
-  const b = (typeof body === 'object' && body !== null ? body : {}) as Record<string, unknown>;
   const phone = indian(b.telNum);
   if (!phone) return [];
   if (typeof b.text === 'string' && b.text) {

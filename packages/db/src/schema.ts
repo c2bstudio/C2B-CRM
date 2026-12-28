@@ -2418,26 +2418,31 @@ export const mailIntake = pgTable('mail_intake', {
   check('mail_intake_object_check', sql`char_length(object) >= 1 and char_length(object) <= 1024`),
 ]);
 
-/** What Meta and MSG91 told the API, until the worker has checked and read it. */
-export const providerCalls = pgTable('provider_calls', {
-  id: uuid('id').primaryKey(),
+/** Hashes of the tokens that prove what Meta and MSG91 say. */
+export const providerTokens = pgTable('provider_tokens', {
   provider: text('provider', { enum: ['meta', 'msg91'] }).notNull(),
-  body: bytea('body').notNull(),
-  proof: text('proof').notNull(),
-  owners: jsonb('owners').notNull().default({}),
-  stops: text('stops').array().notNull().default(sql`'{}'`),
-  lease: integer('lease').notNull().default(0),
-  nextAt: ts('next_at').notNull().defaultNow(),
-  createdAt: created(),
+  hash: bytea('hash').notNull(),
+  seenAt: ts('seen_at').notNull().defaultNow(),
 }, (t) => [
-  check('provider_calls_provider_check', sql`provider = any (array['meta', 'msg91'])`),
-  check('provider_calls_body_check', sql`octet_length(body) >= 1 and octet_length(body) <= 1048576`),
-  check('provider_calls_proof_check', sql`char_length(proof) = 64`),
-  check('provider_calls_owners_check', sql`jsonb_typeof(owners) = 'object'`),
-  check('provider_calls_stops_check', sql`cardinality(stops) <= 2000`),
-  check('provider_calls_lease_check', sql`lease >= 0`),
-  index('idx_provider_calls_due').on(t.nextAt),
-  index('idx_provider_calls_stops').using('gin', t.stops),
+  primaryKey({ name: 'provider_tokens_pkey', columns: [t.provider, t.hash] }),
+  check('provider_tokens_provider_check', sql`provider = any (array['meta', 'msg91'])`),
+  check('provider_tokens_hash_check', sql`octet_length(hash) = 32`),
+]);
+
+/** Who had which WhatsApp number, and when. */
+export const whatsappHolders = pgTable('whatsapp_holders', {
+  id: uuid('id').primaryKey(),
+  workspaceId: uuid('workspace_id').notNull(),
+  numberId: text('number_id').notNull(),
+  since: ts('since').notNull().default(sql`clock_timestamp()`),
+  until: ts('until'),
+}, (t) => [
+  foreignKey({ name: 'whatsapp_holders_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
+  unique('uq_whatsapp_holders_ws_id').on(t.workspaceId, t.id),
+  check('whatsapp_holders_number_id_check', sql`number_id ~ '^[0-9]{5,30}$'`),
+  check('ck_whatsapp_holders_until', sql`until is null or until >= since`),
+  index('idx_whatsapp_holders_number').on(t.numberId, t.since),
+  index('idx_whatsapp_holders_until').on(t.until).where(sql`until is not null`),
 ]);
 
 /** News from other services that the worker still has to read. */
@@ -2755,7 +2760,7 @@ export const tables = {
   campaigns, campaignPeople, campaignSends,
   smsSenders, smsTemplates, smsMessages,
   whatsappAccounts, whatsappTemplates, channelConsents,
-  mailAddresses, savedReplies, channelEvents, mailIntake, providerCalls,
+  mailAddresses, savedReplies, channelEvents, mailIntake, providerTokens, whatsappHolders,
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
   mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,

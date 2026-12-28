@@ -87,7 +87,7 @@ env:
   secret:
     - WEBHOOK_SIGNING_KEY   # both make webhook secrets from it
     - CREDENTIALS_KEY       # the API seals what the worker opens
-    - META_APP_SECRET       # the worker checks again what the API was told
+    - META_APP_SECRET       # the worker tells the database which secret counts
     - MSG91_AUTH_KEY
     - MSG91_WEBHOOK_KEY
     - GOOGLE_CLIENT_ID

@@ -207,13 +207,14 @@ end $$;
  * The provider tells how far one got: 'sent', 'delivered', 'failed', or 'rejected' when it
  * never left and so cost nothing. It only goes forward. p_blocked: the number wants no SMS at all.
  */
-create function sms_told(p_id uuid, p_phone text, p_status text, p_error text, p_blocked boolean) returns void
+create function sms_told(p_token bytea, p_id uuid, p_phone text, p_status text, p_error text, p_blocked boolean) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
 declare
   m sms_messages;
 begin
+  perform provider_proven('msg91', p_token);
   select * into m from sms_messages x where x.id = p_id and x.phone = p_phone for update;
   if not found then return; end if;
   if p_blocked then perform consent_note(m.workspace_id, 'sms', m.phone, 'out', 'provider'); end if;
@@ -244,7 +245,7 @@ end $$;
  * One that was cancelled counts too: we cannot always tell that it never left, and a no too many does less harm.
  * There is no such thing for START: we are not told when it was written, so an old one could take back a newer STOP.
  */
-create function sms_stop(p_phone text) returns integer
+create function sms_stop(p_token bytea, p_phone text) returns integer
   language plpgsql volatile security definer
   set search_path = public, pg_temp
   as $$
@@ -252,6 +253,7 @@ declare
   ws uuid;
   n integer := 0;
 begin
+  perform provider_proven('msg91', p_token);
   for ws in select distinct m.workspace_id from sms_messages m where m.phone = p_phone and m.created_at > now() - interval '90 days' loop
     perform consent_note(ws, 'sms', p_phone, 'out', 'person');
     n := n + 1;
@@ -263,9 +265,9 @@ do $$
 declare
   f regprocedure;
   n name;
-  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready'];
+  app name[] := array['sms_sender_save', 'sms_senders_waiting', 'sms_sender_ready', 'sms_told', 'sms_stop'];
 begin
-  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_told', 'sms_stop', 'sms_claim', 'sms_done', 'sms_unsure_back']) loop
+  for f, n in select p.oid::regprocedure, p.proname from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any (app || array['sms_claim', 'sms_done', 'sms_unsure_back']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
     execute format('grant execute on function %s to %I', f, case when n = any (app) then 'app_user' else 'job_runner' end);

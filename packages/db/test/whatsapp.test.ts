@@ -8,7 +8,7 @@ import { newId } from '../src/ids.js';
 import { asJobRunner, withTenant, type Db } from '../src/tenant.js';
 import { sealCredential } from '../src/razorpay.js';
 import { storageSetup } from '../src/storage.js';
-import { callProof, noteCall, readCalls } from '../src/provider-calls.js';
+import { asProvider, keepable, noteProviderSecrets } from '../src/provider-token.js';
 import { fillTemplate, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappOwner, type WhatsappSetup } from '../src/whatsapp.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
@@ -63,11 +63,9 @@ const go = (async (input: string | URL, init: RequestInit = {}) => {
 const setup: WhatsappSetup = { key: KEY, go, storage: storageSetup({ S3_BUCKET: 'crm-files', S3_ENDPOINT: 'https://s3.test', S3_ACCESS_KEY_ID: 'AK', S3_SECRET_ACCESS_KEY: 'shh' }) };
 
 const hook = (value: object) => ({ object: 'whatsapp_business_account', entry: [{ id: WABA, changes: [{ field: 'messages', value: { metadata: { phone_number_id: NUMBER }, contacts: [{ wa_id: ASHA, profile: { name: 'Asha R' } }], ...value } }] }] });
-const came = (raw: Buffer) => { const { events, wabas } = splitWebhook(JSON.parse(raw.toString())); return noteCall(db, 'meta', raw, callProof('app-secret', raw), { numbers: events.map((e) => e.number), wabas, stops: events.flatMap((e) => e.stop ?? []) }); };
 const told = async (body: object) => {
-  const raw = Buffer.from(JSON.stringify(body));
-  await came(raw);
-  await readCalls(db, { meta: 'app-secret', msg91: null });
+  const { events, wabas } = splitWebhook(JSON.parse(JSON.stringify(body), keepable));
+  await asProvider(db, 'app-secret', (tx, token) => tx.execute(sql`select whatsapp_received(${token}, ${JSON.stringify(events)}::jsonb, ${`{${wabas.join(',')}}`}::text[])`));
 };
 const read = async () => { await pg.query("update channel_events set next_at = now() - interval '1 second'"); return readWhatsapp(db, setup); };
 let n = 0;
@@ -93,6 +91,7 @@ const viewer = newId();
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
+  await noteProviderSecrets(db, { meta: 'app-secret', msg91: null });
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   await pg.query('insert into users (id, email, name) values ($1, $2, $3)', [viewer, 'viewer@alpha.test', 'V']);
@@ -260,8 +259,10 @@ it('answers in order, and follows how far each got', async () => {
   trouble = null;
   await send();
   expect((await message(busy)).delivery).toBe('sent');
-  // One nobody knows is given up on.
+  // One nobody knows is not kept. One of a try we do not know is looked at twice, then given up on.
   await status('unknown', 'sent');
+  expect(await all('select 1 from channel_events')).toHaveLength(0);
+  await status('unknown', 'sent', { biz_opaque_callback_data: `${busy}:99` });
   expect(await all('select 1 from channel_events')).toHaveLength(1);
   await read();
   expect(await all('select 1 from channel_events')).toHaveLength(0);
@@ -572,35 +573,43 @@ it('takes a message with characters the database cannot keep', async () => {
   await connect();
   await wrote({ text: { body: 'Hi\u0000 there\ud83d' } });
   expect((await conv()).preview).toBe('Hi there');
-  expect(await all('select from provider_calls')).toEqual([]);
 });
 
 it('gives what was told to whoever had the number then, and sends nothing past a STOP that waits', async () => {
   await connect();
   await wrote({ text: { body: 'Hello' } });
-  const id = await answer('Hi Asha');
-  const say = (key: string, body: string) => came(Buffer.from(JSON.stringify(hook({ messages: [{ id: key, from: ASHA, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }] }))));
-  await say('held1', 'STOP');
-  const sent = () => calls.filter((c) => JSON.stringify(c).includes(`${NUMBER}/messages`)).length;
+  const mine = await answer('Hi Asha');
+  await sendWhatsapp(db, setup);
+  const id = await answer('One more');
+  const text = (key: string, body: string, ago = 0) => hook({ messages: [{ id: key, from: ASHA, timestamp: String(Math.floor(Date.now() / 1000) - ago), type: 'text', text: { body } }] });
+  const [stop, late] = [text('held1', 'STOP'), text('held2', 'Just before', 1)];
+  await told(stop);
+  const sent = () => calls.filter((c) => c.path === `${NUMBER}/messages`).length;
   const before = sent();
-  const waiting = async () => { expect(await sendWhatsapp(db, setup)).toBe(0); expect(sent()).toBe(before); };
-  await waiting(); // written down by the API
-  await readCalls(db, { meta: 'app-secret', msg91: null });
-  await waiting(); // checked, not in the inbox yet
+  expect(await sendWhatsapp(db, setup)).toBe(0);
+  expect(sent()).toBe(before);
   // Meanwhile the number went to someone else.
   await pg.exec('delete from whatsapp_accounts');
+  await new Promise((done) => setTimeout(done, 1100));
   await connect(b);
   await read();
-  expect(await all('select workspace_id from messages where external_id = $1', ['wa:held1'])).toEqual([{ workspace_id: a.workspaceId }]);
+  // Told once more, told only now, and news of what went out before.
+  await told(stop);
+  await told(late);
+  await told(hook({ statuses: [{ id: 'x1', status: 'read', biz_opaque_callback_data: `${mine}:1` }, { id: (await message(mine)).external_id!.slice(3), status: 'delivered' }, { id: 'nobodys', status: 'read' }] }));
+  expect(await all('select from channel_events where workspace_id = $1', [b.workspaceId])).toEqual([]);
+  expect(await all('select from channel_events')).toHaveLength(4);
+  await read();
+  expect(await all('select distinct workspace_id from messages where external_id = any ($1)', [['wa:held1', 'wa:held2']])).toEqual([{ workspace_id: a.workspaceId }]);
+  expect((await message(mine)).delivery).toBe('delivered');
   expect(await all('select workspace_id, state from channel_consents')).toEqual([{ workspace_id: a.workspaceId, state: 'out' }]);
-  expect(await all('select from conversations where workspace_id = $1', [b.workspaceId])).toEqual([]);
   await sendWhatsapp(db, setup);
-  expect((await all<{ delivery: string }>('select delivery from messages where id = $1', [id]))[0]!.delivery).toBe('failed');
-  // What is told of a number nobody has is not kept.
-  await pg.exec('delete from whatsapp_accounts');
-  await say('held2', 'Anyone?');
-  expect(await all('select from provider_calls')).toEqual([]);
-  await pg.exec('delete from channel_consents');
+  expect((await message(id)).delivery).toBe('failed');
+  // What is written now is theirs.
+  await told(text('held3', 'Hello Beta'));
+  await read();
+  expect(await all('select workspace_id from messages where external_id = $1', ['wa:held3'])).toEqual([{ workspace_id: b.workspaceId }]);
+  await pg.exec('delete from whatsapp_accounts; delete from whatsapp_holders; delete from channel_consents; delete from channel_events');
 });
 
 it('does not let a message to the number before open the 24 hours for the new one', async () => {

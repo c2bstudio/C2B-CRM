@@ -1,4 +1,4 @@
-import { asJobRunner, callKeys, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, proveInbound, pushKey, readCalls, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -143,12 +143,11 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
-    // Checks and reads what Meta and MSG91 told the API.
-    name: 'calls.read',
+    // Until it has run, the database takes nothing from Meta or MSG91, and they are told to try again.
+    name: 'providers.note',
     cron: '* * * * *',
     async run(db) {
-      const keys = callKeys();
-      return keys.meta || keys.msg91 ? `read ${await forMostOfAMinute(() => readCalls(db, keys))} calls` : 'neither WhatsApp nor SMS is set up';
+      return `noted ${await noteProviderSecrets(db, providerSecrets())} secrets`;
     },
   },
   {

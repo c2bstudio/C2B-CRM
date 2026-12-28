@@ -1,7 +1,7 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { newId, readCalls, sendSms, smsSetup, type Db } from '@c2b/db';
+import { newId, noteProviderSecrets, sendSms, smsSetup, type Db } from '@c2b/db';
 import type { Consents, SmsMessage, SmsPage, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -40,11 +40,7 @@ const go = async (input: string | URL) => {
 const sender = { header: 'hostst', entityId: '1201160000000000001', seen: null };
 const text = (over: object = {}) => ({ id: newId(), name: 'Order ready', kind: 'service', dltId: '1207160000000000001', body: 'Hello {#var#}, your order is ready. Host Studio', ...over });
 const sms = (over: object = {}) => ({ id: newId(), to: { contactId: contact }, templateId: service, params: ['Asha'], ...over });
-const report = async (over: object) => {
-  const said = await call('POST', '/v1/webhooks/msg91', { key: KEY, telNum: PHONE.slice(1), ...over }, '');
-  await readCalls(db, { meta: null, msg91: KEY });
-  return said;
-};
+const report = (over: object) => call('POST', '/v1/webhooks/msg91', { key: KEY, telNum: PHONE.slice(1), ...over }, '');
 const balance = async () => Number((await pg.query<{ b: string }>('select balance_paise as b from wallets w join workspaces x on x.agency_id = w.agency_id where x.id = $1', [workspaceId])).rows[0]!.b);
 
 beforeAll(async () => {
@@ -52,6 +48,7 @@ beforeAll(async () => {
   vi.stubEnv('MSG91_WEBHOOK_KEY', KEY);
   vi.stubGlobal('fetch', go);
   ({ app, pg, db } = await testApp());
+  await noteProviderSecrets(db, { meta: null, msg91: KEY });
   owner = await signUp('host');
   other = await signUp('elsewhere');
   await pg.query('update users set email_verified_at = now()');
@@ -143,7 +140,7 @@ it('asks for consent before advertising, and stops after STOP', async () => {
   for (const phone of ['+919800000099', undefined]) expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone }, member)).json().error.code).toBe('stale');
   expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone: PHONE }, member)).statusCode).toBe(201);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'in', source: 'team' });
-  expect((await report({ text: 'STOP' })).statusCode).toBe(200);
+  expect((await report({ text: '\u0000STOP' })).statusCode).toBe(200);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'out', source: 'person' });
   expect((await call('POST', '/v1/sms/messages', sms())).json().error.code).toBe('opted_out');
   expect((await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('stale');

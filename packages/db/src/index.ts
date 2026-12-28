@@ -13,8 +13,8 @@ export { emailLimit, emailSetup, plainName, renderEmail, sendEmails, unsubscribe
 export { inboundSetup, proveInbound, readInbound, readMailboxes, sendAnswers, type InboundSetup, type MailSetup } from './mail.js';
 export { campaignFill, runCampaigns, type CampaignPause, type CampaignSetup, type CampaignStep } from './campaigns.js';
 export { customFilter, FilterError, hasAnyTag, isDay, likeLiteral, LINK_SQL, matchOption, segmentWhere, type SegmentWhereRules } from './filters.js';
-export { callKeys, callProof, noteCall, readCalls, type CallKeys } from './provider-calls.js';
-export { queueSms, readSmsReport, smsReportBody, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
+export { asProvider, keepable, noteProviderSecrets, providerSecrets } from './provider-token.js';
+export { queueSms, readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
 export { fillTemplate, queueWhatsapp, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {

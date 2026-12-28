@@ -88,8 +88,8 @@ export class WhatsappWebhookController {
 
   @Post()
   @HttpCode(200)
-  async receive(@Req() req: RawBodyRequest<FastifyRequest>, @Body() body: unknown): Promise<void> {
+  async receive(@Req() req: RawBodyRequest<FastifyRequest>): Promise<void> {
     await limitWhatsappHook(req.ip);
-    await this.whatsapp.receive(req.rawBody, req.headers['x-hub-signature-256'], body);
+    await this.whatsapp.receive(req.rawBody, req.headers['x-hub-signature-256']);
   }
 }

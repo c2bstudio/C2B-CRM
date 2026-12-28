@@ -219,8 +219,8 @@ interface Media { id?: string; mime_type?: string; caption?: string; filename?: 
 interface Status { id: string; status?: string; recipient_id?: string; biz_opaque_callback_data?: string; errors?: { code?: number; title?: string; message?: string; error_data?: { details?: string } }[] }
 type Told = { message: Incoming; name: string | null; number?: string } | { status: Status };
 
-interface Event { number: string; key: string; payload: Told; stop?: string }
-/** Takes a webhook apart: one event for each message and status, and the accounts to read again. `stop` is the phone of someone who says no in it. */
+interface Event { number: string; key: string; payload: Told; stop?: string; written?: number; ref?: string }
+/** Takes a webhook apart: one event for each message and status, and the accounts to read again. `stop` is the phone of someone who says no in it, `written` when (seconds), `ref` our id of the message it is about. */
 export function splitWebhook(body: unknown): { events: Event[]; wabas: string[] } {
   const events: Event[] = [];
   const wabas = new Set<string>();
@@ -233,14 +233,16 @@ export function splitWebhook(body: unknown): { events: Event[]; wabas: string[] 
       if (!/^\d{5,30}$/.test(number)) continue;
       const no = (says: boolean, phone?: string) => ({ stop: (says && e164(phone)) || undefined });
       const names = new Map(list<{ wa_id?: string; profile?: { name?: string } }>(v.contacts).map((c) => [c.wa_id, c.profile?.name ?? null]));
-      for (const m of list<Incoming>(v.messages)) if (typeof m?.id === 'string' && m.id && m.id.length <= 250) events.push({ number, key: `m:${m.id}`, payload: { message: m, name: names.get(m.from) ?? null }, ...no(STOP.test(saidIn(m)), m.from) });
-      for (const s of list<Status>(v.statuses)) if (typeof s?.id === 'string' && s.id && s.id.length <= 250) events.push({ number, key: `s:${s.id}:${String(s.status).slice(0, 20)}`, payload: { status: s }, ...no(Number(s.errors?.[0]?.code) === 131050, s.recipient_id) });
+      for (const m of list<Incoming>(v.messages)) if (typeof m?.id === 'string' && m.id && m.id.length <= 250) events.push({ number, key: `m:${m.id}`, payload: { message: m, name: names.get(m.from) ?? null }, written: writtenAt(m), ...no(STOP.test(saidIn(m)), m.from) });
+      for (const s of list<Status>(v.statuses)) if (typeof s?.id === 'string' && s.id && s.id.length <= 250) events.push({ number, key: `s:${s.id}:${String(s.status).slice(0, 20)}`, payload: { status: s }, ref: MARKER.exec(String(s.biz_opaque_callback_data ?? ''))?.[1], ...no(Number(s.errors?.[0]?.code) === 131050, s.recipient_id) });
     }
   }
   return { events, wabas: [...wabas] };
 }
 
 const STOP = /^(stop|stop all|stopall|unsubscribe|opt ?out|stop promotions)[.!]*$/i;
+/** When it was written, in Meta's whole seconds. */
+const writtenAt = (m: Incoming): number => { const s = Number(m.timestamp); return Number.isInteger(s) && s > 0 && s < 1e11 ? s : Math.floor(Date.now() / 1000); };
 /** The words that may be a STOP or START. */
 const saidIn = (m: Incoming): string => { const t = m.text?.body ?? m.button?.text ?? m.interactive?.button_reply?.title; return typeof t === 'string' ? oneLine(t, 60) : ''; };
 const START = /^(start|unstop|subscribe|opt ?in)[.!]*$/i;
@@ -307,7 +309,7 @@ async function readMessage(db: Db, setup: WhatsappSetup, workspaceId: string, m:
   const words = tidyText(text).trim() || (kind ? MEDIA[kind][1] : '[Empty message]');
   const said = saidIn(m);
   const row = {
-    number, external, phone, name: name && oneLine(name, 100), body: left.length ? `${words}\n\n[Not kept: ${left.join(', ')}]` : words, at: new Date(Number(m.timestamp) * 1000 || Date.now()).toISOString(),
+    number, external, phone, name: name && oneLine(name, 100), body: left.length ? `${words}\n\n[Not kept: ${left.join(', ')}]` : words, at: new Date(writtenAt(m) * 1000).toISOString(),
     word: STOP.test(said) ? 'stop' : START.test(said) ? 'start' : null, files: kept,
   };
   await asJobRunner(db, (tx) => tx.execute(sql`select whatsapp_in(${workspaceId}::uuid, ${JSON.stringify(row)}::jsonb)`));

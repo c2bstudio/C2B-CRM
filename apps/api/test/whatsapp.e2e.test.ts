@@ -2,7 +2,7 @@ import { createHmac } from 'node:crypto';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from 'vitest';
-import { credentialsKey, newId, readCalls, readWhatsapp, sendWhatsapp, type Db } from '@c2b/db';
+import { credentialsKey, newId, noteProviderSecrets, readWhatsapp, sendWhatsapp, type Db } from '@c2b/db';
 import type { Consents, Conversation, ConversationPage, MessagePage, NotificationList, WhatsappSettings, WhatsappTemplate } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
@@ -23,11 +23,9 @@ const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: obj
   app.inject({ method, url, payload: body, remoteAddress: `10.60.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
 const PASSWORD = 'long enough pass';
 const signUp = async (name: string) => (await call('POST', '/v1/auth/sign-up', { name, email: `${name}@wa.test`, password: PASSWORD, workspaceName: `${name} Studio` }, '')).json().token as string;
-const hook = async (body: object, secret = 'app-secret') => {
+const hook = (body: object, secret = 'app-secret') => {
   const payload = JSON.stringify(body);
-  const said = await app.inject({ method: 'POST', url: '/v1/webhooks/whatsapp', payload, headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}` } });
-  await readCalls(db, { meta: 'app-secret', msg91: null });
-  return said;
+  return app.inject({ method: 'POST', url: '/v1/webhooks/whatsapp', payload, headers: { 'content-type': 'application/json', 'x-hub-signature-256': `sha256=${createHmac('sha256', secret).update(payload).digest('hex')}` } });
 };
 const message = (id: string, body: string, from = PHONE.slice(1)) => ({ entry: [{ id: '2000001', changes: [{ field: 'messages', value: { metadata: { phone_number_id: '1000001' }, contacts: [{ wa_id: from, profile: { name: 'Asha R' } }], messages: [{ id, from, timestamp: String(Math.floor(Date.now() / 1000)), type: 'text', text: { body } }] } }] }] });
 let trouble: Response | null = null;
@@ -53,6 +51,7 @@ beforeAll(async () => {
   for (const [k, v] of Object.entries({ META_APP_ID: '1', META_APP_SECRET: 'app-secret', WHATSAPP_CONFIG_ID: '9', WHATSAPP_VERIFY_TOKEN: 'verify-me' })) vi.stubEnv(k, v);
   vi.stubGlobal('fetch', go);
   ({ app, pg, db } = await testApp());
+  await noteProviderSecrets(db, { meta: 'app-secret', msg91: null });
   owner = await signUp('host');
   other = await signUp('elsewhere');
   const join = async (role: string) => {

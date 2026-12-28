@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, callProof, channelConsents, contacts, eq, isNull, leads, newId, noteCall, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportBody, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
+  and, asProvider, channelConsents, contacts, eq, isNull, keepable, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -194,12 +194,15 @@ export class SmsService {
   }
 
   // MSG91 -----------------------------------------------------------------------------
-  /** What MSG91 tells about one message, or that someone wrote STOP. It is only written down here; the worker checks and reads it. */
+  /** What MSG91 tells about one message, or that someone wrote STOP. It counts at once. */
   async receive(body: unknown): Promise<void> {
-    const told = this.reportKey && smsReportBody(this.reportKey, body);
+    const told = this.reportKey && readSmsReport(this.reportKey, JSON.parse(JSON.stringify(body ?? null), keepable));
     if (!told) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
-    const said = readSmsReport(body);
-    if (said.length) await noteCall(this.db, 'msg91', told, callProof(this.reportKey!, told), { stops: said.filter((t) => t.kind === 'stop' || t.blocked).map((t) => t.phone) });
+    for (const t of told) {
+      await asProvider(this.db, this.reportKey!, (tx, token) => tx.execute(t.kind === 'stop'
+        ? sql`select sms_stop(${token}, ${t.phone})`
+        : sql`select sms_told(${token}, ${t.id}::uuid, ${t.phone}, ${t.status}, ${t.error}, ${t.blocked})`));
+    }
   }
 
   private async one(tx: Tx, id: string): Promise<SmsMessage> {
