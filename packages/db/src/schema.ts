@@ -2514,6 +2514,7 @@ export const channelConsents = pgTable('channel_consents', {
   source: text('source', { enum: ['team', 'person', 'provider'] }).notNull(),
   notedBy: uuid('noted_by'),
   saidAt: ts('said_at').notNull().defaultNow(),
+  revision: integer('revision').notNull().default(0),
   updatedAt: updated(),
   createdAt: created(),
 }, (t) => [

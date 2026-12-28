@@ -85,6 +85,8 @@ create table channel_consents (
   noted_by     uuid,
   -- When it was said: a message counts as written after a no only when it is later than this. Meta tells whole seconds, so one in the same second does not.
   said_at      timestamptz not null default now(),
+  -- Up with everything they or the team say, so "they agreed again" never undoes a no that was not on the screen.
+  revision     integer not null default 0,
   updated_at   timestamptz not null default now(),
   created_at   timestamptz not null default now(),
   constraint uq_channel_consents_ws_id unique (workspace_id, id),
@@ -129,7 +131,7 @@ alter table notifications add constraint ck_notifications_about check (
 
 grant select (id, workspace_id, waba_id, number_id, phone, name, quality, broken, created_by, synced_at, created_at), delete on whatsapp_accounts to app_user;
 grant select, insert, delete on whatsapp_templates to app_user;
-grant select, insert, update (state, source, noted_by, said_at) on channel_consents to app_user;
+grant select, insert, update (state, source, noted_by, said_at, revision) on channel_consents to app_user;
 do $$
 declare t text;
 begin
@@ -346,7 +348,7 @@ create function consent_note(p_workspace uuid, p_channel text, p_phone text, p_s
   set search_path = public, pg_temp
   as $$
     insert into channel_consents as o (id, workspace_id, channel, phone, state, source, said_at) values (gen_random_uuid(), p_workspace, p_channel, p_phone, p_state, p_source, p_at)
-      on conflict (workspace_id, channel, phone) do update set state = excluded.state, source = excluded.source, noted_by = null,
+      on conflict (workspace_id, channel, phone) do update set state = excluded.state, source = excluded.source, noted_by = null, revision = o.revision + 1,
           said_at = case when o.state = 'out' and excluded.state = 'out' then greatest(o.said_at, excluded.said_at) else excluded.said_at end
         where excluded.state = 'out' or o.state = 'in' or excluded.said_at > o.said_at
   $$;

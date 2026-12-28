@@ -262,7 +262,8 @@ export class WhatsappService {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('whatsapp:' || app_workspace_id()::text || ${phone}, 0))`);
       const noted = { state: input.state, source: 'team' as const, notedBy: ctx.userId, saidAt: sql`clock_timestamp()` };
       const [done] = await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: input.channel, phone, ...noted })
-        .onConflictDoUpdate({ target: [channelConsents.workspaceId, channelConsents.channel, channelConsents.phone], set: noted, ...(input.state === 'in' && input.seen !== 'out' && { setWhere: eq(channelConsents.state, 'in') }) })
+        .onConflictDoUpdate({ target: [channelConsents.workspaceId, channelConsents.channel, channelConsents.phone], set: { ...noted, revision: sql`channel_consents.revision + 1` },
+          ...(input.state === 'in' && { setWhere: sql`channel_consents.state = 'in' or channel_consents.revision = ${input.seen ?? null}::integer` }) })
         .returning({ id: channelConsents.id });
       if (!done) throw refuse('stale', 'They have since said that they do not want messages.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `consent.${input.state === 'in' ? 'given' : 'withdrawn'}`, meta, { type: entity, id, diff: { fields: [input.channel] } });
@@ -310,10 +311,10 @@ export class WhatsappService {
     }, () => '') };
   }
   private async consentsOf(tx: Tx, phone: string | null): Promise<Consents> {
-    const found = phone ? await tx.select({ channel: channelConsents.channel, state: channelConsents.state, source: channelConsents.source, updatedAt: channelConsents.updatedAt }).from(channelConsents).where(eq(channelConsents.phone, phone)) : [];
+    const found = phone ? await tx.select({ channel: channelConsents.channel, state: channelConsents.state, source: channelConsents.source, updatedAt: channelConsents.updatedAt, revision: channelConsents.revision }).from(channelConsents).where(eq(channelConsents.phone, phone)) : [];
     const of = (channel: 'whatsapp' | 'sms') => {
       const c = found.find((x) => x.channel === channel);
-      return c ? { state: c.state, source: c.source, at: c.updatedAt.toISOString() } : null;
+      return c ? { state: c.state, source: c.source, at: c.updatedAt.toISOString(), revision: c.revision } : null;
     };
     return { phone, whatsapp: of('whatsapp'), sms: of('sms') };
   }

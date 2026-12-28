@@ -2079,10 +2079,10 @@ export const sendWhatsappInput = z.strictObject({
 export type SendWhatsappInput = z.infer<typeof sendWhatsappInput>;
 export const consentEntity = z.enum(['contact', 'lead']);
 export type ConsentEntity = z.infer<typeof consentEntity>;
-/** seen: what the screen said they want. A STOP that came since is not undone by "they agreed". */
-export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']), seen: nullable(z.enum(['in', 'out'])), phone });
+/** seen: the revision that was on the screen, if there was one. A STOP that came since is not undone by "they agreed". */
+export const setConsentInput = z.strictObject({ channel: z.enum(['whatsapp', 'sms']), state: z.enum(['in', 'out']), seen: nullable(z.number().check(z.int(), z.minimum(0), z.maximum(2_147_483_647))), phone });
 export type SetConsentInput = z.infer<typeof setConsentInput>;
-export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string }
+export interface Consent { state: 'in' | 'out'; source: 'team' | 'person' | 'provider'; at: string; revision: number }
 /** What someone said about messages to their phone; null: they never said. */
 export interface Consents { phone: string | null; whatsapp: Consent | null; sms: Consent | null }
 

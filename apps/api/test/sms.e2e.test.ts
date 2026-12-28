@@ -143,7 +143,12 @@ it('asks for consent before advertising, and stops after STOP', async () => {
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'out', source: 'person' });
   expect((await call('POST', '/v1/sms/messages', sms())).json().error.code).toBe('opted_out');
   expect((await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('stale');
-  await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE, seen: 'out' });
+  // They say STOP once more while that is on someone's screen.
+  const { revision } = (await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms!;
+  await report({ text: 'STOP' });
+  const again = (seen: number) => call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE, seen });
+  expect((await again(revision)).json().error.code).toBe('stale');
+  expect((await again(revision + 1)).json<Consents>().sms).toMatchObject({ state: 'in', revision: revision + 2 });
   expect((await call('POST', '/v1/sms/messages', sms())).statusCode).toBe(201);
 });
 

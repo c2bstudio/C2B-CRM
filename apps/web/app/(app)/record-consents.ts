@@ -45,7 +45,7 @@ export function useConsents<T>(channel: 'whatsapp' | 'sms', entity: 'contact' | 
     setBusy(true);
     setError(null);
     try {
-      const consents = await api<Consents>(url, { method: 'PUT', body: { channel, state, seen: got.consents[channel]?.state, phone } });
+      const consents = await api<Consents>(url, { method: 'PUT', body: { channel, state, seen: got.consents[channel]?.revision, phone } });
       if (g === gen.current) { setGot({ ...got, consents }); setFailed(null); }
     } catch (err) {
       writing.current = false;

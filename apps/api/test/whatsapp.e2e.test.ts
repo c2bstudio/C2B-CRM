@@ -227,8 +227,9 @@ it('keeps to what people said about messages', async () => {
   expect((await call('PUT', url, { channel: 'whatsapp', state: 'out', phone: PHONE }, member)).json()).toMatchObject({ whatsapp: { state: 'out', source: 'team' } });
   expect((await call('POST', '/v1/whatsapp/messages', send({ agreed: true }))).json().error.code).toBe('opted_out');
   // Whoever had not seen the no does not undo it.
-  for (const seen of [undefined, null, 'in']) expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen })).json().error.code).toBe('stale');
-  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen: 'out' })).json()).toMatchObject({ whatsapp: { state: 'in' } });
+  const { revision } = (await call('GET', url)).json().whatsapp;
+  for (const seen of [undefined, null, revision + 1]) expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen })).json().error.code).toBe('stale');
+  expect((await call('PUT', url, { channel: 'whatsapp', state: 'in', phone: PHONE, seen: revision })).json()).toMatchObject({ whatsapp: { state: 'in' } });
   const bare = (await call('POST', '/v1/contacts', { name: 'No phone' })).json().id;
   expect((await call('GET', `/v1/consents/contact/${bare}`)).json()).toEqual({ phone: null, whatsapp: null, sms: null });
   expect((await call('PUT', `/v1/consents/contact/${bare}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('no_phone');
