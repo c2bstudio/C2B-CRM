@@ -117,7 +117,7 @@ create function person_brand(p_email citext) returns jsonb
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select jsonb_build_object('name', brand_of(x.agency) ->> 'name', 'host', x.host)
+    select jsonb_build_object('name', brand_of(x.agency) ->> 'name', 'host', x.host, 'agency', x.agency)
     from (select min(w.agency_id::text)::uuid as agency, min(workspace_host(w.id)) as host
       from users u join memberships m on m.user_id = u.id join workspaces w on w.id = m.workspace_id and w.deleted_at is null
       where u.email = p_email and u.deleted_at is null having count(distinct w.agency_id) = 1) x
@@ -217,7 +217,7 @@ create function domain_manager(p_kind text) returns boolean
 
 /**
  * Connects a domain: ok, again (the same one, sent twice), other (this id was used for something else),
- * have (there is one already), taken or plan. "taken" may have let go of someone's unused claim, so it is kept, not rolled back.
+ * have (there is one already), plan, taken, or freed: taken too, but by an unused claim that this let go of. That is kept, not rolled back.
  */
 create function domain_add(p_id uuid, p_kind text, p_host text, p_mailbox text, p_page uuid) returns text
   language plpgsql volatile security definer
@@ -229,14 +229,15 @@ declare
 begin
   if not domain_manager(p_kind) then raise exception 'Not allowed' using errcode = '42501'; end if;
   select w.agency_id into agency from workspaces w where w.id = app_workspace_id();
-  if not domain_allowed(agency, p_kind) then return 'plan'; end if;
   perform pg_advisory_xact_lock(hashtextextended('domain:' || p_host, 0));
   if exists (select from domains d where d.id = p_id) then
     return case when exists (select from domains d where d.id = p_id and d.create_hash = asked and (d.agency_id = agency or d.workspace_id = app_workspace_id())) then 'again' else 'other' end;
   end if;
+  if not domain_allowed(agency, p_kind) then return 'plan'; end if;
   -- One that someone else never got to work, or not in two weeks, does not keep the name: it is taken apart, and is free minutes later.
   update domains d set status = 'removing', next_at = now() where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail') and d.status = 'failed' and (d.worked_at is null or d.worked_at < now() - interval '14 days')
     and d.agency_id is distinct from agency and d.workspace_id is distinct from app_workspace_id();
+  if found then return 'freed'; end if;
   if exists (select from domains d where d.host = p_host and (d.kind = 'mail') = (p_kind = 'mail')) then return 'taken'; end if;
   begin
     insert into domains (id, kind, agency_id, workspace_id, host, mailbox, page_id, create_hash)
@@ -297,7 +298,7 @@ create function domain_checked(p_id uuid, p_provider_id text, p_state text, p_re
   set search_path = public, pg_temp
   as $$
     update domains d set provider_id = coalesce(p_provider_id, d.provider_id), records = coalesce(p_records, d.records),
-      status = s.next, worked_at = case when s.next = 'active' then now() else d.worked_at end, problem = case when p_state is null then d.problem else nullif(left(p_problem, 300), '') end,
+      status = s.next, worked_at = case when s.next = 'active' and p_state = 'active' then now() else d.worked_at end, problem = case when p_state is null then d.problem else nullif(left(p_problem, 300), '') end,
       next_at = now() + case when p_state is null then interval '5 minutes' when s.next = 'active' then interval '1 hour' when s.next = 'failed' then interval '1 day'
         when d.asked_at > now() - interval '1 hour' then interval '1 minute' when d.asked_at > now() - interval '1 day' then interval '10 minutes' else interval '1 hour' end
       from (select x.id, case when x.status = 'removing' then x.status when coalesce(p_state, x.status) = 'pending' and greatest(x.asked_at, x.worked_at) < now() - interval '14 days' then 'failed' else coalesce(p_state, x.status) end as next
@@ -339,11 +340,17 @@ begin
     update emails e set status = 'suppressed', content = null where e.id = any (due) and e.kind <> all (array['password_reset', 'verify_email', 'billing']) and email_stopped(e.workspace_id, e.to_email, e.optional);
     return query
       update emails e set attempts = e.attempts + 1, next_at = now() + interval '2 minutes'
-        from workspaces w where e.id = any (due) and e.status = 'pending' and w.id = e.workspace_id
+        -- A way into someone's account carries an agency's name and address only while they work with no other.
+        from (select x.id, w.name, w.email, s.agency_id, s.workspace_id
+          from emails x join workspaces w on w.id = x.workspace_id
+          left join lateral (select w.agency_id, w.id as workspace_id
+            where x.kind <> all (array['password_reset', 'verify_email']) or (person_brand(x.to_email) ->> 'agency')::uuid = w.agency_id) s on true
+          where x.id = any (due)) w
+        where e.id = w.id and e.status = 'pending'
         returning e.id, e.workspace_id, e.kind, e.to_email::text, e.subject, e.content, e.optional, e.attempts, w.name, w.email,
           brand_of(w.agency_id) ->> 'name', brand_of(w.agency_id) ->> 'color',
           (select d.mailbox || '@' || d.host from domains d where d.agency_id = w.agency_id and d.kind = 'mail' and d.status = 'active' and domain_allowed(w.agency_id, 'app')),
-          workspace_host(w.id);
+          workspace_host(w.workspace_id);
     exit when found;
   end loop;
 end $$;

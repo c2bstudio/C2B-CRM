@@ -157,7 +157,8 @@ export async function checkDomains(db: Db, setup: { web: CloudflareSetup | null;
     let said = d.kind === 'mail' ? (setup.mail ? await checkMailDomain(setup.mail, d, go) : noAnswer)
       : setup.web ? await checkWebDomain(setup.web, { host: d.host, providerId: d.provider_id }, go) : noAnswer;
     // Asked every time: a name can pass to someone else while it still points at us. DNS that does not answer changes nothing.
-    if (said.state === 'active') {
+    // A provider that is silent or switched off does not keep a domain in use either.
+    if (said.state === 'active' || (said.state === null && d.status === 'active')) {
       const proved = await isProved(d.owner, d.host, txt);
       if (!proved) said = { ...said, state: proved === null ? null : 'pending', problem: 'The TXT record is not there. It shows that the domain is yours, so add it and leave it in place.' };
     }

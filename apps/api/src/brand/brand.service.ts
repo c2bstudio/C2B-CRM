@@ -72,12 +72,15 @@ export class BrandService {
     if (this.isOurs(input.host)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Use a domain of your own, not one of ours' } });
     const done = await this.inTenant(ctx, async (tx) => {
       if (input.kind !== 'site') await this.agency(tx);
-      if (input.pageId) await this.page(tx, input.pageId);
+      // One sent again gets its domain back, also when the page has gone since.
+      const [had] = await tx.select({ id: domains.id }).from(domains).where(eq(domains.id, input.id));
+      if (input.pageId && !had) await this.page(tx, input.pageId);
       const [r] = rows<{ said: string }>(await tx.execute(sql`select domain_add(${input.id}::uuid, ${input.kind}, ${input.host}, ${input.mailbox ?? null}, ${input.pageId ?? null}::uuid) as said`));
       if (r!.said === 'plan') throw refused('plan_limit', PLAN[input.kind]);
       if (r!.said === 'have') throw refused('have_one', 'There is a domain already. Remove it first.');
       if (r!.said === 'other') throw refused('id_taken', 'This id is already used for another domain');
-      if (r!.said === 'taken') return null;
+      if (r!.said === 'freed') await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.reclaimed', meta, { type: 'domain', id: input.id });
+      if (r!.said === 'taken' || r!.said === 'freed') return null;
       if (r!.said === 'ok') await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.added', meta, { type: 'domain', id: input.id, diff: { fields: ['host'] } });
       return { domain: await this.read(tx, input.id), created: r!.said === 'ok' };
     });
@@ -89,7 +92,7 @@ export class BrandService {
   async set(ctx: AuthContext, id: string, { was, ...input }: SetDomainInput, meta: RequestMeta): Promise<Domain> {
     return this.change(ctx, id, async (tx, had) => {
       if (had.kind === 'app' || (had.kind === 'mail') !== (input.mailbox !== undefined)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'This cannot be set for this domain' } });
-      if (input.pageId) await this.page(tx, input.pageId);
+      if (input.pageId && input.pageId !== had.pageId) await this.page(tx, input.pageId);
       const said = await tx.execute(sql`select domain_set(${id}::uuid, ${input.mailbox ?? null}, ${input.pageId ?? null}::uuid, ${was}) as ok`);
       if (had.status !== 'removing' && !rows<{ ok: boolean }>(said)[0]!.ok) throw refused('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.updated', meta, { type: 'domain', id, diff: { fields: Object.keys(input) } });

@@ -109,11 +109,24 @@ it('lets one of two changes at the same time through', async () => {
   expect(((await call('GET', '/v1/domains/site', undefined, admin)).json() as SiteDomain).domain!.pageId).toBe(pages[sets.findIndex((r) => r.statusCode === 200)]);
 });
 
+it('gives a domain asked for twice back, also when its first page is gone', async () => {
+  const [page, id] = [newId(), newId()];
+  expect((await call('POST', '/v1/landing-pages', { id: page, title: 'First' }, other)).statusCode).toBe(201);
+  const ask = () => add({ id, kind: 'site', host: 'first.other.test', pageId: page }, other);
+  expect((await ask()).statusCode).toBe(201);
+  await pg.query('update landing_pages set deleted_at = now() where id = $1', [page]);
+  expect([(await ask()).statusCode, (await add({ kind: 'site', host: 'second.other.test', pageId: page }, other)).statusCode]).toEqual([200, 404]);
+  expect((await call('PATCH', `/v1/domains/${id}`, { pageId: page, was: page }, other)).statusCode).toBe(200);
+  await pg.query('delete from domains where id = $1', [id]);
+});
+
 it('lets go of a name nobody got to work, once someone else asks for it', async () => {
   const [{ status: before }] = (await pg.query<{ status: string }>("select status from domains where host = 'www.nila.test'")).rows as [{ status: string }];
   await pg.exec("update domains set status = 'failed', worked_at = null where host = 'www.nila.test'");
   expect((await add({ kind: 'site', host: 'www.nila.test' }, other)).json().error.code).toBe('host_taken');
   expect((await pg.query("select status from domains where host = 'www.nila.test'")).rows).toEqual([{ status: 'removing' }]);
+  // In the log of who asked, without a word about whose it was.
+  expect((await pg.query("select workspace_id from audit_logs where action = 'domain.reclaimed'")).rows).toEqual([{ workspace_id: elsewhere }]);
   await pg.query("update domains set status = $1 where host = 'www.nila.test'", [before]);
 });
 
