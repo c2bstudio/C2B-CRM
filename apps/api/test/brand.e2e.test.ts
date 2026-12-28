@@ -159,7 +159,9 @@ it('names a brand with a colon so that authenticator apps can read it', () => {
 it('writes account mail in the agency’s name', async () => {
   await call('POST', '/v1/auth/forgot-password', { email: 'member@brand.test' }, '');
   const [mail] = (await pg.query<{ content: { lines: string[]; button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'password_reset' order by created_at desc limit 1")).rows;
-  expect(mail!.content.lines[0]).toContain('your Nila Studio account');
+  expect(mail!.content.ours).toBeUndefined();
+  // Whose name it carries is settled when it goes out, so its text has none.
+  expect(JSON.stringify(mail!.content.lines)).not.toMatch(/Nila|C2B/);
   expect(mail!.content.button.url).toMatch(/^https:\/\/app\.nila\.test\/reset-password#/);
   await call('POST', '/v1/auth/forgot-password', { email: 'elsewhere@brand.test' }, '');
   const [ours] = (await pg.query<{ content: { button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'password_reset' and to_email = 'elsewhere@brand.test'")).rows;
@@ -171,9 +173,9 @@ it('writes account mail in the agency’s name', async () => {
     await pg.query('delete from emails where kind = $1', ['verify_email']);
     expect((await call('POST', '/v1/auth/verify-email/send', undefined, member)).json()).toEqual({ status: 'sent' });
     const { content } = (await pg.query<{ content: { lines: string[]; button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'verify_email'")).rows[0]!;
-    return [content.button.url.split('/verify-email')[0], content.ours ?? false, content.lines[0]!.includes('Nila Studio')];
+    return [content.button.url.split('/verify-email')[0], content.ours ?? false, /Nila|C2B/.test(content.lines.join())];
   };
-  expect(await confirm()).toEqual(['https://app.nila.test', false, true]);
+  expect(await confirm()).toEqual(['https://app.nila.test', false, false]);
   await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), elsewhere, person]);
   expect(await confirm()).toEqual([expect.stringContaining('http://localhost'), true, false]);
   await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [elsewhere, person]);

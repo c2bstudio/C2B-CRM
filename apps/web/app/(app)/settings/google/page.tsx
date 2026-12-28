@@ -5,8 +5,9 @@ import type { GoogleConnection, UpdateGoogleInput } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
-import { api } from '@/lib/api';
+import { api, AT_CUSTOM_HOST } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
+import { OWN_ORIGIN } from '@/lib/host-page';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 
@@ -90,6 +91,8 @@ function GoogleSettings() {
   }, [reading, busy, known, load]);
 
   async function connect(uses: { calendar: boolean; mail: boolean }) {
+    // Google's answer opens the account, so it only ever comes to our own address, never to a customer's domain.
+    if (AT_CUSTOM_HOST) return window.location.assign(`${OWN_ORIGIN}/settings/google`);
     setBusy(true);
     setError(null);
     try {
@@ -117,6 +120,7 @@ function GoogleSettings() {
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{account === undefined && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
       {account === undefined && !error && <p className="text-sm text-muted-foreground">{busy ? 'Connecting…' : 'Loading…'}</p>}
       {features && !features.google && <Alert><AlertTitle>Google is not set up on this server yet. Booking pages work without it, from the meetings booked here.</AlertTitle></Alert>}
+      {AT_CUSTOM_HOST && features?.google && <p className="text-sm">Google accounts are connected at our main address. Connecting takes you there: sign in, connect, then go on here.</p>}
       {account?.broken && <Alert variant="destructive"><AlertTitle>Google no longer lets us in, so your calendar and mail are not in step. Connect again, or disconnect to go on without them.</AlertTitle></Alert>}
 
       {account === null && features?.google && (

@@ -2,11 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { PushSetup } from '@c2b/schemas';
-import { api, API_URL } from './api';
+import { api, API_BASE } from './api';
 import { errorMessage } from './save';
 
 /** The worker is a plain file, so it is told here where the API is. */
-export const WORKER = `/sw.js?api=${encodeURIComponent(API_URL)}`;
+export const WORKER = `/sw.js?api=${encodeURIComponent(API_BASE)}`;
 
 export type PushState = 'loading' | 'unsupported' | 'unavailable' | 'blocked' | 'off' | 'on';
 

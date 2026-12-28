@@ -7,6 +7,8 @@ const dev = process.env.NODE_ENV !== 'production';
 const storage = process.env.NEXT_PUBLIC_STORAGE_ORIGIN ? ` ${new URL(process.env.NEXT_PUBLIC_STORAGE_ORIGIN).origin}` : '';
 /** Cloudflare's check for bots, where it is set up. */
 const turnstile = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY ? ' https://challenges.cloudflare.com' : '';
+/** Our own address: at customers' domains the check for bots is shown from here. */
+const own = process.env.NEXT_PUBLIC_WEB_ORIGIN ? new URL(process.env.NEXT_PUBLIC_WEB_ORIGIN).origin : '';
 /** Sentry's ingest host, when browser error tracking is configured. */
 const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUBLIC_SENTRY_DSN).origin : '';
 
@@ -19,7 +21,7 @@ const sentry = process.env.NEXT_PUBLIC_SENTRY_DSN ? new URL(process.env.NEXT_PUB
 const csp = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${dev ? " 'unsafe-eval'" : ''}${turnstile}`,
-  `frame-src 'self'${turnstile}`,
+  `frame-src 'self'${turnstile}${turnstile && own ? ` ${own}` : ''}`,
   "style-src 'self' 'unsafe-inline'",
   "img-src 'self' data: blob:",
   "font-src 'self'",
@@ -51,6 +53,8 @@ const nextConfig: NextConfig = {
   output: 'standalone',
   outputFileTracingRoot: resolve(process.cwd(), '../..'),
   poweredByHeader: false,
+  // Customers' domains, tried out as app.something.localhost.
+  ...(dev && { allowedDevOrigins: ['*.localhost', '**.localhost'] }),
   transpilePackages: ['@c2b/schemas', '@c2b/ui'],
   turbopack: {
     rules: {

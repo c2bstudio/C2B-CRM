@@ -172,7 +172,7 @@ export default function SheetPage() {
             </CardHeader>
             <CardContent>
               <ol className="grid list-decimal gap-2 pl-5 text-sm">
-                <li>Paste the latest <span className="font-mono text-xs">Code.gs</span> from <span className="font-mono text-xs">C2B/automations/google-apps-script</span> and save.</li>
+                <li>Paste the latest <span className="font-mono text-xs">Code.gs</span> from <span className="font-mono text-xs">automations/google-apps-script</span> and save.</li>
                 <li>Project Settings › Script Properties: add <span className="font-mono text-xs">CRM_SYNC_SECRET</span> with a long random value (keep it apart from <span className="font-mono text-xs">WEBHOOK_SECRET</span>).</li>
                 <li>Deploy › Manage deployments › edit your Web app › Version: <em>New version</em> › Deploy. The URL stays the same.</li>
                 <li>Paste that URL and the secret above.</li>

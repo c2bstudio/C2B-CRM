@@ -8,6 +8,7 @@ import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { pendingInvite } from '@/lib/pending-invite';
+import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /** Only same-site paths, so a crafted link cannot send people elsewhere after sign-in. */
@@ -15,6 +16,7 @@ const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*$/.test(
 
 function SignIn() {
   const router = useRouter();
+  const brand = useBrand();
   const email = useFeatures()?.email;
   const params = useSearchParams();
   const next = safeNext(params.get('next'));
@@ -63,7 +65,7 @@ function SignIn() {
           if ('mfaRequired' in res) setChallenge(res.challenge);
           else done(res);
         }}
-        footer={{ text: 'New to C2B CRM?', href: '/sign-up', link: 'Create an account' }}
+        footer={brand.custom ? undefined : { text: `New to ${brand.name}?`, href: '/sign-up', link: 'Create an account' }}
       />
       {email && <Link href="/forgot-password" className="mt-2 text-sm text-muted-foreground underline underline-offset-4">Forgot your password?</Link>}
     </AuthShell>

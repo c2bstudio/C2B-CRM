@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { AT_CUSTOM_HOST } from '@/lib/api';
+import { OWN_ORIGIN } from '@/lib/host-page';
 
 const SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY;
 /** Whether this build asks Cloudflare Turnstile if a visitor is a person. */
@@ -34,7 +36,7 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
   const [failed, setFailed] = useState(false);
   useEffect(() => { tellFailed.current?.(failed); }, [failed]);
   useEffect(() => {
-    if (!SITE_KEY) return;
+    if (!SITE_KEY || AT_CUSTOM_HOST) return;
     let live = true;
     let id: string | undefined;
     let there: Turnstile | undefined;
@@ -54,7 +56,18 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
     }, () => { if (live) setFailed(true); });
     return () => { live = false; clearTimeout(late); if (id) there?.remove(id); };
   }, []);
+  // Set after the first render, which has to match what the server made.
+  const [framed, setFramed] = useState(false);
+  useEffect(() => {
+    if (!SITE_KEY || !AT_CUSTOM_HOST) return;
+    setFramed(true);
+    tell.current('');
+    const hear = (e: MessageEvent<{ c2bBotCheck?: unknown }>) => { if (e.origin === OWN_ORIGIN && typeof e.data?.c2bBotCheck === 'string') tell.current(e.data.c2bBotCheck); };
+    window.addEventListener('message', hear);
+    return () => window.removeEventListener('message', hear);
+  }, []);
   if (!SITE_KEY) return null;
+  if (framed) return <iframe title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?host=${window.location.hostname}`} className="h-20 w-full" />;
   return (
     <div>
       <div ref={box} />

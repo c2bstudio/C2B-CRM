@@ -13,7 +13,7 @@ const stamp = (at: string) => new Date(at).toISOString().replace(/[-:]|\.\d{3}/g
 
 function calendarFile(m: BookingReceipt): string {
   const lines = [
-    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//C2B CRM//Meetings//EN', 'BEGIN:VEVENT', `UID:${m.id}`, `DTSTAMP:${stamp(new Date().toISOString())}`,
+    'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//CRM//Meetings//EN', 'BEGIN:VEVENT', `UID:${m.id}`, `DTSTAMP:${stamp(new Date().toISOString())}`,
     `DTSTART:${stamp(m.startsAt)}`, `DTEND:${stamp(m.endsAt)}`, `SUMMARY:${ics(`${m.pageName}, ${m.businessName}`)}`, ...(m.location ? [`LOCATION:${ics(m.location)}`] : []), 'END:VEVENT', 'END:VCALENDAR',
   ];
   return `data:text/calendar;charset=utf-8,${encodeURIComponent(lines.join('\r\n'))}`;

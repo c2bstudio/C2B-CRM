@@ -1,8 +1,12 @@
 import type { ApiError } from '@c2b/schemas';
+import { OWN_ORIGIN } from './host-page';
 
-const BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
-/** Where the API is reached, for addresses shown to people (such as the lead intake URL). */
-export const API_URL = BASE;
+/** The API's own address, for what other systems call (such as the lead intake URL): it outlives a customer's domain. */
+export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
+/** At a customer's own domain the API answers under that domain, so the sign-in cookie belongs to it. */
+export const AT_CUSTOM_HOST = typeof window !== 'undefined' && !!OWN_ORIGIN && window.location.origin !== OWN_ORIGIN;
+/** Where this browser calls the API. */
+export const API_BASE = AT_CUSTOM_HOST ? '/api' : API_URL;
 
 export class ApiFailure extends Error {
   constructor(
@@ -25,7 +29,7 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
   const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',
     headers,
@@ -58,7 +62,7 @@ export async function create<T>(path: string, body: { id?: string; [field: strin
  * each event. Read with fetch, as EventSource cannot send our headers.
  */
 export async function follow(path: string, onEvent: () => void, signal: AbortSignal, headers: Record<string, string> = {}): Promise<void> {
-  const res = await fetch(`${BASE}${path}`, { credentials: 'include', signal, headers: { ...headers, ...(shownWorkspace && { 'x-workspace-id': shownWorkspace }) } });
+  const res = await fetch(`${API_BASE}${path}`, { credentials: 'include', signal, headers: { ...headers, ...(shownWorkspace && { 'x-workspace-id': shownWorkspace }) } });
   if (!res.ok || !res.body) throw new ApiFailure(res.status, 'stream', 'Live updates are off');
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let text = '';

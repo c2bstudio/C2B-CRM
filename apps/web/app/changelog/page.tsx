@@ -7,6 +7,13 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Your own brand and domain', 'Agencies show their own name, logo, colour and address to clients. Every paid plan can use its own domain for landing pages.'],
+      ['Assistant', 'Draft an answer, sum up a conversation or score a lead with reasons. You read everything before it goes out.'],
+      ['Campaigns', 'Send timed messages to a segment by email, WhatsApp or SMS, with opt-outs and a report.'],
+      ['WhatsApp and SMS', 'Write to customers from the inbox and in workflows.'],
+      ['Google account', 'Keep booking pages in step with your calendar and answer Gmail in the inbox.'],
+      ['Online payments', 'Clients pay invoices online, and the CRM marks them paid.'],
+      ['Files', 'Keep files on contacts, deals and projects, and share them in the portal.'],
       ['Landing pages', 'Build a page that ends in your form or booking page, link pages into a funnel and see visits and leads.'],
       ['Segments', 'Save a group of contacts by tag, owner, field or activity, and find or export it any time.'],
       ['Booking pages', 'Let people pick a free time with you. They can move or cancel it themselves.'],

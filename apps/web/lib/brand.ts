@@ -1,0 +1,28 @@
+import type { CSSProperties } from 'react';
+
+/** What a page calls itself and looks like. The pictures are addresses on the same site. */
+export interface PageBrand { name: string; color: string | null; logo: string | null; icon: string | null; /** At a customer's own domain. */ custom: boolean }
+export const OURS: PageBrand = { name: 'C2B CRM', color: null, logo: null, icon: null, custom: false };
+
+const light = (hex: string) => {
+  const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+};
+/** WCAG contrast between two colours, from 1 to 21. */
+export const contrast = (a: string, b: string) => { const [x, y] = [light(a), light(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
+const PAGE = '#f6f4ef';
+const INK = '#141414';
+
+/** The colour as text on our pages: darkened until it can be read. */
+export function readable(color: string): string {
+  let c = color;
+  for (let i = 0; i < 40 && contrast(c, PAGE) < 4.5; i++) c = `#${[1, 3, 5].map((at) => Math.floor(parseInt(c.slice(at, at + 2), 16) * 0.93).toString(16).padStart(2, '0')).join('')}`;
+  return c;
+}
+export const textOn = (color: string) => (contrast(color, '#ffffff') >= contrast(color, INK) ? '#ffffff' : INK);
+
+/** The colours of packages/ui/src/styles.css that follow the brand. */
+export function brandVars(color: string | null): CSSProperties {
+  if (!color) return {};
+  return { '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
+}
