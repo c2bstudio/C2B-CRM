@@ -2029,10 +2029,10 @@ export type ConnectWhatsappInput = z.infer<typeof connectWhatsappInput>;
 export interface WhatsappSettings {
   /** What the sign-up window needs; null while this server has no app at Meta. */
   signUp: { appId: string; configId: string } | null;
-  account: { numberId: string; phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
+  account: { id: string; numberId: string; phone: string; name: string; quality: 'green' | 'yellow' | 'red' | null; broken: boolean; syncedAt: string | null } | null;
 }
 /** Names the number that was on the screen: another one may be connected by now. */
-export const removeWhatsappQuery = z.strictObject({ numberId: z.string().check(z.regex(/^\d{1,30}$/)) });
+export const removeWhatsappQuery = z.strictObject({ id: z.uuid() });
 export type RemoveWhatsappQuery = z.infer<typeof removeWhatsappQuery>;
 export const WHATSAPP_LANGUAGES: Readonly<Record<string, string>> = {
   en: 'English', en_US: 'English (US)', en_GB: 'English (UK)', hi: 'Hindi', bn: 'Bengali', gu: 'Gujarati', kn: 'Kannada', ml: 'Malayalam', mr: 'Marathi', pa: 'Punjabi', ta: 'Tamil', te: 'Telugu', ur: 'Urdu',

@@ -87,7 +87,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
               <div className="flex flex-wrap gap-2">
                 {/* A full page load on purpose: that page has its own content policy. */}
                 {settings.signUp && <Button asChild variant={account && !account.broken ? 'outline' : 'default'}><a href="/settings/whatsapp/connect">{!account ? 'Connect a number' : account.broken ? 'Connect again' : 'Use another number'}</a></Button>}
-                {account && <Button variant="outline" disabled={busy} onClick={() => void act(`Disconnect ${account.phone} from WhatsApp here? New messages stop coming in, and nobody can answer. What is in the inbox stays.`, () => api(`/v1/whatsapp?numberId=${account.numberId}`, { method: 'DELETE' }))}>Disconnect</Button>}
+                {account && <Button variant="outline" disabled={busy} onClick={() => void act(`Disconnect ${account.phone} from WhatsApp here? New messages stop coming in, and nobody can answer. What is in the inbox stays.`, () => api(`/v1/whatsapp?id=${account.id}`, { method: 'DELETE' }))}>Disconnect</Button>}
               </div>
             ) : <p className="text-sm text-muted-foreground">Only owners and admins can change this.</p>}
           </CardContent>

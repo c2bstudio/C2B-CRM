@@ -236,8 +236,8 @@ begin
   if not found then return 'wait'; end if;
   campaign := campaign_state(m.workspace_id, m.id);
   -- One a person sent goes to who they saw as well.
-  if campaign = 'stopped' or exists (select from contacts c where c.workspace_id = m.workspace_id and c.id = m.contact_id and c.phone is distinct from m.phone)
-    or exists (select from leads l where l.workspace_id = m.workspace_id and l.id = m.lead_id and l.phone is distinct from m.phone) then return 'halted'; end if;
+  if campaign = 'stopped' or exists (select from contacts c where c.workspace_id = m.workspace_id and c.id = m.contact_id and (c.phone is distinct from m.phone or c.deleted_at is not null))
+    or exists (select from leads l where l.workspace_id = m.workspace_id and l.id = m.lead_id and (l.phone is distinct from m.phone or l.deleted_at is not null)) then return 'halted'; end if;
   if exists (select from channel_consents c where c.workspace_id = m.workspace_id and c.channel = 'sms' and c.phone = m.phone and c.state = 'out') then return 'stopped'; end if;
   if m.template_id is null or exists (select from workspaces w where w.id = m.workspace_id and w.deleted_at is not null) then return 'gone'; end if;
   if campaign = 'paused' then

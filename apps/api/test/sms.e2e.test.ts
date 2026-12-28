@@ -22,6 +22,7 @@ let advert = '';
 let workspaceId = '';
 const PHONE = '+919800000001';
 const KEY = 'a webhook key of enough length';
+const BEFORE = 'the webhook key before this one';
 const PASSWORD = 'long enough pass';
 const call = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: object, token = owner) =>
   app.inject({ method, url, payload: body, remoteAddress: `10.61.0.${(++ip % 250) + 1}`, headers: token ? { authorization: `Bearer ${token}` } : {} });
@@ -45,10 +46,10 @@ const balance = async () => Number((await pg.query<{ b: string }>('select balanc
 
 beforeAll(async () => {
   vi.stubEnv('MSG91_AUTH_KEY', 'k');
-  vi.stubEnv('MSG91_WEBHOOK_KEY', KEY);
+  vi.stubEnv('MSG91_WEBHOOK_KEY', `${KEY},${BEFORE}`);
   vi.stubGlobal('fetch', go);
   ({ app, pg, db } = await testApp());
-  await noteProviderSecrets(db, { meta: null, msg91: KEY });
+  await noteProviderSecrets(db, { meta: [], msg91: [KEY, BEFORE] });
   owner = await signUp('host');
   other = await signUp('elsewhere');
   await pg.query('update users set email_verified_at = now()');
@@ -140,7 +141,8 @@ it('asks for consent before advertising, and stops after STOP', async () => {
   for (const phone of ['+919800000099', undefined]) expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone }, member)).json().error.code).toBe('stale');
   expect((await call('POST', '/v1/sms/messages', { ...ad, agreed: true, phone: PHONE }, member)).statusCode).toBe(201);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'in', source: 'team' });
-  expect((await report({ text: '\u0000STOP' })).statusCode).toBe(200);
+  // With the key of before, which MSG91 may still send while it is being changed.
+  expect((await report({ text: '\u0000STOP', key: BEFORE })).statusCode).toBe(200);
   expect((await call('GET', `/v1/consents/contact/${contact}`)).json<Consents>().sms).toMatchObject({ state: 'out', source: 'person' });
   expect((await call('POST', '/v1/sms/messages', sms())).json().error.code).toBe('opted_out');
   expect((await call('PUT', `/v1/consents/contact/${contact}`, { channel: 'sms', state: 'in', phone: PHONE })).json().error.code).toBe('stale');

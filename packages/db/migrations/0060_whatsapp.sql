@@ -24,7 +24,7 @@ alter table provider_tokens force row level security;
 grant select, insert, update, delete on provider_tokens to auth_definer;
 create policy auth_definer_all on provider_tokens to auth_definer using (true) with check (true);
 
-/** The worker says which one counts, again and again. Null: none does any more. */
+/** The worker says which one counts, again and again. Null: this provider is switched off. Not at once, as a worker from before it was switched on says so too. */
 create function provider_token_seen(p_provider text, p_hash bytea) returns void
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -34,7 +34,7 @@ declare
 begin
   -- The day the one before still counts begins at the change, however long ago the worker last said so.
   if newest <> p_hash then update provider_tokens t set seen_at = now() where t.provider = p_provider and t.hash = newest; end if;
-  delete from provider_tokens t where t.provider = p_provider and (p_hash is null or t.hash <> p_hash and t.seen_at < now() - interval '1 day');
+  delete from provider_tokens t where t.provider = p_provider and (t.hash <> p_hash and t.seen_at < now() - interval '1 day' or p_hash is null and t.seen_at < now() - interval '1 hour');
   if p_hash is not null then
     insert into provider_tokens as t (provider, hash, seen_at) values (p_provider, p_hash, clock_timestamp()) on conflict (provider, hash) do update set seen_at = excluded.seen_at;
   end if;

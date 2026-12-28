@@ -33,7 +33,7 @@ export class WhatsappController {
   @Delete('whatsapp')
   @HttpCode(204)
   disconnect(@Auth() auth: AuthContext, @Query(new ZodPipe(removeWhatsappQuery)) query: RemoveWhatsappQuery, @Req() req: FastifyRequest): Promise<void> {
-    return this.whatsapp.disconnect(auth, query.numberId, requestMeta(req));
+    return this.whatsapp.disconnect(auth, query.id, requestMeta(req));
   }
 
   @Get('whatsapp/templates')

@@ -5,7 +5,7 @@ import { smsSenders, smsTemplates } from '../src/schema.js';
 import { newId } from '../src/ids.js';
 import { asJobRunner, withoutTenant, withTenant, type Db } from '../src/tenant.js';
 import { asProvider, noteProviderSecrets } from '../src/provider-token.js';
-import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKey, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
+import { readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKeys, smsSetup, SmsRefused, SmsTrouble } from '../src/sms.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
 // Migration 0061, against a stand-in MSG91.
@@ -42,7 +42,7 @@ const told = (id: string, status: string, phone = ASHA, blocked = false) => asPr
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
-  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
+  await noteProviderSecrets(db, { meta: [], msg91: [reportKey] });
   a = await seedWorkspaceWithOwner(db, 'alpha');
   b = await seedWorkspaceWithOwner(db, 'beta');
   await pg.query('insert into wallets (agency_id, balance_paise) select agency_id, 10000 from workspaces on conflict (agency_id) do update set balance_paise = 10000');
@@ -56,9 +56,9 @@ it('counts, fills and reads texts', () => {
 });
 
 it('is off without a key, and refuses half a setup', () => {
-  expect([smsSetup({}), smsReportKey({})]).toEqual([null, null]);
+  expect([smsSetup({}), smsReportKeys({})]).toEqual([null, []]);
   // Sending off, reports on.
-  expect([smsSetup({ MSG91_WEBHOOK_KEY: reportKey }), smsReportKey({ MSG91_WEBHOOK_KEY: reportKey })]).toEqual([null, reportKey]);
+  expect([smsSetup({ MSG91_WEBHOOK_KEY: reportKey }), smsReportKeys({ MSG91_WEBHOOK_KEY: `${reportKey}, ${reportKey}2,` })]).toEqual([null, [reportKey, `${reportKey}2`]]);
   expect(() => smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: 'short' })).toThrow();
   expect(() => smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: reportKey, SMS_PRICE_PAISE: '0.5' })).toThrow();
   expect(smsSetup({ MSG91_AUTH_KEY: 'k', MSG91_WEBHOOK_KEY: reportKey })).toEqual(setup);
@@ -301,7 +301,9 @@ it('sends one written to a person only while that is still their number', async 
   const may = async () => (await asJobRunner(db, (tx) => tx.execute(sql`select sms_may(${id}::uuid, 1) as may`)) as unknown as { rows: { may: string }[] }).rows[0]!.may;
   await pg.query("update contacts set phone = '+919800000055' where id = $1", [contact]);
   expect(await may()).toBe('halted');
-  await pg.query('update contacts set phone = $2 where id = $1', [contact, ASHA]);
+  await pg.query('update contacts set phone = $2, deleted_at = now() where id = $1', [contact, ASHA]);
+  expect(await may()).toBe('halted');
+  await pg.query('update contacts set deleted_at = null where id = $1', [contact]);
   expect(await may()).toBe('yes');
 });
 
@@ -315,16 +317,20 @@ it('believes only who knows the secret, not the database login alone', async () 
   expect(await failsWith(withoutTenant(db, (tx) => tx.execute(sql`select provider_token_seen('msg91', sha256('x'))`)))).toBe('42501');
   expect(await all('select from channel_consents')).toEqual([]);
   // A new secret: the one before counts for a day. The newest goes on counting, also when the worker is down.
-  await noteProviderSecrets(db, { meta: null, msg91: 'new secret' });
+  await noteProviderSecrets(db, { meta: [], msg91: ['new secret'] });
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
   await pg.exec("update provider_tokens set seen_at = seen_at - interval '2 days'");
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', 'none']);
-  // Its day begins at the change, also when the worker had been down for long. Taken away without a new one, it ends.
-  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
+  // Its day begins at the change, also when the worker had been down for long. Taken away without a new one, it ends within the hour.
+  await noteProviderSecrets(db, { meta: [], msg91: [reportKey] });
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['none', 'none']);
-  await noteProviderSecrets(db, { meta: null, msg91: null });
+  await noteProviderSecrets(db, { meta: [], msg91: [] });
+  // Not at once: a worker from before it was switched on says the same.
+  expect(await stop(reportKey)).toBe('none');
+  await pg.exec("update provider_tokens set seen_at = seen_at - interval '2 hours'");
+  await noteProviderSecrets(db, { meta: [], msg91: [] });
   expect([await stop(reportKey), await stop('new secret')]).toEqual(['42501', '42501']);
-  await noteProviderSecrets(db, { meta: null, msg91: reportKey });
+  await noteProviderSecrets(db, { meta: [], msg91: [reportKey] });
 });
 
 it('reads reports only with our key', () => {

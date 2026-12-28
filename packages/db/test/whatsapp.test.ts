@@ -91,7 +91,7 @@ const viewer = newId();
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
-  await noteProviderSecrets(db, { meta: 'app-secret', msg91: null });
+  await noteProviderSecrets(db, { meta: ['app-secret'], msg91: [] });
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   await pg.query('insert into users (id, email, name) values ($1, $2, $3)', [viewer, 'viewer@alpha.test', 'V']);

@@ -1,4 +1,4 @@
-import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
+import { asJobRunner, checkFiles, clamScan, billingKeys, credentialsKey, emailSetup, googleSetup, inboundSetup, metaSecrets, newId, noteProviderSecrets, proveInbound, providerSecrets, pushKey, readInbound, readMailboxes, readWhatsapp, removeFiles, runBilling, runBillingRefunds, runCalendar, runPaymentLinks, runWorkflows, scannerSetup, sendAnswers, sendEmails, sendWhatsapp, syncWhatsapp, runCampaigns, sendSms, settleSms, smsSetup, sendPushes, sendWebhooks, sql, storageSetup, webhookKey, withoutTenant, type Db, type MailSetup } from '@c2b/db';
 
 /** A scheduled job: a queue name, a cron schedule and the work it does. */
 export interface ScheduledJob {
@@ -166,7 +166,9 @@ export const scheduledJobs: ScheduledJob[] = [
     cron: '* * * * *',
     async run(db) {
       const key = credentialsKey();
-      await noteProviderSecrets(db, providerSecrets()); // so a STOP can come in before anything goes out
+      // Without the secret no STOP could come in, so nothing goes out either. Known to the database first, for the same reason.
+      if (!metaSecrets().length) return 'WhatsApp is not set up';
+      await noteProviderSecrets(db, providerSecrets());
       return key ? `tried ${await forMostOfAMinute(() => sendWhatsapp(db, { key, storage: storageSetup() }))} messages` : 'credentials are not set up';
     },
   },

@@ -8,22 +8,25 @@ import { asJobRunner, type Db, type Tx } from './tenant.js';
 
 const HOST = 'https://control.msg91.com/api/v5';
 
+/** One secret, or the new one and the one before with a comma between while the other side changes over. */
+export const secretList = (v: string | undefined): string[] => (v ?? '').split(',').map((s) => s.trim()).filter(Boolean);
+
 export interface SmsSetup {
   authKey: string;
   /** What one part of an SMS takes from the wallet. */
   pricePaise: number;
 }
 /** Proves that a report comes from the webhook we made. By itself: reports and STOPs are still taken when sending is switched off. */
-export function smsReportKey(env: NodeJS.ProcessEnv = process.env): string | null {
-  const key = env.MSG91_WEBHOOK_KEY?.trim() ?? '';
-  if (key ? key.length < 24 : env.MSG91_AUTH_KEY?.trim()) throw new Error('Invalid environment: MSG91_AUTH_KEY needs MSG91_WEBHOOK_KEY, a random text of at least 24 characters');
-  return key || null;
+export function smsReportKeys(env: NodeJS.ProcessEnv = process.env): string[] {
+  const keys = secretList(env.MSG91_WEBHOOK_KEY);
+  if (keys.length ? keys.some((k) => k.length < 24) : env.MSG91_AUTH_KEY?.trim()) throw new Error('Invalid environment: MSG91_AUTH_KEY needs MSG91_WEBHOOK_KEY, a random text of at least 24 characters');
+  return keys;
 }
 /** Null, and SMS off, until MSG91_AUTH_KEY is set. */
 export function smsSetup(env: NodeJS.ProcessEnv = process.env): SmsSetup | null {
   const authKey = env.MSG91_AUTH_KEY?.trim();
   if (!authKey) return null;
-  smsReportKey(env); // never without it
+  smsReportKeys(env); // never without it
   const pricePaise = Number(env.SMS_PRICE_PAISE?.trim() || 30);
   if (!Number.isInteger(pricePaise) || pricePaise < 1 || pricePaise > 1000) throw new Error('Invalid environment: SMS_PRICE_PAISE must be a whole number of paise');
   return { authKey, pricePaise };

@@ -7,6 +7,7 @@ import { oneLine, tidyText } from './mime.js';
 import { openCredential } from './razorpay.js';
 import { readStored, type StorageSetup } from './storage.js';
 import { messages } from './schema.js';
+import { metaSecrets } from './provider-token.js';
 import { asJobRunner, type Db, type Tx } from './tenant.js';
 
 /** WhatsApp through Meta's Cloud API: connecting a number, its templates, and messages both ways. */
@@ -16,7 +17,8 @@ const GRAPH = 'https://graph.facebook.com/v27.0';
 export interface MetaSetup { appId: string; appSecret: string; configId: string; verifyToken: string }
 /** Null, and WhatsApp off, until our app at Meta is set up. */
 export function metaSetup(env: NodeJS.ProcessEnv = process.env): MetaSetup | null {
-  const [appId, appSecret, configId, verifyToken] = ['META_APP_ID', 'META_APP_SECRET', 'WHATSAPP_CONFIG_ID', 'WHATSAPP_VERIFY_TOKEN'].map((n) => env[n]?.trim() || null);
+  const [appId, configId, verifyToken] = ['META_APP_ID', 'WHATSAPP_CONFIG_ID', 'WHATSAPP_VERIFY_TOKEN'].map((n) => env[n]?.trim() || null);
+  const [appSecret] = metaSecrets(env);
   if (!appId) return null;
   if (!appSecret || !configId || !verifyToken) throw new Error('Invalid environment: META_APP_ID needs META_APP_SECRET, WHATSAPP_CONFIG_ID and WHATSAPP_VERIFY_TOKEN');
   return { appId, appSecret, configId, verifyToken };

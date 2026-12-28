@@ -1,6 +1,6 @@
 import { createHash, createHmac } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { smsReportKey } from './sms.js';
+import { secretList, smsReportKeys } from './sms.js';
 import { asJobRunner, withoutTenant, type Db, type Tx } from './tenant.js';
 
 /**
@@ -16,16 +16,18 @@ export async function asProvider<T>(db: Db, secret: string, fn: (tx: Tx, token: 
   return withoutTenant(db, (tx) => fn(tx, tokenOf(secret)));
 }
 
-export type ProviderSecrets = Record<Provider, string | null>;
-export const providerSecrets = (env: NodeJS.ProcessEnv = process.env): ProviderSecrets => ({ meta: env.META_APP_SECRET?.trim() || null, msg91: smsReportKey(env) });
+/** The newest first. */
+export type ProviderSecrets = Record<Provider, string[]>;
+export const metaSecrets = (env: NodeJS.ProcessEnv = process.env): string[] => secretList(env.META_APP_SECRET);
+export const providerSecrets = (env: NodeJS.ProcessEnv = process.env): ProviderSecrets => ({ meta: metaSecrets(env), msg91: smsReportKeys(env) });
 
-/** Says which secrets count. An earlier one counts for another day, as the API may still have it; one taken away without a new one ends at once. Answers how many there are. */
+/** Says which secrets count. An earlier one counts for another day, as the API may still have it; those of a provider that is switched off end within the hour. Answers how many there are. */
 export async function noteProviderSecrets(db: Db, secrets: ProviderSecrets): Promise<number> {
-  for (const [p, secret] of Object.entries(secrets)) {
-    const hash = secret && createHash('sha256').update(tokenOf(secret)).digest();
-    await asJobRunner(db, (tx) => tx.execute(sql`select provider_token_seen(${p}, ${hash || null}::bytea)`));
+  for (const [p, all] of Object.entries(secrets)) {
+    const hashes = all.map((s) => createHash('sha256').update(tokenOf(s)).digest()).reverse();
+    for (const hash of hashes.length ? hashes : [null]) await asJobRunner(db, (tx) => tx.execute(sql`select provider_token_seen(${p}, ${hash}::bytea)`));
   }
-  return Object.values(secrets).filter(Boolean).length;
+  return Object.values(secrets).flat().length;
 }
 
 /** The database keeps neither NUL nor half a character: for JSON.parse, before anything is read. */

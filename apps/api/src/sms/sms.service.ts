@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
-  and, asProvider, channelConsents, contacts, eq, isNull, keepable, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKey, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
+  and, asProvider, channelConsents, contacts, eq, isNull, keepable, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKeys, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -24,7 +24,7 @@ const toMessage = (r: Row): SmsMessage => ({
 @Injectable()
 export class SmsService {
   private readonly setup = smsSetup();
-  private readonly reportKey = smsReportKey();
+  private readonly reportKeys = smsReportKeys();
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
 
   get on(): boolean {
@@ -196,10 +196,11 @@ export class SmsService {
   // MSG91 -----------------------------------------------------------------------------
   /** What MSG91 tells about one message, or that someone wrote STOP. It counts at once. */
   async receive(body: unknown): Promise<void> {
-    const told = this.reportKey && readSmsReport(this.reportKey, JSON.parse(JSON.stringify(body ?? null), keepable));
-    if (!told) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
-    for (const t of told) {
-      await asProvider(this.db, this.reportKey!, (tx, token) => tx.execute(t.kind === 'stop'
+    const said: unknown = JSON.parse(JSON.stringify(body ?? null), keepable);
+    const key = this.reportKeys.find((k) => readSmsReport(k, said));
+    if (!key) throw new ForbiddenException({ error: { code: 'bad_signature', message: 'Not accepted' } });
+    for (const t of readSmsReport(key, said)!) {
+      await asProvider(this.db, key, (tx, token) => tx.execute(t.kind === 'stop'
         ? sql`select sms_stop(${token}, ${t.phone})`
         : sql`select sms_told(${token}, ${t.id}::uuid, ${t.phone}, ${t.status}, ${t.error}, ${t.blocked})`));
     }
