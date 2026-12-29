@@ -95,7 +95,7 @@ create function rebill_so_far() returns table (retainer_id uuid, cost bigint, sa
     where b.workspace_id = app_workspace_id() and b.ended_at is null and my_agency() is not null
   $$;
 
-/** Bills a client of the agency through a retainer of the open workspace. Says what stood in the way, or 'done'. */
+/** Bills a client of the agency through a retainer of the open workspace. Says what stood in the way, 'done', or 'again' when it was started before. */
 create function rebill_start(p_retainer uuid, p_account uuid, p_markup integer) returns text
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -113,7 +113,7 @@ begin
   if not found then return 'not_found'; end if;
   -- Asked again after a lost answer: only the same thing is the same.
   if exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer) then
-    return case when exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.markup_bp = p_markup and b.ended_at is null) then 'done' else 'other' end;
+    return case when exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.markup_bp = p_markup and b.ended_at is null) then 'again' else 'other' end;
   end if;
   if exists (select from rebillings b where b.account_id = p_account and b.ended_at is null) then return 'taken'; end if;
   insert into rebillings (workspace_id, retainer_id, account_id, markup_bp) values (app_workspace_id(), p_retainer, p_account, p_markup);
@@ -145,6 +145,20 @@ begin
 end $$;
 create trigger trg_retainers_rebill_currency before update of currency on retainers for each row
   when (new.currency <> old.currency) execute function rebill_in_rupees();
+
+/** The bill it made too, also while that is a draft: the report adds its price to costs in rupees. */
+create function rebill_invoice_in_rupees() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from rebill_charges c where c.workspace_id = new.workspace_id and c.invoice_id = new.id) then
+    raise exception 'A client workspace is billed in rupees' using errcode = 'C2B02', constraint = 'invoices_rebilled_in_rupees';
+  end if;
+  return new;
+end $$;
+create trigger trg_invoices_rebill_currency before update of currency on invoices for each row
+  when (new.currency <> old.currency) execute function rebill_invoice_in_rupees();
 
 /** A client that leaves the agency is not billed again by itself: its retainer waits for the agency to decide. */
 create function rebill_client_gone() returns trigger
@@ -319,7 +333,7 @@ declare
   f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-      and p.proname = any (array['rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_client_gone', 'rebill_unpaid']) loop
+      and p.proname = any (array['rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_invoice_in_rupees', 'rebill_client_gone', 'rebill_unpaid']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;

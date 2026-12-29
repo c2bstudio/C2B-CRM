@@ -22,21 +22,22 @@ export class RebillingService {
     return this.inTenant(ctx, async (tx) => {
       await this.agency.mine(tx, ctx.userId);
       const names = new Map((await this.agency.accounts(tx)).map((a) => [a.id, a.name]));
-      const used = new Map(rows<{ retainer_id: string; cost: string | number; said: string }>(await tx.execute(sql`select * from rebill_so_far()`)).map((u) => [u.retainer_id, u]));
       const found = await tx.select({
         retainerId: rebillings.retainerId, accountId: rebillings.accountId, contactName: contacts.name, currency: retainers.currency, pricePaise: retainers.subtotalPaise,
         everyMonths: retainers.everyMonths, nextOn: retainers.nextOn, endsOn: retainers.endsOn, pausedAt: retainers.pausedAt, failedAt: retainers.failedAt,
         markupBp: rebillings.markupBp, nextMarkupBp: rebillings.nextMarkupBp,
+        cost: sql<string | number>`coalesce(used.cost, 0)`, said: sql<string>`coalesce(used.said, '')`,
       }).from(rebillings).innerJoin(retainers, and(eq(retainers.workspaceId, rebillings.workspaceId), eq(retainers.id, rebillings.retainerId)))
         .innerJoin(contacts, and(eq(contacts.workspaceId, retainers.workspaceId), eq(contacts.id, retainers.contactId)))
+        // In the same statement, so usage and markup are of the same moment.
+        .leftJoin(sql`rebill_so_far() as used`, sql`used.retainer_id = ${rebillings.retainerId}`)
         .where(isNull(rebillings.endedAt)).orderBy(desc(rebillings.createdAt), desc(rebillings.retainerId));
-      return found.map(({ endsOn, pausedAt, failedAt, everyMonths, ...r }) => {
-        const u = used.get(r.retainerId);
-        const cost = Number(u?.cost ?? 0);
+      return found.map(({ endsOn, pausedAt, failedAt, everyMonths, cost: spent, said, ...r }) => {
+        const cost = Number(spent);
         return {
           ...r, everyMonths: everyMonths as 1 | 3, accountName: names.get(r.accountId) ?? '', failing: failedAt !== null,
           status: endsOn !== null && r.nextOn > endsOn ? 'ended' : pausedAt ? 'paused' : 'active',
-          usage: { costPaise: Math.max(cost, 0), pricePaise: priced(cost, r.markupBp), about: u?.said ?? '' },
+          usage: { costPaise: Math.max(cost, 0), pricePaise: priced(cost, r.markupBp), about: said },
         };
       });
     });
@@ -47,12 +48,14 @@ export class RebillingService {
     assertCan(ctx.role, 'retainers.write');
     return this.inTenant(ctx, async (tx) => {
       await this.agency.mine(tx, ctx.userId);
-      const { retainer, created } = await this.retainers.createIn(tx, ctx, input.retainer, meta);
+      const { retainer } = await this.retainers.createIn(tx, ctx, input.retainer, meta);
       const [row] = rows<{ said: string }>(await tx.execute(sql`select rebill_start(${retainer.id}::uuid, ${input.accountId}::uuid, ${input.markupBp}::int) as said`));
       if (row!.said === 'itself') throw refused('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
       if (row!.said === 'taken') throw refused('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
       if (row!.said === 'other') throw refused('id_taken', 'This was started already with another client or markup. Reload the page to see it.');
-      if (row!.said !== 'done') throw notFound('Workspace');
+      if (row!.said !== 'done' && row!.said !== 'again') throw notFound('Workspace');
+      // Also for a retainer that was there before: what is new is that a client is billed by it.
+      const created = row!.said === 'done';
       if (created) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.started', meta, { type: 'retainer', id: retainer.id });
       return { created };
     });

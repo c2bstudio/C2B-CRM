@@ -74,7 +74,13 @@ it('puts usage on the bill, and the report agrees with the invoice through a ref
   await pg.query("select wallet_spend($1, 'whatsapp', 10, 1000, 'w1')", [smile]);
   expect((await list())[0]!.usage).toEqual({ costPaise: 1000, pricePaise: 1250, about: '10 WhatsApp' });
   // A new markup is for later: what is used already keeps the old one.
-  expect((await call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000, wasBp: 2500 })).statusCode).toBe(204);
+  const markup = (markupBp: number, wasBp: number) => call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp, wasBp });
+  expect(await code(markup(-1, 2500))).toMatch(/^400/);
+  const both = await Promise.all([markup(3000, 2500), markup(4000, 2500)]);
+  expect(both.map((r) => r.statusCode).sort()).toEqual([204, 409]);
+  const won = both[0]!.statusCode === 204 ? 3000 : 4000;
+  expect((await list())[0]!.nextMarkupBp).toBe(won);
+  expect([(await markup(5000, won)).statusCode, (await markup(5000, won)).statusCode]).toEqual([204, 204]); // the second after a lost answer
   expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 1000, wasBp: 2500 }))).toBe('409 stale');
   expect((await list())[0]).toMatchObject({ markupBp: 2500, nextMarkupBp: 5000, usage: { pricePaise: 1250 } });
   expect(await code(call('PATCH', `/v1/agency/billing/${first.retainer.id}`, { markupBp: 5000, wasBp: 2500 }, other))).toBe('404 not_found');
@@ -103,5 +109,18 @@ it('keeps a client’s bill in rupees and stops with its retainer', async () => 
   expect((await call('DELETE', `/v1/retainers/${r.id}`)).statusCode).toBe(204);
   expect(await list()).toEqual([]);
   expect(await report()).toHaveLength(1);
-  expect((await call('POST', '/v1/agency/billing', body())).statusCode).toBe(201);
+  // By a retainer that was there before: the start of the billing is in the log all the same.
+  const next = body({}, { autoIssue: false });
+  const started = async () => (await pg.query("select 1 from audit_logs where action = 'client_billing.started' and entity_id = $1", [next.retainer.id])).rows.length;
+  expect((await call('POST', '/v1/retainers', next.retainer)).statusCode).toBe(201);
+  expect([(await call('POST', '/v1/agency/billing', next)).statusCode, await started()]).toEqual([201, 1]);
+  expect([(await call('POST', '/v1/agency/billing', next)).statusCode, await started()]).toEqual([200, 1]);
+
+  // The draft it makes stays in rupees too, or the report would add dollars to rupees.
+  await pg.query('select bill_next_retainer($1)', [newId()]);
+  const [draft] = ((await call('GET', `/v1/invoices?retainerId=${next.retainer.id}`)).json() as InvoicePage).items;
+  const { revision, status } = (await call('GET', `/v1/invoices/${draft!.id}`)).json() as Invoice;
+  expect(status).toBe('draft');
+  expect(await code(call('PATCH', `/v1/invoices/${draft!.id}`, { expectedRevision: revision, currency: 'USD' }))).toBe('409 billed_in_rupees');
+  expect((await call('PATCH', `/v1/invoices/${draft!.id}`, { expectedRevision: revision, title: 'August' })).statusCode).toBe(200);
 });

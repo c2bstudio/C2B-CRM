@@ -254,8 +254,7 @@ function useNotifications(workspaceId: string) {
   const list = state?.ws === workspaceId ? state.list : null;
   const load = useCallback(() => {
     const g = ++gen.current;
-    // A tab left open may get kinds that came after it: those it leaves out.
-    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: { ...next, items: next.items.filter(notice) } }); }, () => {}); // tried again in a minute
+    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: next }); }, () => {}); // tried again in a minute
   }, [workspaceId]);
   useEffect(() => {
     load();

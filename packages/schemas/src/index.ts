@@ -2522,7 +2522,7 @@ export interface SnapshotPushed { results: { id: string; name: string; added: St
 /** In hundredths of a percent, on top of what the usage costs the agency. */
 const markupBp = z.number({ error: 'Enter a markup' }).check(z.int('Use at most 2 decimals'), z.minimum(0, 'Use 0% or more'), z.maximum(100_000, 'Use at most 1000%'));
 export const startRebillingInput = z.strictObject({
-  accountId: z.uuid({ error: 'Pick a client workspace' }),
+  accountId: z.uuid({ version: 'v7', error: 'Pick a client workspace' }),
   markupBp,
   /** The monthly bill, made in the open workspace. */
   retainer: createRetainerInput,

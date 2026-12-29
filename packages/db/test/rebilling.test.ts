@@ -58,7 +58,7 @@ it('ties a retainer to a workspace of the same agency only, and one bill to a cl
   expect(await start(newId(), client)).toBe('not_found');
   expect(await start(retainer, client, other)).toBe('not_found');
   expect(await start(retainer, client)).toBe('done');
-  expect(await start(retainer, client)).toBe('done');
+  expect(await start(retainer, client)).toBe('again');
   const second = newId();
   await addRetainer(second, 5_000);
   expect(await start(second, client)).toBe('taken');
@@ -95,6 +95,39 @@ it('bills usage once, with the markup of the time, and gives returned usage back
 it('keeps the bill in rupees', async () => {
   const err = await as(home, sql`update retainers set currency = 'USD' where id = ${retainer}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code);
   expect(err).toBe('C2B02');
+  const [made] = await all<{ id: string }>("select i.id from invoices i join rebill_charges c on c.invoice_id = i.id where i.status = 'draft' limit 1");
+  const turn = (id: string) => as(home, sql`update invoices set currency = 'USD' where id = ${id}`).then(() => null, (e: { cause?: { constraint?: string } }) => e.cause?.constraint);
+  expect(await turn(made!.id)).toBe('invoices_rebilled_in_rupees');
+  const plain = newId();
+  await all(`insert into invoices (id, workspace_id, title) values ($1, $2, 'Plain')`, [plain, home.workspaceId]);
+  expect(await turn(plain)).toBeNull();
+});
+
+it('is written by the agency’s people only, within its limits', async () => {
+  const viewer = newId();
+  await all('insert into users (id, email, name) values ($1, $2, $3)', [viewer, 'viewer@rebilling.test', 'Viewer']);
+  await all("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), home.workspaceId, viewer]);
+  const see = { workspaceId: home.workspaceId, ownerId: viewer } as typeof home;
+  expect(await as(see, sql`update rebillings set next_markup_bp = 1 returning 1 as x`)).toEqual([]);
+  expect(await as(other, sql`update rebillings set next_markup_bp = 1 returning 1 as x`)).toEqual([]);
+  expect(await start(newId(), client, see)).toBe('forbidden');
+  const code = (q: string, args: unknown[] = []) => all(q, args).then(() => null, (e: { code?: string }) => e.code);
+  for (const bp of [-1, 100_001]) {
+    expect(await code('update rebillings set markup_bp = $1', [bp])).toBe('23514');
+    expect(await code('update rebillings set next_markup_bp = $1', [bp])).toBe('23514');
+    expect(await code('update rebill_charges set markup_bp = $1', [bp])).toBe('23514');
+  }
+  expect(await code('update rebill_charges set cost_paise = -1')).toBe('23514');
+  expect(await code('update rebill_charges set price_paise = cost_paise - 1')).toBe('23514');
+  expect(await code('update rebillings set account_id = workspace_id')).toBe('23514');
+  // A retainer or invoice of another workspace is none of this one's.
+  const [charge] = await all<{ invoice_id: string }>('select invoice_id from rebill_charges limit 1');
+  expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, markup_bp) values ($1, $2, $3, 0)', [other.workspaceId, retainer, client])).toMatch(/^235/);
+  expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, markup_bp, ended_at) values ($1, $2, $3, 0, now())', [other.workspaceId, retainer, client])).toBe('23503');
+  expect(await code('insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise, markup_bp) values ($1, $2, $3, $4, current_date, 0, 0, 0)', [other.workspaceId, charge!.invoice_id, retainer, client])).toBe('23503');
+  for (const q of [sql`insert into rebill_charges select * from rebill_charges`, sql`update rebill_charges set price_paise = 1`, sql`update rebillings set markup_bp = 1`, sql`delete from rebillings`]) {
+    expect(await as(home, q).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');
+  }
 });
 
 it('stops billing and spending while the agency is suspended', async () => {

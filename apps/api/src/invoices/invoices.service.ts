@@ -339,6 +339,7 @@ export class InvoicesService {
       if (pgCode(err) === '23503' && constraint === 'fk_invoices_project') throw projectNotFound();
       if (pgCode(err) === '23503' && constraint === 'fk_invoices_quote') throw quoteNotFound();
       if (pgCode(err) === '23505' && constraint === 'uq_invoices_ws_quote') throw quoteInvoiced(null);
+      if (constraint === 'invoices_rebilled_in_rupees') throw new ConflictException({ error: { code: 'billed_in_rupees', message: 'This invoice bills a client workspace, so it stays in rupees' } });
       if (pgCode(err) === 'C2B02') throw locked();
       throw err;
     }
