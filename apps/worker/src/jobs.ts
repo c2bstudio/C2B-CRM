@@ -72,6 +72,14 @@ export const scheduledJobs: ScheduledJob[] = [
     },
   },
   {
+    name: 'clients.unpaid',
+    cron: '10 * * * *',
+    async run(db) {
+      const res = (await asJobRunner(db, (tx) => tx.execute(sql`select rebill_unpaid() as n`))) as unknown as { rows: { n: number }[] };
+      return `told about ${res.rows[0]?.n ?? 0} unpaid client bills`;
+    },
+  },
+  {
     // Stops after 50 seconds; the next minute's run goes on from there.
     name: 'workflows.run',
     cron: '* * * * *',

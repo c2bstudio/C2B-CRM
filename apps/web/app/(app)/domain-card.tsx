@@ -42,29 +42,37 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [asking, setAsking] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   /** The same domain tried again keeps its id, so a lost answer never leaves one we do not know of. */
   const tried = useRef({ key: '', id: '' });
 
-  /** Goes up with each change, so a look that began before it is not shown after it. */
+  /** While something is changed the card does not look by itself, and a look that began before it is not shown after it. */
+  const changing = useRef(false);
   const changes = useRef(0);
   async function act(work: () => Promise<Domain | null>) {
     if (busy) return;
+    changing.current = true;
     changes.current++;
     setBusy(true);
     setError(null);
     try {
-      const next = await work();
-      changes.current++;
-      onChange(next);
+      onChange(await work());
+      setRecovering(false);
     } catch (err) {
       setError(errorMessage(err));
       // It may have been done though the answer was lost: show how it stands now.
       const unsure = !(err instanceof ApiFailure) || err.status >= 500 || err.status === 404;
       const now = unsure ? await look().catch(() => undefined) : undefined;
-      if (now !== undefined && JSON.stringify(now) !== JSON.stringify(domain)) { changes.current++; setError(null); onChange(now); }
-    } finally { setBusy(false); setAsking(false); }
+      if (now !== undefined) {
+        setRecovering(false);
+        if (JSON.stringify(now) !== JSON.stringify(domain)) { setError(null); onChange(now); }
+      } else if (unsure) {
+        setRecovering(true);
+      }
+    } finally { changing.current = false; setBusy(false); setAsking(false); }
   }
-  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand')
+  // Ends by itself: the card looks again only after an answer.
+  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand', { signal: AbortSignal.timeout(10_000) })
     .then((r) => (kind === 'site' ? r.domain : kind === 'mail' ? r.mail : r.app) ?? null);
   useUnloadWarning(!domain && !off && (host.trim() !== '' || mailbox !== 'hello'));
   function add(e: FormEvent) {
@@ -87,18 +95,20 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
   const tell = useRef({ onChange, look });
   useEffect(() => { tell.current = { onChange, look }; });
   useEffect(() => {
-    if (!id || !waiting) return;
+    if (!recovering && (!id || !waiting)) return;
     let live = true;
     let t: ReturnType<typeof setTimeout>;
     // The next look starts after the last answer, so an older one never comes in after a newer.
     const again = () => { t = setTimeout(() => void (async () => {
       const now = changes.current;
-      if (document.visibilityState === 'visible') await tell.current.look().then((d) => { if (live && now === changes.current) tell.current.onChange(d); }, () => {}); // tried again in a moment
+      if (!changing.current && document.visibilityState === 'visible') await tell.current.look().then((d) => {
+        if (live && now === changes.current) { setRecovering(false); if (JSON.stringify(d) !== JSON.stringify(domain)) setError(null); tell.current.onChange(d); }
+      }, () => {}); // tried again in a moment
       if (live) again();
     })(), 20_000); };
     again();
     return () => { live = false; clearTimeout(t); };
-  }, [id, waiting, kind]);
+  }, [id, waiting, recovering, kind, domain]);
 
   return (
     <Card>
@@ -141,7 +151,7 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
             {domain.status !== 'removing' && children?.(busy, act)}
             {domain.status !== 'removing' && (
               <div className="flex flex-wrap gap-2">
-                {domain.status !== 'active' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api<Domain>(`/v1/domains/${domain.id}/check`, { method: 'POST' }))}>Check again</Button>}
+                {domain.status !== 'active' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api<Domain>(`/v1/domains/${domain.id}/check`, { method: 'POST', signal: AbortSignal.timeout(10_000) }))}>Check again</Button>}
                 <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setAsking(true)}>Remove</Button>
               </div>
             )}

@@ -254,8 +254,7 @@ function useNotifications(workspaceId: string) {
   const list = state?.ws === workspaceId ? state.list : null;
   const load = useCallback(() => {
     const g = ++gen.current;
-    // A tab left open may get kinds that came after it: those it leaves out.
-    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: { ...next, items: next.items.filter(notice) } }); }, () => {}); // tried again in a minute
+    api<NotificationList>('/v1/notifications?all=1').then((next) => { if (g === gen.current) setState({ ws: workspaceId, list: next }); }, () => {}); // tried again in a minute
   }, [workspaceId]);
   useEffect(() => {
     load();
@@ -276,12 +275,15 @@ function useNotifications(workspaceId: string) {
 
 function notice(n: Notification): { title: string; text: string; href: string } {
   switch (n.kind) {
+    // A kind that came with a later version than this open page.
+    default: return { title: 'Something new', text: 'Reload the page to see what it is about.', href: '/' };
     case 'task_due': return { title: n.task.title, text: [dueText(n.task), n.task.link?.name].filter(Boolean).join(' · '), href: taskHref(n.task) };
     case 'lead_new': return { title: n.lead.name, text: 'New lead', href: `/leads/${n.lead.id}` };
     case 'booking_new': case 'booking_moved': case 'booking_cancelled': return {
       title: n.booking.name, href: '/meetings',
       text: `${{ booking_new: 'Booked a meeting', booking_moved: 'Moved the meeting', booking_cancelled: 'Meeting cancelled' }[n.kind]} · ${new Date(n.booking.startsAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`,
     };
+    case 'client_unpaid': return { title: 'A client has not paid', text: 'The bill for their workspace is past its last day.', href: '/agency#billing' };
     case 'google_broken': return { title: 'Your Google account is disconnected', text: 'Your calendar and mail are no longer in step. Connect it again.', href: '/settings/google' };
     case 'whatsapp_alert': return { title: 'WhatsApp needs a look', text: 'Your number, its quality at Meta or a template changed.', href: '/settings/whatsapp' };
     case 'campaign_paused': return { title: 'A campaign is paused', text: 'It could not go on by itself. Open it to see why.', href: '/campaigns' };

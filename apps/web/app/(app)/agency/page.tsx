@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { errorMessage, moveSession, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { ClientBilling } from './billing';
 import { AgencyBranding } from './brand';
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
@@ -173,6 +174,7 @@ export default function AgencyPage() {
         </CardContent>
       </Card>
 
+      <ClientBilling key={agency.accounts.map((a) => a.id).join()} accounts={agency.accounts} home={me.workspace} />
       {isOwner && <AgencyBranding />}
       {ask && (
         <Dialog open onOpenChange={(o) => { if (!o && !busy) setAsk(null); }}>
