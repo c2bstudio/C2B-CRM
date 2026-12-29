@@ -154,6 +154,10 @@ const perUserDomains = new RateLimiterMemory({ keyPrefix: 'domains_user', points
 export const limitDomains = (userId: string) => guard(() => perUserDomains.consume(userId));
 export const limitAi = (userId: string) => guard(() => perUserAi.consume(userId));
 
+/** Each PDF starts a browser. */
+const perReaderPdfs = new RateLimiterMemory({ keyPrefix: 'pdf', points: 30, duration: 10 * 60 });
+export const limitPdfs = (userIdOrIp: string) => guard(() => perReaderPdfs.consume(userIdOrIp));
+
 const perUserMails = new RateLimiterMemory({ keyPrefix: 'mail_send', points: 100, duration: 60 * 60 });
 export const limitMail = (userId: string) => guard(() => perUserMails.consume(userId));
 

@@ -12,7 +12,8 @@ import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
-import { limitPortalAnswers, limitPortalLinks, limitPortalSignIn } from '../auth/rate-limit.js';
+import { limitPdfs, limitPortalAnswers, limitPortalLinks, limitPortalSignIn } from '../auth/rate-limit.js';
+import { PdfService, sendPdf } from '../documents/pdf.service.js';
 import { Portal, PORTAL_COOKIE, PortalGuard } from './portal.guard.js';
 import { PortalService, type PortalContext, type PortalSession } from './portal.service.js';
 
@@ -93,7 +94,7 @@ export class PortalSignInController {
 @Controller('v1/portal')
 @UseGuards(PortalGuard)
 export class PortalController {
-  constructor(private readonly portal: PortalService) {}
+  constructor(private readonly portal: PortalService, private readonly pdfs: PdfService) {}
 
   @Get()
   @Header('cache-control', 'no-store')
@@ -105,6 +106,12 @@ export class PortalController {
   @Header('cache-control', 'no-store')
   document(@Portal() client: PortalContext, @Param('kind') kind: string, @Param('id', uuid) id: string): Promise<PrintDocument> {
     return this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id);
+  }
+
+  @Get(':kind(invoices|quotes)/:id/pdf')
+  async pdf(@Portal() client: PortalContext, @Param('kind') kind: string, @Param('id', uuid) id: string, @Res({ passthrough: true }) res: FastifyReply): Promise<Buffer> {
+    await limitPdfs(client.portalUserId);
+    return sendPdf(res, await this.pdfs.make(await this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id)));
   }
 
   @Get('files/:id/link')

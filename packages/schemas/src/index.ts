@@ -47,7 +47,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;

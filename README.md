@@ -146,6 +146,10 @@ The browser uploads to `incoming/` with a link that works for 15 minutes and for
 
 To stop keeping files for good: stop the API, wait half an hour (upload links that were given out stop working, and checks under way end), stop the worker, empty the bucket, and only then deploy without `S3_BUCKET`. Without it the worker removes nothing, so what is still in the bucket stays there. Set it again and the waiting removals go on.
 
+### PDFs of proposals and invoices
+
+`GET /v1/invoices/:id/pdf` (also for proposals, shared links, the portal and our own invoices) opens the web page `/render` in a headless Chromium, gives it the document and prints it, so the PDF and the page look the same. Two at a time, and the last 30 are kept in memory. It is on when `CHROMIUM_PATH` is set, as in the Docker image; it reaches the web app at `WEB_ORIGIN` and gets no keys.
+
 ### Client billing by agencies
 
 An agency bills a client's workspace through a retainer in its own workspace (Client workspaces, Client billing). Each invoice gets one more line: what that workspace took from the agency's wallet since the last one, plus the markup. It is paid like any other invoice, through the agency's own Razorpay account if it connected one. A suspended agency (`agencies.status`) bills nobody and spends nothing until it is active again; then the bills it missed are made, so pause a retainer first if they should not be. Deleting the retainer stops the billing, and what was used since the last invoice is not charged any more.

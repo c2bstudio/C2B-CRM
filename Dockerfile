@@ -27,7 +27,10 @@ RUN pnpm --filter @c2b/api deploy --prod --legacy /out/api \
  && pnpm --filter @c2b/worker deploy --prod --legacy /out/worker
 
 FROM node:24-slim
+# Makes PDFs of proposals and invoices; the fonts are for names in Indian scripts.
+RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-noto-core && rm -rf /var/lib/apt/lists/*
 ENV NODE_ENV=production \
+    CHROMIUM_PATH=/usr/bin/chromium \
     # argon2 runs on libuv's pool; 8 threads keeps sign-in bursts from queueing.
     UV_THREADPOOL_SIZE=8
 WORKDIR /app

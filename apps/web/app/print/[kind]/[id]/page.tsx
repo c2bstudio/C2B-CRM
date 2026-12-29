@@ -33,7 +33,7 @@ export default function PrintPage() {
   }, [kind, id, router]);
   const now = state?.id === id ? state : null;
   return (
-    <DocumentPage doc={now?.doc ?? null} error={now?.error ?? null}>
+    <DocumentPage doc={now?.doc ?? null} error={now?.error ?? null} pdf={{ path: `/v1/${from(kind).at}/${encodeURIComponent(id)}/pdf` }}>
       <Link href={from(kind).back(id)} className="inline-flex items-center gap-1 hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Back</Link>
     </DocumentPage>
   );

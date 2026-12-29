@@ -24,5 +24,5 @@ export default function SharePage() {
     window.addEventListener('hashchange', load);
     return () => { latest = -1; window.removeEventListener('hashchange', load); };
   }, []);
-  return <DocumentPage doc={doc} error={error}>{doc && `Shared by ${doc.seller.name}`}</DocumentPage>;
+  return <DocumentPage doc={doc} error={error} pdf={{ path: '/v1/shared-documents/pdf', body: () => ({ token: window.location.hash.slice(1) }) }}>{doc && `Shared by ${doc.seller.name}`}</DocumentPage>;
 }
