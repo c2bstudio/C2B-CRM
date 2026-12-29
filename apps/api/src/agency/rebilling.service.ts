@@ -50,6 +50,7 @@ export class RebillingService {
       if (row!.said === 'itself') throw refused('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
       if (row!.said === 'taken') throw refused('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
       if (row!.said === 'other') throw refused('id_taken', 'This was started already with another client or markup. Reload the page to see it.');
+      if (row!.said === 'too_many_items') throw refused('too_many_items', 'Remove one line item to leave room for the usage line.');
       if (row!.said !== 'done' && row!.said !== 'again') throw notFound('Workspace');
       // Also for a retainer that was there before: what is new is that a client is billed by it.
       const created = row!.said === 'done';

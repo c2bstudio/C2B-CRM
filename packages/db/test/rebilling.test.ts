@@ -15,7 +15,7 @@ let client = '';
 const retainer = newId();
 const all = async <T = Record<string, unknown>>(q: string, args: unknown[] = []) => (await pg.query<T>(q, args)).rows;
 const as = <T>(w: typeof home, q: ReturnType<typeof sql>) => withTenant(db, { workspaceId: w.workspaceId, actorId: w.ownerId }, async (tx) => (await tx.execute(q) as unknown as { rows: T[] }).rows);
-const start = async (r: string, account: string, w = home) => (await as<{ said: string }>(w, sql`select rebill_start(${r}::uuid, ${account}::uuid, 2500) as said`))[0]!.said;
+const start = async (r: string, account: string, w = home, markup = 2500) => (await as<{ said: string }>(w, sql`select rebill_start(${r}::uuid, ${account}::uuid, ${markup}::int) as said`))[0]!.said;
 const spend = async (reason: string, n: number, paise: number, ref = newId()) => {
   expect((await all<{ s: string }>('select wallet_spend($1, $2, $3, $4, $5) as s', [client, reason, n, paise, ref]))[0]!.s).toBe('ok');
   return ref;
@@ -153,6 +153,24 @@ it('rounds each usage row before summing so a later refund reverses its exact pr
   expect(Number(left!.price)).toBe(-1);
 });
 
+it('compares retries against the original markup even after a promotion', async () => {
+  const [before] = await all<{ start_markup_bp: number; markup_bp: number }>('select start_markup_bp, markup_bp from rebillings where retainer_id = $1', [retainer]);
+  expect(await start(retainer, client, home, before!.start_markup_bp)).toBe('again');
+  expect(await start(retainer, client, home, before!.start_markup_bp + 1)).toBe('other');
+});
+
+it('keeps at most 99 items on a rebilled retainer to leave room for usage', async () => {
+  const hundred = Array.from({ length: 100 }, (_, i) => ({ description: `Item ${i + 1}`, qty: 1, unitPaise: 100, taxRateBp: 0 }));
+  const err = await as(home, sql`update retainers set items = ${JSON.stringify(hundred)}::jsonb where id = ${retainer}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code);
+  expect(err).toBe('C2B03');
+  const full = newId();
+  await all(`insert into retainers (id, workspace_id, title, contact_id, currency, items, subtotal_paise, tax_paise, total_paise, every_months, starts_on, next_on, due_days, create_hash)
+    values ($1, $2, 'Full', (select contact_id from retainers where id = $3), 'INR', $4::jsonb, 10000, 0, 10000, 1, current_date, current_date, 7, decode(repeat('00', 32), 'hex'))`,
+  [full, home.workspaceId, retainer, JSON.stringify(hundred)]);
+  expect(await start(full, client, home, 0)).toBe('too_many_items');
+  await all('update retainers set deleted_at = now() where id = $1', [full]);
+});
+
 it('keeps the bill in rupees', async () => {
   const err = await as(home, sql`update retainers set currency = 'USD' where id = ${retainer}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code);
   expect(err).toBe('C2B02');
@@ -183,7 +201,7 @@ it('is written by the agency’s people only, within its limits', async () => {
   expect(await code('update rebillings set account_id = workspace_id')).toBe('23514');
   // A retainer or invoice of another workspace is none of this one's.
   const [charge] = await all<{ invoice_id: string }>('select invoice_id from rebill_charges limit 1');
-  expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, markup_bp, ended_at) values ($1, $2, $3, 0, now())', [other.workspaceId, retainer, client])).toBe('23503');
+  expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, start_markup_bp, markup_bp, ended_at) values ($1, $2, $3, 0, 0, now())', [other.workspaceId, retainer, client])).toBe('23503');
   expect(await code('insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise) values ($1, $2, $3, $4, current_date, 0, 0)', [other.workspaceId, charge!.invoice_id, retainer, client])).toBe('23503');
   for (const q of [sql`insert into rebill_charges select * from rebill_charges`, sql`update rebill_charges set price_paise = 1`, sql`update rebillings set markup_bp = 1`, sql`delete from rebillings`]) {
     expect(await as(home, q).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');

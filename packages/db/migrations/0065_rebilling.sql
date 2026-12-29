@@ -12,7 +12,8 @@ create table rebillings (
   retainer_id    uuid not null,
   -- The client's workspace.
   account_id     uuid not null references workspaces (id) on delete restrict,
-  -- 2500 is a quarter on top of cost.
+  -- 2500 is a quarter on top of cost. start_markup_bp stays as first asked for so retries compare against it.
+  start_markup_bp integer not null check (start_markup_bp >= 0 and start_markup_bp <= 100000),
   markup_bp      integer not null check (markup_bp >= 0 and markup_bp <= 100000),
   -- Takes over with the next bill, for what is used from then on.
   next_markup_bp integer check (next_markup_bp >= 0 and next_markup_bp <= 100000),
@@ -122,6 +123,7 @@ create function rebill_start(p_retainer uuid, p_account uuid, p_markup integer) 
   as $$
 declare
   agency uuid := my_agency();
+  item_count integer;
 begin
   if agency is null or app_role() is null or app_role() = 'viewer' then return 'forbidden'; end if;
   if p_account = app_workspace_id() then return 'itself'; end if;
@@ -129,14 +131,15 @@ begin
   perform pg_advisory_xact_lock(hashtextextended('agency:' || agency::text, 0));
   if not exists (select from workspaces w where w.id = p_account and w.agency_id = agency and w.deleted_at is null) then return 'not_found'; end if;
   -- Held until this is saved, so it is not deleted or moved to another currency in between.
-  perform from retainers r where r.workspace_id = app_workspace_id() and r.id = p_retainer and r.deleted_at is null and r.currency = 'INR' for update;
+  select jsonb_array_length(r.items) into item_count from retainers r where r.workspace_id = app_workspace_id() and r.id = p_retainer and r.deleted_at is null and r.currency = 'INR' for update;
   if not found then return 'not_found'; end if;
   -- Asked again after a lost answer: only the same thing is the same.
   if exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer) then
-    return case when exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.markup_bp = p_markup and b.ended_at is null) then 'again' else 'other' end;
+    return case when exists (select from rebillings b where b.workspace_id = app_workspace_id() and b.retainer_id = p_retainer and b.account_id = p_account and b.start_markup_bp = p_markup and b.ended_at is null) then 'again' else 'other' end;
   end if;
+  if item_count > 99 then return 'too_many_items'; end if;
   if exists (select from rebillings b where b.account_id = p_account and b.ended_at is null) then return 'taken'; end if;
-  insert into rebillings (workspace_id, retainer_id, account_id, markup_bp) values (app_workspace_id(), p_retainer, p_account, p_markup);
+  insert into rebillings (workspace_id, retainer_id, account_id, start_markup_bp, markup_bp) values (app_workspace_id(), p_retainer, p_account, p_markup, p_markup);
   return 'done';
 end $$;
 
@@ -165,6 +168,20 @@ begin
 end $$;
 create trigger trg_retainers_rebill_currency before update of currency on retainers for each row
   when (new.currency <> old.currency) execute function rebill_in_rupees();
+
+/** Reserve one slot for the usage line so generated invoices stay within 100 items. */
+create function rebill_room_for_usage() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if exists (select from rebillings b where b.workspace_id = new.workspace_id and b.retainer_id = new.id and b.ended_at is null) then
+    raise exception 'A client retainer can have at most 99 items to leave room for usage' using errcode = 'C2B03', constraint = 'retainers_rebilled_max_items';
+  end if;
+  return new;
+end $$;
+create trigger trg_retainers_rebill_items before update of items on retainers for each row
+  when (jsonb_array_length(new.items) > 99) execute function rebill_room_for_usage();
 
 /** The bill it made too, also while that is a draft: the report adds its price to costs in rupees. */
 create function rebill_invoice_in_rupees() returns trigger

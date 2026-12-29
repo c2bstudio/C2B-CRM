@@ -105,6 +105,7 @@ export class RetainersService {
         failedAt: null, revision: now.revision + 1,
       }).where(eq(retainers.id, id)).catch((err: unknown) => {
         if (pgCode(err) === 'C2B02') throw new ConflictException({ error: { code: 'billed_in_rupees', message: 'This retainer bills a client workspace, so it stays in rupees' } });
+        if (pgCode(err) === 'C2B03') throw new ConflictException({ error: { code: 'too_many_items', message: 'This retainer bills a client workspace, so keep at most 99 items to leave room for usage.' } });
         throw err;
       });
       const action = paused === undefined || paused === (now.pausedAt !== null) ? 'retainer.updated' : paused ? 'retainer.paused' : 'retainer.resumed';
