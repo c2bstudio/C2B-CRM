@@ -154,9 +154,12 @@ it('rounds each usage row before summing so a later refund reverses its exact pr
 });
 
 it('compares retries against the original markup even after a promotion', async () => {
-  const [before] = await all<{ start_markup_bp: number; markup_bp: number }>('select start_markup_bp, markup_bp from rebillings where retainer_id = $1', [retainer]);
-  expect(await start(retainer, client, home, before!.start_markup_bp)).toBe('again');
-  expect(await start(retainer, client, home, before!.start_markup_bp + 1)).toBe('other');
+  await as(home, sql`update rebillings set next_markup_bp = 5000 where retainer_id = ${retainer}`);
+  await bill();
+  const [after] = await all<{ start_markup_bp: number; markup_bp: number }>('select start_markup_bp, markup_bp from rebillings where retainer_id = $1', [retainer]);
+  expect(after!.markup_bp).not.toBe(after!.start_markup_bp);
+  expect(await start(retainer, client, home, after!.start_markup_bp)).toBe('again');
+  expect(await start(retainer, client, home, after!.markup_bp)).toBe('other');
 });
 
 it('keeps at most 99 items on a rebilled retainer to leave room for usage', async () => {

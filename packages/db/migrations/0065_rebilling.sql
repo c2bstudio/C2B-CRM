@@ -372,7 +372,7 @@ declare
   f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-      and p.proname = any (array['rebill_mark', 'rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_invoice_in_rupees', 'rebill_client_gone', 'rebill_unpaid']) loop
+      and p.proname = any (array['rebill_mark', 'rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_invoice_in_rupees', 'rebill_room_for_usage', 'rebill_client_gone', 'rebill_unpaid']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;

@@ -95,20 +95,20 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
   const tell = useRef({ onChange, look });
   useEffect(() => { tell.current = { onChange, look }; });
   useEffect(() => {
-    if (!id || (!waiting && !recovering)) return;
+    if (!recovering && (!id || !waiting)) return;
     let live = true;
     let t: ReturnType<typeof setTimeout>;
     // The next look starts after the last answer, so an older one never comes in after a newer.
     const again = () => { t = setTimeout(() => void (async () => {
       const now = changes.current;
       if (!changing.current && document.visibilityState === 'visible') await tell.current.look().then((d) => {
-        if (live && now === changes.current) { setRecovering(false); tell.current.onChange(d); }
+        if (live && now === changes.current) { setRecovering(false); if (JSON.stringify(d) !== JSON.stringify(domain)) setError(null); tell.current.onChange(d); }
       }, () => {}); // tried again in a moment
       if (live) again();
     })(), 20_000); };
     again();
     return () => { live = false; clearTimeout(t); };
-  }, [id, waiting, recovering, kind]);
+  }, [id, waiting, recovering, kind, domain]);
 
   return (
     <Card>
