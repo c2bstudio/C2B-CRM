@@ -9,8 +9,6 @@ import { AgencyService } from './agency.service.js';
 
 const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
-/** As bill_next_retainer() rounds it; more was given back than used shows as nothing yet. */
-const priced = (cost: number, bp: number) => Number((BigInt(Math.max(cost, 0)) * BigInt(10_000 + bp) + 5_000n) / 10_000n);
 
 /** What an agency charges its clients: a retainer in the open workspace plus their usage with a markup (migration 0065). */
 @Injectable()
@@ -26,18 +24,17 @@ export class RebillingService {
         retainerId: rebillings.retainerId, accountId: rebillings.accountId, contactName: contacts.name, currency: retainers.currency, pricePaise: retainers.subtotalPaise,
         everyMonths: retainers.everyMonths, nextOn: retainers.nextOn, endsOn: retainers.endsOn, pausedAt: retainers.pausedAt, failedAt: retainers.failedAt,
         markupBp: rebillings.markupBp, nextMarkupBp: rebillings.nextMarkupBp,
-        cost: sql<string | number>`coalesce(used.cost, 0)`, said: sql<string>`coalesce(used.said, '')`,
+        cost: sql<string | number>`coalesce(used.cost, 0)`, price: sql<string | number>`coalesce(used.price, 0)`, said: sql<string>`coalesce(used.said, '')`,
       }).from(rebillings).innerJoin(retainers, and(eq(retainers.workspaceId, rebillings.workspaceId), eq(retainers.id, rebillings.retainerId)))
         .innerJoin(contacts, and(eq(contacts.workspaceId, retainers.workspaceId), eq(contacts.id, retainers.contactId)))
-        // In the same statement, so usage and markup are of the same moment.
         .leftJoin(sql`rebill_so_far() as used`, sql`used.retainer_id = ${rebillings.retainerId}`)
         .where(isNull(rebillings.endedAt)).orderBy(desc(rebillings.createdAt), desc(rebillings.retainerId));
-      return found.map(({ endsOn, pausedAt, failedAt, everyMonths, cost: spent, said, ...r }) => {
-        const cost = Number(spent);
+      return found.map(({ endsOn, pausedAt, failedAt, everyMonths, cost, price, said, ...r }) => {
         return {
           ...r, everyMonths: everyMonths as 1 | 3, accountName: names.get(r.accountId) ?? '', failing: failedAt !== null,
           status: endsOn !== null && r.nextOn > endsOn ? 'ended' : pausedAt ? 'paused' : 'active',
-          usage: { costPaise: Math.max(cost, 0), pricePaise: priced(cost, r.markupBp), about: said },
+          // More given back than used shows as nothing yet.
+          usage: { costPaise: Math.max(Number(cost), 0), pricePaise: Math.max(Number(price), 0), about: said },
         };
       });
     });

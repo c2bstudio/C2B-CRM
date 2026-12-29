@@ -86,10 +86,34 @@ it('bills usage once, with the markup of the time, and gives returned usage back
   await age();
   expect((await bill())!.items[1]).toMatchObject({ unitPaise: 200 }); // double from here
   expect((await bill())!.items).toHaveLength(1);
-  expect(await all('select cost_paise, price_paise, markup_bp from rebill_charges order by created_at')).toEqual([
-    { cost_paise: 333, price_paise: 416, markup_bp: 2500 }, { cost_paise: 500, price_paise: 625, markup_bp: 2500 },
-    { cost_paise: 100, price_paise: 200, markup_bp: 10_000 }, { cost_paise: 0, price_paise: 0, markup_bp: 10_000 },
+  expect(await all('select cost_paise, price_paise from rebill_charges order by created_at')).toEqual([
+    { cost_paise: 333, price_paise: 416 }, { cost_paise: 500, price_paise: 625 },
+    { cost_paise: 100, price_paise: 200 }, { cost_paise: 0, price_paise: 0 },
   ]);
+});
+
+it('charges each use at the markup of its moment, on whichever bill it ends up, and gives it back at that', async () => {
+  const markup = (bp: number) => as(home, sql`update rebillings set next_markup_bp = ${bp}`);
+  const lines = async () => (await bill())!.items.slice(1).map((i) => i.unitPaise);
+  // Now at 10000. Used before a new markup is asked for, and after, but too late for this bill: both at the old one.
+  await spend('sms', 1, 100);
+  await markup(0);
+  const late = await spend('email', 1, 1000);
+  expect(await lines()).toEqual([]);
+  await spend('sms', 1, 10); // the first at the new one
+  await age();
+  expect(await lines()).toEqual([200 + 2000 + 10]);
+  // Given back after two bills: at what it was charged.
+  await markup(5000);
+  await all('select wallet_return($1, $2)', ['email', late]);
+  await spend('ai', 1, 1500); // still at no markup
+  await age();
+  // 500 more was used than given back, but it is worth less than what was given back: that waits.
+  expect(await lines()).toEqual([]);
+  await spend('ai', 1, 4000); // half on top
+  await age();
+  expect(await lines()).toEqual([1500 - 2000 + 6000]);
+  expect(await all('select cost_paise, price_paise from rebill_charges order by created_at desc limit 1')).toEqual([{ cost_paise: 4500, price_paise: 5500 }]);
 });
 
 it('keeps the bill in rupees', async () => {
@@ -115,16 +139,15 @@ it('is written by the agency’s people only, within its limits', async () => {
   for (const bp of [-1, 100_001]) {
     expect(await code('update rebillings set markup_bp = $1', [bp])).toBe('23514');
     expect(await code('update rebillings set next_markup_bp = $1', [bp])).toBe('23514');
-    expect(await code('update rebill_charges set markup_bp = $1', [bp])).toBe('23514');
+    expect(await code('update credit_ledger set markup_bp = $1', [bp])).toBe('23514');
   }
   expect(await code('update rebill_charges set cost_paise = -1')).toBe('23514');
   expect(await code('update rebill_charges set price_paise = cost_paise - 1')).toBe('23514');
   expect(await code('update rebillings set account_id = workspace_id')).toBe('23514');
   // A retainer or invoice of another workspace is none of this one's.
   const [charge] = await all<{ invoice_id: string }>('select invoice_id from rebill_charges limit 1');
-  expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, markup_bp) values ($1, $2, $3, 0)', [other.workspaceId, retainer, client])).toMatch(/^235/);
   expect(await code('insert into rebillings (workspace_id, retainer_id, account_id, markup_bp, ended_at) values ($1, $2, $3, 0, now())', [other.workspaceId, retainer, client])).toBe('23503');
-  expect(await code('insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise, markup_bp) values ($1, $2, $3, $4, current_date, 0, 0, 0)', [other.workspaceId, charge!.invoice_id, retainer, client])).toBe('23503');
+  expect(await code('insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise) values ($1, $2, $3, $4, current_date, 0, 0)', [other.workspaceId, charge!.invoice_id, retainer, client])).toBe('23503');
   for (const q of [sql`insert into rebill_charges select * from rebill_charges`, sql`update rebill_charges set price_paise = 1`, sql`update rebillings set markup_bp = 1`, sql`delete from rebillings`]) {
     expect(await as(home, q).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code)).toBe('42501');
   }

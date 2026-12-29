@@ -2176,6 +2176,7 @@ export const creditLedger = pgTable('credit_ledger', {
   balanceAfterPaise: bigint('balance_after_paise', { mode: 'number' }).notNull(),
   ref: text('ref').notNull(),
   createdAt: created(),
+  markupBp: integer('markup_bp'),
 }, (t) => [
   foreignKey({ name: 'credit_ledger_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),
   unique('uq_credit_ledger_ref').on(t.agencyId, t.reason, t.ref),
@@ -2183,6 +2184,7 @@ export const creditLedger = pgTable('credit_ledger', {
   index('idx_credit_ledger_ref').on(t.reason, t.ref),
   index('idx_credit_ledger_workspace').on(t.agencyId, t.workspaceId, t.createdAt),
   check('credit_ledger_reason_check', sql`reason = any (array['top_up', 'whatsapp', 'sms', 'email', 'ai', 'returned', 'refund'])`),
+  check('credit_ledger_markup_bp_check', sql`markup_bp >= 0 and markup_bp <= 100000`),
   check('credit_ledger_quantity_check', sql`quantity > 0`),
   check('credit_ledger_delta_paise_check', sql`delta_paise <> 0`),
   check('credit_ledger_balance_after_paise_check', sql`balance_after_paise >= 0`),
@@ -2220,7 +2222,6 @@ export const rebillCharges = pgTable('rebill_charges', {
   day: date('day').notNull(),
   costPaise: bigint('cost_paise', { mode: 'number' }).notNull(),
   pricePaise: bigint('price_paise', { mode: 'number' }).notNull(),
-  markupBp: integer('markup_bp').notNull(),
   toldAt: ts('told_at'),
   createdAt: created(),
 }, (t) => [
@@ -2229,7 +2230,6 @@ export const rebillCharges = pgTable('rebill_charges', {
   foreignKey({ name: 'fk_rebill_charges_invoice', columns: [t.workspaceId, t.invoiceId], foreignColumns: [invoices.workspaceId, invoices.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_rebill_charges_rebilling', columns: [t.workspaceId, t.retainerId], foreignColumns: [rebillings.workspaceId, rebillings.retainerId] }).onDelete('restrict'),
   check('rebill_charges_cost_paise_check', sql`cost_paise >= 0`),
-  check('rebill_charges_markup_bp_check', sql`markup_bp >= 0 and markup_bp <= 100000`),
   check('ck_rebill_charges_price', sql`price_paise >= cost_paise`),
   index('idx_rebill_charges_day').on(t.workspaceId, t.day.desc()),
   index('idx_rebill_charges_retainer').on(t.workspaceId, t.retainerId),

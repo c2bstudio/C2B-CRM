@@ -14,7 +14,7 @@ create table rebillings (
   account_id     uuid not null references workspaces (id) on delete restrict,
   -- 2500 is a quarter on top of cost.
   markup_bp      integer not null check (markup_bp >= 0 and markup_bp <= 100000),
-  -- Takes over once the usage so far is billed.
+  -- Takes over with the next bill, for what is used from then on.
   next_markup_bp integer check (next_markup_bp >= 0 and next_markup_bp <= 100000),
   usage_from     timestamptz not null default now(),
   ended_at       timestamptz,
@@ -38,7 +38,6 @@ create table rebill_charges (
   -- What the usage cost the agency, and the price it was put on the invoice at.
   cost_paise   bigint not null check (cost_paise >= 0),
   price_paise  bigint not null,
-  markup_bp    integer not null check (markup_bp >= 0 and markup_bp <= 100000),
   -- When the agency was told it is overdue.
   told_at      timestamptz,
   created_at   timestamptz not null default now(),
@@ -51,6 +50,24 @@ create index idx_rebill_charges_day on rebill_charges (workspace_id, day desc);
 create index idx_rebill_charges_retainer on rebill_charges (workspace_id, retainer_id);
 create index idx_rebill_charges_untold on rebill_charges (day) where told_at is null;
 create index idx_credit_ledger_workspace on credit_ledger (agency_id, workspace_id, created_at);
+
+-- Each use carries the markup of its moment, so it does not matter on which bill it ends up. Null: nobody is billed for it.
+alter table credit_ledger add column markup_bp integer check (markup_bp >= 0 and markup_bp <= 100000);
+create function rebill_mark() returns trigger
+  language plpgsql volatile security definer
+  set search_path = public, pg_temp
+  as $$
+begin
+  if new.reason = 'returned' then
+    -- What is given back is worth what it was charged at. Its ref is the reason and ref of the use.
+    select l.markup_bp into new.markup_bp from credit_ledger l
+      where l.agency_id = new.agency_id and l.reason = split_part(new.ref, ':', 1) and l.ref = substr(new.ref, strpos(new.ref, ':') + 1);
+  else
+    select b.markup_bp into new.markup_bp from rebillings b where b.account_id = new.workspace_id and b.ended_at is null;
+  end if;
+  return new;
+end $$;
+create trigger trg_credit_ledger_rebill before insert on credit_ledger for each row when (new.workspace_id is not null) execute function rebill_mark();
 
 -- For the agency's people only: neither the client nor the workspace's other members see the markup.
 do $$
@@ -70,28 +87,29 @@ create policy rebillings_update on rebillings for update to app_user
   using (workspace_id = (select app_workspace_id()) and ended_at is null and (select my_agency()) is not null and (select app_role()) in ('owner', 'admin', 'member'))
   with check (workspace_id = (select app_workspace_id()));
 
-/** What a workspace took out of the wallet of the agency of p_workspace in a time, less what was given back. */
-create function rebill_usage(p_workspace uuid, p_account uuid, p_from timestamptz, p_to timestamptz) returns table (cost bigint, said text)
+/** What a workspace took out of the wallet of the agency of p_workspace in a time, less what was given back: what it cost, and its price. */
+create function rebill_usage(p_workspace uuid, p_account uuid, p_from timestamptz, p_to timestamptz) returns table (cost bigint, price bigint, said text)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
     with by_kind as (
       select case when l.reason = 'returned' then split_part(l.ref, ':', 1) else l.reason end as kind, -sum(l.delta_paise)::bigint as cost,
+        -sum(l.delta_paise * (10000 + l.markup_bp)::numeric) as price,
         sum(case when l.delta_paise < 0 then l.quantity else -l.quantity end) as n
       from credit_ledger l where l.agency_id = (select w.agency_id from workspaces w where w.id = p_workspace) and l.workspace_id = p_account
-        and l.created_at >= p_from and l.created_at < p_to
+        and l.created_at >= p_from and l.created_at < p_to and l.markup_bp is not null
       group by 1
-    ) select coalesce(sum(k.cost), 0)::bigint, coalesce(string_agg(format('%s %s', k.n,
+    ) select coalesce(sum(k.cost), 0)::bigint, coalesce(round(sum(k.price) / 10000), 0)::bigint, coalesce(string_agg(format('%s %s', k.n,
         case k.kind when 'whatsapp' then 'WhatsApp' when 'sms' then 'SMS' when 'email' then 'email' else 'assistant' end), ', ' order by k.kind desc) filter (where k.n > 0), '')
       from by_kind k
   $$;
 
 /** What each client billed from the open workspace has used since its last bill. */
-create function rebill_so_far() returns table (retainer_id uuid, cost bigint, said text)
+create function rebill_so_far() returns table (retainer_id uuid, cost bigint, price bigint, said text)
   language sql stable security definer
   set search_path = public, pg_temp
   as $$
-    select b.retainer_id, u.cost, u.said from rebillings b cross join lateral rebill_usage(b.workspace_id, b.account_id, b.usage_from, now()) u
+    select b.retainer_id, u.cost, u.price, u.said from rebillings b cross join lateral rebill_usage(b.workspace_id, b.account_id, b.usage_from, now()) u
     where b.workspace_id = app_workspace_id() and b.ended_at is null and my_agency() is not null
   $$;
 
@@ -191,6 +209,7 @@ declare
   b rebillings;
   used bigint := 0;
   said text;
+  worth bigint := 0;
   price bigint := 0;
   tax bigint := 0;
   upto timestamptz := now() - interval '10 minutes';
@@ -212,10 +231,11 @@ begin
     -- A client's bill: what their workspace used since the last one, at the agency's price, as one more line.
     select * into b from rebillings x where x.workspace_id = r.workspace_id and x.retainer_id = r.id and x.ended_at is null for update;
     if b.retainer_id is not null and r.currency = 'INR' and not exists (select from invoices i where i.workspace_id = r.workspace_id and i.retainer_id = r.id and i.retainer_day = r.next_on) then
-      select u.cost, u.said into used, said from rebill_usage(b.workspace_id, b.account_id, b.usage_from, upto) u;
+      select u.cost, u.price, u.said into used, worth, said from rebill_usage(b.workspace_id, b.account_id, b.usage_from, upto) u;
       -- More given back than used: left for the next bill.
+      if used <= 0 or worth < used then used := 0; end if;
       if used > 0 then
-        price := (used * (10000 + b.markup_bp) + 5000) / 10000;
+        price := worth;
         tax := (price * (r.items -> 0 ->> 'taxRateBp')::bigint + 5000) / 10000;
         r.items := r.items || jsonb_strip_nulls(jsonb_build_object('description', format('Usage, %s to %s: %s',
             to_char(b.usage_from at time zone known_time_zone(zone), 'FMDD Mon YYYY'), to_char(upto at time zone known_time_zone(zone), 'FMDD Mon YYYY'), said),
@@ -234,8 +254,8 @@ begin
       on conflict (workspace_id, retainer_id, retainer_day) where retainer_id is not null do nothing;
     if found then
       if b.retainer_id is not null then
-        insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise, markup_bp)
-          values (r.workspace_id, p_invoice, r.id, b.account_id, r.next_on, greatest(used, 0), price, b.markup_bp);
+        insert into rebill_charges (workspace_id, invoice_id, retainer_id, account_id, day, cost_paise, price_paise)
+          values (r.workspace_id, p_invoice, r.id, b.account_id, r.next_on, used, price);
       end if;
       insert into audit_logs (id, workspace_id, actor_type, action, entity_type, entity_id)
         values (gen_random_uuid(), r.workspace_id, 'system', 'invoice.created', 'invoice', p_invoice);
@@ -252,7 +272,7 @@ begin
       end if;
     end if;
     if b.retainer_id is not null then
-      -- A new markup counts from here: what was used before it was billed at the old one.
+      -- A new markup counts for what is used from here on. What was used before and is not on this bill keeps the old one.
       update rebillings x set usage_from = case when used > 0 then upto else x.usage_from end, markup_bp = coalesce(x.next_markup_bp, x.markup_bp), next_markup_bp = null
         where x.workspace_id = b.workspace_id and x.retainer_id = b.retainer_id;
     end if;
@@ -333,7 +353,7 @@ declare
   f regprocedure;
 begin
   for f in select p.oid::regprocedure from pg_proc p where p.pronamespace = 'public'::regnamespace
-      and p.proname = any (array['rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_invoice_in_rupees', 'rebill_client_gone', 'rebill_unpaid']) loop
+      and p.proname = any (array['rebill_mark', 'rebill_usage', 'rebill_so_far', 'rebill_start', 'rebill_retainer_gone', 'rebill_in_rupees', 'rebill_invoice_in_rupees', 'rebill_client_gone', 'rebill_unpaid']) loop
     execute format('revoke all on function %s from public', f);
     execute format('alter function %s owner to auth_definer', f);
   end loop;
