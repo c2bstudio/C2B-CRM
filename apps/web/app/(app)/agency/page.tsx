@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { errorMessage, moveSession, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { AgencyBranding } from './brand';
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const holds = (s: StarterResult) => [s.pipelines && count(s.pipelines, 'pipeline'), s.fields && count(s.fields, 'field'), s.tags && count(s.tags, 'tag'), s.workflows && count(s.workflows, 'workflow')].filter(Boolean).join(', ');
@@ -172,6 +173,7 @@ export default function AgencyPage() {
         </CardContent>
       </Card>
 
+      {isOwner && <AgencyBranding />}
       {ask && (
         <Dialog open onOpenChange={(o) => { if (!o && !busy) setAsk(null); }}>
           <DialogContent>

@@ -4,6 +4,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
 import type { AgencyBrand, Domain, HostPage, Me, SiteDomain } from '@c2b/schemas';
+import { namedPage } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
 // Brands and customers' domains over HTTP. The worker's side is tested in packages/db/test/domains.test.ts.
@@ -159,7 +160,9 @@ it('names a brand with a colon so that authenticator apps can read it', () => {
 it('writes account mail in the agency’s name', async () => {
   await call('POST', '/v1/auth/forgot-password', { email: 'member@brand.test' }, '');
   const [mail] = (await pg.query<{ content: { lines: string[]; button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'password_reset' order by created_at desc limit 1")).rows;
-  expect(mail!.content.lines[0]).toContain('your Nila Studio account');
+  expect(mail!.content.ours).toBeUndefined();
+  // Whose name it carries is settled when it goes out, so its text has none.
+  expect(JSON.stringify(mail!.content.lines)).not.toMatch(/Nila|C2B/);
   expect(mail!.content.button.url).toMatch(/^https:\/\/app\.nila\.test\/reset-password#/);
   await call('POST', '/v1/auth/forgot-password', { email: 'elsewhere@brand.test' }, '');
   const [ours] = (await pg.query<{ content: { button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'password_reset' and to_email = 'elsewhere@brand.test'")).rows;
@@ -171,9 +174,9 @@ it('writes account mail in the agency’s name', async () => {
     await pg.query('delete from emails where kind = $1', ['verify_email']);
     expect((await call('POST', '/v1/auth/verify-email/send', undefined, member)).json()).toEqual({ status: 'sent' });
     const { content } = (await pg.query<{ content: { lines: string[]; button: { url: string }; ours?: boolean } }>("select content from emails where kind = 'verify_email'")).rows[0]!;
-    return [content.button.url.split('/verify-email')[0], content.ours ?? false, content.lines[0]!.includes('Nila Studio')];
+    return [content.button.url.split('/verify-email')[0], content.ours ?? false, /Nila|C2B/.test(content.lines.join())];
   };
-  expect(await confirm()).toEqual(['https://app.nila.test', false, true]);
+  expect(await confirm()).toEqual(['https://app.nila.test', false, false]);
   await pg.query("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), elsewhere, person]);
   expect(await confirm()).toEqual([expect.stringContaining('http://localhost'), true, false]);
   await pg.query('delete from memberships where workspace_id = $1 and user_id = $2', [elsewhere, person]);
@@ -192,4 +195,15 @@ it('falls back to our own address and look when they are gone', async () => {
   expect((await call('DELETE', `/v1/brand?expectedRevision=${revision + 1}`)).json().error.code).toBe('stale');
   for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/brand?expectedRevision=${revision}`)).statusCode).toBe(204);
   expect((await me()).brand).toBeNull();
+});
+
+it('tells whose thing an address names, or that it cannot be told', () => {
+  const id = '01900000-0000-7000-8000-00000000000a';
+  const named = (path: string) => namedPage(path);
+  expect(['p', 'f', 'f/meet', 'f/chat', 'meeting', 'portal'].map((of) => named(`/${of}/${id.toUpperCase()}`))).toEqual(['p', 'f', 'f/meet', 'f/chat', 'meeting', 'portal'].map((of) => `${of}/${id}`));
+  expect(['pages', 'forms', 'chats', 'bookings/pages'].map((of) => named(`/api/v1/public-${of}/${id}/x`))).toEqual([`p/${id}`, `f/${id}`, `f/chat/${id}`, `f/meet/${id}`]);
+  expect(named(`/portal/${id}/quotes/${id}`)).toBe(`portal/${id}`);
+  expect(['/', '/leads', '/f/bot-check', '/portal/link', '/brand/icon', '/api/v1/public-bookings/open', '/api/v1/leads'].map(named)).toEqual(Array(7).fill(null));
+  // What the page or the API would read as an id, though it is not written as one.
+  for (const path of [`/p/%30${id.slice(1)}`, `/api/v1/public-bookings/%70ages/${id}`, `/%70/${id}`, '/p/other', '/f/meet/x', '/api/v1/public-pages/x']) expect(named(path)).toBeUndefined();
 });

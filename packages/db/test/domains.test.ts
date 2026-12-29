@@ -404,5 +404,5 @@ it('sends mail in the agency’s name, from its domain, and account mail for nob
 it('reads its own settings and colours', () => {
   expect(cloudflareSetup({})).toBeNull();
   expect(() => cloudflareSetup({ CLOUDFLARE_API_TOKEN: 'x' })).toThrow();
-  expect([inkOn('#ffffff'), inkOn('#000000'), inkOn('#ffe600'), inkOn('#1d4ed8'), inkOn('#767676')]).toEqual(['#141414', '#ffffff', '#141414', '#ffffff', '#ffffff']);
+  expect([inkOn('#ffffff'), inkOn('#000000'), inkOn('#ffe600'), inkOn('#1d4ed8'), inkOn('#767676'), inkOn('#797979')]).toEqual(['#141414', '#ffffff', '#141414', '#ffffff', '#ffffff', '#000000']);
 });

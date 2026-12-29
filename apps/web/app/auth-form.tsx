@@ -6,6 +6,7 @@ import type { Validator } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
+import { useBrand } from './brand-provider';
 import { BOT_CHECK, BotCheck } from './bot-check';
 import { ApiFailure } from '@/lib/api';
 
@@ -15,13 +16,18 @@ export interface AuthField {
 }
 
 /** The narrow centred page used by sign-in, sign-up and invitations. */
-export function AuthShell({ eyebrow = 'C2B CRM', title, intro, children }: {
+export function AuthShell({ eyebrow, title, intro, children }: {
   eyebrow?: string; title: string; intro?: React.ReactNode; children: React.ReactNode;
 }) {
+  const brand = useBrand();
   return (
     <main className="mx-auto flex min-h-dvh max-w-sm flex-col justify-center px-6 py-12">
-      <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-strong">{eyebrow}</p>
-      <h1 className="mt-2 text-2xl font-semibold">{title}</h1>
+      {brand.logo && (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img src={brand.logo} alt={brand.name} className="mb-6 max-h-12 max-w-48 self-start object-contain" />
+      )}
+      {(eyebrow || !brand.logo) && <p className="text-xs font-semibold uppercase tracking-[0.2em] text-brand-strong [overflow-wrap:anywhere]">{eyebrow ?? brand.name}</p>}
+      <h1 className="mt-2 text-2xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
       {intro && <div className="mt-2 text-sm text-muted-foreground">{intro}</div>}
       {children}
     </main>

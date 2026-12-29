@@ -2819,4 +2819,17 @@ export const hostQuery = z.strictObject({
   page: z.optional(z.string().check(z.regex(/^(?:p|f|f\/meet|f\/chat|portal|meeting)\/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$/))),
 });
 export type HostQuery = z.infer<typeof hostQuery>;
+const NAMED = /^\/(?:(p|f\/meet|f\/chat|f|meeting|portal)|api\/v1\/public-(pages|forms|chats|bookings\/pages))\/([^/]+)/;
+const ASKED = { pages: 'p', forms: 'f', chats: 'f/chat', 'bookings/pages': 'f/meet' } as const;
+/**
+ * Whose thing an address on our web server names, as hostQuery takes it; null when it names none.
+ * undefined when that cannot be told, so nobody may be shown it: Next.js and the API decode an address before they read it.
+ */
+export function namedPage(pathname: string): string | null | undefined {
+  if (pathname.includes('%')) return undefined;
+  const [, page, asked, id] = NAMED.exec(pathname) ?? [];
+  if (!id || pathname === '/f/bot-check' || pathname === '/portal/link') return null;
+  const named = `${page ?? ASKED[asked as keyof typeof ASKED]}/${id.toLowerCase()}`;
+  return hostQuery.safeParse({ page: named }).success ? named : undefined;
+}
 export interface HostPage { kind: 'own' | 'app' | 'site'; home: string | null; shows: boolean; brand: Brand | null }

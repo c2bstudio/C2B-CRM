@@ -148,13 +148,18 @@ To stop keeping files for good: stop the API, wait half an hour (upload links th
 
 ### Own brand and domains
 
-An agency on the Agency plan can put its name, colour and logo in place of ours, and connect an address for the app and one for email. Every paid workspace can connect a domain for its landing pages; it stops opening when the plan ends, while an agency's app address keeps opening, in our name, for the links its clients already have. Each domain needs its CNAME and TXT records for as long as it is used: when the TXT record goes, the domain stops being used at the next hourly check and links lead to our address. While DNS does not answer at all, nothing changes. People sign in at that address, and the agency controls its DNS, so it is trusted with that: links for a new password or to confirm an email address lead there only for people who work with no other agency. A domain that stops working is no longer used in links, which go back to our own address. It is only used once a TXT record at `_c2b-crm.<domain>` shows whose it is: a record that still points at us after someone left is no use to the next one who adds the name.
+An agency on the Agency plan can put its name, colour and logo in place of ours, and connect an address for the app and one for email. Every paid workspace can connect a domain for its landing pages; it stops opening when the plan ends, while an agency's app address keeps opening, in our name, for the links its clients already have. Each domain needs its CNAME and TXT records for as long as it is used: when the TXT record goes, the domain stops being used at the next hourly check and links lead to our address. While DNS does not answer, a domain that works stays in use as long as its provider does not say otherwise. People sign in at that address, and the agency controls its DNS, so it is trusted with that: links for a new password or to confirm an email address lead there only for people who work with no other agency. A domain that stops working is no longer used in links, which go back to our own address. It is only used once a TXT record at `_c2b-crm.<domain>` shows whose it is: a record that still points at us after someone left is no use to the next one who adds the name.
 
 Email domains only need email to be set up: the worker makes them in SES, so its IAM user also needs `ses:CreateEmailIdentity`, `ses:GetEmailIdentity`, `ses:DeleteEmailIdentity`, `ses:TagResource`, and `ses:SendEmail` on every identity. Web domains go through Cloudflare for SaaS:
 
 1. In the Cloudflare zone of our own domain, turn on **SSL/TLS › Custom Hostnames**. Make a proxied record such as `sites.example.com` that leads to the tunnel, and set it as the fallback origin.
-2. Once the web app answers at customers' domains, set `CUSTOM_DOMAIN_TARGET` to that name (API), and `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` for the worker. The token needs only **SSL and Certificates: Edit** on this one zone.
-3. If files are set up, let the bucket's CORS rules accept uploads from any `https` origin. The upload links are signed, so this opens nothing.
+2. Set `CUSTOM_DOMAIN_TARGET` to that name (API), and `CLOUDFLARE_ZONE_ID` and `CLOUDFLARE_API_TOKEN` for the worker. The token needs only **SSL and Certificates: Edit** on this one zone.
+3. In the tunnel, add a last rule without a hostname that sends everything to kamal-proxy. `config/deploy.web.yml` then takes every host; the web app answers "nothing is connected" for one it does not know.
+4. If files are set up, let the bucket's CORS rules accept uploads from any `https` origin. The upload links are signed, so this opens nothing.
+
+The web server passes API calls on from a customer's domain, so the sign-in cookie belongs to that domain. It must reach the API inside the server (`API_INTERNAL_URL`), or all its visitors share one rate limit. Connecting WhatsApp or Google still happens at our own address: Meta only opens its window for websites on its list, and Google's answer must never pass through a customer's domain.
+
+To try one locally: set `NEXT_PUBLIC_WEB_ORIGIN=http://localhost:3000`, add an `active` row for `app.test.localhost` to `domains`, and open `http://app.test.localhost:3000`.
 
 ### Logs and tracing
 

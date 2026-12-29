@@ -12,6 +12,7 @@ import { Input } from '@c2b/ui/input';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { SiteDomainCard } from './site-domain';
 import { uuidv7 } from '@/lib/uuid';
 
 /** Settings › Landing pages: everyone sees them; owners and admins build them. */
@@ -82,6 +83,7 @@ function Pages({ canManage }: { canManage: boolean }) {
           </ul>
         )}
       </Card>
+      {canManage && pages && <SiteDomainCard pages={pages} />}
     </div>
   );
 }

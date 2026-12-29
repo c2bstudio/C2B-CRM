@@ -2,7 +2,7 @@ import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { cache } from 'react';
 import type { PublicLandingPage } from '@c2b/schemas';
-import { API_URL } from '@/lib/api';
+import { API_SERVER } from '@/lib/host-page';
 import { Blocks, CountVisit } from '../blocks';
 
 type Props = { params: Promise<{ id: string }> };
@@ -12,7 +12,7 @@ const SHARED_MS = 5000;
 const looks = new Map<string, Promise<PublicLandingPage | null>>();
 
 async function look(id: string): Promise<PublicLandingPage | null> {
-  const res = await fetch(`${API_URL}/v1/public-pages/${id}`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
+  const res = await fetch(`${API_SERVER}/v1/public-pages/${id}`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) });
   if (res.status === 404 || res.status === 400) return null;
   if (!res.ok) throw new Error(`Landing page answered ${res.status}`);
   return res.json() as Promise<PublicLandingPage>;

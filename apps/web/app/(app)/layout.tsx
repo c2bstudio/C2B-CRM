@@ -23,6 +23,7 @@ import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { moveSession, useLeaveQuestion } from '@/lib/save';
 import { SessionProvider, useSession } from '@/lib/session';
+import { ApplyBrand } from './apply-brand';
 import { ConfirmEmail, PlanNotice } from './notices';
 import { dueText, taskHref } from './task-list';
 
@@ -162,6 +163,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
 
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
+      <ApplyBrand me={me} />
       {/* Phone: a top bar, and the same sidebar as a drawer. While it is open
           the rest of the page is inert, so Tab stays inside the drawer. */}
       <header inert={open} className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">
@@ -188,6 +190,10 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
           if (open && e.key === 'Escape' && !(e.target as Element).closest('[role="menu"]')) close();
         }}
       >
+        {me.brand?.logo && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={`/brand/logo?page=portal/${me.workspace.id}`} alt={me.brand.name} className="mx-4 mt-4 max-h-8 max-w-40 self-start object-contain" />
+        )}
         <div className="flex items-center gap-1 p-3">
           <WorkspaceSwitcher />
           <NotificationBell {...bell} className="ml-auto hidden md:inline-flex" />

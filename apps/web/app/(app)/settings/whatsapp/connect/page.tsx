@@ -3,9 +3,10 @@
 import { useEffect, useRef, useState } from 'react';
 import type { WhatsappSettings } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
-import { api } from '@/lib/api';
+import { api, AT_CUSTOM_HOST } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { atOurs, CameFrom, useCameFrom } from '../../came-from';
 
 interface FacebookSdk {
   init(options: { appId: string; version: string; xfbml: boolean }): void;
@@ -20,6 +21,7 @@ declare global { interface Window { FB?: FacebookSdk } }
  */
 export default function ConnectWhatsappPage() {
   const { me } = useSession();
+  const cameFrom = useCameFrom();
   const [signUp, setSignUp] = useState<WhatsappSettings['signUp']>();
   const [had, setHad] = useState<WhatsappSettings['account']>(null);
   const [ready, setReady] = useState(false);
@@ -29,7 +31,7 @@ export default function ConnectWhatsappPage() {
   const may = (me.role === 'owner' || me.role === 'admin');
 
   useEffect(() => {
-    if (!may) return;
+    if (!may || AT_CUSTOM_HOST) return;
     let live = true;
     let loaded = false;
     const here = window.location.pathname;
@@ -84,7 +86,11 @@ export default function ConnectWhatsappPage() {
     window.FB!.login((answer) => void finish(answer.authResponse?.code), { config_id: signUp!.configId, response_type: 'code', override_default_response_type: true, extras: { setup: {} } });
   }
 
+  if (cameFrom) return <CameFrom id={cameFrom} path="/settings/whatsapp/connect" />;
   if (!may) return <p className="text-sm text-muted-foreground">Only owners and admins can connect a number.</p>;
+  // Meta opens its window only for websites on its list, and that has ours.
+  if (AT_CUSTOM_HOST) return <p className="text-sm">Meta&apos;s window opens only at our main address. <a className="underline underline-offset-4" href={atOurs('/settings/whatsapp/connect', me.workspace.id)}>Sign in there</a> to connect the number, then go on here.</p>;
+
   return (
     <div className="grid max-w-prose grid-cols-1 gap-4">
       <h1 className="text-2xl font-semibold">Connect WhatsApp</h1>

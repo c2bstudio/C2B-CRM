@@ -22,7 +22,9 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
       setError(null);
     } catch (err) {
       // Back to this page after signing in; the sign-in page accepts same-site paths only.
-      if (err instanceof ApiFailure && err.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname)}`);
+      // Of the rest of the address only the workspace someone came for goes along: other things in it can be secret.
+      const asked = new URLSearchParams(window.location.search).get('workspace');
+      if (err instanceof ApiFailure && err.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname + (asked ? `?${new URLSearchParams({ workspace: asked })}` : ''))}`);
       else setError('Could not reach the API. Is it running?');
     }
   }, [router]);

@@ -1,21 +1,31 @@
 import type { Metadata, Viewport } from 'next';
 import { Montserrat } from 'next/font/google';
+import { brandVars } from '@/lib/brand';
+import { pageBrand } from '@/lib/page-brand';
+import { BrandProvider } from './brand-provider';
 import './globals.css';
 
 const montserrat = Montserrat({ subsets: ['latin'], variable: '--font-montserrat' });
 
-export const metadata: Metadata = {
-  title: { default: 'C2B CRM', template: '%s · C2B CRM' },
-  description: 'CRM, inbox and client portal for small businesses and agencies',
-  applicationName: 'C2B CRM',
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { name, icon } = await pageBrand();
+  return {
+    title: { default: name, template: `%s · ${name}` },
+    description: 'CRM, inbox and client portal for small businesses and agencies',
+    applicationName: name,
+    icons: icon ? { icon, apple: icon } : { icon: '/icon.svg', apple: '/apple-icon.png' },
+  };
+}
 
-export const viewport: Viewport = { themeColor: '#d93800' };
+export async function generateViewport(): Promise<Viewport> {
+  return { themeColor: (await pageBrand()).color ?? '#d93800' };
+}
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const brand = await pageBrand();
   return (
-    <html lang="en" className={montserrat.variable}>
-      <body className="min-h-dvh font-sans antialiased">{children}</body>
+    <html lang="en" className={montserrat.variable} style={brandVars(brand.color)}>
+      <body className="min-h-dvh font-sans antialiased"><BrandProvider brand={brand}>{children}</BrandProvider></body>
     </html>
   );
 }

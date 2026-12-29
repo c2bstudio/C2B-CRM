@@ -57,12 +57,13 @@ export const unsubscribeToken = (linkKey: Buffer, emailId: string): string => cr
 const escape = (text: string) => text.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** Black or white, whichever reads better on this colour. */
-export function inkOn(color: string): '#ffffff' | '#141414' {
+export function inkOn(color: string): '#ffffff' | '#141414' | '#000000' {
   const light = (hex: string) => {
     const [r, g, b] = [1, 3, 5].map((i) => { const c = parseInt(hex.slice(i, i + 2), 16) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; }) as [number, number, number];
     return 0.2126 * r + 0.7152 * g + 0.0722 * b + 0.05;
   };
-  return 1.05 / light(color) >= light(color) / light('#141414') ? '#ffffff' : '#141414';
+  const [white, ink] = [1.05 / light(color), light(color) / light('#141414')];
+  return Math.max(white, ink) < 4.5 ? '#000000' : white >= ink ? '#ffffff' : '#141414'; // for the greys in between only black can be read
 }
 
 /** The same words as HTML and as plain text. Styles are inline: many mail apps drop the rest. */

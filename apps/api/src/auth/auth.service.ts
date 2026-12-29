@@ -225,13 +225,14 @@ export class AuthService {
     return new ForbiddenException({ error: { code: 'email_mismatch', message: 'This invitation was sent to a different email. Sign in with that email to accept it.' } });
   }
 
+  // Account mail does not name the app in its text: who it is from is settled when it goes out, and stands at its top.
   /** The answer never says whether the address has an account. */
   async forgotPassword(email: string): Promise<void> {
     if (!this.config.EMAIL_FROM) throw new ConflictException({ error: { code: 'email_off', message: 'Email is not set up here. Ask an owner of your workspace for help.' } });
     const token = randomBytes(32).toString('base64url');
     const [{ by }] = await withoutTenant(this.db, async (tx) => rows<{ by: { name: string; host: string | null } | null }>(await tx.execute(sql`select person_brand(${email}::citext) as by`))) as [{ by: { name: string; host: string | null } | null }];
     const content: EmailContent = {
-      heading: 'Choose a new password', lines: [`Someone, we hope you, asked for a new password for your ${by?.name ?? 'C2B CRM'} account.`],
+      heading: 'Choose a new password', lines: ['Someone, we hope you, asked for a new password for your account.'],
       button: { label: 'Choose a password', url: `${by?.host ? `https://${by.host}` : this.config.WEB_ORIGIN}/reset-password#${token}` },
       ...(!by && { ours: true }),
       note: 'The link works once, for 30 minutes. If it was not you, ignore this email: your password stays as it is.',
@@ -259,7 +260,7 @@ export class AuthService {
     // As with a new password: another agency they also work with does not get this link.
     const [w] = rows<{ name: string | null; host: string | null }>(await tx.execute(sql`select b.by ->> 'name' as name, b.by ->> 'host' as host from users u, person_brand(u.email) b(by) where u.id = app_actor_id()`));
     const content: EmailContent = {
-      heading: 'Confirm your email address', lines: [`Welcome to ${w?.name ?? 'C2B CRM'}. Confirm this address to start your trial and to write to clients from your workspace.`],
+      heading: 'Confirm your email address', lines: [`Confirm this address to start your trial and to write to clients from your workspace.`],
       button: { label: 'Confirm my email', url: `${w?.host ? `https://${w.host}` : this.config.WEB_ORIGIN}/verify-email#${token}` },
       ...(!w?.name && { ours: true }),
       note: 'The link works for one hour; the app can send you a new one. If you did not sign up, ignore this email.',

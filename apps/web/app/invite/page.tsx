@@ -7,6 +7,7 @@ import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { api, ApiFailure } from '@/lib/api';
 import { pendingInvite } from '@/lib/pending-invite';
+import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /**
@@ -16,6 +17,7 @@ import { AuthForm, AuthShell } from '../auth-form';
  */
 export default function InvitePage() {
   const [token, setToken] = useState<string | null>(null);
+  const brand = useBrand();
   const [preview, setPreview] = useState<InvitationPreview | null>(null);
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +106,7 @@ export default function InvitePage() {
   if (preview.accountExists) {
     return (
       <AuthShell eyebrow="Invitation" title={`Join ${preview.workspaceName}`} intro={intro}>
-        <p className="mt-6 text-sm">You already have a C2B CRM account. Sign in to accept.</p>
+        <p className="mt-6 text-sm">You already have a {brand.name} account. Sign in to accept.</p>
         <Button asChild size="lg" className="mt-4 w-full"><Link href={returnHere}>Sign in to accept</Link></Button>
       </AuthShell>
     );

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent } from 'react';
 import { ImagePlus, X } from 'lucide-react';
-import { DOCUMENT_TEMPLATES, documentSettingsInput, MAX_LOGO_CHARS, quoteTotals, type BusinessProfile, type DocumentSettings, type DocumentTemplate, type PrintDocument } from '@c2b/schemas';
+import { DOCUMENT_TEMPLATES, documentSettingsInput, quoteTotals, type BusinessProfile, type DocumentSettings, type DocumentTemplate, type PrintDocument } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { Field } from '@c2b/ui/field';
@@ -10,6 +10,7 @@ import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
+import { toLogo } from '@/lib/logo';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { DocumentView } from '../../../document-view';
@@ -56,23 +57,6 @@ function Documents({ canManage }: { canManage: boolean }) {
       {data && <Editor key={version} {...data} canManage={canManage} reload={() => void load()} onSaved={(settings) => { gen.current++; setData((d) => d && { ...d, settings }); }} />}
     </div>
   );
-}
-
-/** Any picture the browser can read, as a PNG small enough to travel with each document. */
-async function toLogo(file: File): Promise<string> {
-  const picture = await createImageBitmap(file).catch(() => { throw new Error('This picture could not be read. Use a PNG or JPG.'); });
-  try {
-    for (let width = 448; width >= 100; width = Math.round(width * 0.75)) {
-      const scale = Math.min(1, width / picture.width, 128 / picture.height);
-      const canvas = document.createElement('canvas');
-      canvas.width = Math.max(1, Math.round(picture.width * scale));
-      canvas.height = Math.max(1, Math.round(picture.height * scale));
-      canvas.getContext('2d')!.drawImage(picture, 0, 0, canvas.width, canvas.height);
-      const url = canvas.toDataURL('image/png');
-      if (url.length <= MAX_LOGO_CHARS) return url;
-    }
-  } finally { picture.close(); }
-  throw new Error('This logo is too detailed. Use a simpler picture.');
 }
 
 const ITEMS = [

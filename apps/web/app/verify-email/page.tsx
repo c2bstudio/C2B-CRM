@@ -3,11 +3,13 @@
 import { useEffect, useState } from 'react';
 import { verifyEmailInput } from '@c2b/schemas';
 import { api } from '@/lib/api';
+import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /** /verify-email#<token>. A button, so that a mail scanner opening the link does not confirm it. */
 export default function VerifyEmailPage() {
   const [token, setToken] = useState<string | null>(null);
+  const brand = useBrand();
   const [done, setDone] = useState(false);
   useEffect(() => {
     const load = () => { setToken(window.location.hash.slice(1)); setDone(false); };
@@ -20,7 +22,7 @@ export default function VerifyEmailPage() {
   if (done) {
     return (
       <AuthShell title="Your email is confirmed" intro={<p role="status">You can write to clients from your workspace now.</p>}>
-        <a href="/" className="mt-6 text-sm font-medium underline underline-offset-4">Open C2B CRM</a>
+        <a href="/" className="mt-6 text-sm font-medium underline underline-offset-4">Open {brand.name}</a>
       </AuthShell>
     );
   }
