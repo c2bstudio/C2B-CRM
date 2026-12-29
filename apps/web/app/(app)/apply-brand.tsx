@@ -16,8 +16,10 @@ export function ApplyBrand({ me }: { me: Me }) {
   useEffect(() => {
     const vars = brandVars(color) as Record<string, string>;
     const root = document.documentElement;
+    // At an agency's own domain the page came in its colours: they stay after signing out.
+    const had = Object.keys(vars).map((k) => [k, root.style.getPropertyValue(k)] as const);
     for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
-    return () => { for (const k of Object.keys(vars)) root.style.removeProperty(k); };
+    return () => { for (const [k, v] of had) root.style.setProperty(k, v); };
   }, [color]);
   const name = mine?.name ?? OURS.name;
   useEffect(() => {

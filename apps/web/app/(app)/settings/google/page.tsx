@@ -7,9 +7,9 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api, AT_CUSTOM_HOST } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
-import { OWN_ORIGIN } from '@/lib/host-page';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { atOurs, CameFrom, useCameFrom } from '../came-from';
 
 type Mine = { account: GoogleConnection | null };
 
@@ -31,6 +31,8 @@ function Heading() {
 
 function GoogleSettings() {
   const features = useFeatures();
+  const { me } = useSession();
+  const cameFrom = useCameFrom();
   const [account, setAccount] = useState<GoogleConnection | null>();
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -92,7 +94,7 @@ function GoogleSettings() {
 
   async function connect(uses: { calendar: boolean; mail: boolean }) {
     // Google's answer opens the account, so it only ever comes to our own address, never to a customer's domain.
-    if (AT_CUSTOM_HOST) return window.location.assign(`${OWN_ORIGIN}/settings/google`);
+    if (AT_CUSTOM_HOST) return window.location.assign(atOurs('/settings/google', me.workspace.id));
     setBusy(true);
     setError(null);
     try {
@@ -114,6 +116,7 @@ function GoogleSettings() {
   const disconnect = () => change('Disconnect Google? Your calendar no longer closes your booking pages, and new mail stops coming in. Meetings that are still on stay in your calendar, but later changes do not reach it. An email that is being sent this very moment may still go. Mail already in the inbox stays, and we delete our key to your account here. To take back what you allowed at Google, for every workspace, go to myaccount.google.com/connections.', async () => { await api('/v1/google', { method: 'DELETE' }); return null; });
   const off = busy || !features?.google;
 
+  if (cameFrom) return <div className="grid grid-cols-1 gap-6"><Heading /><CameFrom id={cameFrom} path="/settings/google" /></div>;
   return (
     <div className="grid grid-cols-1 gap-6">
       <Heading />

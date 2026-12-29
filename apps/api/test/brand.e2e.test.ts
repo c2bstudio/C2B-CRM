@@ -4,6 +4,7 @@ import type { PGlite } from '@electric-sql/pglite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
 import type { AgencyBrand, Domain, HostPage, Me, SiteDomain } from '@c2b/schemas';
+import { namedPage } from '@c2b/schemas';
 import { testApp } from './helpers.js';
 
 // Brands and customers' domains over HTTP. The worker's side is tested in packages/db/test/domains.test.ts.
@@ -194,4 +195,15 @@ it('falls back to our own address and look when they are gone', async () => {
   expect((await call('DELETE', `/v1/brand?expectedRevision=${revision + 1}`)).json().error.code).toBe('stale');
   for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/brand?expectedRevision=${revision}`)).statusCode).toBe(204);
   expect((await me()).brand).toBeNull();
+});
+
+it('tells whose thing an address names, or that it cannot be told', () => {
+  const id = '01900000-0000-7000-8000-00000000000a';
+  const named = (path: string) => namedPage(path);
+  expect(['p', 'f', 'f/meet', 'f/chat', 'meeting', 'portal'].map((of) => named(`/${of}/${id.toUpperCase()}`))).toEqual(['p', 'f', 'f/meet', 'f/chat', 'meeting', 'portal'].map((of) => `${of}/${id}`));
+  expect(['pages', 'forms', 'chats', 'bookings/pages'].map((of) => named(`/api/v1/public-${of}/${id}/x`))).toEqual([`p/${id}`, `f/${id}`, `f/chat/${id}`, `f/meet/${id}`]);
+  expect(named(`/portal/${id}/quotes/${id}`)).toBe(`portal/${id}`);
+  expect(['/', '/leads', '/f/bot-check', '/portal/link', '/brand/icon', '/api/v1/public-bookings/open', '/api/v1/leads'].map(named)).toEqual(Array(7).fill(null));
+  // What the page or the API would read as an id, though it is not written as one.
+  for (const path of [`/p/%30${id.slice(1)}`, `/api/v1/public-bookings/%70ages/${id}`, `/%70/${id}`, '/p/other', '/f/meet/x', '/api/v1/public-pages/x']) expect(named(path)).toBeUndefined();
 });

@@ -19,7 +19,10 @@ export function readable(color: string): string {
   for (let i = 0; i < 40 && contrast(c, PAGE) < 4.5; i++) c = `#${[1, 3, 5].map((at) => Math.floor(parseInt(c.slice(at, at + 2), 16) * 0.93).toString(16).padStart(2, '0')).join('')}`;
   return c;
 }
-export const textOn = (color: string) => (contrast(color, '#ffffff') >= contrast(color, INK) ? '#ffffff' : INK);
+export function textOn(color: string): string {
+  const best = contrast(color, '#ffffff') >= contrast(color, INK) ? '#ffffff' : INK;
+  return contrast(color, best) >= 4.5 ? best : '#000000'; // for the greys in between only black can be read
+}
 
 /** The colours of packages/ui/src/styles.css that follow the brand. */
 export function brandVars(color: string | null): CSSProperties {

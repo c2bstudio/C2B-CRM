@@ -12,7 +12,7 @@ import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
 
 /** Only same-site paths, so a crafted link cannot send people elsewhere after sign-in. */
-const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*$/.test(value) ? value : '/');
+const safeNext = (value: string | null) => (value && /^\/(?!\/)[\w\-/.]*(?:\?workspace=[\w-]+)?$/.test(value) ? value : '/');
 
 function SignIn() {
   const router = useRouter();

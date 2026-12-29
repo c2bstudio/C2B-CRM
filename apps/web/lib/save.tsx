@@ -82,7 +82,7 @@ export function useLeaveQuestion() {
  * Moves the session to another workspace and starts over there. Asks about unsaved work first, as this page is of no
  * use afterwards, and takes no more of it while it waits. Does nothing when the person stays.
  */
-export async function moveSession(workspaceId: string) {
+export async function moveSession(workspaceId: string, to = '/') {
   if (!mayLeave()) return;
   document.body.inert = true;
   try {
@@ -92,7 +92,7 @@ export async function moveSession(workspaceId: string) {
     throw err;
   }
   window.addEventListener('beforeunload', (e) => e.stopImmediatePropagation(), { capture: true, once: true });
-  window.location.assign('/'); // every page loads again for the other workspace
+  window.location.assign(to); // every page loads again for the other workspace
 }
 
 /** A field that follows the saved value until someone types in it. */

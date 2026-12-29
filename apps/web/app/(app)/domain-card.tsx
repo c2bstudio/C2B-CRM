@@ -9,8 +9,8 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@c2b/ui/dialog';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
-import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { api, ApiFailure } from '@/lib/api';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 const STATUS = { pending: 'Waiting for DNS', active: 'Works', failed: 'Not connected', removing: 'Being removed' } as const;
@@ -56,33 +56,48 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
       const next = await work();
       changes.current++;
       onChange(next);
-    } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); setAsking(false); }
+    } catch (err) {
+      setError(errorMessage(err));
+      // It may have been done though the answer was lost: show how it stands now.
+      const unsure = !(err instanceof ApiFailure) || err.status >= 500 || err.status === 404;
+      const now = unsure ? await look().catch(() => undefined) : undefined;
+      if (now !== undefined && JSON.stringify(now) !== JSON.stringify(domain)) { changes.current++; setError(null); onChange(now); }
+    } finally { setBusy(false); setAsking(false); }
   }
+  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand')
+    .then((r) => (kind === 'site' ? r.domain : kind === 'mail' ? r.mail : r.app) ?? null);
+  useUnloadWarning(!domain && !off && (host.trim() !== '' || mailbox !== 'hello'));
   function add(e: FormEvent) {
     e.preventDefault();
     const key = `${host} ${mailbox}`;
     if (tried.current.key !== key) tried.current = { key, id: uuidv7() };
     const parsed = addDomainInput.safeParse({ id: tried.current.id, kind, host, ...(kind === 'mail' && { mailbox }) });
     if (!parsed.success) return setError(parsed.error.issues[0]?.message ?? 'Check the domain');
-    void act(() => api<Domain>('/v1/domains', { method: 'POST', body: parsed.data }));
+    void act(async () => {
+      const made = await api<Domain>('/v1/domains', { method: 'POST', body: parsed.data });
+      setHost('');
+      setMailbox('hello');
+      return made;
+    });
   }
 
   // DNS takes a while: look again by itself while this page is open.
   const id = domain?.id;
   const waiting = domain?.status === 'pending' || domain?.status === 'removing';
-  const tell = useRef(onChange);
-  useEffect(() => { tell.current = onChange; });
+  const tell = useRef({ onChange, look });
+  useEffect(() => { tell.current = { onChange, look }; });
   useEffect(() => {
     if (!id || !waiting) return;
     let live = true;
-    const t = setInterval(() => {
-      if (document.visibilityState !== 'visible') return;
+    let t: ReturnType<typeof setTimeout>;
+    // The next look starts after the last answer, so an older one never comes in after a newer.
+    const again = () => { t = setTimeout(() => void (async () => {
       const now = changes.current;
-      api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand').then((r) => {
-        if (live && now === changes.current) tell.current((kind === 'site' ? r.domain : kind === 'mail' ? r.mail : r.app) ?? null);
-      }, () => {}); // tried again in a moment
-    }, 20_000);
-    return () => { live = false; clearInterval(t); };
+      if (document.visibilityState === 'visible') await tell.current.look().then((d) => { if (live && now === changes.current) tell.current.onChange(d); }, () => {}); // tried again in a moment
+      if (live) again();
+    })(), 20_000); };
+    again();
+    return () => { live = false; clearTimeout(t); };
   }, [id, waiting, kind]);
 
   return (

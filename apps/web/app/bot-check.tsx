@@ -30,6 +30,7 @@ function load(): Promise<Turnstile> {
 /** Gives `onToken` a proof that counts once; '' when it runs out. `onFailed` says whether it cannot give one. Mount it anew (a new key) after a failed send. */
 export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => void; onFailed?: (failed: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
+  const frame = useRef<HTMLIFrameElement>(null);
   const tell = useRef(onToken);
   const tellFailed = useRef(onFailed);
   useEffect(() => { tell.current = onToken; tellFailed.current = onFailed; });
@@ -62,12 +63,20 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
     if (!SITE_KEY || !AT_CUSTOM_HOST) return;
     setFramed(true);
     tell.current('');
-    const hear = (e: MessageEvent<{ c2bBotCheck?: unknown }>) => { if (e.origin === OWN_ORIGIN && typeof e.data?.c2bBotCheck === 'string') tell.current(e.data.c2bBotCheck); };
+    // A frame that does not load says nothing at all.
+    const late = setTimeout(() => setFailed(true), 15_000);
+    const hear = (e: MessageEvent<{ c2bBotCheck?: unknown; c2bBotFailed?: unknown } | null>) => {
+      // A page can hold several forms, each with a frame of its own.
+      if (e.origin !== OWN_ORIGIN || !frame.current || e.source !== frame.current.contentWindow) return;
+      clearTimeout(late);
+      if (typeof e.data?.c2bBotCheck === 'string') tell.current(e.data.c2bBotCheck);
+      if (typeof e.data?.c2bBotFailed === 'boolean') setFailed(e.data.c2bBotFailed);
+    };
     window.addEventListener('message', hear);
-    return () => window.removeEventListener('message', hear);
+    return () => { clearTimeout(late); window.removeEventListener('message', hear); };
   }, []);
   if (!SITE_KEY) return null;
-  if (framed) return <iframe title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?host=${window.location.hostname}`} className="h-20 w-full" />;
+  if (framed) return <iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className="h-20 w-full" />;
   return (
     <div>
       <div ref={box} />
