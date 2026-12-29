@@ -33,8 +33,8 @@ export class RebillingService {
         return {
           ...r, everyMonths: everyMonths as 1 | 3, accountName: names.get(r.accountId) ?? '', failing: failedAt !== null,
           status: endsOn !== null && r.nextOn > endsOn ? 'ended' : pausedAt ? 'paused' : 'active',
-          // More given back than used shows as nothing yet.
-          usage: { costPaise: Math.max(Number(cost), 0), pricePaise: Math.max(Number(price), 0), about: said },
+          // As bill_next_retainer(): with nothing to charge, or more given back than used, it waits.
+          usage: Number(price) > 0 ? { costPaise: Number(cost), pricePaise: Number(price), about: said } : { costPaise: 0, pricePaise: 0, about: '' },
         };
       });
     });

@@ -25,7 +25,7 @@ let shownWorkspace: string | null = null;
 export const setShownWorkspace = (id: string | null) => { shownWorkspace = id; };
 
 /** Calls the API with the session cookie. Throws ApiFailure with the server's message. */
-export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string> } = {}): Promise<T> {
+export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<T> {
   const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
@@ -34,9 +34,10 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     credentials: 'include',
     headers,
     body: init.body ? JSON.stringify(init.body) : undefined,
+    signal: init.signal,
   });
   if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch(() => ({}))) as T | ApiError;
+  const data = (await res.json().catch((err: unknown) => { if (init.signal?.aborted) throw err; return {}; })) as T | ApiError;
   if (!res.ok) {
     const err = (data as ApiError).error ?? { code: 'error', message: 'Something went wrong' };
     // Another tab moved the session: show this tab the workspace it is really in.

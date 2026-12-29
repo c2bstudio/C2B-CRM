@@ -116,6 +116,43 @@ it('charges each use at the markup of its moment, on whichever bill it ends up, 
   expect(await all('select cost_paise, price_paise from rebill_charges order by created_at desc limit 1')).toEqual([{ cost_paise: 4500, price_paise: 5500 }]);
 });
 
+it('bills what is left to charge after something is given back, also below or without cost', async () => {
+  const markup = async (bp: number) => { await as(home, sql`update rebillings set next_markup_bp = ${bp}`); await bill(); };
+  const next = async () => {
+    await age();
+    const line = (await bill())!.items[1]?.unitPaise ?? null;
+    const [charge] = await all('select cost_paise as cost, price_paise as price from rebill_charges order by created_at desc limit 1');
+    const [left] = await as<{ price: string }>(home, sql`select price from rebill_so_far()`);
+    return { line, ...charge, left: Number(left!.price) };
+  };
+  await markup(0);
+  const plain = await spend('sms', 1, 100);
+  expect(await next()).toEqual({ line: 100, cost: 100, price: 100, left: 0 });
+  await markup(10_000);
+  await all('select wallet_return($1, $2)', ['sms', plain]);
+  const double = await spend('ai', 1, 100);
+  expect(await next()).toEqual({ line: 100, cost: 0, price: 100, left: 0 });
+  await markup(0);
+  await all('select wallet_return($1, $2)', ['ai', double]);
+  await spend('ai', 1, 200);
+  expect(await next()).toEqual({ line: null, cost: 0, price: 0, left: 0 }); // worth nothing together: both wait
+  await spend('ai', 1, 1000);
+  expect(await next()).toEqual({ line: 1000, cost: 1100, price: 1000, left: 0 });
+});
+
+it('rounds each usage row before summing so a later refund reverses its exact price', async () => {
+  await as(home, sql`update rebillings set next_markup_bp = 2500`);
+  await bill();
+  const a = await spend('sms', 1, 1);
+  await spend('sms', 1, 1);
+  await age();
+  expect((await bill())!.items[1]?.unitPaise).toBe(2);
+  await all('select wallet_return($1, $2)', ['sms', a]);
+  await age();
+  const [left] = await as<{ price: string }>(home, sql`select price from rebill_so_far()`);
+  expect(Number(left!.price)).toBe(-1);
+});
+
 it('keeps the bill in rupees', async () => {
   const err = await as(home, sql`update retainers set currency = 'USD' where id = ${retainer}`).then(() => null, (e: { cause?: { code?: string } }) => e.cause?.code);
   expect(err).toBe('C2B02');
@@ -141,8 +178,8 @@ it('is written by the agency’s people only, within its limits', async () => {
     expect(await code('update rebillings set next_markup_bp = $1', [bp])).toBe('23514');
     expect(await code('update credit_ledger set markup_bp = $1', [bp])).toBe('23514');
   }
-  expect(await code('update rebill_charges set cost_paise = -1')).toBe('23514');
-  expect(await code('update rebill_charges set price_paise = cost_paise - 1')).toBe('23514');
+  expect(await code('update rebill_charges set cost_paise = 1, price_paise = 0')).toBe('23514');
+  expect(await code('update rebill_charges set price_paise = -1')).toBe('23514');
   expect(await code('update rebillings set account_id = workspace_id')).toBe('23514');
   // A retainer or invoice of another workspace is none of this one's.
   const [charge] = await all<{ invoice_id: string }>('select invoice_id from rebill_charges limit 1');

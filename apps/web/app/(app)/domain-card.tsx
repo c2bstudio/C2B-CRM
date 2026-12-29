@@ -64,7 +64,8 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
       if (now !== undefined && JSON.stringify(now) !== JSON.stringify(domain)) { setError(null); onChange(now); }
     } finally { changing.current = false; setBusy(false); setAsking(false); }
   }
-  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand')
+  // Ends by itself: the card looks again only after an answer.
+  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand', { signal: AbortSignal.timeout(10_000) })
     .then((r) => (kind === 'site' ? r.domain : kind === 'mail' ? r.mail : r.app) ?? null);
   useUnloadWarning(!domain && !off && (host.trim() !== '' || mailbox !== 'hello'));
   function add(e: FormEvent) {

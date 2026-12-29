@@ -35,14 +35,15 @@ create table rebill_charges (
   -- No foreign key: the client can leave the agency, what it was charged stays.
   account_id   uuid not null,
   day          date not null,
-  -- What the usage cost the agency, and the price it was put on the invoice at.
-  cost_paise   bigint not null check (cost_paise >= 0),
+  -- What the usage cost the agency, and the price it was put on the invoice at. Less what was given back, which may have had
+  -- another markup: the cost can be above the price, or below zero.
+  cost_paise   bigint not null,
   price_paise  bigint not null,
   -- When the agency was told it is overdue.
   told_at      timestamptz,
   created_at   timestamptz not null default now(),
   primary key (workspace_id, invoice_id),
-  constraint ck_rebill_charges_price check (price_paise >= cost_paise),
+  constraint ck_rebill_charges_price check (price_paise > 0 or (price_paise = 0 and cost_paise = 0)),
   constraint fk_rebill_charges_invoice foreign key (workspace_id, invoice_id) references invoices (workspace_id, id) on delete restrict,
   constraint fk_rebill_charges_rebilling foreign key (workspace_id, retainer_id) references rebillings (workspace_id, retainer_id) on delete restrict
 );
@@ -52,7 +53,8 @@ create index idx_rebill_charges_untold on rebill_charges (day) where told_at is 
 create index idx_credit_ledger_workspace on credit_ledger (agency_id, workspace_id, created_at);
 
 -- Each use carries the markup of its moment, so it does not matter on which bill it ends up. Null: nobody is billed for it.
-alter table credit_ledger add column markup_bp integer check (markup_bp >= 0 and markup_bp <= 100000);
+alter table credit_ledger add column markup_bp integer;
+alter table credit_ledger add constraint credit_ledger_markup_bp_check check (markup_bp >= 0 and markup_bp <= 100000) not valid;
 create function rebill_mark() returns trigger
   language plpgsql volatile security definer
   set search_path = public, pg_temp
@@ -94,12 +96,12 @@ create function rebill_usage(p_workspace uuid, p_account uuid, p_from timestampt
   as $$
     with by_kind as (
       select case when l.reason = 'returned' then split_part(l.ref, ':', 1) else l.reason end as kind, -sum(l.delta_paise)::bigint as cost,
-        -sum(l.delta_paise * (10000 + l.markup_bp)::numeric) as price,
+        -sum(round(l.delta_paise * (10000 + l.markup_bp)::numeric / 10000)) as price,
         sum(case when l.delta_paise < 0 then l.quantity else -l.quantity end) as n
       from credit_ledger l where l.agency_id = (select w.agency_id from workspaces w where w.id = p_workspace) and l.workspace_id = p_account
         and l.created_at >= p_from and l.created_at < p_to and l.markup_bp is not null
       group by 1
-    ) select coalesce(sum(k.cost), 0)::bigint, coalesce(round(sum(k.price) / 10000), 0)::bigint, coalesce(string_agg(format('%s %s', k.n,
+    ) select coalesce(sum(k.cost), 0)::bigint, coalesce(sum(k.price), 0)::bigint, coalesce(string_agg(format('%s %s', k.n,
         case k.kind when 'whatsapp' then 'WhatsApp' when 'sms' then 'SMS' when 'email' then 'email' else 'assistant' end), ', ' order by k.kind desc) filter (where k.n > 0), '')
       from by_kind k
   $$;
@@ -232,9 +234,9 @@ begin
     select * into b from rebillings x where x.workspace_id = r.workspace_id and x.retainer_id = r.id and x.ended_at is null for update;
     if b.retainer_id is not null and r.currency = 'INR' and not exists (select from invoices i where i.workspace_id = r.workspace_id and i.retainer_id = r.id and i.retainer_day = r.next_on) then
       select u.cost, u.price, u.said into used, worth, said from rebill_usage(b.workspace_id, b.account_id, b.usage_from, upto) u;
-      -- More given back than used: left for the next bill.
-      if used <= 0 or worth < used then used := 0; end if;
-      if used > 0 then
+      -- Nothing to charge, or more given back than used: left for the next bill.
+      if worth <= 0 then used := 0; end if;
+      if worth > 0 then
         price := worth;
         tax := (price * (r.items -> 0 ->> 'taxRateBp')::bigint + 5000) / 10000;
         r.items := r.items || jsonb_strip_nulls(jsonb_build_object('description', format('Usage, %s to %s: %s',
@@ -273,7 +275,7 @@ begin
     end if;
     if b.retainer_id is not null then
       -- A new markup counts for what is used from here on. What was used before and is not on this bill keeps the old one.
-      update rebillings x set usage_from = case when used > 0 then upto else x.usage_from end, markup_bp = coalesce(x.next_markup_bp, x.markup_bp), next_markup_bp = null
+      update rebillings x set usage_from = case when worth > 0 then upto else x.usage_from end, markup_bp = coalesce(x.next_markup_bp, x.markup_bp), next_markup_bp = null
         where x.workspace_id = b.workspace_id and x.retainer_id = b.retainer_id;
     end if;
     update retainers t set next_n = r.next_n + 1, failed_at = null, revision = t.revision + 1,

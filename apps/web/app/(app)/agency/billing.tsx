@@ -69,7 +69,7 @@ export function ClientBilling({ accounts, home }: { accounts: AgencyAccount[]; h
                     {r.status === 'active' && ` · next bill ${shown(r.nextOn)}`}
                   </p>
                   <p className="text-sm text-muted-foreground">
-                    {r.usage.costPaise ? <>Used since the last bill: {r.usage.about}. Costs you {rupees(r.usage.costPaise)}, billed at {rupees(r.usage.pricePaise)}.</> : 'No paid usage since the last bill.'}
+                    {r.usage.pricePaise ? <>Used since the last bill: {r.usage.about}. Costs you {rupees(r.usage.costPaise)}, billed at {rupees(r.usage.pricePaise)}.</> : 'No paid usage since the last bill.'}
                   </p>
                 </div>
                 <div className="flex flex-wrap gap-2">
