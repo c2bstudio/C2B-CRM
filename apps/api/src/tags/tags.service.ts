@@ -1,10 +1,12 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, eq, inArray, isNull, newId, sql, tags, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, asc, eq, inArray, isNull, newId, sql, tags, type Db, type Tx } from '@c2b/db';
 import { MAX_TAGS, type ApplyTagsInput, type ApplyTagsResult, type CreateTagInput, type CustomEntity, type Tag, type TagColour, type UpdateTagInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { LINK_SQL, LINKS } from './tag-links.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** Live records carrying the tag, for one record type (names spelled out: Drizzle leaves columns unqualified here). */
 const uses = (entity: CustomEntity) => {
@@ -20,7 +22,6 @@ type Row = { id: string; name: string; colour: string; createdAt: Date; updatedA
 const toTag = ({ contact, company, lead, ...r }: Row): Tag => ({
   ...r, colour: r.colour as TagColour, uses: { contact, company, lead }, createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString(),
 });
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Tag not found' } });
 const nameTaken = () => new ConflictException({ error: { code: 'name_taken', message: 'A tag with this name already exists' } });
 
 /**
@@ -29,11 +30,13 @@ const nameTaken = () => new ConflictException({ error: { code: 'name_taken', mes
  * merge and delete tags (migration 0030).
  */
 @Injectable()
-export class TagsService {
+export class TagsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Every tag, by name: at most MAX_TAGS, so one request fills a picker. */
   async list(ctx: AuthContext): Promise<Tag[]> {
@@ -78,7 +81,7 @@ export class TagsService {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('tags:' || app_workspace_id()::text, 0))`);
       try {
         const [row] = await tx.update(tags).set(set).where(eq(tags.id, id)).returning({ id: tags.id });
-        if (!row) throw notFound();
+        if (!row) throw notFound('Tag');
       } catch (err) {
         if (pgCode(err) === '23505') throw nameTaken();
         throw err;
@@ -93,7 +96,7 @@ export class TagsService {
     assertCan(ctx.role, 'workspace.update');
     await this.inTenant(ctx, async (tx) => {
       const [row] = await tx.delete(tags).where(eq(tags.id, id)).returning({ id: tags.id });
-      if (!row) throw notFound();
+      if (!row) throw notFound('Tag');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'tag.deleted', meta, { type: 'tag', id });
     });
   }
@@ -108,7 +111,7 @@ export class TagsService {
     return this.inTenant(ctx, async (tx) => {
       // Row locks hold off new links to either tag (their key checks wait) until the merge commits.
       const found = await tx.select({ id: tags.id }).from(tags).where(inArray(tags.id, [id, into])).orderBy(asc(tags.id)).for('update');
-      if (found.length !== 2) throw notFound();
+      if (found.length !== 2) throw notFound('Tag');
       for (const { links } of Object.values(LINKS)) {
         await tx.execute(sql`insert into ${links} (workspace_id, ${sql.identifier(links.recordId.name)}, tag_id)
           select workspace_id, ${sql.identifier(links.recordId.name)}, ${into}::uuid from ${links} where ${links.tagId} = ${id}
@@ -116,7 +119,7 @@ export class TagsService {
       }
       // Nothing deleted (the role changed meanwhile, say): the copied links roll back with the error.
       const [gone] = await tx.delete(tags).where(eq(tags.id, id)).returning({ id: tags.id });
-      if (!gone) throw notFound();
+      if (!gone) throw notFound('Tag');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'tag.merged', meta, { type: 'tag', id: into, diff: { from: id } });
       return this.read(tx, into);
     });
@@ -173,11 +176,7 @@ export class TagsService {
 
   private async read(tx: Tx, id: string): Promise<Tag> {
     const [row] = await tx.select(columns).from(tags).where(eq(tags.id, id));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Tag');
     return toTag(row);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

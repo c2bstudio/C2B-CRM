@@ -1,19 +1,21 @@
-import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, desc, eq, invoices, isNull, rebillCharges, rebillings, retainers, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { Inject, Injectable } from '@nestjs/common';
+import { and, contacts, desc, eq, invoices, isNull, rebillCharges, rebillings, retainers, sql, type Db } from '@c2b/db';
 import type { Rebilling, RebillingReport, RebillingReportQuery, StartRebillingInput, UpdateRebillingInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { RetainersService } from '../retainers/retainers.service.js';
 import { AgencyService } from './agency.service.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
 
 /** What an agency charges its clients: a retainer in the open workspace plus their usage with a markup (migration 0065). */
 @Injectable()
-export class RebillingService {
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly agency: AgencyService, private readonly retainers: RetainersService) {}
+export class RebillingService extends TenantService {
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService, private readonly agency: AgencyService, private readonly retainers: RetainersService) {
+    super(db);
+  }
 
   async list(ctx: AuthContext): Promise<Rebilling[]> {
     assertCan(ctx.role, 'retainers.read');
@@ -47,10 +49,10 @@ export class RebillingService {
       await this.agency.mine(tx, ctx.userId);
       const { retainer } = await this.retainers.createIn(tx, ctx, input.retainer, meta);
       const [row] = rows<{ said: string }>(await tx.execute(sql`select rebill_start(${retainer.id}::uuid, ${input.accountId}::uuid, ${input.markupBp}::int) as said`));
-      if (row!.said === 'itself') throw refused('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
-      if (row!.said === 'taken') throw refused('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
-      if (row!.said === 'other') throw refused('id_taken', 'This was started already with another client or markup. Reload the page to see it.');
-      if (row!.said === 'too_many_items') throw refused('too_many_items', 'Remove one line item to leave room for the usage line.');
+      if (row!.said === 'itself') throw conflict('itself', 'This is the workspace the bills are made in. Pick a client’s workspace.');
+      if (row!.said === 'taken') throw conflict('already_billed', 'This client is billed already. Change that one, or delete its retainer first.');
+      if (row!.said === 'other') throw conflict('id_taken', 'This was started already with another client or markup. Reload the page to see it.');
+      if (row!.said === 'too_many_items') throw conflict('too_many_items', 'Remove one line item to leave room for the usage line.');
       if (row!.said !== 'done' && row!.said !== 'again') throw notFound('Workspace');
       // Also for a retainer that was there before: what is new is that a client is billed by it.
       const created = row!.said === 'done';
@@ -68,7 +70,7 @@ export class RebillingService {
       const [had] = await tx.select({ bp: sql<number>`coalesce(${rebillings.nextMarkupBp}, ${rebillings.markupBp})` }).from(rebillings).where(live).for('update');
       if (!had) throw notFound('Client billing');
       if (had.bp === markupBp) return; // a save whose answer was lost
-      if (had.bp !== wasBp) throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      if (had.bp !== wasBp) throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await tx.update(rebillings).set({ nextMarkupBp: sql`nullif(${markupBp}::int, markup_bp)` }).where(live);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'client_billing.updated', meta, { type: 'retainer', id: retainerId, diff: { fields: ['markup'] } });
     });
@@ -104,9 +106,5 @@ export class RebillingService {
         }).sort((a, b) => b.chargedPaise - a.chargedPaise || a.accountId.localeCompare(b.accountId)),
       };
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

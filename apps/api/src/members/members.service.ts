@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { hash } from '@node-rs/argon2';
 import {
-  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, plainName, sql, users, workspaces, withoutTenant, withTenant, type Db, type Tx,
+  and, asc, enterWorkspace, eq, invitations, isNull, memberships, newId, plainName, sql, users, workspaces, withoutTenant, type Db, type Tx,
 } from '@c2b/db';
 import type { CreatedInvitation, Invitation, InvitationPreview, Member, Role } from '@c2b/schemas';
 import { linkBelongs, webOrigin } from '../brand/host.js';
@@ -12,18 +12,22 @@ import { ARGON, AuthService, pgCode, rows, sha256, type AuthContext, type Issued
 import { EmailService } from '../email/email.service.js';
 import { assertCan, can } from '../permissions.js';
 import { callsOut, callsOver } from '../public-api/calls-out.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 const INVITE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const forbidden = (message = 'Your role does not allow this') => new ForbiddenException({ error: { code: 'forbidden', message } });
 
 @Injectable()
-export class MembersService {
+export class MembersService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly email: EmailService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   // Members -------------------------------------------------------------------
 
@@ -184,7 +188,7 @@ export class MembersService {
     assertCan(ctx.role, 'invitations.manage');
     await this.inTenant(ctx, async (tx) => {
       const gone = await tx.delete(invitations).where(and(eq(invitations.id, id), isNull(invitations.acceptedAt))).returning({ id: invitations.id });
-      if (!gone.length) throw new NotFoundException({ error: { code: 'not_found', message: 'Invitation not found' } });
+      if (!gone.length) throw notFound('Invitation');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invitation.revoked', meta, { type: 'invitation', id });
     });
   }
@@ -246,10 +250,6 @@ export class MembersService {
     return { status: r.status, workspaceId: r.workspaceId, role: r.role };
   }
 
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
-  }
-
   private async memberRole(tx: Tx, userId: string): Promise<Role> {
     const [m] = await tx.select({ role: memberships.role }).from(memberships).where(eq(memberships.userId, userId));
     if (!m) throw this.memberNotFound();
@@ -262,7 +262,7 @@ export class MembersService {
   }
 
   private memberNotFound(): NotFoundException {
-    return new NotFoundException({ error: { code: 'not_found', message: 'Member not found' } });
+    return notFound('Member');
   }
 
   /** Turns the database's "keep an owner" refusal into a clear 400. */

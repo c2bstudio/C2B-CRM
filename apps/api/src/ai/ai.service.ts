@@ -1,15 +1,16 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { aiSettings, aiSetup, AiTrouble, askAi, sql, withTenant, type AiQuestion, type Db, type Tx } from '@c2b/db';
+import { BadRequestException, Inject, Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import { aiSettings, aiSetup, AiTrouble, askAi, sql, type AiQuestion, type Db, type Tx } from '@c2b/db';
 import { aiQuote, aiScore, type AiAnswer, type AiSettings, type AskAiInput, type ChangeAiInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
 /** An answer has one price, so what is read for it has a limit. */
 const MAX_CHARS = 12_000;
 const REST = 2 * 60_000;
-const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const sorry = (code: string, message: string) => new ServiceUnavailableException({ error: { code, message } });
 /** 'ai_down', 'ai_no_answer' (money back) and 'ai_spent' say that the question is over. After the others the same id may be asked again. */
 const down = () => sorry('ai_down', 'The assistant does not answer right now. You were not charged. Try again in a few minutes.');
@@ -50,11 +51,13 @@ const SCORE = {
 
 /** Drafts, summaries, lead scores and proposal items (migrations 0063 and 0070). Nothing it says is sent or saved by itself. */
 @Injectable()
-export class AiService {
+export class AiService extends TenantService {
   private readonly setup = aiSetup();
   private readonly log = new Logger('AiService');
   private restUntil = 0;
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get on(): boolean {
     return this.setup !== null;
@@ -71,14 +74,14 @@ export class AiService {
 
   async save(ctx: AuthContext, { was, ...input }: ChangeAiInput, meta: RequestMeta): Promise<AiSettings> {
     assertCan(ctx.role, 'ai.manage');
-    if (input.enabled && !this.on) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
+    if (input.enabled && !this.on) throw conflict('ai_not_set_up', 'The assistant is not set up on this server yet.');
     await this.inTenant(ctx, async (tx) => {
       // Named columns only: the role may not write the rest, not even as defaults.
       await tx.execute(sql`insert into ai_settings (workspace_id, enabled, monthly_limit) values (${ctx.workspaceId}, false, 200) on conflict (workspace_id) do nothing`);
       const [had] = await tx.select({ enabled: aiSettings.enabled, monthlyLimit: aiSettings.monthlyLimit }).from(aiSettings).for('update');
       const is = (s: typeof was) => had!.enabled === s.enabled && had!.monthlyLimit === s.monthlyLimit;
       if (is(input)) return; // a save whose answer was lost
-      if (!is(was)) throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      if (!is(was)) throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       const verb = had!.enabled === input.enabled ? 'ai.settings_changed' : input.enabled ? 'ai.turned_on' : 'ai.turned_off';
       await tx.update(aiSettings).set(input);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, verb, meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: [...(had!.enabled !== input.enabled ? ['enabled'] : []), ...(had!.monthlyLimit !== input.monthlyLimit ? ['monthly_limit'] : [])] } });
@@ -89,14 +92,14 @@ export class AiService {
   async ask(ctx: AuthContext, input: AskAiInput): Promise<AiAnswer> {
     assertCan(ctx.role, 'ai.use');
     const { setup } = this;
-    if (!setup) throw refuse('ai_not_set_up', 'The assistant is not set up on this server yet.');
+    if (!setup) throw conflict('ai_not_set_up', 'The assistant is not set up on this server yet.');
     if (Date.now() < this.restUntil) throw resting();
     const { attempt, charge, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number; charge: string }> => {
       const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary')
         : input.kind === 'quote' ? { brief: input.brief, ...await this.quote(tx, input.aboutId) } : await this.record(tx, input.about, input.aboutId);
       const [r] = rows<{ said: string; attempt: number; charge: string }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
       const why = WHY[r!.said];
-      if (why) throw refuse(...why);
+      if (why) throw conflict(...why);
       return { attempt: r!.attempt, charge: r!.charge, task: TASK[input.kind], data: input.kind === 'draft' && input.hint ? { hint: input.hint, ...data } : data, ...(input.kind === 'score' && { schema: SCORE }), ...(input.kind === 'quote' && { schema: QUOTE }) };
     });
     // Outside the transaction: an answer takes seconds.
@@ -130,7 +133,7 @@ export class AiService {
   private async conversation(tx: Tx, id: string, notes: boolean): Promise<object> {
     const [c] = rows<{ customer: string | null; channel: string; subject: string | null; business: string }>(await tx.execute(sql`select c.name as customer, c.channel, c.subject, w.name as business
       from conversations c join workspaces w on w.id = c.workspace_id where c.id = ${id}`));
-    if (!c) throw new NotFoundException({ error: { code: 'not_found', message: 'Conversation not found' } });
+    if (!c) throw notFound('Conversation');
     return fit({ ...c }, { messages: await this.messages(tx, sql`m.conversation_id = ${id} ${notes ? sql`` : sql`and m.direction <> 'note'`}`, 40) });
   }
 
@@ -138,7 +141,7 @@ export class AiService {
   private async quote(tx: Tx, id: string): Promise<object> {
     const [q] = rows<{ title: string; currency: string; status: string; client: string | null; business: string }>(await tx.execute(sql`select q.title, q.currency, q.status, c.name as client, w.name as business
       from quotes q join workspaces w on w.id = q.workspace_id left join contacts c on c.workspace_id = q.workspace_id and c.id = q.contact_id and c.deleted_at is null where q.id = ${id} and q.deleted_at is null`));
-    if (!q) throw new NotFoundException({ error: { code: 'not_found', message: 'Proposal not found' } });
+    if (!q) throw notFound('Proposal');
     const { status, ...head } = q;
     if (status !== 'draft') throw new BadRequestException({ error: { code: 'quote_sent', message: 'Move the proposal back to draft first' } });
     const earlierItems = rows<object>(await tx.execute(sql`select q.sent_at::date as date, left(i ->> 'description', 300) as description, (i ->> 'qty')::numeric::float8 as qty, (i ->> 'unitPaise')::numeric::float8 / 100 as price, (i ->> 'taxRateBp')::numeric::float8 / 100 as "taxPercent"
@@ -155,7 +158,7 @@ export class AiService {
           from leads l where l.id = ${id} and l.deleted_at is null`
       : sql`select c.name, o.name as company, c.source, c.custom, c.email is not null as "hasEmail", c.phone is not null as "hasPhone", c.created_at as since, now() as today
           from contacts c left join companies o on o.workspace_id = c.workspace_id and o.id = c.company_id and o.deleted_at is null where c.id = ${id} and c.deleted_at is null`));
-    if (!r) throw new NotFoundException({ error: { code: 'not_found', message: `${lead ? 'Lead' : 'Contact'} not found` } });
+    if (!r) throw notFound(lead ? 'Lead' : 'Contact');
     const own = sql.identifier(lead ? 'lead_id' : 'contact_id');
     const list = async (q: ReturnType<typeof sql>) => rows<object>(await tx.execute(q));
     const notes = await list(sql`select n.occurred_at as at, n.kind, left(n.body, 1000) as text from notes n where n.${own} = ${id} and n.deleted_at is null order by n.occurred_at desc limit 15`);
@@ -171,9 +174,6 @@ export class AiService {
       from messages m where ${where} order by m.created_at desc, m.id desc limit ${limit}`));
   }
 
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
-  }
 }
 
 /** Leaves out the oldest entries of the longest list until it is short enough. */

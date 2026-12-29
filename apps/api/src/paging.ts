@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { and, companies, contacts, eq, isNull, memberships, projects, sql, type Tx } from '@c2b/db';
+import { and, companies, contacts, eq, isNull, memberships, projects, sql, type SQLWrapper, type Tx } from '@c2b/db';
 
 // Shared by the contacts and companies lists.
 export { likeLiteral } from '@c2b/db';
@@ -12,6 +12,8 @@ export { likeLiteral } from '@c2b/db';
  * and skip or repeat rows) and the session's time zone does not matter.
  */
 export const encodeCursor = (createdAt: string, id: string) => Buffer.from(JSON.stringify([createdAt, id])).toString('base64url');
+/** The time of a row as the cursor carries it. Name the column with its table inside a subquery. */
+export const cursorAt = (column: SQLWrapper) => sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
 /** Postgres's text form of a timestamptz in UTC, e.g. 2026-12-06 18:21:14.305123+00. */
 const PG_TIMESTAMP = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})(\.\d{1,6})?\+00$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

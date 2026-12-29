@@ -1,20 +1,21 @@
-import { BadRequestException, ConflictException, ForbiddenException, Injectable, Inject, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { and, apiKeys, desc, eq, isNull, memberships, newId, sql, webhookDeliveries, webhookKey, webhooks, webhookSecret, withTenant, type Db, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, Inject, UnauthorizedException } from '@nestjs/common';
+import { and, apiKeys, desc, eq, isNull, memberships, newId, sql, webhookDeliveries, webhookKey, webhooks, webhookSecret, type Db, type Tx } from '@c2b/db';
 import {
   WEBHOOK_EVENTS, type CreateWebhookInput, type IssuedWebhook, type ListDeliveriesQuery, type UpdateWebhookInput, type Webhook, type WebhookDelivery, type WebhookDeliveryPage, type WebhookEvent,
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
 import { callsOver } from './calls-out.js';
+import { cursorAt, bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** Zapier and n8n make one for each automation that starts here. */
 const MAX_WEBHOOKS = 100;
 /** The most secrets that sign at once, however often a new one is made in a day. */
 const MAX_SECRETS = 5;
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used for something else' } });
-const notFound = (what = 'Webhook') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 
 const columns = {
   id: webhooks.id, url: webhooks.url, events: webhooks.events, active: webhooks.active, revision: webhooks.revision,
@@ -30,14 +31,16 @@ const deliveryColumns = {
   id: webhookDeliveries.id, eventId: webhookDeliveries.eventId, event: webhookDeliveries.event, status: webhookDeliveries.status, attempts: webhookDeliveries.attempts,
   lastStatus: webhookDeliveries.lastStatus, lastError: webhookDeliveries.lastError, sentTo: webhookDeliveries.sentTo, data: webhookDeliveries.data, nextAt: webhookDeliveries.nextAt,
   sentAt: webhookDeliveries.sentAt, createdAt: webhookDeliveries.createdAt,
-  at: sql<string>`to_char(${webhookDeliveries.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`,
+  at: cursorAt(webhookDeliveries.createdAt),
 };
 
 @Injectable()
-export class WebhooksService {
+export class WebhooksService extends TenantService {
   /** Read at the start, so a missing key stops the API then and not at someone's first webhook. */
   private readonly key = webhookKey();
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   async list(ctx: AuthContext): Promise<Webhook[]> {
     assertCan(ctx.role, 'api.manage');
@@ -75,7 +78,7 @@ export class WebhooksService {
     const saved = await this.inTenant(ctx, async (tx) => {
       await this.hold(tx, ctx);
       const [now] = await tx.select({ ...columns, version: webhooks.secretVersion, apiKeyId: webhooks.apiKeyId, oldest: sql<number | null>`case when ${webhooks.oldSecretUntil} > now() then ${webhooks.oldSecretVersion} end` }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt))).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Webhook');
       // What it hears now counts too: a new address would send that to someone who may not read it.
       this.mayHear(ctx, [...(now.events as WebhookEvent[]), ...(input.events ?? [])]);
       // Revoking a key must end everything it set in motion, so it does not touch what another key or a person answers for.
@@ -109,7 +112,7 @@ export class WebhooksService {
     await this.inTenant(ctx, async (tx) => {
       await this.hold(tx, ctx);
       const [now] = await tx.select({ events: webhooks.events, apiKeyId: webhooks.apiKeyId }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt))).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Webhook');
       // What a key may not change it may not end either.
       this.mayHear(ctx, now.events as WebhookEvent[]);
       this.mustOwn(ctx, now.apiKeyId);
@@ -142,7 +145,7 @@ export class WebhooksService {
     const after = q.cursor ? decodeCursor(q.cursor) : null;
     return this.inTenant(ctx, async (tx) => {
       const [hook] = await tx.select({ id: webhooks.id }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt)));
-      if (!hook) throw notFound();
+      if (!hook) throw notFound('Webhook');
       const found = await tx.select(deliveryColumns).from(webhookDeliveries)
         .where(and(eq(webhookDeliveries.webhookId, id), after ? sql`(${webhookDeliveries.createdAt}, ${webhookDeliveries.id}) < (${after[0]}::timestamptz, ${after[1]}::uuid)` : undefined))
         .orderBy(desc(webhookDeliveries.createdAt), desc(webhookDeliveries.id)).limit(q.limit + 1);
@@ -200,7 +203,7 @@ export class WebhooksService {
   /** Locks it; answers its revision. */
   private async live(tx: Tx, id: string): Promise<number> {
     const [hook] = await tx.select({ active: webhooks.active, revision: webhooks.revision }).from(webhooks).where(and(eq(webhooks.id, id), isNull(webhooks.deletedAt))).for('update');
-    if (!hook) throw notFound();
+    if (!hook) throw notFound('Webhook');
     if (!hook.active) throw new BadRequestException({ error: { code: 'webhook_off', message: 'Turn the webhook on first' } });
     return hook.revision;
   }
@@ -210,9 +213,5 @@ export class WebhooksService {
       ...d, event: d.event as WebhookDelivery['event'], data: d.data as Record<string, unknown>,
       nextAt: d.status === 'pending' ? d.nextAt.toISOString() : null, sentAt: d.sentAt?.toISOString() ?? null, createdAt: d.createdAt.toISOString(),
     };
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

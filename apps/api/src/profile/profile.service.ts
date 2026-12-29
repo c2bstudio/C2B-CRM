@@ -1,9 +1,11 @@
 import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
-import { and, eq, ne, sessions, sql, users, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, eq, ne, sessions, sql, users, type Db, type Tx } from '@c2b/db';
 import type { ChangePasswordInput, Profile, UpdateProfileInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { ARGON, AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 const columns = {
   id: users.id, email: users.email, name: users.name, jobTitle: users.jobTitle, phone: users.phone,
@@ -16,11 +18,13 @@ const toProfile = (r: Omit<Profile, 'createdAt'> & { createdAt: Date }): Profile
  * profile; row-level security (users_update_self) limits writes to that row.
  */
 @Injectable()
-export class ProfileService {
+export class ProfileService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async get(ctx: AuthContext): Promise<Profile> {
     return this.inTenant(ctx, async (tx) => toProfile(await this.read(tx, ctx.userId)));
@@ -68,10 +72,6 @@ export class ProfileService {
   }
 
   private gone(): NotFoundException {
-    return new NotFoundException({ error: { code: 'not_found', message: 'Account not found' } });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+    return notFound('Account');
   }
 }

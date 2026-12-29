@@ -1,13 +1,14 @@
-import { ConflictException, HttpException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq, inArray, isNull, notifications, sql, tasks, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { ConflictException, HttpException, Inject, Injectable } from '@nestjs/common';
+import { and, eq, inArray, isNull, notifications, sql, tasks, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateTaskInput, ListTasksQuery, Notification, NotificationList, ReadNotificationsInput, Task, TaskBucket, TaskCounts, TaskEntity, TaskPage, UpdateTaskInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor, lockOwner } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Task not found' } });
-const recordNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Record not found' } });
+const recordNotFound = () => notFound('Record');
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'Use a new id for this task' } });
 
 /** Each record type a task can be about: its table, the column holding its name and the task's own column for it. */
@@ -55,11 +56,13 @@ const toTask = (r: Row): Task => ({
 
 /** Tasks, their reminders' notifications, and every due time on the reader's own clock. */
 @Injectable()
-export class TasksService {
+export class TasksService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Open tasks soonest first, or done ones latest first, a page at a time. */
   async list(ctx: AuthContext, q: ListTasksQuery): Promise<TaskPage> {
@@ -125,7 +128,7 @@ export class TasksService {
       if (input.assigneeId) await lockOwner(tx, input.assigneeId);
       const [now] = await tx.select({ doneAt: tasks.doneAt, assigneeId: tasks.assigneeId, dueOn: tasks.dueOn, dueAt: tasks.dueAt, revision: tasks.revision }).from(tasks)
         .where(and(eq(tasks.id, id), isNull(tasks.deletedAt))).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Task');
       const { expectedRevision, ...changes } = input;
       // Ticking off what is ticked off already: a retry, or someone was first. Nothing to change.
       if (Object.keys(changes).length === 1 && input.done === (now.doneAt !== null)) return this.one(tx, ctx.userId, id);
@@ -157,7 +160,7 @@ export class TasksService {
     assertCan(ctx.role, 'tasks.write');
     await this.inTenant(ctx, async (tx) => {
       const [gone] = await tx.update(tasks).set({ deletedAt: new Date() }).where(and(eq(tasks.id, id), isNull(tasks.deletedAt))).returning({ id: tasks.id });
-      if (!gone) throw notFound();
+      if (!gone) throw notFound('Task');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'task.deleted', meta, { type: 'task', id });
     });
   }
@@ -221,7 +224,7 @@ export class TasksService {
 
   private async one(tx: Tx, userId: string, id: string): Promise<Task> {
     const [row] = await this.read(tx, userId, sql`t.id = ${id}`, dueKey, sql`t.id`, 1);
-    if (!row) throw notFound();
+    if (!row) throw notFound('Task');
     return toTask(row);
   }
 
@@ -247,9 +250,6 @@ export class TasksService {
     if (!live) throw recordNotFound();
   }
 
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
-  }
 }
 
 const inIds = (ids: string[]) => sql`t.id in (${sql.join(ids.map((id) => sql`${id}::uuid`), sql`, `)})`;

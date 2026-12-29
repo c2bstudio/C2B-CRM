@@ -1,7 +1,7 @@
-import { BadGatewayException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import {
   and, billingCharges, billingKeys, creditLedger, desc, eq, gatewayId, gatewayPlanId, inArray, newId, ne, noteSale, plans, razorpayCall, razorpaySays, razorpaySigned, sql, subscriptions, syncRefund, syncSubscription, syncTopUp,
-  wallets, walletTopUps, withTenant, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
+  wallets, walletTopUps, withoutTenant, workspaces, type Db, type Run, type SQL, type Tx,
 } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals, type BillingChargePage, type BillingListQuery, type BillingOverview, type BillingPeriod, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
@@ -9,14 +9,15 @@ import {
 } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
-import { decodeCursor, encodeCursor } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
 const PAGE = 30;
-const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const notYours = () => new ForbiddenException({ error: { code: 'forbidden', message: 'Only an owner of the account can do this' } });
 const noAnswer = () => new BadGatewayException({ error: { code: 'razorpay_unreachable', message: 'Razorpay did not answer. Try again in a minute.' } });
-const refused = () => refuse('refused', 'Razorpay did not accept this. Try again, and write to support if it happens again.');
-const idTaken = () => refuse('id_taken', 'This was already started. Reload to see it.');
+const refused = () => conflict('refused', 'Razorpay did not accept this. Try again, and write to support if it happens again.');
+const idTaken = () => conflict('id_taken', 'This was already started. Reload to see it.');
 const rowsOf = <T>(res: unknown): T[] => (res as { rows: T[] }).rows;
 /** Ten years of periods: long enough not to end by itself. */
 const COUNT: Record<BillingPeriod, number> = { monthly: 120, yearly: 10 };
@@ -34,13 +35,15 @@ interface BillingEvent { event?: unknown; payload?: Record<string, { entity?: Re
 
 /** What customers pay us: plans through Razorpay subscriptions, and the usage wallet. Whatever Razorpay tells us is read back from it. */
 @Injectable()
-export class BillingService {
+export class BillingService extends TenantService {
   /** Read at the start, so half-set keys stop the API then. Null while billing is not set up. */
   private readonly keys = billingKeys();
   /** Tests answer for Razorpay. */
   fetcher: typeof fetch = (...args) => fetch(...args);
   private readonly run: Run = (fn) => withoutTenant(this.db, fn);
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get on(): boolean {
     return this.keys !== null;
@@ -87,12 +90,12 @@ export class BillingService {
     const { now, all } = await this.asOwner(ctx, async (tx, agencyId) => ({ now: (await this.live(tx, agencyId)).find((s) => s.status !== 'made'), all: await tx.select().from(plans) }));
     const [to, from] = [input.plan, now?.plan].map((k) => all.find((p) => p.key === k));
     const price = (p: typeof to, period: BillingPeriod) => (period === 'yearly' ? p!.yearlyPaise : p!.monthlyPaise);
-    if (now && now.plan === input.plan && now.period === input.period && !now.ends && !now.nextPlan) throw refuse('same_plan', 'You are on this plan already');
-    if (now?.status === 'past_due') throw refuse('past_due', 'Your last payment did not go through. Settle it first, then change the plan.');
-    if (now ? (['id', 'plan', 'period', 'ends', 'nextPlan', 'nextPeriod'] as const).some((k) => now[k] !== input.seen?.[k]) : input.seen) throw refuse('stale', 'Your plan was changed since you opened this. Look at it, then choose again.');
+    if (now && now.plan === input.plan && now.period === input.period && !now.ends && !now.nextPlan) throw conflict('same_plan', 'You are on this plan already');
+    if (now?.status === 'past_due') throw conflict('past_due', 'Your last payment did not go through. Settle it first, then change the plan.');
+    if (now ? (['id', 'plan', 'period', 'ends', 'nextPlan', 'nextPeriod'] as const).some((k) => now[k] !== input.seen?.[k]) : input.seen) throw conflict('stale', 'Your plan was changed since you opened this. Look at it, then choose again.');
     const up = !now || to!.position > from!.position || (to!.position === from!.position && now.period === 'monthly' && input.period === 'yearly');
     // A new subscription is charged at once, so it may only cut a paid period short for a larger plan.
-    if (now?.ends && !up && now.currentEnd && now.currentEnd > new Date()) throw refuse('ends_first', 'You have paid for your present plan until it ends. Choose this one after that, or a larger one now.');
+    if (now?.ends && !up && now.currentEnd && now.currentEnd > new Date()) throw conflict('ends_first', 'You have paid for your present plan until it ends. Choose this one after that, or a larger one now.');
     const planId = await this.planId(input.plan, input.period, price(to, input.period));
 
     // One that was told to stop cannot be changed any more; a new one takes its place.
@@ -119,7 +122,7 @@ export class BillingService {
       if (said.status !== 400) throw noAnswer();
       // UPI and bank mandates cannot be changed. Any other refusal (a change still under way) must not lead to a second subscription.
       if (!/payment mode is/i.test(razorpaySays(said))) throw refused();
-      if (!up) throw refuse('cannot_change', `Razorpay cannot move this subscription to a smaller plan. Cancel it, and choose ${input.plan} when it has ended.`);
+      if (!up) throw conflict('cannot_change', `Razorpay cannot move this subscription to a smaller plan. Cancel it, and choose ${input.plan} when it has ended.`);
     }
     return this.start(ctx, input, planId, meta);
   }
@@ -154,7 +157,7 @@ export class BillingService {
       return { ...s, gatewayId: s.gatewayId };
     };
     const s = await find();
-    if (s.status !== status) throw refuse('stale', 'This plan was paid or changed meanwhile. Look at it again before you cancel it.');
+    if (s.status !== status) throw conflict('stale', 'This plan was paid or changed meanwhile. Look at it again before you cancel it.');
     if (s.ends) return;
     const later = s.status === 'active';
     const said = await this.call('POST', `subscriptions/${s.gatewayId}/cancel`, { cancel_at_cycle_end: later });
@@ -206,7 +209,7 @@ export class BillingService {
     await this.asOwner(ctx, async (tx, agencyId) => {
       const [r] = rowsOf<{ said: string }>(await tx.execute(sql`select wallet_limits(${input.capPaise}, ${input.lowPaise}, ${was.capPaise}, ${was.lowPaise}) as said`));
       if (r!.said === 'refused') throw notYours();
-      if (r!.said === 'stale') throw new ConflictException({ error: { code: 'stale', message: 'Someone changed this since you opened it. Reload to see the latest.' } });
+      if (r!.said === 'stale') throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'billing.wallet_limits_changed', meta, { type: 'agency', id: agencyId, diff: { fields: Object.keys(input) } });
     });
     return this.overview(ctx);
@@ -214,7 +217,7 @@ export class BillingService {
 
   async ledger(ctx: AuthContext, query: BillingListQuery): Promise<LedgerPage> {
     return this.asOwner(ctx, async (tx, agencyId) => {
-      const at = sql<string>`to_char(${creditLedger.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
+      const at = cursorAt(creditLedger.createdAt);
       const found = await tx.select({
         id: creditLedger.id, reason: creditLedger.reason, quantity: creditLedger.quantity, deltaPaise: creditLedger.deltaPaise, balanceAfterPaise: creditLedger.balanceAfterPaise,
         // Of the workspaces the agency has now; row-level security shows only the open one, so names come through agency_accounts().
@@ -229,7 +232,7 @@ export class BillingService {
 
   async charges(ctx: AuthContext, query: BillingListQuery): Promise<BillingChargePage> {
     return this.asOwner(ctx, async (tx, agencyId) => {
-      const at = sql<string>`to_char(${billingCharges.paidAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
+      const at = cursorAt(billingCharges.paidAt);
       const found = await tx.select({
         id: billingCharges.id, fy: billingCharges.fy, seq: billingCharges.seq, about: billingCharges.about, currency: billingCharges.currency, amountPaise: billingCharges.amountPaise,
         refundedPaise: billingCharges.refundedPaise, paidAt: billingCharges.paidAt, at,
@@ -243,7 +246,7 @@ export class BillingService {
   /** Our invoice for one payment. Prices include GST, so with a GSTIN it is worked out of the amount. */
   async chargeDocument(ctx: AuthContext, id: string): Promise<PrintDocument> {
     const c = await this.asOwner(ctx, async (tx, agencyId) => (await tx.select().from(billingCharges).where(and(eq(billingCharges.id, id), eq(billingCharges.agencyId, agencyId))))[0]);
-    if (!c) throw new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
+    if (!c) throw notFound('Invoice');
     const gstin = c.seller.gstin ?? null;
     const taxRateBp = gstin && c.currency === 'INR' ? 1800 : 0;
     const items = [{ description: c.about, qty: 1, unitPaise: Math.round((c.amountPaise * 10_000) / (10_000 + taxRateBp)), taxRateBp, ...(taxRateBp && { hsn: '997331' }) }];
@@ -294,7 +297,7 @@ export class BillingService {
   }
 
   private need() {
-    if (!this.keys) throw refuse('not_set_up', 'Paid plans are not set up on this server');
+    if (!this.keys) throw conflict('not_set_up', 'Paid plans are not set up on this server');
     return this.keys;
   }
 
@@ -331,9 +334,6 @@ export class BillingService {
     });
   }
 
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
-  }
 }
 
 const chargeNumber = (fy: number, seq: number) => invoiceNumber(fy, seq).replace(/^INV/, 'C2B');

@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, ilike, inArray, invoices, isNotNull, isNull, newId, or, paymentLinks, paymentRefunds, payments, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, ForbiddenException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, desc, eq, ilike, inArray, invoices, isNotNull, isNull, newId, or, paymentLinks, paymentRefunds, payments, quotes, sql, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   invoiceNumber, quoteTotals,
   type CreateInvoiceInput, type Invoice, type InvoiceItem, type InvoicePage, type InvoiceStatus, type ListInvoicesQuery, type UpdateInvoiceInput,
@@ -8,9 +8,10 @@ import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { PaymentsService } from '../payments/payments.service.js';
 import { assertCan, can } from '../permissions.js';
-import { contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, contactNotFound, decodeCursor, idReused, encodeCursor, likeLiteral, lockContact, lockLiveProject, projectNotFound, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Invoice not found' } });
 class RefundUnconfirmed extends ConflictException {
   constructor() { super({ error: { code: 'refund_unconfirmed', message: 'Razorpay has not confirmed a refund that was written down here. Connect the Razorpay account it was made in, and void the invoice once the money has gone back.' } }); }
 }
@@ -54,12 +55,14 @@ const NUMBER_SEARCH = /^(?:inv[/\s-]*)?(?:(\d{2})-\d{2}[/\s-]*)?0*(\d{1,9})$/i;
 
 /** Invoices use the contact permissions, as proposals do. */
 @Injectable()
-export class InvoicesService {
+export class InvoicesService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
     private readonly payments: PaymentsService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, query: ListInvoicesQuery): Promise<InvoicePage> {
     assertCan(ctx.role, 'contacts.read');
@@ -82,7 +85,7 @@ export class InvoicesService {
       where.push(sql`(${invoices.createdAt}, ${invoices.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
     const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${invoices.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      tx.select({ ...columns, at: cursorAt(invoices.createdAt) })
         .from(invoices)
         .where(and(...where))
         .orderBy(desc(invoices.createdAt), desc(invoices.id))
@@ -99,7 +102,7 @@ export class InvoicesService {
     assertCan(ctx.role, 'contacts.read');
     const [row] = await this.inTenant(ctx, (tx) =>
       tx.select(columns).from(invoices).where(and(eq(invoices.id, id), isNull(invoices.deletedAt))));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Invoice');
     return toInvoice(row);
   }
 
@@ -203,7 +206,7 @@ export class InvoicesService {
     const change = () => this.inTenant(ctx, async (tx) => {
       const [current] = await tx.select(columns).from(invoices)
         .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
-      if (!current) throw notFound();
+      if (!current) throw notFound('Invoice');
       const from = current.status as InvoiceStatus;
       const to = changes.status ?? from;
       const { expectedRevision, expectedUpdatedAt, ...edits } = changes;
@@ -295,7 +298,7 @@ export class InvoicesService {
         return;
       }
       const [exists] = await tx.select({ status: invoices.status, deletedAt: invoices.deletedAt }).from(invoices).where(eq(invoices.id, id));
-      if (!exists) throw notFound();
+      if (!exists) throw notFound('Invoice');
       if (!exists.deletedAt) {
         throw new ConflictException({ error: { code: 'invoice_issued', message: 'An issued invoice cannot be deleted. Void it instead.' } });
       }
@@ -314,10 +317,6 @@ export class InvoicesService {
       throw new ConflictException({ error: { code: 'invoice_numbers_full', message: `This financial year already has ${MAX_INVOICES_A_YEAR.toLocaleString('en-IN')} invoices, the most a GST number can hold. Contact support.` } });
     }
     return { fy: Number(fy), seq: Number(next) };
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   private async replay(tx: Tx, id: string, hash: Buffer): Promise<Invoice | null> {

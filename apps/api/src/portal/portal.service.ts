@@ -17,6 +17,8 @@ import { FilesService } from '../files/files.service.js';
 import { base32Encode, matchTotp, newTotpSecret, openSecret, otpauthUrl, sealSecret } from '../mfa/totp.js';
 import { linkBelongs, webOrigin } from '../brand/host.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
 /** No token: the password is set, but signing in still needs a code. */
@@ -28,7 +30,6 @@ const newToken = () => randomBytes(32).toString('base64url');
 const invalid = () => new UnauthorizedException({ error: { code: 'invalid_credentials', message: 'Email or password is incorrect' } });
 const wrongCode = () => new UnauthorizedException({ error: { code: 'mfa_invalid', message: 'That code is not valid. Check the time on your phone and try again.' } });
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was already used. Ask for a new one.' } });
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const proposalNumber = (n: number) => `P-${String(n).padStart(4, '0')}`;
 const iso = (d: string | Date | null) => d && new Date(d).toISOString();
 const LIST = 100;
@@ -42,14 +43,16 @@ const toAccess = (u: { email: string; passwordSetAt: Date | null; linkExpiresAt:
 
 /** Client sign-in, what a client sees, and the team's side of giving them access. */
 @Injectable()
-export class PortalService {
+export class PortalService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly email: EmailService,
     private readonly files: FilesService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   // For the client ------------------------------------------------------------
   async signIn(input: PortalSignInInput): Promise<PortalSession> {
@@ -333,9 +336,5 @@ export class PortalService {
 
   private asClient<T>(ctx: PortalContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.portalUserId, role: 'portal', portalSession: ctx.session }, fn);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

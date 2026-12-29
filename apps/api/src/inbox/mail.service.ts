@@ -1,6 +1,6 @@
 import { randomInt } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, conversations, eq, googleAccounts, isNull, mailAddresses, messages, savedReplies, sql, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, conversations, eq, googleAccounts, isNull, mailAddresses, messages, savedReplies, sql, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { MAX_SAVED_REPLIES, type ComposeEmailInput, type Conversation, type CreateSavedReplyInput, type MailSettings, type SavedReply, type UpdateSavedReplyInput } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -10,21 +10,24 @@ import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
 import { checkFiles, clean, InboxService, team } from './inbox.service.js';
 import { LiveHub } from './live.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Saved answer not found' } });
 const nameTaken = () => new ConflictException({ error: { code: 'name_taken', message: 'There is a saved answer with that name' } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
 const LETTERS = 'abcdefghjkmnpqrstuvwxyz23456789';
 const replyColumns = { id: savedReplies.id, name: savedReplies.name, body: savedReplies.body, revision: savedReplies.revision };
 /** One that was not deleted. */
 const kept = (id: string) => and(eq(savedReplies.id, id), isNull(savedReplies.deletedAt));
-const stale = () => new ConflictException({ error: { code: 'stale', message: 'Someone changed this answer since you opened it' } });
+const stale = () => conflict('stale', 'Someone changed this answer since you opened it');
 
 /** Email in the inbox: the workspace's address, new emails, and saved answers. */
 @Injectable()
-export class MailService {
-  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService, private readonly email: EmailService,
-    private readonly inbox: InboxService, private readonly live: LiveHub) {}
+export class MailService extends TenantService {
+  constructor(@Inject(DB) db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService, private readonly email: EmailService,
+    private readonly inbox: InboxService, private readonly live: LiveHub) {
+    super(db);
+  }
 
   /** Whether this server takes mail for workspaces. */
   get on(): boolean {
@@ -144,7 +147,7 @@ export class MailService {
     return this.inTenant(ctx, async (tx) => {
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('saved_replies:' || app_workspace_id()::text, 0))`);
       const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(kept(id)).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Saved answer');
       if (now.revision !== expectedRevision) throw stale();
       const [saved] = await this.unique(() => tx.transaction((sp) => sp.update(savedReplies).set({ ...input, revision: expectedRevision + 1 }).where(eq(savedReplies.id, id)).returning(replyColumns)));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.updated', meta, { type: 'saved_reply', id, diff: { fields: Object.keys(input) } });
@@ -156,7 +159,7 @@ export class MailService {
     assertCan(ctx.role, 'inbox.write');
     await this.inTenant(ctx, async (tx) => {
       const [now] = await tx.select({ revision: savedReplies.revision }).from(savedReplies).where(kept(id)).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Saved answer');
       if (now.revision !== expectedRevision) throw stale();
       await tx.update(savedReplies).set({ deletedAt: new Date(), revision: expectedRevision + 1 }).where(eq(savedReplies.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'saved_reply.deleted', meta, { type: 'saved_reply', id });
@@ -177,8 +180,5 @@ export class MailService {
   /** The person's own, if we may use it: row-level security shows them no other. */
   private async mailbox(tx: Tx): Promise<{ id: string; email: string } | undefined> {
     return (await tx.select({ id: googleAccounts.id, email: googleAccounts.email }).from(googleAccounts).where(and(eq(googleAccounts.mail, true), eq(googleAccounts.broken, false))))[0];
-  }
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,9 +1,11 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { asc, customFields, eq, newId, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { asc, customFields, eq, newId, sql, type Db } from '@c2b/db';
 import type { CreateCustomFieldInput, CustomEntity, CustomField, CustomType, UpdateCustomFieldInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** Per entity, archived ones included: enough for any real form, small enough to render. */
 const MAX_FIELDS = 50;
@@ -17,7 +19,6 @@ const toField = ({ archivedAt, ...r }: Row): CustomField => ({
   ...r, entity: r.entity as CustomEntity, type: r.type as CustomType, options: r.options as string[],
   archived: archivedAt !== null, createdAt: r.createdAt.toISOString(),
 });
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Field not found' } });
 const badOptions = () => new BadRequestException({ error: { code: 'invalid_input', message: 'options: Only a dropdown has options, and it needs at least one' } });
 
 /**
@@ -26,11 +27,13 @@ const badOptions = () => new BadRequestException({ error: { code: 'invalid_input
  * keep their meaning; its key and type never change.
  */
 @Injectable()
-export class CustomFieldsService {
+export class CustomFieldsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, entity?: CustomEntity): Promise<CustomField[]> {
     assertCan(ctx.role, 'contacts.read');
@@ -74,7 +77,7 @@ export class CustomFieldsService {
       // Waits for record saves checking values against the old definition (see checkCustom).
       await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('custom_fields:' || app_workspace_id()::text, 0))`);
       const [current] = await tx.select(columns).from(customFields).where(eq(customFields.id, id)).for('update');
-      if (!current) throw notFound();
+      if (!current) throw notFound('Field');
       const set: Partial<typeof customFields.$inferInsert> = {};
       if (input.label !== undefined) set.label = input.label;
       if (input.position !== undefined) set.position = input.position;
@@ -90,9 +93,5 @@ export class CustomFieldsService {
         { type: 'custom_field', id, diff: { fields: Object.keys(input) } });
       return toField(row!);
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

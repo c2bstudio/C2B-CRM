@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { and, apiKeys, desc, eq, isNull, memberships, sql, users, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import type { ApiKey, ApiScope, CreateApiKeyInput, IssuedApiKey, KeyAbout, Role } from '@c2b/schemas';
@@ -11,6 +11,8 @@ import { idReused } from '../paging.js';
 import { checkBadIntake, limitBadIntake, spendApiCall } from '../auth/rate-limit.js';
 import type { ApiAccess } from './api-scope.js';
 import { callsOut } from './calls-out.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** c2ba_ then 43 base64url characters (32 random bytes). */
 const SECRET = /^c2ba_[A-Za-z0-9_-]{43}$/;
@@ -28,8 +30,10 @@ const columns = {
 };
 
 @Injectable()
-export class ApiKeysService {
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+export class ApiKeysService extends TenantService {
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   /** Lets a request with a key in: as the key's person, with their role, only where the key's scopes reach. */
   /** Who and what a key works for: tools show it to say that they are connected. */
@@ -112,13 +116,10 @@ export class ApiKeysService {
 
   private async one(tx: Tx, id: string): Promise<ApiKey> {
     const [row] = await this.read(tx).where(eq(apiKeys.id, id));
-    if (!row) throw new NotFoundException({ error: { code: 'not_found', message: 'API key not found' } });
+    if (!row) throw notFound('API key');
     return toKey(row);
   }
 
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
-  }
 }
 
 const toKey = (r: { id: string; name: string; prefix: string; scopes: string[]; actsAs: string | null; createdAt: Date; lastUsedAt: Date | null; revokedAt: Date | null }): ApiKey => ({

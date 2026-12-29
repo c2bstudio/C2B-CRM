@@ -1,13 +1,14 @@
 import { randomBytes } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
-  asc, companies, contacts, customFields, deals, eq, leads, newId, pipelines, projects, sampleRecords, sql, stages, tags, tasks, withTenant, workflows, type Db, type Tx,
+  asc, companies, contacts, customFields, deals, eq, leads, newId, pipelines, projects, sampleRecords, sql, stages, tags, tasks, workflows, type Db, type Tx,
 } from '@c2b/db';
 import { MAX_TAGS, STARTERS, WORKFLOW_TEMPLATES, type Industry, type SetupContent, type SetupState, type Starter, type StarterResult } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
 
 /** As the custom fields, workflows and pipelines screens allow. */
 const MAX_FIELDS = 50;
@@ -17,11 +18,13 @@ const TABLES: Record<Entity, string> = { company: 'companies', contact: 'contact
 
 /** A new workspace's first steps: what is set up, starter sets, and sample data. */
 @Injectable()
-export class SetupService {
+export class SetupService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async state(ctx: AuthContext): Promise<SetupState> {
     assertCan(ctx.role, 'contacts.read');
@@ -143,9 +146,5 @@ export class SetupService {
       await tx.delete(sampleRecords).where(eq(sampleRecords.workspaceId, ctx.workspaceId));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'setup.sample_removed', meta, { type: 'workspace', id: ctx.workspaceId });
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

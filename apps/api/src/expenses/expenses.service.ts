@@ -1,12 +1,13 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, eq, expenses, isNull, projects, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { and, desc, eq, expenses, isNull, projects, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateExpenseInput, Expense, ExpenseCategory, ExpensePage, ListExpensesQuery, UpdateExpenseInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor, lockLiveProject } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Expense not found' } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This expense was already saved. Reload to see it.' } });
 
 const columns = {
@@ -16,11 +17,13 @@ const columns = {
 };
 
 @Injectable()
-export class ExpensesService {
+export class ExpensesService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Latest day first; the first page also carries the totals of everything that matches. */
   async list(ctx: AuthContext, q: ListExpensesQuery): Promise<ExpensePage> {
@@ -63,7 +66,7 @@ export class ExpensesService {
     const { expectedRevision, ...changes } = input;
     return this.inTenant(ctx, async (tx) => {
       const [now] = await tx.select().from(expenses).where(and(eq(expenses.id, id), isNull(expenses.deletedAt))).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Expense');
       if (now.revision !== expectedRevision) throw new ConflictException({ error: { code: 'stale', message: 'This expense changed since you opened it. Reload to see the latest.' } });
       if ((changes.gstPaise ?? now.gstPaise) > (changes.amountPaise ?? now.amountPaise)) {
         throw new BadRequestException({ error: { code: 'invalid_input', message: 'gstPaise: GST cannot be more than the amount paid' } });
@@ -79,7 +82,7 @@ export class ExpensesService {
     assertCan(ctx.role, 'expenses.write');
     await this.inTenant(ctx, async (tx) => {
       const [gone] = await tx.update(expenses).set({ deletedAt: new Date() }).where(and(eq(expenses.id, id), isNull(expenses.deletedAt))).returning({ id: expenses.id });
-      if (!gone) throw notFound();
+      if (!gone) throw notFound('Expense');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'expense.deleted', meta, { type: 'expense', id });
     });
   }
@@ -92,7 +95,7 @@ export class ExpensesService {
 
   private async one(tx: Tx, id: string): Promise<Expense> {
     const [row] = await this.read(tx, and(eq(expenses.id, id), isNull(expenses.deletedAt)), 1);
-    if (!row) throw notFound();
+    if (!row) throw notFound('Expense');
     return row;
   }
 
@@ -102,9 +105,5 @@ export class ExpensesService {
     if (!had) return false;
     if (had.deletedAt || !hash.equals(had.createHash)) throw idTaken();
     return true;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

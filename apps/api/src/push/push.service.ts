@@ -1,18 +1,21 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, newId, notInArray, pushKey, pushSubscriptions, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { and, desc, eq, newId, notInArray, pushKey, pushSubscriptions, sql, type Db } from '@c2b/db';
 import type { PushSetup, RemovePushInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
 
 /** Devices of one person; an older one makes way. */
 const MAX_DEVICES = 10;
 
 /** Which of a person's own browsers and phones to wake: for whoever may read their notices, which is every role. */
 @Injectable()
-export class PushService {
+export class PushService extends TenantService {
   private readonly key = pushKey();
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(@Inject(DB) db: Db) {
+    super(db);
+  }
 
   setup(ctx: AuthContext): PushSetup {
     assertCan(ctx.role, 'tasks.read');
@@ -34,9 +37,5 @@ export class PushService {
     assertCan(ctx.role, 'tasks.read');
     if (userId && userId.toLowerCase() !== ctx.userId) return;
     await this.inTenant(ctx, (tx) => tx.delete(pushSubscriptions).where(and(eq(pushSubscriptions.userId, ctx.userId), eq(pushSubscriptions.endpoint, endpoint))));
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

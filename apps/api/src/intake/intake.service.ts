@@ -1,11 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { Inject, Injectable, NotFoundException, UnauthorizedException, BadRequestException } from '@nestjs/common';
-import { and, desc, eq, intakeKeys, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { Inject, Injectable, UnauthorizedException, BadRequestException } from '@nestjs/common';
+import { and, desc, eq, intakeKeys, isNull, newId, sql, withoutTenant, type Db } from '@c2b/db';
 import { phone, type CreateIntakeKeyInput, type IntakeKey, type IntakeLeadInput, type IntakeReceipt, type IssuedIntakeKey, type LeadDetails } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { checkBadIntake, limitBadIntake, limitIntake } from '../auth/rate-limit.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** c2bi_ then 32 base64url characters (24 random bytes). */
 const SECRET = /^c2bi_[A-Za-z0-9_-]{32}$/;
@@ -15,7 +17,7 @@ export const SCORE = { Hot: 80, Warm: 50, Nurture: 20 } as const;
 const MAX_KEYS = 100;
 
 const badKey = () => new UnauthorizedException({ error: { code: 'invalid_intake_key', message: 'This intake key is not valid or was revoked' } });
-const keyNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Intake key not found' } });
+const keyNotFound = () => notFound('Intake key');
 
 const keyColumns = {
   id: intakeKeys.id, name: intakeKeys.name, prefix: intakeKeys.prefix,
@@ -55,11 +57,13 @@ export function leadParts(input: IntakeLeadInput) {
 }
 
 @Injectable()
-export class IntakeService {
+export class IntakeService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Writes the lead into the key's workspace. The request never names a workspace. */
   async receive(secret: string | undefined, input: IntakeLeadInput, meta: RequestMeta): Promise<{ receipt: IntakeReceipt }> {
@@ -127,9 +131,5 @@ export class IntakeService {
       if (!earlier) throw keyNotFound();
       return toKey(earlier);
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }
