@@ -56,12 +56,18 @@ ${env.NOTICE ? `<p class="notice">${escape(env.NOTICE)}</p>` : ''}
 
 const FRESH = 30_000;
 let last = null;
+let gen = 0;
 
 export default {
   async fetch(req, env) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return new Response('Method not allowed', { status: 405, headers: { allow: 'GET, HEAD' } });
     if (new URL(req.url).pathname !== '/') return new Response('Not found', { status: 404 });
-    if (!last || Date.now() - last.at > FRESH) last = { at: Date.now(), parts: await look(env) };
+    if (!last || Date.now() - last.at > FRESH) {
+      const mine = ++gen;
+      const at = Date.now();
+      const parts = await look(env);
+      if (!last || mine > last.gen) last = { gen: mine, at, parts };
+    }
     return new Response(page(last.parts, env, new Date(last.at)), {
       headers: {
         'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=30', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',

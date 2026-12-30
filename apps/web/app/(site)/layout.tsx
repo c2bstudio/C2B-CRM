@@ -12,7 +12,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
     <div className="flex min-h-dvh flex-col">
       <header className="border-b bg-card">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-4 py-3">
-          <Link href={brand.custom ? '/guide' : '/welcome'} className="text-lg font-semibold">{brand.name}</Link>
+          <Link href={brand.custom ? '/guide' : '/welcome'} className="min-w-0 max-w-full text-lg font-semibold [overflow-wrap:anywhere]">{brand.name}</Link>
           <nav aria-label="Website" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm font-medium">
             {!brand.custom && <Link href="/pricing" className={link}>Pricing</Link>}
             <Link href="/guide" className={link}>Help</Link>
@@ -24,7 +24,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
       <div className="flex-1">{children}</div>
       <footer className="border-t">
         <div className="mx-auto flex max-w-6xl flex-wrap justify-between gap-x-6 gap-y-3 px-4 py-8 text-sm text-muted-foreground">
-          <p>{brand.name}</p>
+          <p className="min-w-0 max-w-full [overflow-wrap:anywhere]">{brand.name}</p>
           <ul className="flex flex-wrap gap-x-5 gap-y-2">
             <li><Link href="/guide" className={link}>Help centre</Link></li>
             <li><Link href="/changelog" className={link}>What&apos;s new</Link></li>
