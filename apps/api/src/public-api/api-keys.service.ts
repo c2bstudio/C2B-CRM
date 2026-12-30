@@ -34,6 +34,7 @@ export class ApiKeysService {
   /** Lets a request with a key in: as the key's person, with their role, only where the key's scopes reach. */
   /** Who and what a key works for: tools show it to say that they are connected. */
   async about(ctx: AuthContext): Promise<KeyAbout> {
+    assertCan(ctx.role, 'api.self');
     if (!ctx.scopes) throw new ForbiddenException({ error: { code: 'not_a_key', message: 'Send an API key' } });
     return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, async (tx) => {
       const [row] = await tx.select({ workspaceId: workspaces.id, workspaceName: workspaces.name, person: users.name }).from(workspaces)

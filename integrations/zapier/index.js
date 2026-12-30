@@ -10,6 +10,25 @@ function newId() {
   b[8] = (b[8] & 0x3f) | 0x80;
   return b.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }
+// Keep one creation ID per logical action execution so replays hit the same record while separate executions stay distinct.
+const requestIds = new WeakMap();
+const executionIds = new Map();
+function createIdFor(bundle) {
+  const meta = bundle && bundle.meta;
+  const key = meta && (meta.requestId || meta.id || (meta.zap && meta.attemptId && `${meta.zap.id}:${meta.attemptId}`));
+  if (typeof key === 'string' && key) {
+    if (!executionIds.has(key)) {
+      if (executionIds.size >= 500) executionIds.delete(executionIds.keys().next().value);
+      executionIds.set(key, newId());
+    }
+    return executionIds.get(key);
+  }
+  if (bundle && typeof bundle === 'object') {
+    if (!requestIds.has(bundle)) requestIds.set(bundle, newId());
+    return requestIds.get(bundle);
+  }
+  return newId();
+}
 const call = async (z, bundle, method, path, more = {}) => (await z.request({ method, url: `${address(bundle)}${path}`, ...more })).data;
 const filled = (input) => Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== null && v !== ''));
 
@@ -69,7 +88,7 @@ const triggers = Object.fromEntries(Object.entries(EVENTS).map(([event, [noun, l
 triggers.stage_choices = {
   key: 'stage_choices', noun: 'Stage', display: { label: 'Stages', description: 'Stages to pick from.', hidden: true },
   operation: {
-    perform: async (z, bundle) => (await call(z, bundle, 'GET', '/v1/pipelines')).flatMap((p) => p.stages.map((s) => ({ id: `${p.id}/${s.id}`, name: `${p.name}: ${s.name}` }))),
+    perform: async (z, bundle) => (await call(z, bundle, 'GET', '/v1/pipelines')).flatMap((p) => p.stages.filter((s) => s.kind === 'open' && !s.archivedAt).map((s) => ({ id: `${p.id}/${s.id}`, name: `${p.name}: ${s.name}` }))),
     sample: { id: `${LEAD.id}/${LEAD.id}`, name: 'Sales: New' },
   },
 };
@@ -81,7 +100,7 @@ const person = [
 ];
 const create = (key, noun, path, inputFields, sample, body = filled) => ({
   key, noun, display: { label: `Create ${noun}`, description: `Adds a ${noun.toLowerCase()}.` },
-  operation: { inputFields, sample, perform: async (z, bundle) => call(z, bundle, 'POST', path, { body: { id: newId(), ...body(bundle.inputData) } }) },
+  operation: { inputFields, sample, perform: async (z, bundle) => call(z, bundle, 'POST', path, { body: { id: createIdFor(bundle), ...body(bundle.inputData) } }) },
 });
 const find = (key, noun, path, sample) => ({
   key, noun, display: { label: `Find ${noun}`, description: `Finds a ${noun.toLowerCase()} by name, email or phone.` },

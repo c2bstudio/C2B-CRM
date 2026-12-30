@@ -53,7 +53,7 @@ class C2bCrm {
     this.methods = {
       loadOptions: {
         async getStages() {
-          return (await request(this, 'GET', '/v1/pipelines')).flatMap((p) => p.stages.map((s) => ({ name: `${p.name}: ${s.name}`, value: `${p.id}/${s.id}` })));
+          return (await request(this, 'GET', '/v1/pipelines')).flatMap((p) => p.stages.filter((s) => s.kind === 'open' && !s.archivedAt).map((s) => ({ name: `${p.name}: ${s.name}`, value: `${p.id}/${s.id}` })));
         },
       },
     };
@@ -61,6 +61,10 @@ class C2bCrm {
 
   async execute() {
     const input = this.getInputData();
+    const kept = this.getContext('node');
+    const run = this.getExecutionId ? `${this.getExecutionId()}:${this.currentRunIndex ?? 0}` : `run:${this.currentRunIndex ?? 0}`;
+    // Scope IDs to this logical run so retries (including error items) keep them, while a new loop round starts fresh.
+    if (kept.run !== run) { kept.run = run; kept.ids = {}; }
     const out = [];
     for (let i = 0; i < input.length; i++) {
       try {
@@ -71,7 +75,7 @@ class C2bCrm {
         out.push({ json: { error: err.message }, pairedItem: { item: i } });
       }
     }
-    delete this.getContext('node').ids; // done: in a loop, the next round adds new records
+    if (!out.some((item) => item.json && item.json.error)) delete kept.ids;
     return [out];
   }
 }

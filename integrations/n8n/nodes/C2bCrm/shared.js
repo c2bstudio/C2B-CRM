@@ -17,7 +17,7 @@ async function request(context, method, path, { body, qs } = {}) {
   // The key goes along with every request. Only a CRM on the same computer does without https.
   if (!/^(https:\/\/|http:\/\/localhost(:\d+)?(\/|$))/.test(apiUrl.trim())) throw new Error('The API address starts with https://');
   try {
-    return await context.helpers.httpRequestWithAuthentication.call(context, 'c2bCrmApi', { method, url: `${apiUrl.trim().replace(/\/+$/, '')}${path}`, body, qs, json: true });
+    return await context.helpers.httpRequestWithAuthentication.call(context, 'c2bCrmApi', { method, url: `${apiUrl.trim().replace(/\/+$/, '')}${path}`, body, qs, json: true, disableFollowRedirect: true });
   } catch (err) {
     // n8n wraps what came back in an error of its own.
     const answer = (err.context && err.context.data) || (err.response && (err.response.data || err.response.body)) || {};
