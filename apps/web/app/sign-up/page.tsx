@@ -3,6 +3,7 @@
 import { useRouter } from 'next/navigation';
 import { signUpInput } from '@c2b/schemas';
 import { api } from '@/lib/api';
+import { forgetPartnerRef, partnerRef } from '@/lib/partner';
 import { AuthForm, AuthShell } from '../auth-form';
 
 export default function SignUpPage() {
@@ -14,7 +15,8 @@ export default function SignUpPage() {
         botCheck
         submitLabel="Create account"
         submit={async (body) => {
-          await api('/v1/auth/sign-up', { method: 'POST', body });
+          await api('/v1/auth/sign-up', { method: 'POST', body: { ...body, ref: partnerRef() } });
+          forgetPartnerRef();
           router.replace('/');
         }}
         fields={[
