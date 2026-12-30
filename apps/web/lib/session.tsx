@@ -4,6 +4,7 @@ import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Me } from '@c2b/schemas';
 import { api, ApiFailure, setShownWorkspace } from './api';
+import { noteSignedIn } from './signed-in';
 
 interface SessionValue { me: Me; refresh: () => Promise<void> }
 const SessionContext = createContext<SessionValue | null>(null);
@@ -18,14 +19,17 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
     try {
       const next = await api<Me>('/v1/auth/me');
       setShownWorkspace(next.workspace.id);
+      noteSignedIn(true);
       setMe(next);
       setError(null);
     } catch (err) {
       // Back to this page after signing in; the sign-in page accepts same-site paths only.
-      // Of the rest of the address only the workspace someone came for goes along: other things in it can be secret.
-      const asked = new URLSearchParams(window.location.search).get('workspace');
-      if (err instanceof ApiFailure && err.status === 401) router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname + (asked ? `?${new URLSearchParams({ workspace: asked })}` : ''))}`);
-      else setError('Could not reach the API. Is it running?');
+      if (err instanceof ApiFailure && err.status === 401) {
+        noteSignedIn(false);
+        // Of the rest of the address only the workspace someone came for goes along: other things in it can be secret.
+        const asked = new URLSearchParams(window.location.search).get('workspace');
+        router.replace(`/sign-in?next=${encodeURIComponent(window.location.pathname + (asked ? `?${new URLSearchParams({ workspace: asked })}` : ''))}`);
+      } else setError('Could not reach the API. Is it running?');
     }
   }, [router]);
 

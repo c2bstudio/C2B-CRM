@@ -23,6 +23,7 @@ import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { moveSession, useLeaveQuestion } from '@/lib/save';
 import { SessionProvider, useSession } from '@/lib/session';
+import { noteSignedIn } from '@/lib/signed-in';
 import { ApplyBrand } from './apply-brand';
 import { ConfirmEmail, PlanNotice } from './notices';
 import { dueText, taskHref } from './task-list';
@@ -384,6 +385,7 @@ function UserMenu() {
   async function signOut() {
     await turnOffPush(me.user.id).catch(() => {}); // this device is no longer mine
     await api('/v1/auth/sign-out', { method: 'POST' });
+    noteSignedIn(false);
     router.replace('/sign-in');
   }
   return (

@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from 'next/server';
 import { namedPage } from '@c2b/schemas';
+import { SIGNED_IN } from '@/lib/signed-in';
 import { API_SERVER, customHost, hostPage, OWN_ORIGIN } from '@/lib/host-page';
 
 /** All that a workspace's site domain shows: its public pages, and what those ask the API. */
@@ -10,6 +11,9 @@ const nothing = (status: 404 | 503) => new NextResponse(status === 404 ? 'Nothin
 /** Next.js wants a whole address here, and sends one on this server out as a bare path, so the visitor stays on the domain they asked. */
 const goTo = (location: string) => new NextResponse(null, { status: 307, headers: { location, 'cache-control': 'no-store' } });
 
+/** Pages that sell our own product. */
+const OURS_ONLY = /^\/(?:welcome|pricing|r|sitemap\.xml)(?:\/|$)/;
+
 /** Decides what each domain shows: our own everything, an agency's the app in its name, a workspace's only its public pages. */
 export async function proxy(req: NextRequest) {
   const headers = new Headers(req.headers);
@@ -17,15 +21,17 @@ export async function proxy(req: NextRequest) {
   headers.delete('x-crm-host');
   headers.delete('x-crm-page');
   const pass = () => NextResponse.next({ request: { headers } });
-  if (!OWN_ORIGIN) return pass();
-
   const { pathname, search } = req.nextUrl;
+  // Whoever has not signed in on this device meets the website; the app is at the same address.
+  const atHome = () => (pathname === '/' && !req.cookies.has(SIGNED_IN) ? NextResponse.rewrite(new URL('/welcome', req.url), { request: { headers } }) : pass());
+  if (!OWN_ORIGIN) return atHome();
+
   const page = namedPage(pathname);
   const host = customHost(req.headers.get('host'));
 
   if (!host) {
     if (page) headers.set('x-crm-page', page);
-    return pass();
+    return atHome();
   }
 
   if (page === undefined) return nothing(404);
@@ -44,6 +50,7 @@ export async function proxy(req: NextRequest) {
   }
   // Someone signing up there would get a workspace of ours, not of the agency.
   if (pathname === '/sign-up') return goTo(new URL('/sign-in', req.url).href);
+  if (OURS_ONLY.test(pathname)) return nothing(404);
   if (pathname === '/f/bot-check') return nothing(404);
   if (pathname.startsWith('/api/v1/')) return NextResponse.rewrite(new URL(pathname.slice(4) + search, API_SERVER), { request: { headers } });
   return pass();

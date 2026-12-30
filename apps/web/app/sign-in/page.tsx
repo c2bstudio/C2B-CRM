@@ -8,6 +8,7 @@ import { Button } from '@c2b/ui/button';
 import { api } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { pendingInvite } from '@/lib/pending-invite';
+import { noteSignedIn } from '@/lib/signed-in';
 import { useBrand } from '../brand-provider';
 import { AuthForm, AuthShell } from '../auth-form';
 
@@ -25,6 +26,7 @@ function SignIn() {
   const invite = params.get('invite') ? pendingInvite.peek() ?? undefined : undefined;
   const [challenge, setChallenge] = useState<string | null>(null);
   const done = (res: SessionIssued) => {
+    noteSignedIn(true);
     if (!res.invite) return router.replace(next);
     // Signed in as a different email, or the invitation could not be used:
     // the invite page (which still has the token) explains what happened.

@@ -1,15 +1,25 @@
 'use client';
 
-import { useRouter } from 'next/navigation';
-import { signUpInput } from '@c2b/schemas';
+import { useRouter, useSearchParams } from 'next/navigation';
+import { Suspense } from 'react';
+import { signUpInput, type PlanKey } from '@c2b/schemas';
 import { api } from '@/lib/api';
 import { forgetPartnerRef, partnerRef } from '@/lib/partner';
+import { PLAN_NAME } from '@/lib/plans';
+import { noteSignedIn } from '@/lib/signed-in';
 import { AuthForm, AuthShell } from '../auth-form';
 
-export default function SignUpPage() {
+function SignUp() {
   const router = useRouter();
+  const params = useSearchParams();
+  // Picked on the pricing page.
+  const asked = params.get('plan');
+  const plan = asked && asked !== 'free' && Object.hasOwn(PLAN_NAME, asked) ? (asked as PlanKey) : null;
+  const period = params.get('period') === 'yearly' ? 'yearly' : 'monthly';
   return (
-    <AuthShell title="Create your workspace" intro="Free to start, with 14 days of the Growth plan to try. No card needed.">
+    <AuthShell title="Create your workspace" intro={plan
+      ? `You picked the ${PLAN_NAME[plan]} plan, paid ${period}. You can pay for it next, or try Growth for 14 days first.`
+      : 'Free to start, with 14 days of the Growth plan to try. No card needed.'}>
       <AuthForm
         schema={signUpInput}
         botCheck
@@ -17,7 +27,8 @@ export default function SignUpPage() {
         submit={async (body) => {
           await api('/v1/auth/sign-up', { method: 'POST', body: { ...body, ref: partnerRef() } });
           forgetPartnerRef();
-          router.replace('/');
+          noteSignedIn(true);
+          router.replace(plan ? `/settings/billing?plan=${plan}&period=${period}` : '/');
         }}
         fields={[
           { name: 'name', label: 'Your name', autoComplete: 'name' },
@@ -29,4 +40,8 @@ export default function SignUpPage() {
       />
     </AuthShell>
   );
+}
+
+export default function SignUpPage() {
+  return <Suspense><SignUp /></Suspense>;
 }
