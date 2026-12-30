@@ -114,6 +114,8 @@ it('only we credit by hand, pay and stop', async () => {
 
   expect(await code(call('PATCH', `/v1/partners/${id}`, { stopped: true }, us))).toBe('204');
   expect(await code(call('PATCH', `/v1/partners/${newId()}`, { stopped: true }, us))).toBe('404 not_found');
+  expect(await code(call('PATCH', '/v1/partners/not-a-uuid', { stopped: true }, us))).toBe('404 not_found');
+  expect(await code(call('POST', '/v1/partners/not-a-uuid/payouts', payout, us))).toBe('404 not_found');
   expect((await home()).me!.stoppedAt).not.toBeNull();
   await signUp('late', me!.code);
   expect((await call('GET', '/v1/partner/accounts')).json()).toHaveLength(1);

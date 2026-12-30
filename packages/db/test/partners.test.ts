@@ -206,4 +206,25 @@ it('nobody writes past the functions, and others see nothing', async () => {
   expect(await as(us, sql`select agency_id from partner_referrals`)).toEqual([]);
   expect(await as(partner, sql`select name from partner_accounts() where name = 'Shop'`)).toHaveLength(1);
   expect(await as(us, sql`select * from partner_accounts()`)).toEqual([]);
+
+  // Check constraints and composite foreign key refuse invalid rows.
+  const otherPartner = await seed('OtherP');
+  await all(`insert into partners (agency_id, code, created_by) values ($1, 'otherp01', $2)`, [otherPartner.agency, otherPartner.ownerId]);
+  await refused(all(`update partners set certified_name = 'Only name' where agency_id = $1`, [partner.agency]), /ck_partners_certified/);
+  await refused(all(`insert into partner_referrals (agency_id, partner_id, source) values ($1, $2, 'manual')`, [newId(), partner.agency]), /ck_partner_referrals_by|23503|23514/);
+  await refused(all(`insert into partner_payouts (id, partner_id, amount_paise, reference, created_by) values ($1, $2, 0, 'x', $3)`, [newId(), partner.agency, us.ownerId]), /partner_payouts_amount_paise_check/);
+  await refused(all(`insert into partner_entries (id, partner_id, agency_id, charge_id, kind, base_paise, rate_bp, amount_paise, payable_at) values ($1, $2, $3, $4, 'commission', 100, 1000, -1, now())`, [newId(), partner.agency, us.agency, newId()]), /ck_partner_entries_way/);
+  await refused(all(`insert into partner_entries (id, partner_id, agency_id, charge_id, kind, base_paise, rate_bp, amount_paise, payable_at) values ($1, $2, $3, $4, 'reversal', 0, 1000, 0, now())`, [newId(), partner.agency, us.agency, newId()]), /ck_partner_entries_way/);
+  const otherPayout = newId();
+  const [someCharge] = await all<{ charge_id: string }>('select charge_id from partner_entries limit 1');
+  await all(`insert into partner_payouts (id, partner_id, amount_paise, reference, created_by) values ($1, $2, 100, 'ref-other', $3)`, [otherPayout, otherPartner.agency, us.ownerId]);
+  await refused(all(`insert into partner_entries (id, partner_id, agency_id, charge_id, kind, base_paise, rate_bp, amount_paise, payable_at, payout_id) values ($1, $2, $3, $4, 'reversal', 100, 1000, -10, now(), $5)`, [newId(), partner.agency, us.agency, someCharge!.charge_id, otherPayout]), /fk_partner_entries_payout/);
+
+  // Viewer cannot call partner write functions.
+  const viewer = newId();
+  await all('insert into users (id, email, name) values ($1, $2, $3)', [viewer, 'viewer@partners-db.test', 'Viewer']);
+  await all("insert into memberships (id, workspace_id, user_id, role) values ($1, $2, $3, 'viewer')", [newId(), partner.workspaceId, viewer]);
+  const see = { ...partner, ownerId: viewer };
+  expect((await as<{ ok: boolean }>(see, sql`select partner_join('viewer01') as ok`))[0]!.ok).toBe(false);
+  expect((await as<{ ok: boolean }>(see, sql`select partner_stop(${partner.agency}::uuid, true) as ok`))[0]!.ok).toBe(false);
 });

@@ -17,11 +17,12 @@ import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatMoney } from '@/lib/money';
 import { percent, TIER_NAME } from '@/lib/partner';
 import { ranges } from '@/lib/periods';
-import { errorMessage, SavedNote, useSave } from '@/lib/save';
+import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 const rupees = (paise: number) => formatMoney(paise, 'INR');
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
+const csvDay = (iso: string) => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(iso));
 
 /** For the workspace that runs the product: who brings customers, and what they are owed. */
 export default function PartnersPage() {
@@ -29,6 +30,7 @@ export default function PartnersPage() {
   const [error, setError] = useState<string | null>(null);
   const [paying, setPaying] = useState<PartnerRow | null>(null);
   const [busy, setBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   /** Goes up with each payout, so the report reads again. */
   const [version, setVersion] = useState(0);
   const gen = useRef(0);
@@ -36,9 +38,9 @@ export default function PartnersPage() {
     const g = ++gen.current;
     try {
       const next = await api<PartnerRow[]>('/v1/partners');
-      if (g === gen.current) { setPartners(next); setError(null); setVersion((v) => v + 1); }
+      if (g === gen.current) { setPartners(next); setError(null); setRefreshing(false); setVersion((v) => v + 1); }
     } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
+      if (g === gen.current) { setError(errorMessage(err)); setRefreshing(true); }
     }
   }, []);
   useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
@@ -73,8 +75,8 @@ export default function PartnersPage() {
                       <p className="text-muted-foreground">{p.accounts === 1 ? '1 account' : `${p.accounts} accounts`}, {p.paying} paying · earned {rupees(p.earnedPaise)} · paid out {rupees(p.paidPaise)} · <span className="font-medium text-foreground">due {rupees(p.duePaise)}</span></p>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {p.duePaise > 0 && <Button size="sm" disabled={busy} aria-label={`Note a payout to ${p.name}`} onClick={() => setPaying(p)}>Note a payout</Button>}
-                      <Button size="sm" variant="ghost" disabled={busy} aria-label={`${p.stoppedAt ? 'Resume' : 'End'} the partnership with ${p.name}`} onClick={() => void stop(p)}>{p.stoppedAt ? 'Resume' : 'End'}</Button>
+                      {p.duePaise > 0 && <Button size="sm" disabled={busy || refreshing} aria-label={`Note a payout to ${p.name}`} onClick={() => setPaying(p)}>Note a payout</Button>}
+                      <Button size="sm" variant="ghost" disabled={busy || refreshing} aria-label={`${p.stoppedAt ? 'Resume' : 'End'} the partnership with ${p.name}`} onClick={() => void stop(p)}>{p.stoppedAt ? 'Resume' : 'End'}</Button>
                     </div>
                   </li>
                 ))}
@@ -83,22 +85,26 @@ export default function PartnersPage() {
           </CardContent>
         </Card>
       )}
-      {partners && <ByHand onDone={load} />}
-      {partners && <Report key={version} />}
-      {paying && <PayDialog partner={paying} onClose={() => setPaying(null)} onDone={() => { setPaying(null); void load(); }} />}
+      {partners && <ByHand writing={busy} onWriting={setBusy} onDone={load} />}
+      {partners && <Report version={version} />}
+      {paying && <PayDialog partner={paying} onClose={() => setPaying(null)} onDone={() => { setPaying(null); setRefreshing(true); void load(); }} />}
     </div>
   );
 }
 
-function ByHand({ onDone }: { onDone: () => Promise<void> }) {
+function ByHand({ writing, onWriting, onDone }: { writing: boolean; onWriting: (v: boolean) => void; onDone: () => Promise<void> }) {
   const [email, setEmail] = useState('');
   const [code, setCode] = useState('');
+  const [lastAction, setLastAction] = useState<'add' | 'remove' | null>(null);
   const add = useSave(partnerReferralInput);
   const remove = useSave(removePartnerReferralInput);
-  const busy = add.busy || remove.busy;
+  const busy = writing || add.busy || remove.busy;
+  const shownError = lastAction === 'remove' ? remove.error : lastAction === 'add' ? add.error : null;
   function credit(e: FormEvent) {
     e.preventDefault();
-    void add.run({ email, code }, async (body) => { await api('/v1/partners/referrals', { method: 'POST', body }); setEmail(''); setCode(''); await onDone(); });
+    setLastAction('add');
+    onWriting(true);
+    void add.run({ email, code }, async (body) => { await api('/v1/partners/referrals', { method: 'POST', body }); setEmail(''); setCode(''); await onDone(); }).finally(() => onWriting(false));
   }
   return (
     <Card>
@@ -109,12 +115,14 @@ function ByHand({ onDone }: { onDone: () => Promise<void> }) {
             <Field label="Email of the account’s owner" htmlFor="p-email"><Input id="p-email" type="email" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
             <Field label="Partner code" htmlFor="p-code"><Input id="p-code" autoComplete="off" maxLength={8} className="font-mono" value={code} onChange={(e) => setCode(e.target.value)} /></Field>
           </fieldset>
-          {(add.error ?? remove.error) && <p role="alert" className="text-sm text-destructive">{add.error ?? remove.error}</p>}
+          {shownError && <p role="alert" className="text-sm text-destructive">{shownError}</p>}
           <div className="flex flex-wrap items-center gap-2">
             <Button type="submit" disabled={busy}>{add.busy ? 'Saving…' : 'Credit the partner'}</Button>
             <Button type="button" variant="ghost" disabled={busy} onClick={() => {
               if (email && !confirm(`Take the account of ${email} back from its partner? Commissions that are not paid out go too.`)) return;
-              void remove.run({ email }, async (body) => { await api('/v1/partners/referrals/remove', { method: 'POST', body }); setEmail(''); await onDone(); });
+              setLastAction('remove');
+              onWriting(true);
+              void remove.run({ email }, async (body) => { await api('/v1/partners/referrals/remove', { method: 'POST', body }); setEmail(''); await onDone(); }).finally(() => onWriting(false));
             }}>Take it back</Button>
             <SavedNote show={add.done || remove.done} />
           </div>
@@ -124,12 +132,12 @@ function ByHand({ onDone }: { onDone: () => Promise<void> }) {
   );
 }
 
-function Report() {
+function Report({ version }: { version: number }) {
   const [presets] = useState(() => ranges(new Date()));
   const [preset, setPreset] = useState<keyof typeof presets>('fy');
   const [attempt, setAttempt] = useState(0);
   const [, from, to] = presets[preset];
-  const asked = `${from}/${to}/${attempt}`;
+  const asked = `${from}/${to}/${attempt}/${version}`;
   const [state, setState] = useState<{ asked: string; rows: PartnerPayoutRow[] | null; error: string | null }>({ asked: '', rows: null, error: null });
   useEffect(() => {
     let live = true;
@@ -156,7 +164,7 @@ function Report() {
               <TableBody>{rows.map((r) => <TableRow key={r.id}><TableCell>{day(r.paidAt)}</TableCell><TableCell className="min-w-32 whitespace-normal">{r.partner}</TableCell><TableCell>{r.gstin ?? ''}</TableCell><TableCell className="whitespace-normal break-all">{r.reference}</TableCell><TableCell className="text-right tabular-nums">{rupees(r.amountPaise)}</TableCell></TableRow>)}</TableBody>
             </Table>
             <Button size="sm" variant="outline" className="w-fit" onClick={() => downloadCsv(`partner-payouts-${from}-${to}.csv`, toCsv([['Date', 'Partner', 'GSTIN', 'Bank reference', 'Commissions', 'Amount (INR)'],
-              ...rows.map((r) => [r.paidAt.slice(0, 10), r.partner, r.gstin ?? '', r.reference, String(r.entries), (r.amountPaise / 100).toFixed(2)])]))}><Download /> Export</Button>
+              ...rows.map((r) => [csvDay(r.paidAt), r.partner, r.gstin ?? '', r.reference, String(r.entries), (r.amountPaise / 100).toFixed(2)])]))}><Download /> Export</Button>
           </>
         )}
       </CardContent>
@@ -168,8 +176,15 @@ function PayDialog({ partner: p, onClose, onDone }: { partner: PartnerRow; onClo
   const [id] = useState(uuidv7);
   const [reference, setReference] = useState('');
   const { error, busy, run } = useSave(partnerPayoutInput);
+  const dirty = reference.trim() !== '';
+  useUnloadWarning(dirty && !busy);
+  const close = () => {
+    if (busy) return;
+    if (dirty && !confirm('Discard the bank reference you typed?')) return;
+    onClose();
+  };
   return (
-    <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
+    <Dialog open onOpenChange={(o) => { if (!o) close(); }}>
       <DialogContent>
         <DialogHeader><DialogTitle>Payout to {p.name}</DialogTitle><DialogDescription>Transfer {rupees(p.duePaise)} at your bank first. This only notes it, and the partner sees it.</DialogDescription></DialogHeader>
         <form method="post" noValidate className="grid gap-4" onSubmit={(e) => {
@@ -179,7 +194,7 @@ function PayDialog({ partner: p, onClose, onDone }: { partner: PartnerRow; onClo
           <Field label="Bank reference (UTR)" htmlFor="p-ref"><Input id="p-ref" autoComplete="off" maxLength={100} disabled={busy} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Cancel</Button>
+            <Button type="button" variant="outline" disabled={busy} onClick={close}>Cancel</Button>
             <Button type="submit" disabled={busy}>{busy ? 'Saving…' : `Note ${rupees(p.duePaise)} as paid`}</Button>
           </DialogFooter>
         </form>

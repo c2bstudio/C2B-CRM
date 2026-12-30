@@ -1,17 +1,15 @@
 import { Body, Controller, Get, HttpCode, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import type { FastifyRequest } from 'fastify';
 import {
-  anyUuidParam, billingListQuery, partnerCourseInput, partnerPayoutInput, partnerReferralInput, rebillingReportQuery, removePartnerReferralInput, updatePartnerInput,
+  billingListQuery, partnerCourseInput, partnerPayoutInput, partnerReferralInput, rebillingReportQuery, removePartnerReferralInput, updatePartnerInput,
   type BillingListQuery, type PartnerAccount, type PartnerCourse, type PartnerCourseInput, type PartnerCourseResult, type PartnerEntryPage, type PartnerHome, type PartnerPayout, type PartnerPayoutInput,
   type PartnerPayoutRow, type PartnerReferralInput, type PartnerRow, type RebillingReportQuery, type RemovePartnerReferralInput, type UpdatePartnerInput,
 } from '@c2b/schemas';
-import { ZodPipe } from '../zod.pipe.js';
+import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { PartnersService } from './partners.service.js';
-
-const uuid = new ZodPipe(anyUuidParam);
 
 /** What an agency sees of the programme. */
 @Controller('v1/partner')
@@ -90,13 +88,13 @@ export class PartnersController {
   /** Notes a transfer that was made at the bank. */
   @Post(':id/payouts')
   @HttpCode(204)
-  pay(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(partnerPayoutInput)) body: PartnerPayoutInput, @Req() req: FastifyRequest): Promise<void> {
+  pay(@Auth() auth: AuthContext, @Param('id', IdPipe) id: string, @Body(new ZodPipe(partnerPayoutInput)) body: PartnerPayoutInput, @Req() req: FastifyRequest): Promise<void> {
     return this.partners.pay(auth, id, body, requestMeta(req));
   }
 
   @Patch(':id')
   @HttpCode(204)
-  stop(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(updatePartnerInput)) body: UpdatePartnerInput, @Req() req: FastifyRequest): Promise<void> {
+  stop(@Auth() auth: AuthContext, @Param('id', IdPipe) id: string, @Body(new ZodPipe(updatePartnerInput)) body: UpdatePartnerInput, @Req() req: FastifyRequest): Promise<void> {
     return this.partners.stop(auth, id, body.stopped, requestMeta(req));
   }
 }

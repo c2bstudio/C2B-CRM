@@ -2286,7 +2286,7 @@ export const partnerEntries = pgTable('partner_entries', {
   check('partner_entries_kind_check', sql`kind = any (array['commission', 'reversal'])`),
   check('partner_entries_base_paise_check', sql`base_paise > 0`),
   check('partner_entries_rate_bp_check', sql`rate_bp > 0 and rate_bp <= 5000`),
-  check('ck_partner_entries_way', sql`case kind when 'commission' then amount_paise > 0 else amount_paise < 0 end`),
+  check('ck_partner_entries_way', sql`case kind when 'commission' then amount_paise > 0 else amount_paise < 0 or (amount_paise = 0 and base_paise > 0) end`),
 ]);
 
 export const rebillings = pgTable('rebillings', {
