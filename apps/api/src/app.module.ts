@@ -59,6 +59,7 @@ import { TasksController } from './tasks/tasks.controller.js';
 import { TasksService } from './tasks/tasks.service.js';
 import { DocumentsController, SharedDocumentsController } from './documents/documents.controller.js';
 import { DocumentsService } from './documents/documents.service.js';
+import { PdfService } from './documents/pdf.service.js';
 import { FormsController, PublicFormsController } from './forms/forms.controller.js';
 import { FormsService } from './forms/forms.service.js';
 import { ReportsController } from './reports/reports.controller.js';
@@ -132,7 +133,7 @@ export class AppModule {
         QuotesService,
         InvoicesService,
         PaymentsService, BillingService,
-        DocumentsService, EmailService, FilesService,
+        DocumentsService, PdfService, EmailService, FilesService,
         FormsService,
         ReportsService,
         ProjectsService,

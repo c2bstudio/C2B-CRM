@@ -47,7 +47,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -1721,12 +1721,12 @@ export const WORKFLOW_FIELDS: Record<WorkflowSubject, Record<string, 'text' | 'n
 };
 /** The actions each kind of record can have done to it. Waits and conditions work for all. */
 export const WORKFLOW_ACTIONS = {
-  lead: ['send_email', 'create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  contact: ['send_email', 'create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
-  deal: ['send_email', 'create_task', 'assign_owner', 'tell_webhooks'],
-  quote: ['send_email', 'create_task', 'tell_webhooks'],
-  project: ['send_email', 'create_task', 'tell_webhooks'],
-  invoice: ['send_email', 'create_task', 'tell_webhooks'],
+  lead: ['send_email', 'send_whatsapp', 'create_task', 'set_status', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  contact: ['send_email', 'send_whatsapp', 'create_task', 'add_tag', 'assign_owner', 'tell_webhooks'],
+  deal: ['send_email', 'send_whatsapp', 'create_task', 'assign_owner', 'tell_webhooks'],
+  quote: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
+  project: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
+  invoice: ['send_email', 'send_whatsapp', 'create_task', 'tell_webhooks'],
 } as const satisfies Record<WorkflowSubject, readonly string[]>;
 export const MAX_WORKFLOW_STEPS = 30;
 
@@ -1747,6 +1747,10 @@ const simpleSteps = [
     id: stepId, kind: z.literal('send_email'),
     subject: z.string().check(z.trim(), z.minLength(1, 'Write a subject'), z.maxLength(150, 'Keep the subject under 150 characters'), z.regex(/^[^\r\n]*$/, 'Keep the subject on one line')),
     body: z.string().check(z.trim(), z.minLength(1, 'Write the email'), z.maxLength(5000, 'Keep the email under 5000 characters')),
+  }),
+  z.strictObject({
+    id: stepId, kind: z.literal('send_whatsapp'), templateId: z.uuid({ version: 'v7', error: 'Pick a WhatsApp template' }),
+    params: z.array(z.string().check(z.trim(), z.minLength(1, 'Fill in every blank of the template'), z.maxLength(500))).check(z.maxLength(20)),
   }),
   z.strictObject({ id: stepId, kind: z.literal('tell_webhooks') }),
 ] as const;
@@ -2553,11 +2557,16 @@ export interface RebillingReport { rows: RebillingReportRow[] }
 
 // Client portal ----------------------------------------------------------------------
 const portalToken = z.string().check(z.minLength(20, 'This link is incomplete'), z.maxLength(200));
+const totpCode = z.string().check(z.trim(), z.regex(/^\d{6}$/, 'Enter the 6-digit code from your app'));
 export const portalSignInInput = z.strictObject({
   workspaceId: z.uuid({ error: 'This address is incomplete' }), email,
   password: z.string().check(z.minLength(1, 'Enter your password'), z.maxLength(200)),
+  /** Asked for after the password, by those who turned two-factor sign-in on. */
+  code: z.optional(totpCode),
 });
 export type PortalSignInInput = z.infer<typeof portalSignInInput>;
+export const portalCodeInput = z.strictObject({ code: totpCode });
+export type PortalCodeInput = z.infer<typeof portalCodeInput>;
 export const portalLinkInput = z.strictObject({ token: portalToken });
 export type PortalLinkInput = z.infer<typeof portalLinkInput>;
 export const portalPasswordInput = z.strictObject({ token: portalToken, password });
@@ -2586,10 +2595,10 @@ export interface PortalFile { id: string; name: string; size: number; createdAt:
 export interface PortalProject { id: string; name: string; status: ProjectStatus; progress: number; startOn: string | null; dueOn: string | null; milestones: PortalMilestone[]; files: PortalFile[] }
 export interface PortalQuote { id: string; number: string; title: string; status: QuoteStatus; currency: string; totalPaise: number; validUntil: string | null; version: string }
 export interface PortalInvoice { id: string; number: string; title: string; status: 'sent' | 'paid' | 'void'; currency: string; totalPaise: number; dueOn: string | null }
-export interface PortalHome { workspaceId: string; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
+export interface PortalHome { workspaceId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
 
 /** Seen by the team: a contact's portal access, or null when never invited. */
-export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null }
+export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null; mfa: boolean }
 export interface IssuedPortalLink { access: PortalAccess; url: string; emailed: boolean }
 export interface ClientAnswer { id: string; signedAs: string; subject: string; answer: ClientAnswerKind; comment: string | null; /** About the work as it is now, not an earlier version. */ current: boolean; createdAt: string }
 

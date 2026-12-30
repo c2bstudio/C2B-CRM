@@ -6,7 +6,7 @@ export const TRIGGER: Record<WorkflowTriggerKind, string> = {
   invoice_overdue: 'An invoice goes past its due date',
 };
 export const STEP: Record<WorkflowStepInput['kind'], string> = {
-  wait: 'Wait', wait_until: 'Wait until a date', if: 'If / else', create_task: 'Add a task', set_status: 'Set the lead’s status', add_tag: 'Add a tag', assign_owner: 'Set the owner', send_email: 'Send an email', tell_webhooks: 'Tell your webhooks',
+  wait: 'Wait', wait_until: 'Wait until a date', if: 'If / else', create_task: 'Add a task', set_status: 'Set the lead’s status', add_tag: 'Add a tag', assign_owner: 'Set the owner', send_email: 'Send an email', send_whatsapp: 'Send a WhatsApp message', tell_webhooks: 'Tell your webhooks',
 };
 export const SUBJECT: Record<WorkflowSubject, { one: string; path: (id: string) => string; list: string }> = {
   lead: { one: 'lead', path: (id) => `/leads/${id}`, list: '/v1/leads' },

@@ -95,7 +95,7 @@ Each workspace connects its own WhatsApp number through Meta's Cloud API, and pa
 2. In Facebook Login for Business, make a configuration of the kind "WhatsApp embedded signup" and put its id in `WHATSAPP_CONFIG_ID`. Add the web app's address to the allowed domains.
 3. Make up a long random text for `WHATSAPP_VERIFY_TOKEN`. Under WhatsApp, Configuration, set the webhook to `https://<api>/v1/webhooks/whatsapp` with that text, and subscribe to `messages`, `message_template_status_update` and `phone_number_quality_update`.
 
-Someone who writes STOP, or whom your team notes as not wanting messages, gets nothing more: no templates, no campaigns and no answers. When they write to you again after that, someone on the team can answer them by hand for 24 hours, and the inbox says that they opted out. Templates and campaigns stay off until they write START, or your team notes that they agreed again.
+Someone who writes STOP, or whom your team notes as not wanting messages, gets nothing more: no templates, no campaigns and no answers. When they write to you again after that, someone on the team can answer them by hand for 24 hours, and the inbox says that they opted out. Templates and campaigns stay off until they write START, or your team notes that they agreed again. Campaigns and workflows send approved templates only, and only to people who wrote to that number before or agreed to it.
 
 ### SMS
 
@@ -145,6 +145,18 @@ Files on records go to a private bucket: Amazon S3, or anything that speaks it, 
 The browser uploads to `incoming/` with a link that works for 15 minutes and for that size and type only. The worker checks size, type and for viruses, then copies the file to `files/`, one copy for each try (up to eight), and opens the one that passed. Download links work for one minute. Deleting a file takes it out of the bucket within minutes. The files of a deleted record go 30 days later, and count as space in use until then.
 
 To stop keeping files for good: stop the API, wait half an hour (upload links that were given out stop working, and checks under way end), stop the worker, empty the bucket, and only then deploy without `S3_BUCKET`. Without it the worker removes nothing, so what is still in the bucket stays there. Set it again and the waiting removals go on.
+
+### PDFs of proposals and invoices
+
+`GET /v1/invoices/:id/pdf` (also for proposals, shared links, the portal and our own invoices) opens the web page `/render` in a headless Chromium, gives it the document and prints it, so the PDF and the page look the same. Two at a time, and the last 30 are kept in memory. It is on when `CHROMIUM_PATH` is set, as in the Docker image; it reaches the web app at `WEB_ORIGIN` and gets no keys.
+
+### Plans and payments
+
+There are two Razorpay accounts to keep apart. Ours, for what customers pay us, is set on the server with the `BILLING_*` variables; while they are empty, plans cannot be bought and no plan limit counts. In that account add a webhook to `<API address>/v1/webhooks/billing/razorpay`; `.env.example` says with which events. Each workspace's own account, for what its clients pay, is connected in the app under Settings and sealed with `CREDENTIALS_KEY`.
+
+### Bot check on public forms
+
+Sign-up and public forms ask Cloudflare Turnstile whether a person is there once `TURNSTILE_SECRET_KEY` (server) and `NEXT_PUBLIC_TURNSTILE_SITE_KEY` (web, at build time) are both set. Without them only the rate limits hold bots back.
 
 ### Client billing by agencies
 

@@ -28,6 +28,8 @@ const env = z.object({
   CUSTOM_DOMAIN_TARGET: z.string().toLowerCase().regex(/^[a-z0-9.-]{3,190}$/).optional(),
   /** Cloudflare Turnstile on sign-up and public forms; off when unset. The web build needs its site key too. */
   TURNSTILE_SECRET_KEY: z.string().min(1).optional(),
+  /** A Chrome or Chromium program, to make PDFs of proposals and invoices. Off when unset: people print the page instead. */
+  CHROMIUM_PATH: z.string().min(1).optional(),
   /** Error tracking; off when unset. */
   SENTRY_DSN: z.string().url().optional(),
 });

@@ -44,7 +44,7 @@ export async function createApp(config: Config, { db, log }: AppOptions = {}): P
   app.useGlobalInterceptors(new WriteOnlyInterceptor());
   // The web app may read X-Request-Id to show it next to an error.
   // @fastify/cors allows only GET, HEAD and POST unless told otherwise.
-  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['content-type', 'authorization', 'x-workspace-id', 'x-chat-token'], exposedHeaders: ['x-request-id'] });
+  app.enableCors({ origin: config.WEB_ORIGIN, credentials: true, methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'], allowedHeaders: ['content-type', 'authorization', 'x-workspace-id', 'x-user-id', 'x-chat-token'], exposedHeaders: ['x-request-id'] });
   app.enableShutdownHooks();
   return app;
 }

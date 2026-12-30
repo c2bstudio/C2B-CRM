@@ -20,7 +20,7 @@ const limit = () => refused('limit', `An agency can have up to ${MAX_ACCOUNTS} w
 
 /** Names something only this workspace has, so a copy elsewhere would point at nothing. */
 const tiedDown = (w: SetupContent['workflows'][number]) =>
-  (w.trigger.match !== null && w.trigger.kind !== 'lead_status') || allWorkflowSteps(w.steps).some((s) => s.kind === 'add_tag' || s.kind === 'assign_owner');
+  (w.trigger.match !== null && w.trigger.kind !== 'lead_status') || allWorkflowSteps(w.steps).some((s) => s.kind === 'add_tag' || s.kind === 'assign_owner' || s.kind === 'send_whatsapp');
 
 const howMany = (part: 'pipelines' | 'fields' | 'tags' | 'workflows') => sql<number>`coalesce(jsonb_array_length(${snapshots.content} -> ${part}::text), 0)`;
 /** Without what is in it: that can be a million letters each. */

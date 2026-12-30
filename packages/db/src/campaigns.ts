@@ -1,4 +1,5 @@
 import { sql } from 'drizzle-orm';
+import { plainName } from './email.js';
 import { FilterError, segmentWhere, type SegmentWhereRules } from './filters.js';
 import { newId } from './ids.js';
 import { queueSms, smsFill, type SmsSetup } from './sms.js';
@@ -31,7 +32,7 @@ const line = (text: string) => text.replace(/\s+/g, ' ').trim();
 export interface CampaignPerson { name: string; company: string | null; business: string }
 /** What stands for the person in a text. */
 export const campaignFill = (text: string, p: CampaignPerson): string =>
-  text.replace(/\{(name|first_name|company|business)\}/g, (_, k: string) => ({ name: p.name, first_name: p.name.trim().split(/\s+/)[0]!, company: p.company ?? '', business: p.business })[k]!);
+  text.replace(/\{(name|first_name|company|business)\}/g, (_, k: string) => ({ name: plainName(p.name), first_name: plainName(p.name.trim().split(/\s+/)[0]!), company: plainName(p.company ?? ''), business: p.business })[k]!);
 
 interface Campaign { id: string; status: string; revision: number; steps: CampaignStep[]; rules: SegmentWhereRules; segment_gone: boolean; business: string }
 interface Person { id: string; contact_id: string; step: number; name: string | null; email: string | null; phone: string | null; company: string | null; gone: boolean }

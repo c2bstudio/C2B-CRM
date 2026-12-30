@@ -1,14 +1,15 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, UseGuards, type RawBodyRequest } from '@nestjs/common';
-import type { FastifyRequest } from 'fastify';
+import { Body, Controller, Delete, Get, HttpCode, Param, Post, Put, Query, Req, Res, UseGuards, type RawBodyRequest } from '@nestjs/common';
+import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   billingListQuery, cancelSubscriptionQuery, refreshBillingInput, subscribeInput, saveWalletLimitsInput, topUpInput, type BillingChargePage, type BillingListQuery, type BillingOverview, type CancelSubscriptionQuery, type LedgerPage, type Plan, type PlanStatus, type PrintDocument,
   type RefreshBillingInput, type SubscribeInput, type TopUpInput, type SaveWalletLimitsInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
-import { limitBilling, limitBillingHook } from '../auth/rate-limit.js';
+import { limitBilling, limitBillingHook, limitPdfs } from '../auth/rate-limit.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
+import { PdfService, sendPdf } from '../documents/pdf.service.js';
 import { BillingService } from './billing.service.js';
 
 @Controller('v1/plans')
@@ -25,7 +26,7 @@ export class PlansController {
 @Controller('v1/billing')
 @UseGuards(SessionGuard)
 export class BillingController {
-  constructor(private readonly billing: BillingService) {}
+  constructor(private readonly billing: BillingService, private readonly pdfs: PdfService) {}
 
   /** The plan and what is used of it, for everyone in the workspace. The rest is for the account's owners. */
   @Get('plan')
@@ -84,6 +85,12 @@ export class BillingController {
   @Get('charges/:id/document')
   document(@Auth() auth: AuthContext, @Param('id', new IdPipe()) id: string): Promise<PrintDocument> {
     return this.billing.chargeDocument(auth, id);
+  }
+
+  @Get('charges/:id/pdf')
+  async pdf(@Auth() auth: AuthContext, @Param('id', new IdPipe()) id: string, @Res({ passthrough: true }) res: FastifyReply): Promise<Buffer> {
+    await limitPdfs(auth.userId);
+    return sendPdf(res, await this.pdfs.make(await this.billing.chargeDocument(auth, id)));
   }
 }
 

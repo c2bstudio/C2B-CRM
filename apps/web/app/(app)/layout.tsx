@@ -18,6 +18,7 @@ import {
 import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
 import { renewPush, turnOffPush } from '@/lib/push';
+import { OfflineBar } from './offline-bar';
 import { api } from '@/lib/api';
 import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
@@ -165,6 +166,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
       <ApplyBrand me={me} />
+      <OfflineBar />
       {/* Phone: a top bar, and the same sidebar as a drawer. While it is open
           the rest of the page is inert, so Tab stays inside the drawer. */}
       <header inert={open} className="sticky top-0 z-30 flex h-14 items-center gap-2 border-b bg-card px-3 md:hidden">

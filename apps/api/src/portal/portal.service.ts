@@ -1,9 +1,10 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
+import QRCode from 'qrcode';
 import { and, clientAnswers, contacts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
+  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -12,16 +13,19 @@ import { ARGON, AuthService, pgCode, pgConstraint, rows, type AuthContext, type 
 import { toDocument, type DocumentKind, type StoredDocument } from '../documents/documents.service.js';
 import { EmailService } from '../email/email.service.js';
 import { FilesService } from '../files/files.service.js';
+import { base32Encode, matchTotp, newTotpSecret, openSecret, otpauthUrl, sealSecret } from '../mfa/totp.js';
 import { linkBelongs, webOrigin } from '../brand/host.js';
 import { assertCan } from '../permissions.js';
 
 export interface PortalContext { workspaceId: string; portalUserId: string; session: string }
-export interface PortalSession { token: string; workspaceId: string }
+/** No token: the password is set, but signing in still needs a code. */
+export interface PortalSession { token: string | null; workspaceId: string }
 /** Signing in checks a password even when nobody has this email, so both take as long. */
 const DUMMY_HASH = hash('not-a-real-password', ARGON);
 const sha = (token: string) => createHash('sha256').update(token).digest();
 const newToken = () => randomBytes(32).toString('base64url');
 const invalid = () => new UnauthorizedException({ error: { code: 'invalid_credentials', message: 'Email or password is incorrect' } });
+const wrongCode = () => new UnauthorizedException({ error: { code: 'mfa_invalid', message: 'That code is not valid. Check the time on your phone and try again.' } });
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was already used. Ask for a new one.' } });
 const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const proposalNumber = (n: number) => `P-${String(n).padStart(4, '0')}`;
@@ -29,10 +33,10 @@ const iso = (d: string | Date | null) => d && new Date(d).toISOString();
 const LIST = 100;
 
 const accessColumns = {
-  email: portalUsers.email, passwordSetAt: portalUsers.passwordSetAt, linkExpiresAt: portalUsers.linkExpiresAt, disabledAt: portalUsers.disabledAt, lastSignInAt: portalUsers.lastSignInAt,
+  email: portalUsers.email, passwordSetAt: portalUsers.passwordSetAt, linkExpiresAt: portalUsers.linkExpiresAt, disabledAt: portalUsers.disabledAt, lastSignInAt: portalUsers.lastSignInAt, mfaOnAt: portalUsers.mfaOnAt,
 };
-const toAccess = (u: { email: string; passwordSetAt: Date | null; linkExpiresAt: Date | null; disabledAt: Date | null; lastSignInAt: Date | null }): PortalAccess => ({
-  email: u.email, active: !u.disabledAt, ready: !!u.passwordSetAt, linkExpiresAt: iso(u.linkExpiresAt), lastSignInAt: iso(u.lastSignInAt),
+const toAccess = (u: { email: string; passwordSetAt: Date | null; linkExpiresAt: Date | null; disabledAt: Date | null; lastSignInAt: Date | null; mfaOnAt: Date | null }): PortalAccess => ({
+  email: u.email, active: !u.disabledAt, ready: !!u.passwordSetAt, linkExpiresAt: iso(u.linkExpiresAt), lastSignInAt: iso(u.lastSignInAt), mfa: !!u.mfaOnAt,
 });
 
 /** Client sign-in, what a client sees, and the team's side of giving them access. */
@@ -49,13 +53,17 @@ export class PortalService {
   // For the client ------------------------------------------------------------
   async signIn(input: PortalSignInInput): Promise<PortalSession> {
     const [user] = await withoutTenant(this.db, async (tx) =>
-      rows<{ id: string; password_hash: string }>(await tx.execute(sql`select id, password_hash from portal_find_user(${input.workspaceId}::uuid, ${input.email}::citext)`)));
+      rows<{ id: string; password_hash: string; mfa_secret: Uint8Array | null }>(await tx.execute(sql`select id, password_hash, mfa_secret from portal_find_user(${input.workspaceId}::uuid, ${input.email}::citext)`)));
     const ok = await verify(user?.password_hash ?? (await DUMMY_HASH), input.password);
     if (!user || !ok) throw invalid();
+    const sealed = user.mfa_secret && Buffer.from(user.mfa_secret);
+    if (sealed && !input.code) throw new UnauthorizedException({ error: { code: 'mfa_needed', message: 'Enter the 6-digit code from your app' } });
+    const step = sealed && this.stepOf(sealed, input.code!);
+    if (sealed && step === null) throw wrongCode();
     const token = newToken();
     const [made] = await withoutTenant(this.db, async (tx) =>
-      rows<{ ok: boolean }>(await tx.execute(sql`select portal_start_session(${user.id}::uuid, ${user.password_hash}, ${sha(token)}) as ok`)));
-    if (!made?.ok) throw invalid(); // changed or taken away meanwhile
+      rows<{ ok: boolean }>(await tx.execute(sql`select portal_start_session(${user.id}::uuid, ${user.password_hash}, ${sha(token)}, ${sealed}, ${step}) as ok`)));
+    if (!made?.ok) throw sealed ? wrongCode() : invalid(); // a used code, or changed or taken away meanwhile
     return { token, workspaceId: input.workspaceId };
   }
 
@@ -71,9 +79,38 @@ export class PortalService {
     const passwordHash = await hash(password, ARGON);
     const token = newToken();
     const [used] = await withoutTenant(this.db, async (tx) =>
-      rows<{ ws: string | null }>(await tx.execute(sql`select portal_use_link(${sha(link)}, ${passwordHash}, ${sha(token)}) as ws`)));
-    if (!used?.ws) throw linkClosed();
-    return { token, workspaceId: used.ws };
+      rows<{ workspace_id: string; signed_in: boolean }>(await tx.execute(sql`select workspace_id, signed_in from portal_spend_link(${sha(link)}, ${passwordHash}, ${sha(token)})`)));
+    if (!used) throw linkClosed();
+    return { token: used.signed_in ? token : null, workspaceId: used.workspace_id };
+  }
+
+  /** A new secret for the client's authenticator app, in use once a code from it comes back. */
+  async startMfa(ctx: PortalContext): Promise<MfaSetup> {
+    const secret = newTotpSecret();
+    const [me] = await this.asClient(ctx, async (tx) => {
+      const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select portal_mfa_start(${sealSecret(secret, this.config.MFA_ENCRYPTION_KEY)}) as ok`));
+      if (!ok?.ok) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      return rows<{ email: string; business: string }>(await tx.execute(sql`select email, business from portal_mfa()`));
+    });
+    const url = otpauthUrl(secret, me!.email, me!.business);
+    return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
+  }
+
+  async turnMfa(ctx: PortalContext, on: boolean, code: string): Promise<void> {
+    await this.asClient(ctx, async (tx) => {
+      const [had] = rows<{ secret: Uint8Array | null; on_at: unknown }>(await tx.execute(sql`select secret, on_at from portal_mfa()`));
+      if (!!had?.on_at === on) return; // asked twice
+      if (!had?.secret) throw new BadRequestException({ error: { code: 'mfa_not_started', message: 'Start two-factor setup first' } });
+      const sealed = Buffer.from(had.secret);
+      const step = this.stepOf(sealed, code);
+      const [ok] = step === null ? [] : rows<{ ok: boolean }>(await tx.execute(sql`select portal_mfa_turn(${on}, ${sealed}, ${step}) as ok`));
+      if (!ok?.ok) throw wrongCode();
+    });
+  }
+
+  /** When the code was made, or null when it is not from this secret. The key itself is checked when the server starts. */
+  private stepOf(sealed: Buffer, code: string): number | null {
+    return matchTotp(openSecret(sealed, this.config.MFA_ENCRYPTION_KEY), code);
   }
 
   async signOut(token: string): Promise<void> {
@@ -90,7 +127,7 @@ export class PortalService {
   /** Everything on the client's page. Row-level security picks the rows; no query here names the client. */
   async home(ctx: PortalContext): Promise<PortalHome> {
     return this.asClient(ctx, async (tx) => {
-      const [me] = rows<{ name: string; email: string; business: string }>(await tx.execute(sql`select name, email, business from portal_me()`));
+      const [me] = rows<{ name: string; email: string; business: string; mfa: boolean }>(await tx.execute(sql`select name, email, business, (select m.on_at is not null from portal_mfa() m) as mfa from portal_me()`));
       if (!me) throw new UnauthorizedException({ error: { code: 'unauthorized', message: 'Sign in required' } });
       const list = rows<Omit<PortalProject, 'milestones' | 'files'> & Record<string, unknown>>(await tx.execute(sql`
         select id, name, status, progress, start_on::text as "startOn", due_on::text as "dueOn" from projects
@@ -231,6 +268,18 @@ export class PortalService {
         .where(and(eq(portalUsers.contactId, contactId), isNull(portalUsers.disabledAt))).returning({ id: portalUsers.id });
       if (ended.length) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contact.portal_revoked', meta, { type: 'contact', id: contactId });
       else if (!(await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, contactId))).length) throw notFound('Contact');
+    });
+  }
+
+  /** For a client who lost their phone. The team checks who is asking. */
+  async clearMfa(ctx: AuthContext, contactId: string, meta: RequestMeta): Promise<void> {
+    assertCan(ctx.role, 'contacts.write');
+    await this.inTenant(ctx, async (tx) => {
+      const [had] = await tx.select({ on: portalUsers.mfaOnAt }).from(portalUsers).where(eq(portalUsers.contactId, contactId));
+      if (!had) throw notFound('Contact');
+      if (!had.on) return;
+      await tx.update(portalUsers).set({ mfaSecret: null, mfaOnAt: null, mfaLastStep: null }).where(eq(portalUsers.contactId, contactId));
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contact.portal_mfa_off', meta, { type: 'contact', id: contactId });
     });
   }
 

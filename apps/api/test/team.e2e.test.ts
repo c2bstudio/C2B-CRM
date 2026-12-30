@@ -155,8 +155,12 @@ describe('invite a colleague (Phase 0 exit test)', () => {
     expect(stale.statusCode).toBe(409);
     expect(stale.json().error.code).toBe('workspace_changed');
     const fresh = await app.inject({ method: 'GET', url: '/v1/members', remoteAddress: '10.9.0.1',
-      headers: { authorization: `Bearer ${owner}`, 'x-workspace-id': me.workspace.id } });
+      headers: { authorization: `Bearer ${owner}`, 'x-workspace-id': me.workspace.id, 'x-user-id': me.user.id } });
     expect(fresh.statusCode).toBe(200);
+    // A change of whoever used this tab before does not go out as the person signed in now.
+    const someoneElse = await app.inject({ method: 'POST', url: '/v1/tags', payload: { name: 'Not mine' }, remoteAddress: '10.9.0.1',
+      headers: { authorization: `Bearer ${owner}`, 'x-workspace-id': me.workspace.id, 'x-user-id': '0193b5a2-7c3e-7d4f-8a9b-123456789abc' } });
+    expect([someoneElse.statusCode, someoneElse.json().error.code]).toEqual([409, 'workspace_changed']);
   });
 
   it('malformed ids in paths are 404s', async () => {

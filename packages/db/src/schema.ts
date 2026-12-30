@@ -1562,6 +1562,9 @@ export const portalUsers = pgTable('portal_users', {
   lastSignInAt: ts('last_sign_in_at'),
   createdAt: created(),
   updatedAt: updated(),
+  mfaSecret: bytea('mfa_secret'),
+  mfaOnAt: ts('mfa_on_at'),
+  mfaLastStep: bigint('mfa_last_step', { mode: 'number' }),
 }, (t) => [
   foreignKey({ name: 'portal_users_workspace_id_fkey', columns: [t.workspaceId], foreignColumns: [workspaces.id] }).onDelete('restrict'),
   foreignKey({ name: 'fk_portal_users_contact', columns: [t.workspaceId, t.contactId], foreignColumns: [contacts.workspaceId, contacts.id] }).onDelete('cascade'),
@@ -1573,6 +1576,8 @@ export const portalUsers = pgTable('portal_users', {
   check('portal_users_email_check', sql`char_length(email) >= 3 and char_length(email) <= 254`),
   check('portal_users_link_hash_check', sql`octet_length(link_hash) = 32`),
   check('ck_portal_users_password', sql`(password_hash is null) = (password_set_at is null)`),
+  check('portal_users_mfa_secret_check', sql`octet_length(mfa_secret) >= 29 and octet_length(mfa_secret) <= 200`),
+  check('ck_portal_users_mfa', sql`mfa_secret is not null or (mfa_on_at is null and mfa_last_step is null)`),
   check('ck_portal_users_link', sql`(link_hash is null) = (link_expires_at is null)`),
 ]);
 

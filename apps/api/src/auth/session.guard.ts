@@ -12,6 +12,8 @@ export const SESSION_COOKIE = 'crm_session';
  * applied to a workspace the person is not looking at.
  */
 export const WORKSPACE_HEADER = 'x-workspace-id';
+/** The person that tab is for: someone else may have signed in meanwhile, with changes of the first still waiting to be sent. */
+export const USER_HEADER = 'x-user-id';
 
 type AuthedRequest = FastifyRequest & { auth?: AuthContext; apiKeyId?: string };
 
@@ -40,6 +42,10 @@ export class SessionGuard implements CanActivate {
     const shown = req.headers[WORKSPACE_HEADER];
     if (typeof shown === 'string' && shown !== req.auth.workspaceId) {
       throw new ConflictException({ error: { code: 'workspace_changed', message: 'You switched workspace in another tab. Reloading this one.' } });
+    }
+    const person = req.headers[USER_HEADER];
+    if (typeof person === 'string' && person !== req.auth.userId) {
+      throw new ConflictException({ error: { code: 'workspace_changed', message: 'Someone else signed in in another tab. Reloading this one.' } });
     }
     // From here on, every log line for this request names the workspace and user.
     const trace = currentTrace();

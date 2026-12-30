@@ -2,7 +2,8 @@ import type { PGlite } from '@electric-sql/pglite';
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
-import type { ClientAnswer, IssuedPortalLink, PortalHome, TaskPage } from '@c2b/schemas';
+import type { ClientAnswer, IssuedPortalLink, MfaSetup, PortalHome, TaskPage } from '@c2b/schemas';
+import { currentStep, totpAt } from '../src/mfa/totp.js';
 import { testApp } from './helpers.js';
 
 let app: NestFastifyApplication;
@@ -352,4 +353,39 @@ describe('answers', () => {
     expect((await answer(a, { ...say, version: '2', answer: 'approved' })).statusCode).toBe(404);
     for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/projects/${p.id}?answers=${seen}`, undefined, owner)).statusCode).toBe(204);
   });
+});
+
+it('asks for a code too once the client turned that on', async () => {
+  const meera = await contact('Meera');
+  const cookie = await join(meera.id);
+  const setup = (await client('POST', '/2fa/setup', cookie)).json() as MfaSetup;
+  expect(setup.qrSvg).toContain('<svg');
+  const bits = [...setup.secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const secret = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  // A code works once, so each use takes the next one. The clock is read once: it may move on halfway, and a step early or late still counts.
+  const start = currentStep();
+  const code = (ahead = 0) => totpAt(secret, start + ahead);
+  const turn = (to: string, value: string, by = cookie) => client('POST', `/2fa/${to}`, by, { code: value });
+  const signIn = (over: object = {}) => client('POST', '/sign-in', '', { workspaceId: ws, email: meera.email, password: PASSWORD, ...over });
+  const bad = code() === '000000' ? '000001' : '000000';
+  expect([(await turn('enable', 'abc')).statusCode, (await turn('enable', bad)).statusCode, (await turn('enable', code(), '')).statusCode]).toEqual([400, 401, 401]);
+  expect((await signIn()).statusCode).toBe(200);
+  expect((await turn('enable', code())).statusCode).toBe(204);
+  expect((await home(cookie)).mfa).toBe(true);
+  expect((await client('POST', '/2fa/setup', cookie)).statusCode).toBe(409);
+  expect((await call('GET', `/v1/contacts/${meera.id}/portal`, undefined, viewer)).json().access.mfa).toBe(true);
+
+  expect((await signIn({ password: 'wrong password', code: code(1) })).json().error.code).toBe('invalid_credentials');
+  expect((await signIn()).json().error.code).toBe('mfa_needed');
+  expect((await signIn({ code: bad })).json().error.code).toBe('mfa_invalid');
+  expect((await signIn({ code: code() })).json().error.code).toBe('mfa_invalid'); // spent
+  const now = code(1);
+  expect((await Promise.all([signIn({ code: now }), signIn({ code: now })])).map((r) => r.statusCode).sort()).toEqual([200, 401]);
+  // A reset link sets a password but does not sign in.
+  const reset = await client('POST', '/link/use', '', { token: await invite(meera.id), password: PASSWORD });
+  expect([reset.statusCode, reset.json(), reset.cookies]).toEqual([200, { workspaceId: ws }, []]);
+
+  const clear = (token: string) => call('DELETE', `/v1/contacts/${meera.id}/portal/2fa`, undefined, token);
+  expect([(await clear(viewer)).statusCode, (await clear(other)).statusCode, (await clear(owner)).statusCode, (await clear(owner)).statusCode]).toEqual([403, 404, 204, 204]);
+  expect((await signIn()).statusCode).toBe(200);
 });

@@ -1,5 +1,6 @@
 import type { ApiError } from '@c2b/schemas';
 import { OWN_ORIGIN } from './host-page';
+import { online } from './offline';
 
 /** The API's own address, for what other systems call (such as the lead intake URL): it outlives a customer's domain. */
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:4000';
@@ -23,12 +24,32 @@ export class ApiFailure extends Error {
 /** The workspace this tab shows, set by SessionProvider. Sent so the API refuses requests meant for another one. */
 let shownWorkspace: string | null = null;
 export const setShownWorkspace = (id: string | null) => { shownWorkspace = id; };
+/** Whose tab it is. Sent too: someone else may have signed in since, with changes of this person still waiting. */
+let shownPerson: string | null = null;
+export const setShownPerson = (id: string) => { shownPerson = id; };
+
+interface Init { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal }
 
 /** Calls the API with the session cookie. Throws ApiFailure with the server's message. */
-export async function api<T>(path: string, init: { method?: string; body?: unknown; headers?: Record<string, string>; signal?: AbortSignal } = {}): Promise<T> {
+export async function api<T>(path: string, init: Init = {}): Promise<T> {
+  const res = await ask(path, init);
+  return res.status === 204 ? (undefined as T) : ((await res.json().catch((err: unknown) => { if (init.signal?.aborted) throw err; return {}; })) as T);
+}
+
+/** Calls the API for a file and saves it through the browser. */
+export async function download(path: string, name: string, init: Init = {}): Promise<void> {
+  const url = URL.createObjectURL(await (await ask(path, init)).blob());
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+async function ask(path: string, init: Init): Promise<Response> {
   const headers: Record<string, string> = { ...init.headers };
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
+  if (shownPerson) headers['x-user-id'] = shownPerson;
+  // The workspace and person above are those the change was made by, however long it waits.
+  if (init.method && init.method !== 'GET') await online();
   const res = await fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',
@@ -36,16 +57,14 @@ export async function api<T>(path: string, init: { method?: string; body?: unkno
     body: init.body ? JSON.stringify(init.body) : undefined,
     signal: init.signal,
   });
-  if (res.status === 204) return undefined as T;
-  const data = (await res.json().catch((err: unknown) => { if (init.signal?.aborted) throw err; return {}; })) as T | ApiError;
   if (!res.ok) {
-    const err = (data as ApiError).error ?? { code: 'error', message: 'Something went wrong' };
+    const err = ((await res.json().catch((e: unknown) => { if (init.signal?.aborted) throw e; return {}; })) as Partial<ApiError>).error ?? { code: 'error', message: 'Something went wrong' };
     // Another tab moved the session: show this tab the workspace it is really in.
     if (res.status === 409 && err.code === 'workspace_changed') window.location.reload();
     const { code, message, ...details } = err as typeof err & Record<string, unknown>;
     throw new ApiFailure(res.status, code, message, details);
   }
-  return data as T;
+  return res;
 }
 
 /** Creates a record under the id we made. When an earlier try with other values was saved but its answer was lost, gives that one. */

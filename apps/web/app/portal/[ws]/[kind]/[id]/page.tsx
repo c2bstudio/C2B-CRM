@@ -60,7 +60,7 @@ function PortalDocument({ ws, back, kind, id }: { ws: string; back: string; kind
   }
 
   return (
-    <DocumentPage doc={doc} error={error}>
+    <DocumentPage pdf={{ path: `/v1/portal/${kind}/${id}/pdf` }} doc={doc} error={error}>
       <Link href={back} className="inline-flex items-center gap-1 hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Your page</Link>
       {quote?.status === 'sent' && (
         <div className="mt-3 flex flex-wrap gap-2">

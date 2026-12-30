@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  portalAnswerInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
-  type ClientAnswer, type FileLink, type IssuedPortalLink, type PortalAccess, type PortalAnswerInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
+  portalAnswerInput, portalCodeInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
+  type ClientAnswer, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalCodeInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { askedHost } from '../brand/host.js';
@@ -12,7 +12,8 @@ import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
-import { limitPortalAnswers, limitPortalLinks, limitPortalSignIn } from '../auth/rate-limit.js';
+import { limitPdfs, limitPortalAnswers, limitPortalLinks, limitPortalSignIn } from '../auth/rate-limit.js';
+import { PdfService, sendPdf } from '../documents/pdf.service.js';
 import { Portal, PORTAL_COOKIE, PortalGuard } from './portal.guard.js';
 import { PortalService, type PortalContext, type PortalSession } from './portal.service.js';
 
@@ -40,6 +41,12 @@ export class PortalAccessController {
   @HttpCode(204)
   revoke(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
     return this.portal.revoke(auth, id, requestMeta(req));
+  }
+
+  @Delete('contacts/:id/portal/2fa')
+  @HttpCode(204)
+  clearMfa(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Req() req: FastifyRequest): Promise<void> {
+    return this.portal.clearMfa(auth, id, requestMeta(req));
   }
 
   @Get(':kind(projects|quotes)/:id/answers')
@@ -84,7 +91,7 @@ export class PortalSignInController {
   }
 
   private send(res: FastifyReply, s: PortalSession): PortalEntry {
-    res.setCookie(PORTAL_COOKIE, s.token, { httpOnly: true, secure: !isLocal(this.config), sameSite: 'lax', path: '/', maxAge: 30 * 86_400 });
+    if (s.token) res.setCookie(PORTAL_COOKIE, s.token, { httpOnly: true, secure: !isLocal(this.config), sameSite: 'lax', path: '/', maxAge: 30 * 86_400 });
     return { workspaceId: s.workspaceId };
   }
 }
@@ -93,7 +100,7 @@ export class PortalSignInController {
 @Controller('v1/portal')
 @UseGuards(PortalGuard)
 export class PortalController {
-  constructor(private readonly portal: PortalService) {}
+  constructor(private readonly portal: PortalService, private readonly pdfs: PdfService) {}
 
   @Get()
   @Header('cache-control', 'no-store')
@@ -107,10 +114,32 @@ export class PortalController {
     return this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id);
   }
 
+  @Get(':kind(invoices|quotes)/:id/pdf')
+  async pdf(@Portal() client: PortalContext, @Param('kind') kind: string, @Param('id', uuid) id: string, @Res({ passthrough: true }) res: FastifyReply): Promise<Buffer> {
+    await limitPdfs(client.portalUserId);
+    return sendPdf(res, await this.pdfs.make(await this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id)));
+  }
+
   @Get('files/:id/link')
   @Header('cache-control', 'no-store')
   file(@Portal() client: PortalContext, @Param('id', uuid) id: string): Promise<FileLink> {
     return this.portal.file(client, id);
+  }
+
+  @Post('2fa/setup')
+  @HttpCode(200)
+  @Header('cache-control', 'no-store')
+  async startMfa(@Portal() client: PortalContext, @Req() req: FastifyRequest): Promise<MfaSetup> {
+    await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
+    return this.portal.startMfa(client);
+  }
+
+  /** Both ways need a code, so a stolen session cannot turn it off. */
+  @Post('2fa/:to(enable|disable)')
+  @HttpCode(204)
+  async turnMfa(@Portal() client: PortalContext, @Param('to') to: string, @Body(new ZodPipe(portalCodeInput)) body: PortalCodeInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
+    await this.portal.turnMfa(client, to === 'enable', body.code);
   }
 
   @Post('answers')

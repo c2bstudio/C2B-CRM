@@ -111,8 +111,44 @@ describe('the portal role', () => {
 
   it('keeps password and link hashes, and sessions, from the app', async () => {
     const app = (q: string) => withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)));
-    for (const q of ['select password_hash from portal_users', 'select link_hash from portal_users', 'select * from portal_sessions', `update portal_users set password_hash = 'x'`, 'delete from client_answers']) {
+    for (const q of ['select password_hash from portal_users', 'select link_hash from portal_users', 'select * from portal_sessions', `update portal_users set password_hash = 'x'`, 'select mfa_secret from portal_users', `update portal_users set mfa_secret = decode(repeat('00', 40), 'hex')`, 'delete from client_answers']) {
       await expect(app(q), q).rejects.toThrow();
     }
+  });
+
+  it('opens no session without a fresh code once two-factor sign-in is on', async () => {
+    const user = made.mine!.user;
+    const sealed = `decode(repeat('01', 40), 'hex')`;
+    const app = async (q: string) => ((await withTenant(db, { workspaceId: a.workspaceId, actorId: a.ownerId }, (tx) => tx.execute(sql.raw(q)))) as unknown as { rows: Record<string, unknown>[] }).rows;
+    let n = 0;
+    const start = async (secret: string, step: number | null) => (await app(`select portal_start_session('${user}', 'h', decode(lpad('${++n}', 64, '0'), 'hex'), ${secret}, ${step}) as ok`))[0]!.ok;
+    const signedIn = () => pg.query(`insert into portal_sessions (token_hash, workspace_id, portal_user_id, expires_at) values (decode($1, 'hex'), $2, $3, now() + interval '1 day')`, [session(user), a.workspaceId, user]);
+    await pg.query(`update portal_users set password_hash = 'h', password_set_at = now() where id = $1`, [user]);
+    await signedIn(); // a new password ended the one before
+    expect(await start('null', null)).toBe(true);
+    expect(await portal(`select portal_mfa_turn(true, ${sealed}, 5) as ok`)).toEqual([{ ok: false }]);
+    expect(await portal(`select portal_mfa_start(${sealed}) as ok`)).toEqual([{ ok: true }]);
+    expect(await start('null', null)).toBe(true); // started is not on
+    expect(await app(`select portal_start_session('${user}', 'h', decode(repeat('0c', 32), 'hex')) as ok`)).toEqual([{ ok: true }]);
+    expect(await portal(`select portal_mfa_turn(true, ${sealed}, 5) as ok`)).toEqual([{ ok: true }]);
+    expect(await portal(`select portal_mfa_start(${sealed}) as ok`)).toEqual([{ ok: false }]);
+    expect((await pg.query(`select action from audit_logs where actor_id = $1 and action like 'contact.portal_mfa%'`, [user])).rows).toEqual([{ action: 'contact.portal_mfa_on' }]);
+    // As the API from before asks it: the same rule.
+    const asBefore = () => app(`select portal_start_session('${user}', 'h', decode(lpad('${++n}', 64, '0'), 'hex')) as ok`);
+    expect(await asBefore()).toEqual([{ ok: false }]);
+    expect([await start('null', null), await start(sealed, 5), await start(`decode(repeat('02', 40), 'hex')`, 6), await start(sealed, 6), await start(sealed, 6)]).toEqual([false, false, false, true, false]);
+    await pg.query(`update portal_users set link_hash = decode(repeat('0a', 32), 'hex'), link_expires_at = now() + interval '1 hour' where id = $1`, [user]);
+    expect(await app(`select signed_in from portal_spend_link(decode(repeat('0a', 32), 'hex'), 'h2', decode(repeat('0b', 32), 'hex'))`)).toEqual([{ signed_in: false }]);
+    expect((await pg.query('select 1 from portal_sessions where portal_user_id = $1', [user])).rows).toEqual([]);
+    const left = async () => (await pg.query('select password_hash, mfa_on_at is not null as code from portal_users where id = $1', [user])).rows;
+    expect(await left()).toEqual([{ password_hash: 'h2', code: true }]);
+    await app(`update portal_users set disabled_at = now() where id = '${user}'`);
+    await app(`update portal_users set disabled_at = null where id = '${user}'`);
+    expect(await left()).toEqual([{ password_hash: null, code: true }]); // the same person, so the code app stays
+    await app(`update portal_users set email = 'someone-else@client.test' where id = '${user}'`);
+    expect(await left()).toEqual([{ password_hash: null, code: false }]);
+    await app(`update portal_users set mfa_secret = null, mfa_on_at = null, mfa_last_step = null where id = '${user}'`);
+    await signedIn();
+    expect(await portal('select on_at from portal_mfa()')).toEqual([{ on_at: null }]);
   });
 });

@@ -3,7 +3,9 @@ import { sql, type SQL } from 'drizzle-orm';
 import { emailLimit, plainName } from './email.js';
 import { newId } from './ids.js';
 import { auditLogs, contactTags, leadTags, tasks } from './schema.js';
+import { oneLine } from './mime.js';
 import { asJobRunner, withTenant, type Db, type Tx } from './tenant.js';
+import { fillTemplate, queueWhatsapp } from './whatsapp.js';
 
 // Carries out the runs that migration 0040's triggers start. Every step is one
 // transaction: hold the run, make the change as the member who published the
@@ -23,13 +25,14 @@ export type WorkflowStep = { id: string } & (
   | { kind: 'add_tag'; tagId: string }
   | { kind: 'assign_owner'; ownerId: string }
   | { kind: 'send_email'; subject: string; body: string }
+  | { kind: 'send_whatsapp'; templateId: string; params: string[] }
   | { kind: 'tell_webhooks' });
 /** What conditions and texts may use of a record. */
 export interface WorkflowRecord { type: WorkflowRecordType; id: string; name: string; ownerId: string | null; fields: Record<string, string | number | null> }
 export interface WorkflowPreview { stepId: string; kind: string; detail: string }
 
 /** Every kind of step above. The queue keeps runs with any other from this worker, for a newer one during a deploy. */
-const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, send_email: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
+const STEPS = Object.keys({ wait: 1, wait_until: 1, if: 1, create_task: 1, set_status: 1, add_tag: 1, assign_owner: 1, send_email: 1, send_whatsapp: 1, tell_webhooks: 1 } satisfies Record<WorkflowStep['kind'], 1>);
 
 interface Claim { id: string; workspace_id: string; workflow_id: string; actor_id: string | null; lease: number }
 interface Held { todo: WorkflowStep[]; subject_type: WorkflowRecordType; subject_id: string; chain: string[] }
@@ -86,15 +89,15 @@ const span = (minutes: number) => {
 };
 const taskTitle = (title: string, record: WorkflowRecord) => title.replaceAll('{name}', () => record.name).slice(0, 200).trim();
 
-export interface WorkflowPerson { id: string; name: string; email: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean; /** No more email today (emailLimit). */ full?: 'address' | 'day' | null }
-/** Who an email about this record goes to: the lead or contact itself, or the contact it is for. */
+export interface WorkflowPerson { id: string; name: string; email: string | null; phone: string | null; contactId: string | null; /** Asked for no more email, or the address does not work. */ stopped: boolean; /** No more email today (emailLimit). */ full?: 'address' | 'day' | null }
+/** Who a message about this record goes to: the lead or contact itself, or the contact it is for. */
 export async function workflowPerson(tx: Tx, record: Pick<WorkflowRecord, 'type' | 'id'>): Promise<WorkflowPerson | null> {
   const own = record.type === 'lead' || record.type === 'contact';
   const table = sql.identifier(WORKFLOW_RECORDS[record.type].table);
   const stopped = (r: string) => sql`exists (select 1 from email_suppressions s where s.email = ${sql.identifier(r)}.email) as stopped`;
   const [p] = rows<WorkflowPerson>(await tx.execute(own
-    ? sql`select r.id, r.name, r.email::text as email, ${stopped('r')} from ${table} r where r.id = ${record.id} and r.deleted_at is null`
-    : sql`select c.id, c.name, c.email::text as email, ${stopped('c')} from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
+    ? sql`select r.id, r.name, r.email::text as email, r.phone, ${record.type === 'contact' ? sql`r.id` : sql`null::uuid`} as "contactId", ${stopped('r')} from ${table} r where r.id = ${record.id} and r.deleted_at is null`
+    : sql`select c.id, c.name, c.email::text as email, c.phone, c.id as "contactId", ${stopped('c')} from ${table} r join contacts c on c.workspace_id = r.workspace_id and c.id = r.contact_id and c.deleted_at is null where r.id = ${record.id}`));
   return p ?? null;
 }
 /** Why nothing would be sent, or null. */
@@ -130,6 +133,7 @@ function preview(steps: WorkflowStep[], record: WorkflowRecord, person: Workflow
         const not = unsendable(person);
         return [line(not ? `Would send nothing: ${not}` : `Would email “${fill(s.subject, record, person!.name)}”`)];
       }
+      case 'send_whatsapp': return [line('Would send the WhatsApp message, if they wrote to you there or agreed to it')];
       case 'tell_webhooks': return [line('Would tell your webhooks')];
     }
   });
@@ -212,6 +216,32 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
         ${JSON.stringify({ heading: subject, lines: fill(step.body, record, person.name).split(/\n{2,}/) })}::jsonb, ${record.id}, ${person.id}, true, ${claim.actor_id})`);
       await log('email.queued', record.type, record.id);
       return { detail: `Queued the email “${subject}”` };
+    }
+    case 'send_whatsapp': {
+      const person = await workflowPerson(tx, record);
+      const phone = person?.phone;
+      if (!phone || !/^\+[1-9]\d{6,14}$/.test(phone)) return { detail: 'Sent nothing: there is no phone number' };
+      // Written for the number that is connected now, so no other takes its place meanwhile.
+      await tx.execute(sql`select whatsapp_hold()`);
+      const [t] = rows<{ name: string; language: string; body: string; footer: string | null; params: string[] }>(await tx.execute(sql`select t.name, t.language, t.body, t.footer, t.params
+        from whatsapp_templates t join whatsapp_accounts a on a.workspace_id = t.workspace_id and a.id = t.account_id
+        where t.id = ${step.templateId} and t.status = 'approved' and t.usable and not a.broken`));
+      if (!t || t.params.length !== step.params.length) throw new StepError('Its WhatsApp template cannot be used now. Look at it in Settings, WhatsApp.');
+      const params = t.params.map((name, i) => ({ name, text: oneLine(fill(step.params[i]!, record, person.name), 500) }));
+      if (params.some((x) => !x.text)) return { detail: 'Sent nothing: a blank of the template would stay empty' };
+      // An incoming message takes the same lock.
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('whatsapp:' || ${workspaceId} || ${phone}, 0))`);
+      const [found] = rows<{ id: string; wrote: boolean }>(await tx.execute(sql`select id, last_inbound_at is not null as wrote from conversations where phone = ${phone} for update`));
+      const [said] = rows<{ state: 'in' | 'out' }>(await tx.execute(sql`select state from channel_consents where channel = 'whatsapp' and phone = ${phone}`));
+      if (said?.state === 'out') return { detail: 'Sent nothing: they asked for no WhatsApp messages' };
+      if (!said && !found?.wrote) return { detail: 'Sent nothing: they never wrote to you on WhatsApp or agreed to it' };
+      // Closed, so that it does not bury the inbox. An answer opens it.
+      await queueWhatsapp(tx, {
+        found: found?.id ?? null, id: newId(), status: 'closed', assigneeId: null, messageId: newId(), workspaceId, authorId: claim.actor_id!, phone, name: person.name, contactId: person.contactId, leadId: record.type === 'lead' ? record.id : null,
+        template: { name: t.name, language: t.language, params }, body: fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : ''),
+      });
+      await log('whatsapp.queued', record.type, record.id);
+      return { detail: `Sent the WhatsApp message “${t.name}”` };
     }
     case 'tell_webhooks': {
       // Named and counted as in the other webhooks: a proposal, and money in paise.
