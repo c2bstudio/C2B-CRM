@@ -1,4 +1,4 @@
--- 0066 · Partner programme (ticket 45): agencies bring us customers and earn a share.
+-- 0074 · Partner programme (ticket 45): agencies bring us customers and earn a share.
 --
 -- A partner earns on what an account they referred pays for its plan, less GST, in
 -- the twelve months from its first payment. Entries are only ever added: a refund

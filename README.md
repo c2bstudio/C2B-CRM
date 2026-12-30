@@ -152,7 +152,7 @@ An agency bills a client's workspace through a retainer in its own workspace (Cl
 
 ### Partner programme
 
-Owners join under the account menu and get a link, `/r/<code>`, which sets the `c2b_ref` cookie for 60 days; sign-up sends the code along. Migration 0066 holds the rules: a trigger on `billing_charges` adds a commission for each plan payment (without GST, for twelve months from the first), and a minus line for a refund. Tiers and rates are rows in `partner_tiers`. The workspace in `product_operator` sees everyone under `/product/partners`, credits lost links by hand and notes bank transfers; no money moves by itself.
+Owners join under the account menu and get a link, `/r/<code>`, which sets the `c2b_ref` cookie for 60 days; sign-up sends the code along. Migration 0074 holds the rules: a trigger on `billing_charges` adds a commission for each plan payment (without GST, for twelve months from the first), and a minus line for a refund. Tiers and rates are rows in `partner_tiers`. The workspace in `product_operator` sees everyone under `/product/partners`, credits lost links by hand and notes bank transfers; no money moves by itself.
 
 ### Own brand and domains
 

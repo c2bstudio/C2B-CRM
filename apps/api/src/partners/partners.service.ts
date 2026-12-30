@@ -20,7 +20,7 @@ const missing = (what: string) => new NotFoundException({ error: { code: 'not_fo
 const iso = (at: string | Date) => new Date(at).toISOString();
 const isoOrNull = (at: string | Date | null) => at && iso(at);
 
-/** The partner programme: what an agency sees and does, and what we do who run it (migration 0066). */
+/** The partner programme: what an agency sees and does, and what we do who run it (migration 0074). */
 @Injectable()
 export class PartnersService {
   constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}

@@ -65,7 +65,7 @@ const RULES = {
   // Migration 0064 enforces the same; the brand is for owners of the agency only.
   'brand.manage': ['owner', 'admin'],
   'site_domain.manage': ['owner', 'admin'],
-  // Migration 0066 enforces the same: an owner of the agency, and the workspace that runs the product.
+  // Migration 0074 enforces the same: an owner of the agency, and the workspace that runs the product.
   'partner.use': ['owner'],
   'partners.manage': ['owner', 'admin'],
   // Migration 0055 enforces the same in row-level security.

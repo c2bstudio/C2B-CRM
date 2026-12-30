@@ -4,7 +4,7 @@ import { newId } from '../src/ids.js';
 import { asJobRunner, withTenant, type Db } from '../src/tenant.js';
 import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 
-// Rules from migration 0066: a commission for each plan payment of a referred account, taken back with a refund.
+// Rules from migration 0074: a commission for each plan payment of a referred account, taken back with a refund.
 
 type W = Awaited<ReturnType<typeof seedWorkspaceWithOwner>> & { agency: string; email: string };
 let db: Db;

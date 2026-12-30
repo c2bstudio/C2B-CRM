@@ -2192,7 +2192,7 @@ export const creditLedger = pgTable('credit_ledger', {
   check('ck_credit_ledger_way', sql`(reason = any (array['top_up', 'returned'])) = (delta_paise > 0)`),
 ]);
 
-/** Agencies that bring us customers, and what they earn (migration 0066). Written by functions only. */
+/** Agencies that bring us customers, and what they earn (migration 0074). Written by functions only. */
 export const partnerTiers = pgTable('partner_tiers', {
   key: text('key', { enum: ['registered', 'silver', 'gold'] }).primaryKey(),
   position: integer('position').notNull(),
