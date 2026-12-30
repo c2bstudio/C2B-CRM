@@ -76,6 +76,10 @@ export default function DevelopersPage() {
         {doc && <p className="text-sm">{doc.info.description}</p>}
         <p className="text-sm">For tools that read OpenAPI: <a className="break-all underline underline-offset-4" href={`${API_URL}/v1/openapi.json`}>{API_URL}/v1/openapi.json</a></p>
       </section>
+      <section className="grid gap-3">
+        <h2 className="text-lg font-semibold">Zapier and n8n</h2>
+        <p className="text-sm">Start an automation when something happens in the CRM, and add or find leads, contacts, companies, deals and tasks from one. Under Settings › API and webhooks press “Set access for Zapier and n8n”, make the key, and give the connector that key and the API address <code className="font-mono text-xs break-all">{API_URL}</code>.</p>
+      </section>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={load}>Try again</Button></div>}
       {!doc && !error && <p className="text-sm text-muted-foreground">Loading the endpoints…</p>}
       {[...groups].map(([tag, ops]) => (

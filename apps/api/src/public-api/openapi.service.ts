@@ -5,7 +5,7 @@ import { z } from 'zod';
 import { API_SCOPES, WEBHOOK_EVENTS } from '@c2b/schemas';
 import { API_CALLS_PER_MINUTE } from '../auth/rate-limit.js';
 import { ZodPipe } from '../zod.pipe.js';
-import { scopeOf } from './api-scope.js';
+import { scopeOf, type ApiAccess } from './api-scope.js';
 
 const BODY = 3;
 const QUERY = 4;
@@ -58,10 +58,10 @@ export class OpenApiService implements OnApplicationBootstrap {
     };
   }
 
-  private operation({ scope, summary }: { scope: string; summary: string }, method: string, path: string, body?: JsonSchema, query?: JsonSchema): object {
+  private operation({ scope, summary }: ApiAccess, method: string, path: string, body?: JsonSchema, query?: JsonSchema): object {
     const error = (description: string) => ({ description, content: { 'application/json': { schema: { $ref: '#/components/schemas/Error' } } } });
     return {
-      summary, tags: [scope.split(':')[0]], description: `Needs the scope ${scope}.`,
+      summary, tags: [scope?.split(':')[0] ?? 'key'], description: scope ? `Needs the scope ${scope}.` : 'Any key may call it.',
       parameters: [
         ...[...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => ({ name, in: 'path', required: true, schema: { type: 'string', format: 'uuid' } })),
         ...Object.entries(query?.properties ?? {}).map(([name, schema]) => ({ name, in: 'query', required: query?.required?.includes(name) ?? false, schema })),

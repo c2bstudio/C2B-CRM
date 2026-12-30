@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Qu
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   anyUuidParam, createApiKeyInput, createWebhookInput, listDeliveriesQuery, sendAgainInput, updateWebhookInput,
-  type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type ListDeliveriesQuery, type SendAgainInput, type UpdateWebhookInput,
+  type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type KeyAbout, type ListDeliveriesQuery, type SendAgainInput, type UpdateWebhookInput,
   type Webhook, type WebhookDelivery, type WebhookDeliveryPage,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
@@ -39,6 +39,18 @@ export class ApiKeysController {
     const { key, calls } = await this.keys.revoke(auth, id, requestMeta(req));
     await this.webhooks.callsOver(auth, calls);
     return key;
+  }
+}
+
+@Controller('v1/key')
+@UseGuards(SessionGuard)
+export class KeyController {
+  constructor(private readonly keys: ApiKeysService) {}
+
+  @Get()
+  @InApi(null, 'See what your key works for')
+  about(@Auth() auth: AuthContext): Promise<KeyAbout> {
+    return this.keys.about(auth);
   }
 }
 

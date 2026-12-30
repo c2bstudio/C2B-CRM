@@ -7,6 +7,7 @@ const ENTRIES: { month: string; items: [title: string, text: string][] }[] = [
   {
     month: 'December 2026',
     items: [
+      ['Zapier and n8n', 'Start automations when something happens here, and add leads, contacts, deals and tasks from other apps.'],
       ['Client billing for agencies', 'Charge clients for their workspace and its usage with your markup, and see your margin on each.'],
       ['Your own brand and domain', 'Agencies show their own name, logo, colour and address to clients. Every paid plan can use its own domain for landing pages.'],
       ['Assistant', 'Draft an answer, sum up a conversation or score a lead with reasons. You read everything before it goes out.'],

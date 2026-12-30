@@ -9,7 +9,8 @@ import { assertCan } from '../permissions.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
 import { callsOver } from './calls-out.js';
 
-const MAX_WEBHOOKS = 20;
+/** Zapier and n8n make one for each automation that starts here. */
+const MAX_WEBHOOKS = 100;
 /** The most secrets that sign at once, however often a new one is made in a day. */
 const MAX_SECRETS = 5;
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used for something else' } });

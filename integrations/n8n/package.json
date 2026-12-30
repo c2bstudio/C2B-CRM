@@ -1,0 +1,14 @@
+{
+  "name": "n8n-nodes-c2b-crm",
+  "version": "1.0.0",
+  "description": "C2B CRM for n8n: start a workflow when something happens in the CRM, and work with its records.",
+  "license": "UNLICENSED",
+  "private": true,
+  "keywords": ["n8n-community-node-package"],
+  "files": ["credentials", "nodes"],
+  "n8n": {
+    "n8nNodesApiVersion": 1,
+    "credentials": ["credentials/C2bCrmApi.credentials.js"],
+    "nodes": ["nodes/C2bCrm/C2bCrm.node.js", "nodes/C2bCrm/C2bCrmTrigger.node.js"]
+  }
+}
