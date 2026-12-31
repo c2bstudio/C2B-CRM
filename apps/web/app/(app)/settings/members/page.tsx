@@ -41,12 +41,13 @@ export default function MembersPage() {
   const load = useCallback(async () => {
     const g = ++gen.current;
     try {
-      const [people, invited] = await Promise.all([api<Member[]>('/v1/members'), manage ? api<Invitation[]>('/v1/invitations') : null]);
+      const [people, invited] = await Promise.allSettled([api<Member[]>('/v1/members'), manage ? api<Invitation[]>('/v1/invitations') : Promise.resolve(null)]);
       if (g !== gen.current) return;
-      setMembers(people);
-      if (invited) setInvites(invited);
-    } catch (err) {
-      if (g === gen.current) setError(message(err));
+      if (people.status === 'fulfilled') setMembers(people.value);
+      if (invited.status === 'fulfilled' && invited.value) setInvites(invited.value);
+      const firstErr = people.status === 'rejected' ? people.reason : invited.status === 'rejected' ? invited.reason : null;
+      if (firstErr) setError(message(firstErr));
+      else setError(null);
     } finally {
       if (g === gen.current) setLoaded(true);
     }
@@ -59,9 +60,11 @@ export default function MembersPage() {
       await api(`/v1/members/${userId}`, { method: 'PATCH', body: { role } });
       if (userId === me.user.id) {
         // New role, new permissions: the refreshed session reloads the page's
-        // data (load depends on it); only the member list is fetched here.
+        // data (load depends on it); invalidate any pending load before replacing members.
         await refresh();
-        setMembers(await api<Member[]>('/v1/members'));
+        const g = ++gen.current;
+        const people = await api<Member[]>('/v1/members');
+        if (g === gen.current) setMembers(people);
       } else {
         await load();
       }

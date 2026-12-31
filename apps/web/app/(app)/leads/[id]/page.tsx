@@ -137,7 +137,7 @@ function LeadView({ id }: { id: string }) {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || noting || converting || scoring}
+          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || noting || converting || scoring || deleting}
             onFollowUp={(channel) => {
               setNoting(true);
               setError(null);
