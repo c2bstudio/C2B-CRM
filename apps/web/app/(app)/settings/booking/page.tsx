@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingRows } from '../../loading-parts';
 
 /** Settings › Booking pages: everyone sees them; owners and admins set them up. */
 export default function BookingPagesPage() {
@@ -66,7 +67,7 @@ function Pages({ canManage }: { canManage: boolean }) {
         </form>
       )}
       <Card className="gap-0 py-0">
-        {!pages && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading…</p>}
+        {!pages && !error && <LoadingRows />}
         {pages?.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">No booking pages yet.{canManage && ' Name the first one above.'}</p>}
         {!!pages?.length && (
           <ul className="divide-y">

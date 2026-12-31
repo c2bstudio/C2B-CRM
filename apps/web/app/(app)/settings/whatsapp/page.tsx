@@ -14,6 +14,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 const QUALITY = { green: 'Good', yellow: 'Medium: some people blocked or reported you', red: 'Low: Meta may limit how much you can send' };
 const STATUS: Record<WhatsappTemplate['status'], string> = { pending: 'Meta is looking at it', approved: 'Approved', rejected: 'Turned down', paused: 'Paused by Meta', disabled: 'Switched off by Meta' };
@@ -72,7 +73,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
         <p className="text-sm text-muted-foreground">Messages to your business number come into the inbox, and your team answers from there.</p>
       </header>
       {(failed ?? error) && <div role="alert" className="grid gap-2 text-sm text-destructive">{failed ?? error}{!settings && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
-      {!settings && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {!settings && !error && <LoadingLines />}
       {settings && !settings.signUp && <Alert><AlertTitle>WhatsApp is not set up on this server yet.</AlertTitle></Alert>}
       {account?.broken && <Alert variant="destructive"><AlertTitle>Meta no longer lets us in, so no messages go out. Connect the number again.</AlertTitle></Alert>}
       {settings && (

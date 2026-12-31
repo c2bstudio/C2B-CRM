@@ -11,6 +11,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { api, ApiFailure, API_URL } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
 const ENDPOINT = `${API_URL}/v1/intake/leads`;
@@ -80,7 +81,7 @@ export default function IntakePage() {
               <CardDescription>Each website or tool gets its own key, so one can be revoked without touching the others.</CardDescription>
             </CardHeader>
             <CardContent>
-              {keys === null && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+              {keys === null && !error && <LoadingLines />}
               {keys?.length === 0 && <p className="text-sm text-muted-foreground">No keys yet. Make one above.</p>}
               {keys && keys.length > 0 && (
                 <ul className="divide-y">

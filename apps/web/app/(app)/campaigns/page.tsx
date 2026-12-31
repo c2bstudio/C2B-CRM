@@ -9,6 +9,7 @@ import { Card } from '@c2b/ui/card';
 import { useSession } from '@/lib/session';
 import { usePages } from '@/lib/list';
 import { about, StatusBadge } from './words';
+import { LoadingRows } from '../loading-parts';
 
 export default function CampaignsPage() {
   const { me } = useSession();
@@ -30,7 +31,7 @@ function Campaigns({ canManage }: { canManage: boolean }) {
       </header>
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button></Alert>}
       <Card className="gap-0 py-0">
-        {!items && !error && <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading campaigns…</p>}
+        {!items && !error && <LoadingRows label="Loading campaigns…" />}
         {items?.length === 0 && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
             <Megaphone className="size-8 text-brand-strong" aria-hidden />

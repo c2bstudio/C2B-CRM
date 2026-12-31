@@ -9,6 +9,7 @@ import { Card } from '@c2b/ui/card';
 import { api } from '@/lib/api';
 import { errorMessage, useNow } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingRows } from '../loading-parts';
 
 const time = (at: string) => new Date(at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 
@@ -77,7 +78,7 @@ function Meetings({ when, canWrite }: { when: 'upcoming' | 'past'; canWrite: boo
   return (
     <Card className="gap-0 py-0">
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 p-4 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load(null)}>Reload</Button></div>}
-      {!items && !error && <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading…</p>}
+      {!items && !error && <LoadingRows />}
       {items?.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">{when === 'upcoming' ? 'Nothing booked. Share a booking page and it shows up here.' : 'Nothing here yet.'}</p>}
       {!!items?.length && (
         <ul className="divide-y">

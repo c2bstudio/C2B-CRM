@@ -17,6 +17,7 @@ import { PLAN_NAME } from '@/lib/plans';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { Course } from './course';
+import { LoadingLines } from '../loading-parts';
 
 const rupees = (paise: number) => formatMoney(paise, 'INR');
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -51,7 +52,7 @@ function Partner() {
         <p className="text-sm text-muted-foreground">Recommend the CRM and earn a share of what each account pays for its plan, for twelve months from its first payment.</p>
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
-      {!home && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!home && !error && <LoadingLines />}
       {home && !mine && (
         <Card>
           <CardHeader><CardTitle>Join</CardTitle><CardDescription>You get a link of your own. Whoever signs up within 60 days of opening it counts as yours.</CardDescription></CardHeader>
@@ -136,7 +137,7 @@ function useRead<T>(path: string) {
 
 function State({ read, empty }: { read: { data: unknown[] | null; error: string | null; load: () => void }; empty: string }) {
   if (read.error) return <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{read.error} <Button variant="outline" size="sm" onClick={read.load}>Try again</Button></div>;
-  return !read.data ? <p role="status" className="text-sm text-muted-foreground">Loading…</p> : read.data.length ? null : <p className="text-sm text-muted-foreground">{empty}</p>;
+  return !read.data ? <LoadingLines /> : read.data.length ? null : <p className="text-sm text-muted-foreground">{empty}</p>;
 }
 
 function Accounts() {

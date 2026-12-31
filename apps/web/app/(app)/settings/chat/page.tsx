@@ -13,6 +13,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 /** Settings › Website chat: everyone sees it; owners and admins change it. */
 export default function ChatSettingsPage() {
@@ -45,7 +46,7 @@ function ChatSettings({ canManage }: { canManage: boolean }) {
         <p className="text-sm text-muted-foreground">A chat bubble for your website. What visitors write comes to the inbox.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Load the latest</Button></div>}
-      {widget === undefined && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {widget === undefined && !error && <LoadingLines />}
       {widget !== undefined && <WidgetForm key={version} widget={widget} canManage={canManage} onSaved={setWidget} />}
       {widget && <PutOnSite id={widget.id} />}
     </div>

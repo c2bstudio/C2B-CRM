@@ -16,6 +16,7 @@ import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useDirtyGuard } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { PutOnSite } from '../../put-on-site';
+import { LoadingLines } from '../../../loading-parts';
 
 export default function FormPage() {
   const { me } = useSession();
@@ -37,7 +38,7 @@ function FormView({ id, canManage }: { id: string; canManage: boolean }) {
     <div className="grid gap-6">
       <Link href="/settings/forms" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Forms</Link>
       {error && <p role="alert" className="text-destructive">{error}</p>}
-      {!form && !error && <p className="text-muted-foreground">Loading…</p>}
+      {!form && !error && <LoadingLines />}
       {form && <Builder form={form} custom={custom} canManage={canManage} onSaved={setForm} />}
     </div>
   );

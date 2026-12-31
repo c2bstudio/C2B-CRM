@@ -29,6 +29,7 @@ export const agencies = pgTable('agencies', {
   foreignKey({ name: 'agencies_trial_plan_fkey', columns: [t.trialPlan], foreignColumns: [plans.key] }),
   check('ck_agencies_trial', sql`(trial_plan is null) = (trial_ends_at is null)`),
   check('ck_agencies_trial_done', sql`not trial_done or trial_plan is not null`),
+  index('idx_agencies_trial_plan').on(t.trialPlan).where(sql`trial_plan is not null`),
   index('idx_agencies_trial').on(t.trialEndsAt).where(sql`trial_plan is not null and not trial_done`),
 ]);
 
@@ -68,7 +69,7 @@ export const agencyMembers = pgTable('agency_members', {
   userId: uuid('user_id').notNull(),
   role: text('role', { enum: ['owner', 'admin'] }).notNull(),
   createdAt: created(),
-});
+}, (t) => [index('idx_agency_members_user').on(t.userId)]);
 
 /** Setup an agency copies into its clients' workspaces; it belongs to the agency (migration 0047). */
 export const snapshots = pgTable('snapshots', {
@@ -146,7 +147,7 @@ export const invitations = pgTable('invitations', {
   expiresAt: ts('expires_at').notNull(),
   acceptedAt: ts('accepted_at'),
   createdAt: created(),
-});
+}, (t) => [index('idx_invitations_inviter').on(t.invitedBy).where(sql`invited_by is not null`)]);
 
 export const sessions = pgTable('sessions', {
   id: text('id').primaryKey(),
@@ -157,7 +158,7 @@ export const sessions = pgTable('sessions', {
   userAgent: text('user_agent'),
   createdAt: created(),
   lastSeenAt: ts('last_seen_at').notNull().defaultNow(),
-});
+}, (t) => [index('idx_sessions_workspace').on(t.workspaceId).where(sql`workspace_id is not null`)]);
 
 export const apiKeys = pgTable('api_keys', {
   id: uuid('id').primaryKey(),
@@ -1443,6 +1444,7 @@ export const workflowRuns = pgTable('workflow_runs', {
   check('workflow_runs_steps_done_check', sql`steps_done >= 0`),
   check('workflow_runs_error_check', sql`char_length(error) <= 300`),
   check('ck_workflow_runs_finished', sql`(status = 'waiting') = (finished_at is null)`),
+  index('idx_workflow_runs_version').on(t.workspaceId, t.workflowId, t.version),
   index('idx_workflow_runs_due').on(t.dueAt).where(sql`status = 'waiting'`),
   index('idx_workflow_runs_open').on(t.workspaceId, t.workflowId, t.status).where(sql`status in ('waiting', 'failed')`),
   index('idx_workflow_runs_ws_workflow').on(t.workspaceId, t.workflowId, t.createdAt.desc(), t.id.desc()),
@@ -2235,6 +2237,8 @@ export const subscriptions = pgTable('subscriptions', {
   unique('uq_subscriptions_gateway').on(t.gateway, t.gatewayId),
   unique('uq_subscriptions_agency_id').on(t.agencyId, t.id),
   index('idx_subscriptions_agency').on(t.agencyId, t.createdAt.desc()),
+  index('idx_subscriptions_plan').on(t.plan),
+  index('idx_subscriptions_next_plan').on(t.nextPlan).where(sql`next_plan is not null`),
   index('idx_subscriptions_creator').on(t.createdBy),
   index('idx_subscriptions_check').on(t.checkedAt).where(sql`status <> 'ended' and gateway_id is not null`),
   check('subscriptions_plan_check', sql`plan <> 'free'`),
@@ -2258,6 +2262,7 @@ export const gatewayPlans = pgTable('gateway_plans', {
 }, (t) => [
   primaryKey({ name: 'gateway_plans_pkey', columns: [t.keyId, t.plan, t.period, t.amountPaise] }),
   foreignKey({ name: 'gateway_plans_plan_fkey', columns: [t.plan], foreignColumns: [plans.key] }),
+  index('idx_gateway_plans_plan').on(t.plan),
   check('gateway_plans_key_id_check', sql`key_id ~ '^[A-Za-z0-9_]{1,100}$'`),
   check('gateway_plans_period_check', periodCheck),
   check('gateway_plans_amount_paise_check', sql`amount_paise > 0`),

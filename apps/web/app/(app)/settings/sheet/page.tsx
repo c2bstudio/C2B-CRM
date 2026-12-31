@@ -11,6 +11,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { api, ApiFailure } from '@/lib/api';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
 
@@ -101,7 +102,7 @@ export default function SheetPage() {
       ) : (
         <>
           {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-          {conn === undefined && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+          {conn === undefined && !error && <LoadingLines />}
 
           {conn && !editing && (
             <Card>

@@ -16,6 +16,7 @@ import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useDirtyGuard, useTimeZones } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { PutOnSite } from '../../put-on-site';
+import { LoadingLines } from '../../../loading-parts';
 
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
 const NOTICE: [number, string][] = [[0, 'None'], [60, '1 hour'], [240, '4 hours'], [1440, '1 day'], [2880, '2 days'], [10080, '1 week']];
@@ -42,7 +43,7 @@ function View({ id, canManage }: { id: string; canManage: boolean }) {
     <div className="grid grid-cols-1 gap-6">
       <Link href="/settings/booking" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Booking pages</Link>
       {error && <p role="alert" className="text-destructive">{error}</p>}
-      {!page && !error && <p role="status" className="text-muted-foreground">Loading…</p>}
+      {!page && !error && <LoadingLines />}
       {page && <Editor page={page} members={members} canManage={canManage} onSaved={setPage} />}
     </div>
   );

@@ -19,6 +19,7 @@ import { api, API_URL, ApiFailure } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../../loading-parts';
 
 /** Settings › API and webhooks: owners and admins connect other tools. */
 export default function ApiPage() {
@@ -61,7 +62,7 @@ function useList<T extends { id: string }>(path: string) {
 
 function ListState({ list, empty }: { list: { items: unknown[] | null; error: string | null; load: () => Promise<void> }; empty: string }) {
   if (list.error) return <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{list.error}<Button size="sm" variant="outline" onClick={() => void list.load()}>Try again</Button></div>;
-  if (!list.items) return <p className="text-sm text-muted-foreground">Loading…</p>;
+  if (!list.items) return <LoadingLines />;
   return list.items.length ? null : <p className="text-sm text-muted-foreground">{empty}</p>;
 }
 
@@ -442,7 +443,7 @@ function Calls({ webhook, onClose }: { webhook: Webhook; onClose: () => void }) 
           <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => void act('refresh', () => load())}>Refresh</Button>
         </div>
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-        {!items && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {!items && !error && <LoadingLines />}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">Nothing sent yet.</p>}
         {!!items?.length && (
           <ul className="divide-y text-sm">

@@ -18,6 +18,7 @@ import { ACCEPT, BLOCKED, fileSize, openFile, uploadError, uploadFile } from '..
 import type { Draft } from './compose';
 import { nameOf } from './names';
 import { TemplateDialog } from './template-dialog';
+import { LoadingLines } from '../loading-parts';
 
 const SNOOZES: [string, number][] = [['For an hour', 1], ['For 4 hours', 4], ['Until tomorrow', 24], ['For 3 days', 72], ['For a week', 168]];
 
@@ -133,7 +134,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     let live = true;
     let asking = false; // one question at a time, so slow answers are not thrown away for ever
     const timer = setInterval(() => {
-      if (asking) return;
+      if (asking || document.visibilityState !== 'visible') return;
       asking = true;
       api<StoredFile[]>(`/v1/files?entity=conversation&id=${id}`).then((all) => { if (live) setAttached((had) => had.map((f) => all.find((x) => x.id === f.id) ?? f)); }, () => {}).finally(() => { asking = false; });
     }, 3000);
@@ -264,7 +265,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
         {back}
         {error
           ? <div role="alert" className="grid gap-2 text-destructive">{error.gone ? 'This conversation was not found.' : error.text}{!error.gone && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>
-          : <p className="text-muted-foreground">Loading…</p>}
+          : <LoadingLines />}
       </section>
     );
   }

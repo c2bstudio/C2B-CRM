@@ -16,6 +16,7 @@ import { checkFilter } from '../custom-fields';
 import { CHANNEL, firstMessage, FollowUpButton } from '../follow-up';
 import { TagChips, useTags } from '../tags';
 import { STATUS_LABEL } from './status';
+import { LoadingBoard } from '../loading-parts';
 
 const REFRESH_MS = 60_000;
 const TINT: Record<LeadStatus, string> = {
@@ -155,7 +156,7 @@ export function LeadBoard({ search, members, canWrite, reload, onBusy }: { searc
   if (!data) {
     return error
       ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button></Alert>
-      : <p className="p-8 text-center text-sm text-muted-foreground">Loading the board…</p>;
+      : <LoadingBoard label="Loading the board…" />;
   }
   return (
     <div className="grid min-w-0 gap-2">

@@ -15,6 +15,7 @@ import { formatMoney } from '@/lib/money';
 import { ranges } from '@/lib/periods';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../loading-parts';
 
 const percent = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)}%` : '');
 const monthName = (m: string) => new Date(`${m}-01T00:00:00`).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
@@ -70,7 +71,7 @@ function ReportsView({ canExport }: { canExport: boolean }) {
       </div>
       {problem && <p role="alert" className="text-sm text-destructive">{problem}</p>}
       {now?.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{now.error} <Button variant="outline" size="sm" onClick={() => setAttempt((a) => a + 1)}>Try again</Button></div>}
-      {!now && !problem && <p role="status" className="text-sm text-muted-foreground">Loading reports…</p>}
+      {!now && !problem && <LoadingLines label="Loading reports…" />}
       {data && (
         <>
           <Report title="Revenue by month" text="Invoices issued in this period, without void ones." file={`revenue-${from}-to-${to}`} canExport={canExport} empty="No invoices were issued in this period."

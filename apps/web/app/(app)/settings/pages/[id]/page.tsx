@@ -16,6 +16,7 @@ import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useDirtyGuard } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { Blocks } from '../../../../p/blocks';
+import { LoadingLines } from '../../../loading-parts';
 
 interface Lists { forms: Form[]; bookings: BookingPage[]; pages: LandingPageSummary[] }
 type Kind = LandingBlock['kind'];
@@ -42,7 +43,7 @@ function PageView({ id, canManage }: { id: string; canManage: boolean }) {
     <div className="grid grid-cols-1 gap-6">
       <Link href="/settings/pages" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Landing pages</Link>
       {error && <p role="alert" className="text-destructive">{error}</p>}
-      {!page && !error && <p className="text-muted-foreground">Loading…</p>}
+      {!page && !error && <LoadingLines />}
       {page && lists && <Builder page={page} lists={lists} canManage={canManage} onSaved={setPage} />}
     </div>
   );

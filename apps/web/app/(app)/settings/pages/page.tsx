@@ -14,6 +14,7 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { SiteDomainCard } from './site-domain';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingRows } from '../../loading-parts';
 
 /** Settings › Landing pages: everyone sees them; owners and admins build them. */
 export default function LandingPagesPage() {
@@ -68,7 +69,7 @@ function Pages({ canManage }: { canManage: boolean }) {
         </form>
       )}
       <Card className="gap-0 py-0">
-        {!pages && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading pages…</p>}
+        {!pages && !error && <LoadingRows label="Loading pages…" />}
         {pages?.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">No landing pages yet.{canManage && ' Name the first one above.'}</p>}
         {!!pages?.length && (
           <ul className="divide-y">

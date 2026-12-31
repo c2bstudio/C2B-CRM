@@ -24,6 +24,7 @@ import { LiveBadge } from '../live-badge';
 import { STEP, SUBJECT, TRIGGER } from '../words';
 import { Runs } from './runs';
 import { StepList, toDraft, toInput } from './steps';
+import { LoadingRecord } from '../../loading-parts';
 
 const back = <Link href="/workflows" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Workflows</Link>;
 
@@ -76,7 +77,7 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
         {error
           ? <Alert variant="destructive"><AlertTitle>{error.gone ? 'This workflow was not found. It may have been deleted.' : error.text}</AlertTitle>
             {!error.gone && <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button>}</Alert>
-          : <p className="text-sm text-muted-foreground">Loading…</p>}
+          : <LoadingRecord />}
       </div>
     );
   }

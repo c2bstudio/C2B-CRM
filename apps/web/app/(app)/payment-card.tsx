@@ -18,6 +18,7 @@ import { formatMoney, parseMoney } from '@/lib/money';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 import { day } from './projects/status';
+import { LoadingLines } from './loading-parts';
 
 export const METHOD: Record<PaymentMethod, string> = { razorpay: 'Razorpay', bank_transfer: 'Bank transfer', upi: 'UPI', cash: 'Cash', cheque: 'Cheque', card: 'Card', other: 'Other' };
 const CHANNEL: Record<string, string> = { upi: 'UPI', card: 'card', netbanking: 'net banking', wallet: 'wallet', emi: 'EMI', bank_transfer: 'bank transfer' };
@@ -56,7 +57,7 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
     // The next look starts after the last one ended: a slow answer would otherwise always be too late.
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
-    const again = () => { timer = setTimeout(() => void load().then(() => { if (live) again(); }), 3000); };
+    const again = () => { timer = setTimeout(() => void (document.visibilityState === 'visible' ? load() : Promise.resolve()).then(() => { if (live) again(); }), 3000); };
     again();
     return () => { live = false; clearTimeout(timer); };
   }, [waiting, load]);
@@ -92,7 +93,7 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
         <CardDescription>{invoice.status === 'void' ? 'This invoice is void.' : invoice.status === 'paid' ? 'Paid.' : `${formatMoney(owed, invoice.currency)} still owed.`}</CardDescription>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-4">
-        {!data && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {!data && !error && <LoadingLines />}
         {data && data.payments.length > 0 && (
           <ul className="grid gap-2">
             {data.payments.map((p) => (

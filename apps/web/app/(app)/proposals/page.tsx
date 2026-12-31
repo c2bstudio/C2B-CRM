@@ -21,6 +21,7 @@ import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { useClientNames, usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
+import { LoadingRows } from '../loading-parts';
 
 export default function ProposalsPage() {
   const { me } = useSession();
@@ -69,7 +70,7 @@ function Proposals() {
           </div>
         </div>
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading proposals…</p>}
+        {items === null && !error && <LoadingRows label="Loading proposals…" />}
 
         {items?.length === 0 && (
           filtered

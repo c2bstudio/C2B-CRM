@@ -8,6 +8,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
+import { LoadingLines } from '../loading-parts';
 
 const share = (part: number, whole: number) => (whole ? `${part} of ${whole} (${Math.round((part / whole) * 100)}%)` : '0');
 const day = (d: string) => new Date(d.length === 10 ? `${d}T00:00:00` : d).toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -36,7 +37,7 @@ export default function ProductPage() {
         <Button asChild variant="outline" size="sm" className="mt-3"><Link href="/product/partners">Partners and payouts</Link></Button>
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={load}>Try again</Button></div>}
-      {!data && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!data && !error && <LoadingLines />}
       <SmsSenders />
       {data && week && recent && (
         <>

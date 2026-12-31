@@ -19,6 +19,7 @@ import { percent, TIER_NAME } from '@/lib/partner';
 import { ranges } from '@/lib/periods';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../../loading-parts';
 
 const rupees = (paise: number) => formatMoney(paise, 'INR');
 const day = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
@@ -60,7 +61,7 @@ export default function PartnersPage() {
         <p className="text-sm text-muted-foreground">Agencies that bring customers. Commissions are ready 30 days after the payment they are for.</p>
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
-      {!partners && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!partners && !error && <LoadingLines />}
       {partners && (
         <Card>
           <CardHeader><CardTitle>Who is owed what</CardTitle><CardDescription>Ask the partner for bank details by email. Make the transfer at your bank, then note it here.</CardDescription></CardHeader>
@@ -155,7 +156,7 @@ function Report({ version }: { version: number }) {
       </CardHeader>
       <CardContent className="grid gap-3">
         {now?.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{now.error} <Button variant="outline" size="sm" onClick={() => setAttempt((a) => a + 1)}>Try again</Button></div>}
-        {!now && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+        {!now && <LoadingLines />}
         {now?.rows && !rows.length && <p className="text-sm text-muted-foreground">No payouts in this period.</p>}
         {rows.length > 0 && (
           <>

@@ -11,6 +11,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from './loading-parts';
 
 const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
 const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', contract: 'contract', invoice: 'invoice', project: 'project' };
@@ -156,7 +157,7 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
         )}
 
         {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-        {items === null && !error && <p className="text-sm text-muted-foreground">Loading the timeline…</p>}
+        {items === null && !error && <LoadingLines label="Loading the timeline…" />}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">{filter ? 'Nothing of this kind yet.' : 'Nothing has happened here yet.'}</p>}
 
         {items && items.length > 0 && (

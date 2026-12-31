@@ -24,6 +24,7 @@ import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
 import { day } from '../../projects/status';
 import { RetainerBadge } from '../retainer-badge';
+import { LoadingLines, LoadingRecord } from '../../loading-parts';
 
 const back = <Link href="/retainers" className="inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Retainers</Link>;
 
@@ -77,7 +78,7 @@ function Existing({ id, canWrite }: { id: string; canWrite: boolean }) {
         {error
           ? <Alert variant="destructive"><AlertTitle>{error.gone ? 'This retainer was not found. It may have been deleted.' : error.text}</AlertTitle>
             {!error.gone && <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button>}</Alert>
-          : <p className="text-sm text-muted-foreground">Loading…</p>}
+          : <LoadingRecord />}
       </div>
     );
   }
@@ -166,7 +167,7 @@ function Made({ retainerId }: { retainerId: string }) {
     <Card>
       <CardHeader><CardTitle className="text-base">Invoices made</CardTitle></CardHeader>
       <CardContent className="text-sm">
-        {page === null && <p className="text-muted-foreground">Loading…</p>}
+        {page === null && <LoadingLines />}
         {page === 'failed' && <p role="alert" className="text-destructive">Could not load its invoices. Reload the page to try again.</p>}
         {page && page !== 'failed' && (page.items.length === 0
           ? <p className="text-muted-foreground">None yet.</p>

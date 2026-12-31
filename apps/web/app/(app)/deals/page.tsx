@@ -14,6 +14,7 @@ import { useCreateId } from '@/lib/uuid';
 import { Board } from './board';
 import { DealDialog, NewDealDialog } from './deal-dialog';
 import { DealList } from './list';
+import { LoadingBoard } from '../loading-parts';
 
 export default function DealsPage() {
   const { me } = useSession();
@@ -92,7 +93,7 @@ function Deals() {
         </div>
       </header>
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={load}>Try again</Button></Alert>}
-      {!pipelines && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading deals…</p>}
+      {!pipelines && !error && <LoadingBoard label="Loading deals…" />}
       {pipelines && !pipeline && <p className="p-8 text-center text-sm text-muted-foreground">No pipeline yet. Owners and admins add one in Settings › Pipelines.</p>}
       {pipeline && (view === 'board'
         ? <Board key={pipeline.id} pipeline={pipeline} members={members} canWrite={canWrite} reload={reload} />

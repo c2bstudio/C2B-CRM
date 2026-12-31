@@ -20,6 +20,7 @@ import { CompanyForm } from './company-form';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
 import { BulkTagBar, TagChips, TagFilter, useTags } from '../tags';
+import { LoadingRows } from '../loading-parts';
 
 export default function CompaniesPage() {
   const { me } = useSession();
@@ -152,7 +153,7 @@ function Companies() {
             }} />
         )}
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading companies…</p>}
+        {items === null && !error && <LoadingRows label="Loading companies…" />}
 
         {items?.length === 0 && (
           searching

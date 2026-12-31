@@ -12,6 +12,7 @@ import { api } from '@/lib/api';
 import { errorMessage, useDraft, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingRows } from '../../loading-parts';
 
 type Run = (work: () => Promise<unknown>, done: string) => Promise<boolean>;
 
@@ -89,7 +90,7 @@ function Pipelines({ canManage }: { canManage: boolean }) {
       </header>
       {note && <Alert variant={note.ok ? 'brand' : 'destructive'}><AlertTitle>{note.text}</AlertTitle></Alert>}
       {failed && <Alert variant="destructive"><AlertTitle>Could not load the pipelines.</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button></Alert>}
-      {!live && !failed && <p className="p-8 text-center text-sm text-muted-foreground">Loading pipelines…</p>}
+      {!live && !failed && <LoadingRows label="Loading pipelines…" />}
       {live?.map((p) => <PipelineCard key={p.id} pipeline={p} canManage={canManage} canArchive={live.length > 1} busy={busy} run={run} />)}
       {live && canManage && (
         <form onSubmit={add} className="flex flex-wrap items-center gap-2">

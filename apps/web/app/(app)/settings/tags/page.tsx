@@ -12,6 +12,7 @@ import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { forgetTags, TagChip, useTags } from '../../tags';
+import { LoadingRows } from '../../loading-parts';
 
 const uses = (t: Tag) => t.uses.contact + t.uses.company + t.uses.lead;
 
@@ -49,7 +50,7 @@ export default function TagsSettingsPage() {
       </header>
       {note && <Alert variant={note.ok ? 'brand' : 'destructive'}><AlertTitle>{note.text}</AlertTitle></Alert>}
       <Card className="gap-0 py-0">
-        {status === 'loading' && <p className="p-8 text-center text-sm text-muted-foreground">Loading tags…</p>}
+        {status === 'loading' && <LoadingRows label="Loading tags…" />}
         {status === 'failed' && <p className="p-8 text-center text-sm text-destructive">Could not load the tags. Reload the page to try again.</p>}
         {status === 'ready' && !tags.length && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
