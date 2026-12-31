@@ -12,7 +12,7 @@ import { errorMessage } from '@/lib/save';
 const when = (at: string) => new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
 /** Gives a contact a login to the client portal, or takes it away. */
-export function PortalAccessCard({ contactId, email, canWrite }: { contactId: string; email: string | null; canWrite: boolean }) {
+export function PortalAccessCard({ contactId, email, canWrite, onChange }: { contactId: string; email: string | null; canWrite: boolean; onChange: () => void }) {
   const path = `/v1/contacts/${contactId}/portal`;
   const hasEmail = !!email;
   const [access, setAccess] = useState<PortalAccess | null | undefined>(undefined);
@@ -33,7 +33,7 @@ export function PortalAccessCard({ contactId, email, canWrite }: { contactId: st
   async function act(work: () => Promise<void>) {
     setBusy(true);
     setError(null);
-    try { await work(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
+    try { await work(); onChange(); } catch (err) { setError(errorMessage(err)); } finally { setBusy(false); }
   }
   const invite = () => act(async () => {
     const ask = (checkedEmail?: string) => api<IssuedPortalLink>(path, { method: 'POST', body: { checkedEmail } });

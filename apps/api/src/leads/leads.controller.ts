@@ -1,8 +1,8 @@
 import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
-  createLeadInput, importLeadsInput, listLeadsQuery, updateLeadInput,
-  type CreateLeadInput, type ImportLeadsInput, type ImportResult, type Lead, type LeadConversion, type LeadPage, type ListLeadsQuery, type UpdateLeadInput,
+  createLeadInput, followUpInput, importLeadsInput, listLeadsQuery, updateLeadInput,
+  type CreateLeadInput, type FollowUpInput, type ImportLeadsInput, type ImportResult, type Lead, type LeadConversion, type LeadPage, type ListLeadsQuery, type UpdateLeadInput,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
@@ -56,6 +56,12 @@ export class LeadsController {
   update(@Auth() auth: AuthContext, @Param('id', uuid) id: string,
     @Body(new ZodPipe(updateLeadInput)) body: UpdateLeadInput, @Req() req: FastifyRequest): Promise<Lead> {
     return this.leads.update(auth, id, body, requestMeta(req));
+  }
+
+  @Post(':id/follow-up')
+  @HttpCode(200)
+  followUp(@Auth() auth: AuthContext, @Param('id', uuid) id: string, @Body(new ZodPipe(followUpInput)) body: FollowUpInput, @Req() req: FastifyRequest): Promise<Lead> {
+    return this.leads.followUp(auth, id, body, requestMeta(req));
   }
 
   /** Makes the lead a contact, or links the contact that has its email or phone. Safe to repeat. */

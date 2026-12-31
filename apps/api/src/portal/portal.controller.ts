@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
+  signContractInput, type PortalContractView, type SignContractInput,
   portalAnswerInput, portalCodeInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
   type ClientAnswer, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalCodeInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
   type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
@@ -118,6 +119,19 @@ export class PortalController {
   async pdf(@Portal() client: PortalContext, @Param('kind') kind: string, @Param('id', uuid) id: string, @Res({ passthrough: true }) res: FastifyReply): Promise<Buffer> {
     await limitPdfs(client.portalUserId);
     return sendPdf(res, await this.pdfs.make(await this.portal.document(client, kind === 'invoices' ? 'invoice' : 'quote', id)));
+  }
+
+  @Get('contracts/:id')
+  @Header('cache-control', 'no-store')
+  contract(@Portal() client: PortalContext, @Param('id', uuid) id: string): Promise<PortalContractView> {
+    return this.portal.contract(client, id);
+  }
+
+  @Post('contracts/:id/sign')
+  @HttpCode(204)
+  async sign(@Portal() client: PortalContext, @Param('id', uuid) id: string, @Body(new ZodPipe(signContractInput)) body: SignContractInput, @Req() req: FastifyRequest): Promise<void> {
+    await limitPortalAnswers(client.portalUserId);
+    await this.portal.sign(client, id, body, requestMeta(req));
   }
 
   @Get('files/:id/link')

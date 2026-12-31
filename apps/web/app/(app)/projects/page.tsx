@@ -15,6 +15,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api, create } from '@/lib/api';
 import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { useStartFor } from '@/lib/start-for';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from './status';
@@ -25,6 +26,7 @@ export default function ProjectsPage() {
 }
 
 function Projects() {
+  const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [query, setQuery] = useState('');
@@ -34,7 +36,9 @@ function Projects() {
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null); // the new project's id while the dialog is open
+  const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null)); // the new project's id while the dialog is open
+  const [client, setClient] = useState(startFor);
+  const close = () => { setAdding(null); setClient(''); };
   /** Client names by contact id, looked up once each for the projects shown. */
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const asked = useRef(new Set<string>());
@@ -167,13 +171,13 @@ function Projects() {
         )}
       </Card>
 
-      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) close(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
             <DialogDescription>Name it and pick the client; plan the milestones on the next screen.</DialogDescription>
           </DialogHeader>
-          {adding && <NewProject id={adding} onCancel={() => setAdding(null)} />}
+          {adding && <NewProject id={adding} client={client} onCancel={close} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -181,10 +185,10 @@ function Projects() {
 }
 
 /** Makes the project and opens it. The same id on every try: a retry finds the project already made. */
-function NewProject({ id, onCancel }: { id: string; onCancel: () => void }) {
+function NewProject({ id, client, onCancel }: { id: string; client: string; onCancel: () => void }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createProjectInput);
-  const [contactId, setContactId] = useState('');
+  const [contactId, setContactId] = useState(client);
   /** False once the dialog closes: a create that finishes later must not open its project over what the user does next. */
   const open = useRef(true);
   useEffect(() => {

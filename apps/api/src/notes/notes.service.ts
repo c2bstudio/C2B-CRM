@@ -36,6 +36,7 @@ function scope(alias: 'a' | 'n', entity: CustomEntity, id: string): SQL {
   if (alias === 'n') return sql`(${own} or ${leadsOf})`;
   return sql`(${own} or ${leadsOf}
     or (a.subject_type = 'quote' and a.subject_id in (select x.id from quotes x where x.contact_id = ${id}))
+    or (a.subject_type = 'contract' and a.subject_id in (select x.id from contracts x where x.contact_id = ${id}))
     or (a.subject_type = 'invoice' and a.subject_id in (select x.id from invoices x where x.contact_id = ${id}))
     or (a.subject_type = 'project' and a.subject_id in (select x.id from projects x where x.contact_id = ${id})))`;
 }

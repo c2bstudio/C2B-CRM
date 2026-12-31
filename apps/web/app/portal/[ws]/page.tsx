@@ -20,6 +20,7 @@ import { AuthForm, AuthShell } from '../../auth-form';
 
 const PROJECT = { planning: 'Planning', active: 'In progress', on_hold: 'On hold', done: 'Done' } as const;
 const QUOTE = { draft: 'Draft', sent: 'Waiting for your answer', accepted: 'Accepted', declined: 'Declined' } as const;
+const CONTRACT = { sent: 'Waiting for you to sign', signed: 'Signed', declined: 'Declined' } as const;
 const INVOICE = { sent: 'To pay', paid: 'Paid', void: 'Cancelled' } as const;
 const day = (d: string) => new Date(d.length === 10 ? `${d}T00:00:00` : d).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' });
 
@@ -64,7 +65,7 @@ export default function PortalPage() {
   }
   if (signedOut) {
     return (
-      <AuthShell eyebrow="Client portal" title="Sign in" intro="See your projects, proposals and invoices.">
+      <AuthShell eyebrow="Client portal" title="Sign in" intro="See your projects, proposals, contracts and invoices.">
         <AuthForm schema={portalSignInInput} submitLabel="Sign in"
           fields={[
             { name: 'workspaceId', label: 'Business', type: 'hidden', defaultValue: ws },
@@ -107,6 +108,11 @@ export default function PortalPage() {
             about: [q.number, formatMoney(q.totalPaise, q.currency), q.status === 'sent' && q.validUntil && `valid until ${day(q.validUntil)}`],
           }))} />
         </Section>
+        {!!home.contracts.length && (
+          <Section title="Contracts" empty="" count={home.contracts.length}>
+            <Rows items={home.contracts.map((k) => ({ id: k.id, href: `/portal/${home.workspaceId}/contracts/${k.id}`, title: k.title, status: CONTRACT[k.status], strong: k.status === 'sent', about: [k.number, `sent ${day(k.sentAt)}`] }))} />
+          </Section>
+        )}
         <Section title="Invoices" empty="No invoices yet." count={home.invoices.length}>
           <Rows items={home.invoices.map((i) => ({
             id: i.id, href: `/portal/${home.workspaceId}/invoices/${i.id}`, title: i.title, status: INVOICE[i.status], strong: i.status === 'sent',

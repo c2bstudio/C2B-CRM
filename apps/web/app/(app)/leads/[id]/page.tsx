@@ -21,6 +21,7 @@ import { FilesPanel } from '../../files-panel';
 import { RecordAi } from '../../record-ai';
 import { RecordMail } from '../../record-mail';
 import { RecordSms } from '../../record-sms';
+import { CHANNEL, firstMessage, FollowUpButton } from '../../follow-up';
 import { TaskPanel } from '../../task-list';
 
 export default function LeadPage() {
@@ -47,6 +48,8 @@ function LeadView({ id }: { id: string }) {
   /** A save in flight: converting now would use the details from before it. */
   const [saving, setSaving] = useState(false);
   const [scoring, setScoring] = useState(false);
+  /** A follow-up in flight: its answer refills the form, so nothing may be typed until then. */
+  const [noting, setNoting] = useState(false);
   /** Set after converting here: whether a new contact was made or an existing one linked. */
   const [conversion, setConversion] = useState<boolean | null>(null);
   const here = useRef(true);
@@ -133,7 +136,15 @@ function LeadView({ id }: { id: string }) {
             <Badge variant="outline">{!lead.ownerId ? 'No owner' : owner ? `Owner: ${owner}` : 'Has an owner'}</Badge>
           </div>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          {canWrite && !converted && <FollowUpButton who={lead} name={lead.name} message={firstMessage(lead.name, me, lead.details?.service)} disabled={dirty || saving || noting || converting || scoring}
+            onFollowUp={(channel) => {
+              setNoting(true);
+              setError(null);
+              void api<Lead>(`/v1/leads/${lead.id}/follow-up`, { method: 'POST', body: { channel } })
+                .then((l) => { if (here.current) { setLead(l); setSaved((n) => n + 1); } }, (err) => { if (here.current) setError(errorMessage(err)); })
+                .finally(() => { if (here.current) setNoting(false); });
+            }} />}
           {lead.email && <Button variant="outline" asChild><a href={`mailto:${lead.email}`}><Mail /> Email</a></Button>}
           {lead.phone && <Button variant="outline" asChild><a href={`tel:${lead.phone}`}><Phone /> Call</a></Button>}
         </div>
@@ -163,7 +174,7 @@ function LeadView({ id }: { id: string }) {
               key={saved}
               lead={lead}
               members={members}
-              disabled={!canWrite || converting || scoring}
+              disabled={!canWrite || noting || converting || scoring}
               submitLabel="Save changes"
               onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
@@ -204,7 +215,7 @@ function LeadView({ id }: { id: string }) {
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
                 : canWrite && (
                   <div className="grid gap-2">
-                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || scoring} className="justify-self-start">
+                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || noting || scoring} className="justify-self-start">
                       <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
                     </Button>
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
@@ -224,6 +235,7 @@ function LeadView({ id }: { id: string }) {
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Added</dt><dd>{new Date(lead.createdAt).toLocaleDateString()}</dd></div>
+                {lead.followedUpAt && <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Last follow-up</dt><dd>{CHANNEL[lead.followedUpVia!].label}, {new Date(lead.followedUpAt).toLocaleDateString()}</dd></div>}
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Last updated</dt><dd>{new Date(lead.updatedAt).toLocaleDateString()}</dd></div>
               </dl>
             </CardContent>
@@ -242,7 +254,7 @@ function LeadView({ id }: { id: string }) {
         </div>
       </div>
 
-      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || converting} onScore={async (score) => {
+      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || noting || converting} onScore={async (score) => {
         setScoring(true);
         try {
           const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });

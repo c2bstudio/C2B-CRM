@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
+  BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, Signature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
   PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
   Download, Webhook, Gauge, Handshake, LifeBuoy, Network, Megaphone
 } from 'lucide-react';
@@ -48,6 +48,7 @@ const SECTIONS: NavSection[] = [
       { href: '/contacts', label: 'Contacts', icon: UsersRound, ready: true },
       { href: '/companies', label: 'Companies', icon: Building2, ready: true },
       { href: '/proposals', label: 'Proposals', icon: FileSignature, ready: true },
+      { href: '/contracts', label: 'Contracts', icon: Signature, ready: true },
     ],
   },
   {

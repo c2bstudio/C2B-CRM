@@ -3,10 +3,10 @@
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState } from 'react';
-import { ArrowLeft, Check, Receipt, RotateCcw, Send, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, Receipt, RotateCcw, Send, Signature, Trash2, X } from 'lucide-react';
 import {
   CURRENCIES, updateQuoteInput,
-  type Contact, type Invoice, type Quote, type QuoteStatus, type UpdateQuoteInput,
+  type Contact, type Contract, type Invoice, type Quote, type QuoteStatus, type UpdateQuoteInput,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -143,6 +143,23 @@ function ProposalView({ id }: { id: string }) {
     }
   }
 
+  /** A contract filled in from this proposal. The same id on every try. */
+  const contractId = useRef(uuidv7());
+  async function contract() {
+    if (!quote) return;
+    setMoving(true);
+    setError(null);
+    try {
+      const made = await api<Contract>('/v1/contracts', { method: 'POST', body: { id: contractId.current, quoteId: quote.id, quoteRevision: quote.revision } });
+      if (here.current) router.push(`/contracts/${made.id}`);
+    } catch (err) {
+      if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
+      if (!here.current) return;
+      setError(errorMessage(err));
+      setMoving(false);
+    }
+  }
+
   async function remove() {
     if (!quote || !confirm(`Delete ${proposalNumber(quote.number)}? You can't undo this from here.`)) return;
     setDeleting(true);
@@ -196,6 +213,9 @@ function ProposalView({ id }: { id: string }) {
             <div className="flex flex-wrap gap-2">
               {quote.status === 'accepted' && (
                 <Button onClick={() => void invoice()} disabled={writing || dirty || notesDirty}><Receipt /> Create invoice</Button>
+              )}
+              {quote.status === 'accepted' && (
+                <Button variant="outline" onClick={() => void contract()} disabled={writing || dirty || notesDirty}><Signature /> Make a contract</Button>
               )}
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
                 <Button key={to} variant={variant} onClick={() => void move(to)} disabled={writing || dirty || notesDirty}><Icon /> {label}</Button>

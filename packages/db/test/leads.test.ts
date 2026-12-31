@@ -109,6 +109,10 @@ describe('values', () => {
     await expectDbError(addLead(a.workspaceId, a.ownerId, { score: 101 }), /leads_score_check/);
     await expectDbError(addLead(a.workspaceId, a.ownerId, { phone: '98000 00001' }), /leads_phone_check/);
     await expectDbError(addLead(a.workspaceId, a.ownerId, { name: ' ' }), /leads_name_check/);
+    await expectDbError(addLead(a.workspaceId, a.ownerId, { instagram: '@Name' }), /leads_instagram_check/);
+    await expectDbError(addLead(a.workspaceId, a.ownerId, { linkedin: 'https://x' }), /leads_linkedin_check/);
+    await expectDbError(addLead(a.workspaceId, a.ownerId, { followedUpVia: 'email' }), /ck_leads_followed_up/);
+    await expectDbError(addLead(a.workspaceId, a.ownerId, { followedUpVia: 'fax', followedUpAt: new Date() }), /leads_followed_up_via_check/);
     await expectDbError(addLead(a.workspaceId, a.ownerId, { utm: [] }), /leads_utm_check/);
   });
 

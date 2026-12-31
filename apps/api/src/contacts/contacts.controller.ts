@@ -2,7 +2,7 @@ import { Body, Controller, Delete, Get, HttpCode, Param, Patch, Post, Query, Req
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   createContactInput, listContactsQuery, updateContactInput,
-  type Contact, type ContactPage, type CreateContactInput, type ListContactsQuery, type UpdateContactInput,
+  type Contact, type ContactPage, type CreateContactInput, type ListContactsQuery, type Journey, type UpdateContactInput,
   importContactsInput, type ImportContactsInput, type RecordImportResult,
 } from '@c2b/schemas';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
@@ -30,6 +30,11 @@ export class ContactsController {
   @HttpCode(200)
   import(@Auth() auth: AuthContext, @Body(new ZodPipe(importContactsInput)) body: ImportContactsInput, @Req() req: FastifyRequest): Promise<RecordImportResult> {
     return this.contacts.import(auth, body, requestMeta(req));
+  }
+
+  @Get(':id/journey')
+  journey(@Auth() auth: AuthContext, @Param('id', uuid) id: string): Promise<Journey> {
+    return this.contacts.journey(auth, id);
   }
 
   @InApi('contacts:read', 'Get a contact')

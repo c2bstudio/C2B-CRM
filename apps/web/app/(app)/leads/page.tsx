@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Plus, Search, Target, Upload } from 'lucide-react';
+import { List, Plus, Search, SquareKanban, Target, Upload } from 'lucide-react';
 import { leadStatus, type Lead, type LeadPage, type LeadStatus, type Member } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -15,6 +15,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LeadBoard } from './board';
 import { LeadForm } from './lead-form';
 import { SheetSyncButton } from './sheet-sync';
 import { STATUS_LABEL, StatusBadge } from './status';
@@ -30,6 +31,7 @@ export default function LeadsPage() {
 function Leads() {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
+  const [view, setView] = useState<'board' | 'list'>('board');
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<LeadStatus | ''>('');
@@ -61,10 +63,12 @@ function Leads() {
   }, [query]);
 
   const filters = { ...(q && { q }), ...(status && { status }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }) };
+  const { status: _status, ...boardFilters } = filters;
   const params = (cursor?: string) => new URLSearchParams({ limit: '50', ...filters, ...(cursor && { cursor }) });
 
   const shownSearch = useRef<string | null>(null);
   useEffect(() => {
+    if (view === 'board') return; // it loads its own cards
     const g = ++gen.current;
     // The rows shown belong to the old search; never leave them under the new one.
     // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
@@ -83,7 +87,7 @@ function Leads() {
       (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
     );
     // params() reads q, status and custom, all listed here.
-  }, [q, status, custom, tagFilter, reload]);
+  }, [q, status, custom, tagFilter, reload, view]);
 
   useEffect(() => {
     api<Member[]>('/v1/members').then((m) => { setMembers(m); setMembersLoaded(true); }, () => setMembers([]));
@@ -115,11 +119,15 @@ function Leads() {
           <p className="text-sm text-muted-foreground">Enquiries to follow up; convert the good ones into contacts.</p>
         </div>
         <div className="flex flex-wrap gap-2">
+          <div role="group" aria-label="View" className="flex gap-1">
+            <Button variant={view === 'board' ? 'default' : 'outline'} aria-pressed={view === 'board'} onClick={() => { setView('board'); setStatus(''); setSelected(new Set()); }}><SquareKanban /> Board</Button>
+            <Button variant={view === 'list' ? 'default' : 'outline'} aria-pressed={view === 'list'} onClick={() => setView('list')}><List /> List</Button>
+          </div>
           {(me.role === 'owner' || me.role === 'admin') && <SheetSyncButton onDone={(note) => { setSynced(note); if (note.ok) setReload((r) => r + 1); }} />}
           {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/leads/import"><Upload /> Import</Link></Button>}
           <ExportButton<Lead> path="/v1/leads" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="leads" onError={setError}
-            header={['Name', 'Email', 'Phone', 'Company', 'Source', 'Status', 'Score', 'Owner', 'Added']}
-            rows={(page) => page.map((l) => [l.name, l.email ?? '', l.phone ?? '', l.companyName ?? '', l.source ?? '', STATUS_LABEL[l.status],
+            header={['Name', 'Email', 'Phone', 'Instagram', 'LinkedIn', 'Company', 'Source', 'Status', 'Score', 'Owner', 'Added']}
+            rows={(page) => page.map((l) => [l.name, l.email ?? '', l.phone ?? '', l.instagram ?? '', l.linkedin ?? '', l.companyName ?? '', l.source ?? '', STATUS_LABEL[l.status],
               l.score === null ? '' : String(l.score), (l.ownerId && owners.get(l.ownerId)) || '', l.createdAt.slice(0, 10)])} />
           {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> Add lead</Button>}
         </div>
@@ -144,19 +152,19 @@ function Leads() {
             <Input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search by name, email or phone"
               aria-label="Search leads" className="h-8" />
           </div>
-          <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1.5">
+          {view === 'list' && <div role="group" aria-label="Filter by status" className="flex flex-wrap gap-1.5">
             {(['', ...leadStatus.options] as const).map((s) => (
               <Button key={s || 'all'} size="sm" variant={status === s ? 'default' : 'outline'} aria-pressed={status === s}
                 onClick={() => setStatus(s)}>
                 {s ? STATUS_LABEL[s] : 'All'}
               </Button>
             ))}
-          </div>
+          </div>}
           <CustomFilter entity="lead" onChange={setCustom} />
           <TagFilter value={tagFilter} onChange={setTagFilter} />
         </div>
 
-        {canWrite && selected.size > 0 && (
+        {view === 'list' && canWrite && selected.size > 0 && (
           <BulkTagBar entity="lead" ids={[...selected]}
             onDone={(note, err, done) => {
               setBulk(note ? { ok: true, text: note } : { ok: false, text: err ?? '' });
@@ -165,9 +173,9 @@ function Leads() {
             }} />
         )}
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
+        {view === 'list' && items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
 
-        {items?.length === 0 && (
+        {view === 'list' && items?.length === 0 && (
           filtered
             ? <p className="p-8 text-center text-sm text-muted-foreground">No leads match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}{custom && <> that custom filter</>}.</p>
             : (
@@ -182,7 +190,7 @@ function Leads() {
             )
         )}
 
-        {items && items.length > 0 && (
+        {view === 'list' && items && items.length > 0 && (
           <Table>
             <TableHeader>
               <TableRow>
@@ -232,12 +240,13 @@ function Leads() {
           </Table>
         )}
 
-        {next && (
+        {view === 'list' && next && (
           <div className="border-t p-3 text-center">
             <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
           </div>
         )}
       </Card>
+      {view === 'board' && <LeadBoard search={String(new URLSearchParams(boardFilters))} members={members} canWrite={canWrite} reload={reload} />}
 
       <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
@@ -256,7 +265,7 @@ function Leads() {
                 tried.current.add(id);
                 const created = await create<Lead>('/v1/leads', { ...data, id });
                 tried.current.delete(id);
-                const fields = ['name', 'email', 'phone', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
+                const fields = ['name', 'email', 'phone', 'instagram', 'linkedin', 'companyName', 'source', 'status', 'score', 'ownerId', 'notes'] as const;
                 if (retry && fields.some((k) => (data[k] ?? (k === 'status' ? 'new' : null)) !== created[k])) setNotice({ id, name: created.name });
                 setReload((r) => r + 1);
                 setAdding((open) => (open === id ? null : open));

@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
 import { and, contacts, conversations, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
-import type { CreateLeadInput, CustomValue, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
+import type { CreateLeadInput, CustomValue, FollowUpInput, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
 import { readCells, readRow, type ReadyLead } from './lead-import.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
 import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields } from '../custom-fields/custom-values.js';
@@ -15,6 +15,7 @@ const alreadyConverted = () => new ConflictException({ error: { code: 'lead_conv
 
 const columns = {
   id: leads.id, name: leads.name, email: leads.email, phone: leads.phone, companyName: leads.companyName,
+  instagram: leads.instagram, linkedin: leads.linkedin, followedUpAt: leads.followedUpAt, followedUpVia: leads.followedUpVia,
   source: leads.source, status: leads.status, score: leads.score, notes: leads.notes, details: leads.details, utm: leads.utm,
   ownerId: leads.ownerId, contactId: leads.contactId, convertedAt: leads.convertedAt, custom: leads.custom,
   createdAt: leads.createdAt, updatedAt: leads.updatedAt, tags: tagsColumn('lead'),
@@ -27,6 +28,8 @@ const toLead = (r: Row): Lead => ({
   details: r.details as Lead['details'],
   utm: r.utm as Lead['utm'],
   custom: r.custom as Lead['custom'],
+  followedUpAt: r.followedUpAt?.toISOString() ?? null,
+  followedUpVia: r.followedUpVia as Lead['followedUpVia'],
   convertedAt: r.convertedAt?.toISOString() ?? null,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
@@ -107,6 +110,7 @@ export class LeadsService {
       const [row] = await this.mapErrors(() => tx.insert(leads).values({
         id, workspaceId: ctx.workspaceId, createHash: hash, name: input.name, status: input.status ?? 'new', custom,
         email: input.email ?? null, phone: input.phone ?? null, companyName: input.companyName ?? null,
+        instagram: input.instagram ?? null, linkedin: input.linkedin ?? null,
         source: input.source ?? null, notes: input.notes ?? null, score: input.score ?? null, ownerId: input.ownerId ?? null,
       }).onConflictDoNothing({ target: leads.id }).returning(columns));
       if (!row) {
@@ -184,6 +188,26 @@ export class LeadsService {
   }
 
   /**
+   * Notes that someone wrote to or called the lead. A new lead becomes contacted.
+   * The same channel again within a minute is the same follow-up, so a retry adds nothing.
+   */
+  async followUp(ctx: AuthContext, id: string, { channel }: FollowUpInput, meta: RequestMeta): Promise<Lead> {
+    assertCan(ctx.role, 'contacts.write');
+    const { lead, moved } = await this.inTenant(ctx, async (tx) => {
+      const [had] = await tx.select({ status: leads.status, via: leads.followedUpVia, recent: sql<boolean>`coalesce(${leads.followedUpAt} > now() - interval '1 minute', false)` })
+        .from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt))).for('update');
+      if (!had) throw notFound();
+      if (had.recent && had.via === channel) return { lead: await this.read(tx, id), moved: false };
+      const moved = had.status === 'new';
+      const [row] = await tx.update(leads).set({ followedUpAt: sql`now()`, followedUpVia: channel, ...(moved && { status: 'contacted' }) }).where(eq(leads.id, id)).returning(columns);
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.followed_up', meta, { type: 'lead', id, diff: { fields: [channel] } });
+      return { lead: toLead(row!), moved };
+    });
+    if (moved) this.sheet.soon(ctx.workspaceId);
+    return lead;
+  }
+
+  /**
    * Turns the lead into a contact. If a contact already has the lead's email
    * (or, failing that, its phone), the lead links to it instead of making a
    * duplicate. Converting a converted lead returns it unchanged, so a retry
@@ -227,7 +251,7 @@ export class LeadsService {
         contactId = newId();
         await this.mapErrors(() => tx.insert(contacts).values({
           id: contactId!, workspaceId: ctx.workspaceId, name: lead.name, email: lead.email, phone: lead.phone,
-          ownerId: lead.ownerId, source: lead.source ?? 'lead',
+          instagram: lead.instagram, linkedin: lead.linkedin, ownerId: lead.ownerId, source: lead.source ?? 'lead',
         }));
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contact.created', meta, { type: 'contact', id: contactId, diff: { fromLead: id } });
       }

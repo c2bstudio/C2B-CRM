@@ -52,6 +52,36 @@ describe('leads', () => {
     ravi = lead.id;
   });
 
+  it('keeps Instagram and LinkedIn however they are typed, and carries them to the contact', async () => {
+    const made = await call('POST', '/v1/leads', { name: 'Social', instagram: ' https://www.instagram.com/Lotus.Dental/?hl=en ', linkedin: 'https://in.linkedin.com/in/priya-s-1a2/details/' }, member);
+    expect(made.json()).toMatchObject({ instagram: 'lotus.dental', linkedin: 'in/priya-s-1a2', followedUpAt: null });
+    const id = made.json().id as string;
+    expect((await call('PATCH', `/v1/leads/${id}`, { instagram: '@lotus_2', linkedin: 'lotus-dental' }, member)).json()).toMatchObject({ instagram: 'lotus_2', linkedin: 'in/lotus-dental' });
+    for (const bad of [{ instagram: 'two words' }, { instagram: 'https://instagram.com/reel/abc' }, { instagram: 'javascript:alert(1)' }, { linkedin: 'https://evil.test/in/x' }, { linkedin: 'school/x' }]) {
+      expect((await call('PATCH', `/v1/leads/${id}`, bad, member)).statusCode, JSON.stringify(bad)).toBe(400);
+    }
+    const { lead } = (await call('POST', `/v1/leads/${id}/convert`, undefined, member)).json();
+    expect((await call('GET', `/v1/contacts/${lead.contactId}`, undefined, member)).json()).toMatchObject({ instagram: 'lotus_2', linkedin: 'in/lotus-dental' });
+    expect((await call('PATCH', `/v1/contacts/${lead.contactId}`, { instagram: '' }, member)).json().instagram).toBeNull();
+  });
+
+  it('notes a follow-up once, moves a new lead to contacted and shows it in the timeline', async () => {
+    const id = (await call('POST', '/v1/leads', { name: 'Chase' }, member)).json().id as string;
+    const url = `/v1/leads/${id}/follow-up`;
+    const first = await call('POST', url, { channel: 'linkedin' }, member);
+    expect([first.statusCode, first.json().status, first.json().followedUpVia]).toEqual([200, 'contacted', 'linkedin']);
+    expect((await call('POST', url, { channel: 'linkedin' }, member)).json().followedUpAt).toBe(first.json().followedUpAt); // sent again
+    await call('PATCH', `/v1/leads/${id}`, { status: 'qualified' }, member);
+    expect((await call('POST', url, { channel: 'whatsapp' }, member)).json()).toMatchObject({ status: 'qualified', followedUpVia: 'whatsapp' });
+    const { items } = (await call('GET', `/v1/timeline?entity=lead&id=${id}`, undefined, member)).json() as { items: { action?: string; fields?: string[] }[] };
+    expect(items.filter((i) => i.action === 'lead.followed_up').map((i) => i.fields)).toEqual([['whatsapp'], ['linkedin']]);
+    expect((await call('POST', url, { channel: 'fax' }, member)).statusCode).toBe(400);
+    expect((await call('POST', url, { channel: 'email' }, viewer)).statusCode).toBe(403);
+    expect((await call('POST', url, { channel: 'email' }, other)).statusCode).toBe(404);
+    expect((await call('DELETE', `/v1/leads/${id}`, undefined, member)).statusCode).toBe(204);
+    expect((await call('POST', url, { channel: 'email' }, member)).statusCode).toBe(404);
+  });
+
   it('a retry with the same id returns the same lead', async () => {
     const id = newId();
     expect((await call('POST', '/v1/leads', { id, name: 'Retry' }, owner)).statusCode).toBe(201);
