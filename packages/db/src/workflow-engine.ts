@@ -241,7 +241,7 @@ async function act(tx: Tx, claim: Claim, record: WorkflowRecord, step: WorkflowS
         template: { name: t.name, language: t.language, params }, body: fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : ''),
       });
       await log('whatsapp.queued', record.type, record.id);
-      return { detail: `Sent the WhatsApp message “${t.name}”` };
+      return { detail: `Queued the WhatsApp message “${t.name}”` };
     }
     case 'tell_webhooks': {
       // Named and counted as in the other webhooks: a proposal, and money in paise.

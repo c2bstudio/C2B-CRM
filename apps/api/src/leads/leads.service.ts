@@ -200,7 +200,7 @@ export class LeadsService {
       if (had.recent && had.via === channel) return { lead: await this.read(tx, id), moved: false };
       const moved = had.status === 'new';
       const [row] = await tx.update(leads).set({ followedUpAt: sql`now()`, followedUpVia: channel, ...(moved && { status: 'contacted' }) }).where(eq(leads.id, id)).returning(columns);
-      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.followed_up', meta, { type: 'lead', id, diff: { fields: [channel] } });
+      await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.followed_up', meta, { type: 'lead', id, diff: { fields: ['followedUpAt', 'followedUpVia', ...(moved ? ['status'] : [])] } });
       return { lead: toLead(row!), moved };
     });
     if (moved) this.sheet.soon(ctx.workspaceId);

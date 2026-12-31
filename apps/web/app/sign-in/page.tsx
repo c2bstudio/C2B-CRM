@@ -26,6 +26,7 @@ function SignIn() {
   // how someone with no workspace left gets back in.
   const invite = params.get('invite') ? pendingInvite.peek() ?? undefined : undefined;
   const [step, setStep] = useState<Extract<SignInResult, { mfaRequired: true }> | null>(null);
+  const [sending, setSending] = useState(false);
   const done = (res: SessionIssued) => {
     noteSignedIn(true);
     if (!res.invite) return router.replace(next);
@@ -53,8 +54,8 @@ function SignIn() {
             done(await api<SessionIssued>('/v1/auth/2fa/verify', { method: 'POST', body: { challenge, code } }));
           }}
         />
-        {whatsapp && <div className="mt-4"><SendCode label="Send another code" ask={() => api('/v1/auth/2fa/resend', { method: 'POST', body: { challenge } })} /></div>}
-        <Button variant="link" className="mt-4 self-start px-0" onClick={() => setStep(null)}>Back to password</Button>
+        {whatsapp && <div className="mt-4"><SendCode label="Send another code" onBusy={setSending} ask={() => api('/v1/auth/2fa/resend', { method: 'POST', body: { challenge } })} /></div>}
+        <Button variant="link" disabled={sending} className="mt-4 self-start px-0" onClick={() => setStep(null)}>Back to password</Button>
       </AuthShell>
     );
   }

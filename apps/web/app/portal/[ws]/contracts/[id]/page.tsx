@@ -10,7 +10,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { ContractPageView } from '../../../../contract-view';
 
 /** A contract for the client to read, then sign or decline. */
@@ -25,8 +25,10 @@ function PortalContract({ ws, back, id }: { ws: string; back: string; id: string
   const [error, setError] = useState<string | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
   const [declining, setDeclining] = useState(false);
+  const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  useUnloadWarning(dirty && !busy);
   useEffect(() => {
     let live = true;
     void (async () => {
@@ -34,7 +36,7 @@ function PortalContract({ ws, back, id }: { ws: string; back: string; id: string
       // Signed in to another business: that page asks for this one's sign-in.
       if (home.workspaceId !== ws) { if (live) router.replace(back); return; }
       const next = await api<PortalContractView>(`/v1/portal/contracts/${encodeURIComponent(id)}`);
-      if (live) { setView(next); setError(null); document.title = `${next.contract.number} ${next.contract.title}`; }
+      if (live) { setView(next); setError(null); if (next.contract.status !== 'sent') { setFailed(null); setDirty(false); } document.title = `${next.contract.number} ${next.contract.title}`; }
     })().catch((err: unknown) => {
       if (!live) return;
       if (err instanceof ApiFailure && err.status === 401) router.replace(back); else { setView(null); setError(errorMessage(err)); }
@@ -66,7 +68,7 @@ function PortalContract({ ws, back, id }: { ws: string; back: string; id: string
         {k?.status === 'declined' && <p role="status" className="font-medium">You declined this contract.</p>}
         {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}
         {k?.status === 'sent' && (
-          <form key={`${view!.version}/${declining}`} method="post" onSubmit={submit} noValidate className="rounded-lg border bg-card p-4 sm:p-6">
+          <form key={`${view!.version}/${declining}`} method="post" onSubmit={submit} onChange={() => setDirty(true)} noValidate className="rounded-lg border bg-card p-4 sm:p-6">
             <fieldset disabled={busy} className="grid gap-4">
               <h2 className="text-lg font-semibold">{declining ? 'Decline this contract' : 'Sign this contract'}</h2>
               {declining

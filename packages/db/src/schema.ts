@@ -341,6 +341,7 @@ export const leads = pgTable('leads', {
   // Also includes source and status (migration 0038), which Drizzle cannot express.
   index('idx_leads_ws_report').on(t.workspaceId, t.createdAt).where(sql`deleted_at is null`),
   index('idx_leads_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_leads_ws_contact_recent').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_leads_ws_phone').on(t.workspaceId, t.phone, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   unique('uq_leads_ws_id').on(t.workspaceId, t.id),
   foreignKey({ name: 'fk_leads_form', columns: [t.workspaceId, t.formId], foreignColumns: [forms.workspaceId, forms.id] }).onDelete('restrict'),
@@ -489,6 +490,8 @@ export const quotes = pgTable('quotes', {
   index('idx_quotes_ws_sent').on(t.workspaceId, t.sentAt).where(sql`deleted_at is null and sent_at is not null`),
   index('idx_quotes_ws_accepted').on(t.workspaceId, t.acceptedAt).where(sql`deleted_at is null and accepted_at is not null`),
   index('idx_quotes_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_quotes_ws_contact_recent').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
+  index('idx_quotes_ws_currency_sent').on(t.workspaceId, t.currency, t.sentAt.desc()).where(sql`deleted_at is null and sent_at is not null`),
 ]);
 
 /** Delivery work for a contact (migration 0017). Progress is stored, worked out from milestones by the API. */
@@ -547,6 +550,7 @@ export const contracts = pgTable('contracts', {
   index('idx_contracts_ws_created').on(t.workspaceId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_contracts_ws_status').on(t.workspaceId, t.status, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_contracts_ws_contact').on(t.workspaceId, t.contactId, t.createdAt.desc()),
+  index('idx_contracts_ws_contact_recent').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_contracts_ws_quote').on(t.workspaceId, t.quoteId),
 ]);
 
@@ -577,6 +581,7 @@ export const projects = pgTable('projects', {
   index('idx_projects_ws_created').on(t.workspaceId, t.createdAt.desc()),
   index('idx_projects_ws_status').on(t.workspaceId, t.status, t.createdAt.desc()).where(sql`deleted_at is null`),
   index('idx_projects_ws_contact').on(t.workspaceId, t.contactId),
+  index('idx_projects_ws_contact_recent').on(t.workspaceId, t.contactId, t.createdAt.desc(), t.id.desc()).where(sql`deleted_at is null`),
   index('idx_projects_name_trgm').using('gin', t.name.op('gin_trgm_ops')).where(sql`deleted_at is null`),
 ]);
 

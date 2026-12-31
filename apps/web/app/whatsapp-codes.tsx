@@ -30,7 +30,12 @@ export function WhatsappCodes({ onDone, disabled, onBusy }: { onDone: (recoveryC
     const parsed = phoneInput.safeParse(number);
     if (!parsed.success) { e.preventDefault(); return setError(parsed.error.issues[0]?.message ?? 'Check the number'); }
     return run(e, async () => {
-      await api('/v1/auth/2fa/phone', { method: 'POST', body: { phone: parsed.data } });
+      try {
+        await api('/v1/auth/2fa/phone', { method: 'POST', body: { phone: parsed.data } });
+      } catch (err) {
+        // The existing code is still valid within the cooldown: open code entry so it can be entered.
+        if (!(err instanceof ApiFailure) || err.code !== 'code_wait') throw err;
+      }
       setCode('');
       setSentTo(parsed.data);
     });

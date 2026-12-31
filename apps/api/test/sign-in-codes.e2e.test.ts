@@ -121,7 +121,10 @@ it('turns off with a code, after which an old challenge is worth nothing', async
   expect((await call('POST', '/v1/auth/2fa/phone', { phone: '+919800000033' }, token)).statusCode).toBe(204);
   const both = await Promise.all([1, 2].map(() => call('POST', '/v1/auth/2fa/phone/enable', { code: last() }, token)));
   const won = both.filter((r) => r.statusCode < 300);
+  const lost = both.filter((r) => r.statusCode >= 300);
   expect(won).toHaveLength(1);
+  expect(lost).toHaveLength(1);
+  expect(lost[0]!.statusCode).toBe(409);
   const next = await signIn('chitra@codes.test');
   expect((await verify(next.challenge, won[0]!.json().recoveryCodes[0])).statusCode).toBe(200);
 });

@@ -141,9 +141,12 @@ export class ContractsService {
   async send(ctx: AuthContext, id: string, { expectedRevision, senderName }: SendContractInput, meta: RequestMeta): Promise<SentContract> {
     assertCan(ctx.role, 'contacts.write');
     return this.inTenant(ctx, async (tx) => {
-      // The client before the contract, in the order signing takes them. A change of address ends the login, so it stays the right one too.
+      // The client and its login before the contract, in the order signing takes them. A change of address ends the login, so it stays the right one too.
       const [seen] = await tx.select({ contactId: contracts.contactId }).from(contracts).where(eq(contracts.id, id));
-      if (seen?.contactId) await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, seen.contactId)).for('share');
+      if (seen?.contactId) {
+        await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, seen.contactId)).for('share');
+        await tx.select({ id: portalUsers.id }).from(portalUsers).where(eq(portalUsers.contactId, seen.contactId)).for('share');
+      }
       const had = await this.lock(tx, id);
       if (had.status === 'signed') throw signed();
       if (had.contactId !== seen?.contactId) throw stale();

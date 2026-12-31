@@ -3,6 +3,9 @@ import Link from 'next/link';
 import type { ReactNode } from 'react';
 import { Check, Circle, MessageCircle } from 'lucide-react';
 import { Button } from '@c2b/ui/button';
+import { formatMoney } from '@/lib/money';
+
+const inr = (paise: number) => formatMoney(paise, 'INR').replace(/\.00$/, '');
 
 export const metadata: Metadata = {
   title: { absolute: 'C2B CRM for agencies in India: from first enquiry to paid GST invoice' },
@@ -27,8 +30,8 @@ const STEPS: { id: string; step: string; when: string; title: string; text: stri
   { id: 'quote', step: 'Quote', when: 'Monday, 15:30', title: 'She gets a price the same day', text: 'Describe the work in a sentence and the assistant drafts the items. It uses your prices and leaves a gap where it has none. You check it, send the link, and see when she says yes.', paper: <>
     <p className="font-semibold">Proposal P-0014</p>
     <dl className="mt-2 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 tabular-nums">
-      <dt>Design, 6 pages</dt><dd className="text-right">₹60,000</dd><dt>Appointment form</dt><dd className="text-right">₹12,000</dd><dt>Training, half a day</dt><dd className="text-right">₹8,000</dd>
-      <dt className="border-t pt-1 font-semibold">Before tax</dt><dd className="border-t pt-1 text-right font-semibold">₹80,000</dd>
+      <dt>Design, 6 pages</dt><dd className="text-right">{inr(6_000_000)}</dd><dt>Appointment form</dt><dd className="text-right">{inr(1_200_000)}</dd><dt>Training, half a day</dt><dd className="text-right">{inr(800_000)}</dd>
+      <dt className="border-t pt-1 font-semibold">Before tax</dt><dd className="border-t pt-1 text-right font-semibold">{inr(8_000_000)}</dd>
     </dl>
     <Tick>Accepted from her phone</Tick></> },
   { id: 'contract', step: 'Contract', when: 'Tuesday, 11:20', title: 'You agree on paper, without paper', text: 'The contract fills itself in from the accepted proposal, in your own wording. She reads it, types her name and signs. From then on nobody can change a word of it, you included.', paper: <>

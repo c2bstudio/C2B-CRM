@@ -48,8 +48,8 @@ async function ask(path: string, init: Init): Promise<Response> {
   if (init.body) headers['content-type'] = 'application/json';
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
   if (shownPerson) headers['x-user-id'] = shownPerson;
-  // The workspace and person above are those the change was made by, however long it waits.
-  if (init.method && init.method !== 'GET') await online();
+  // The workspace and person above are those the change was made by, however long it waits. Never replay sign-out against a replacement session.
+  if (init.method && init.method !== 'GET' && path !== '/v1/auth/sign-out') await online(init.signal);
   const res = await fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',
