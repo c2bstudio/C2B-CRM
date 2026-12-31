@@ -10,16 +10,21 @@ import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle }
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { api, ApiFailure } from '@/lib/api';
+import { useFeatures } from '@/lib/features';
 import { useSession } from '@/lib/session';
+import { SendCode, WhatsappCodes } from '../../../whatsapp-codes';
 
 const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Could not reach the server');
 
 export default function SecurityPage() {
   const { me, refresh } = useSession();
+  const byWhatsapp = useFeatures()?.codes && me.role !== 'owner' && me.role !== 'admin';
   const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The WhatsApp form is waiting for an answer, so the other way to turn this on or off waits too. */
+  const [sending, setSending] = useState(false);
 
   async function start() {
     setError(null);
@@ -86,13 +91,19 @@ export default function SecurityPage() {
             Two-factor sign-in {me.mfaEnabled ? <Badge variant="success">On</Badge> : <Badge variant="outline">Off</Badge>}
           </CardTitle>
           <CardDescription>
-            A 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password) after your password.
-            {me.mfaSetupRequired && ' Required for owners and admins.'}
+            {me.mfaPhone
+              ? `A 6-digit code on WhatsApp, to the number ending in ${me.mfaPhone}, after your password.`
+              : 'A 6-digit code from an authenticator app (Google Authenticator, Microsoft Authenticator, 1Password) after your password.'}
+            {me.mfaSetupRequired && (me.mfaPhone ? ' Owners and admins need an authenticator app: turn this off, then set one up.' : ' Required for owners and admins.')}
           </CardDescription>
         </CardHeader>
 
         {!me.mfaEnabled && !setup && (
-          <CardFooter><Button disabled={busy} onClick={() => void start()}>{busy ? 'Starting…' : 'Set up two-factor sign-in'}</Button></CardFooter>
+          <CardFooter><Button disabled={busy || sending} onClick={() => void start()}>{busy ? 'Starting…' : 'Set up two-factor sign-in'}</Button></CardFooter>
+        )}
+
+        {!me.mfaEnabled && !setup && byWhatsapp && (
+          <CardContent><WhatsappCodes disabled={busy} onBusy={setSending} onDone={async (list) => { setCodes(list); await refresh(); }} /></CardContent>
         )}
 
         {!me.mfaEnabled && setup && (
@@ -119,12 +130,13 @@ export default function SecurityPage() {
         )}
 
         {me.mfaEnabled && (
-          <CardContent>
+          <CardContent className="grid gap-4">
+            {me.mfaPhone && <SendCode disabled={busy} onBusy={setSending} ask={() => api('/v1/auth/2fa/phone', { method: 'POST', body: {} })} />}
             <form method="post" onSubmit={(e) => void submitCode(e, 'disable')} noValidate className="flex items-end gap-2">
               <Field label="To turn it off, enter a current code or a recovery code" htmlFor="disable-code" error={error}>
                 <Input id="disable-code" name="code" autoComplete="one-time-code" className="w-48 font-mono" />
               </Field>
-              <Button type="submit" variant="outline" disabled={busy}>Turn off</Button>
+              <Button type="submit" variant="outline" disabled={busy || sending}>Turn off</Button>
             </form>
           </CardContent>
         )}

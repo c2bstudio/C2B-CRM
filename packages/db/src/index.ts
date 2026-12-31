@@ -16,7 +16,7 @@ export { campaignFill, runCampaigns, type CampaignPause, type CampaignSetup, typ
 export { customFilter, FilterError, hasAnyTag, isDay, likeLiteral, LINK_SQL, matchOption, segmentWhere, type SegmentWhereRules } from './filters.js';
 export { asProvider, keepable, metaSecrets, noteProviderSecrets, providerSecrets } from './provider-token.js';
 export { queueSms, readSmsReport, sendSms, settleSms, smsBlanks, smsFill, smsParts, smsRegister, smsReportKeys, smsSetup, SmsRefused, SmsTrouble, type SmsReport, type SmsSetup } from './sms.js';
-export { fillTemplate, queueWhatsapp, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
+export { fillTemplate, queueWhatsapp, metaSetup, readWhatsapp, sendWhatsapp, splitWebhook, syncWhatsapp, templateParams, whatsappConnect, whatsappCreateTemplate, whatsappDeleteTemplate, whatsappForget, whatsappOwner, whatsappSignInCode, MetaRefused, MetaSaid, MetaTrouble, type MetaSetup, type WhatsappSetup } from './whatsapp.js';
 export { presignAws, signAws, type AwsKey } from './aws.js';
 export {
   checkFiles, clamScan, downloadLink, FILE_KINDS, removeFiles, scannerSetup, storageSetup, uploadLink,

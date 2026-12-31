@@ -71,6 +71,30 @@ export const TOPICS: Topic[] = [
     ],
   },
   {
+    id: 'contracts', group: 'Get and win work', title: 'Have a contract signed', intro: 'From an accepted proposal, signed in the client portal.',
+    steps: [
+      'Settings, Documents: change the starting text once, so every contract begins with your own terms. Have a lawyer read it.',
+      'Open an accepted proposal and choose Make a contract. The names, work and price are filled in; what is still missing is listed.',
+      'Send it. The client reads it in the portal, types their name and signs. You get a task, and the text can no longer change.',
+    ],
+    questions: [
+      ['What does the signature prove?', 'It records the name, time, address and device, with a fingerprint of the exact text. It is not an Aadhaar eSign or a digital signature certificate; ask your lawyer when a contract needs one.'],
+      ['Can I change a contract I already sent?', 'Until it is signed, take it back to a draft, change it and send it again. A signed one stays as it is: write a new one.'],
+    ],
+  },
+  {
+    id: 'claude', group: 'Automate', title: 'Connect Claude', intro: 'Ask about your work in plain words, or have records added and changed.',
+    steps: [
+      'Settings, API and webhooks: make a key named Claude and choose what it may read and change.',
+      'Under Connect Claude, copy the address into a custom connector in Claude and give it the key, or run the command shown in Claude Code.',
+      'Ask something, such as which invoices are late. Claude shows you each step before it changes a record, unless you told it not to ask.',
+    ],
+    questions: [
+      ['What can it not do?', 'Delete records, change settings, or see more than the person who made the key. Revoke the key and it stops at once.'],
+      ['Where does my data go?', 'What Claude reads is sent to Anthropic, which runs it. Give the key only what it needs, and tell your clients if your agreement with them asks for that.'],
+    ],
+  },
+  {
     id: 'gst', group: 'Get and win work', title: 'Send a GST invoice', intro: 'Numbers, tax and place of supply are filled in for you.',
     steps: [
       'Enter your GSTIN and address in Settings, Business. Without a GSTIN the invoice shows no GST.',
@@ -105,7 +129,7 @@ export const TOPICS: Topic[] = [
   {
     id: 'two-factor', group: 'Account and data', title: 'Two-factor sign-in and lost phones', intro: 'A second step, so a stolen password is not enough.',
     steps: [
-      'Open Settings, Security and scan the code with an authenticator app.',
+      'Open Settings, Security and scan the code with an authenticator app. Members and viewers can get their codes on WhatsApp instead, where that is set up.',
       'Keep the recovery codes somewhere other than your phone. Each works once.',
       'If your phone is lost, sign in with a recovery code and set up the new phone.',
       'No codes left? An owner of your workspace can reset your second step in Settings, Team.',

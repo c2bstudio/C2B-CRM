@@ -237,9 +237,9 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
           {me.mfaSetupRequired && path !== '/settings/security' && (
             <Alert variant="brand" className="mb-6">
               <ShieldAlert />
-              <AlertTitle>Turn on two-factor sign-in</AlertTitle>
+              <AlertTitle>{me.mfaPhone ? 'Switch to an authenticator app' : 'Turn on two-factor sign-in'}</AlertTitle>
               <AlertDescription>
-                Owners and admins protect every client&apos;s data, so their accounts need a second step at sign-in.{' '}
+                Owners and admins protect every client&apos;s data, so their accounts need {me.mfaPhone ? 'codes from an authenticator app, not WhatsApp' : 'a second step at sign-in'}.{' '}
                 <Link href="/settings/security" className="font-medium text-foreground underline underline-offset-4">Set it up now</Link>
               </AlertDescription>
             </Alert>

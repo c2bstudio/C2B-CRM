@@ -17,6 +17,10 @@ const env = z.object({
   MFA_ENCRYPTION_KEY: z.string().refine((v) => Buffer.from(v, 'base64').length === 32, 'must be 32 bytes, base64').optional(),
   /** Confirms, once, that MFA_ENCRYPTION_KEY is the original key when 2FA users exist but no key is recorded. */
   MFA_RECORD_KEY: z.enum(['true', 'false']).default('false').transform((v) => v === 'true'),
+  /** Sign-in codes on WhatsApp from our own number: its id at Meta, a lasting token and the approved template. Off when unset. */
+  SIGNIN_WHATSAPP_NUMBER_ID: z.string().regex(/^\d{1,30}$/).optional(),
+  SIGNIN_WHATSAPP_TOKEN: z.string().min(20).optional(),
+  SIGNIN_WHATSAPP_TEMPLATE: z.string().regex(/^[a-z0-9_]{1,512}$/).default('sign_in_code'),
   /** Who email comes from. Email is off when unset; the worker sends it and needs the AWS keys too. */
   EMAIL_FROM: z.string().email().optional(),
   /** The SNS topic SES reports bounces and complaints to. */
@@ -50,6 +54,7 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): Config {
     throw new Error(`Invalid environment: ${parsed.error.issues.map((i) => i.path.join('.')).join(', ')}`);
   }
   const c = parsed.data;
+  if (!c.SIGNIN_WHATSAPP_NUMBER_ID !== !c.SIGNIN_WHATSAPP_TOKEN) throw new Error('Invalid environment: set SIGNIN_WHATSAPP_NUMBER_ID and SIGNIN_WHATSAPP_TOKEN together');
   if (!isLocal(c)) {
     const missing = (['SESSION_SECRET', 'MFA_ENCRYPTION_KEY'] as const).filter((k) => !c[k]);
     if (missing.length) throw new Error(`Invalid environment: ${missing.join(', ')} required in production`);

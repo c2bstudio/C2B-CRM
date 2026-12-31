@@ -72,6 +72,7 @@ import { HealthController } from './health.controller.js';
 import { InvitationsController, MembersController } from './members/members.controller.js';
 import { MembersService } from './members/members.service.js';
 import { MfaController } from './mfa/mfa.controller.js';
+import { PhoneCodesService } from './mfa/phone-codes.service.js';
 import { MfaService } from './mfa/mfa.service.js';
 import { ProfileController } from './profile/profile.controller.js';
 import { ProfileService } from './profile/profile.service.js';
@@ -98,8 +99,9 @@ import { SupportService } from './support/support.service.js';
 import { PushController } from './push/push.controller.js';
 import { PushService } from './push/push.service.js';
 import { ApiKeysService } from './public-api/api-keys.service.js';
+import { McpService } from './public-api/mcp.service.js';
 import { OpenApiService } from './public-api/openapi.service.js';
-import { ApiKeysController, KeyController, OpenApiController, WebhooksController } from './public-api/public-api.controller.js';
+import { ApiKeysController, KeyController, McpController, OpenApiController, WebhooksController } from './public-api/public-api.controller.js';
 import { WebhooksService } from './public-api/webhooks.service.js';
 import { DiscoveryModule } from '@nestjs/core';
 import { FilesController } from './files/files.controller.js';
@@ -113,11 +115,12 @@ export class AppModule {
     return {
       module: AppModule,
       imports: [DiscoveryModule],
-      controllers: [HealthController, PartnerController, PartnersController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, WhatsappController, WhatsappWebhookController, SmsController, SmsWebhookController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, ContractsController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, KeyController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, RebillingController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, CampaignsController, AiController, BrandController, HostsController, LandingController, PublicLandingController],
+      controllers: [HealthController, PartnerController, PartnersController, EmailController, FilesController, AuthController, MfaController, MembersController, InvitationsController, ContactsController, CompaniesController, LeadsController, IntakeController, IntakeKeysController, SheetSyncController, CustomFieldsController, TagsController, NotesController, DealsController, TasksController, RetainersController, WorkflowsController, InboxController, MailController, WhatsappController, WhatsappWebhookController, SmsController, SmsWebhookController, PublicChatsController, SetupController, PortalAccessController, PortalSignInController, PortalController, ExpensesController, QuotesController, ContractsController, InvoicesController, PaymentsController, RazorpayWebhookController, PlansController, BillingController, BillingWebhookController, DocumentsController, SharedDocumentsController, FormsController, PublicFormsController, ReportsController, ProjectsController, ProfileController, BusinessController, ApiKeysController, KeyController, McpController, WebhooksController, OpenApiController, PushController, SupportController, AgencyController, RebillingController, BookingsController, PublicBookingsController, GoogleController, SegmentsController, CampaignsController, AiController, BrandController, HostsController, LandingController, PublicLandingController],
       providers: [
         { provide: CONFIG, useValue: config },
         { provide: DB, useValue: db ?? createDb({ url: config.DATABASE_URL, applicationName: 'c2b-api' }).db },
         AuthService,
+        PhoneCodesService,
         MfaService,
         MembersService,
         ContactsService,
@@ -142,7 +145,7 @@ export class AppModule {
         ProjectsService,
         ProfileService,
         BusinessService,
-        PartnersService, ApiKeysService, WebhooksService, OpenApiService, PushService, SupportService, AgencyService, RebillingService, BookingsService, GoogleService, SegmentsService, LandingService,
+        PartnersService, ApiKeysService, WebhooksService, OpenApiService, McpService, PushService, SupportService, AgencyService, RebillingService, BookingsService, GoogleService, SegmentsService, LandingService,
         SessionGuard,
       ],
     };

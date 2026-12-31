@@ -9,12 +9,16 @@ import { scopeOf, type ApiAccess } from './api-scope.js';
 
 const BODY = 3;
 const QUERY = 4;
-type JsonSchema = { properties?: Record<string, object>; required?: string[] } & Record<string, unknown>;
+export type JsonSchema = { properties?: Record<string, object>; required?: string[] } & Record<string, unknown>;
+
+/** A route that keys may call; the path has its ids as {id}. */
+export interface ApiRoute extends ApiAccess { method: string; path: string; body?: JsonSchema; query?: JsonSchema }
 
 /** Reads the routes marked @InApi and the very schemas they check with, so the document cannot fall behind the code. */
 @Injectable()
 export class OpenApiService implements OnApplicationBootstrap {
   document: object = {};
+  routes: ApiRoute[] = [];
   constructor(private readonly discovery: DiscoveryService) {}
 
   onApplicationBootstrap(): void {
@@ -30,7 +34,10 @@ export class OpenApiService implements OnApplicationBootstrap {
         const method = RequestMethod[Reflect.getMetadata(METHOD_METADATA, proto[name]!) as number]!.toLowerCase();
         const path = `/${base}/${own}`.replace(/\/+/g, '/').replace(/\/$/, '').replace(/:(\w+)/g, '{$1}');
         const args = (Reflect.getMetadata(ROUTE_ARGS_METADATA, metatype, name) ?? {}) as Record<string, { pipes: unknown[] }>;
-        (paths[path] ??= {})[method] = this.operation(access, method, path, schemaOf(args, BODY), schemaOf(args, QUERY));
+        const [body, query] = [schemaOf(args, BODY), schemaOf(args, QUERY)];
+        this.routes.push({ ...access, method, path, body, query });
+        if (path !== '/v1/mcp') (paths[path] ??= {})[method] // speaks its own protocol, not this one
+          = this.operation(access, method, path, body, query);
       }
     }
     this.document = {

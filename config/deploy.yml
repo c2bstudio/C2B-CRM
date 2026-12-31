@@ -24,6 +24,7 @@ servers:
         - S3_ACCESS_KEY_ID:S3_API_ACCESS_KEY_ID
         - S3_SECRET_ACCESS_KEY:S3_API_SECRET_ACCESS_KEY
         - WHATSAPP_VERIFY_TOKEN
+        - SIGNIN_WHATSAPP_TOKEN
         - ANTHROPIC_API_KEY
   job:
     hosts:
@@ -57,7 +58,7 @@ registry:
     - KAMAL_REGISTRY_PASSWORD
 
 builder:
-  arch: amd64
+  arch: <%= ENV.fetch("KAMAL_ARCH", "amd64") %>   # arm64 for Oracle's Ampere servers
   dockerfile: Dockerfile
   context: .
 
@@ -81,10 +82,13 @@ env:
     # WhatsApp is off while META_APP_ID is empty.
     META_APP_ID: "<%= ENV.fetch("META_APP_ID", "") %>"
     WHATSAPP_CONFIG_ID: "<%= ENV.fetch("WHATSAPP_CONFIG_ID", "") %>"
-    # What one part of an SMS takes from a wallet.
-    SMS_PRICE_PAISE: "<%= ENV.fetch("SMS_PRICE_PAISE", "30") %>"
+    # Sign-in codes on WhatsApp are off while the number is empty.
+    SIGNIN_WHATSAPP_NUMBER_ID: "<%= ENV.fetch("SIGNIN_WHATSAPP_NUMBER_ID", "") %>"
+    SIGNIN_WHATSAPP_TEMPLATE: "<%= ENV.fetch("SIGNIN_WHATSAPP_TEMPLATE", "sign_in_code") %>"
     # What one answer of the assistant takes from a wallet.
     AI_PRICE_PAISE: "<%= ENV.fetch("AI_PRICE_PAISE", "500") %>"
+    # What one part of an SMS takes from a wallet.
+    SMS_PRICE_PAISE: "<%= ENV.fetch("SMS_PRICE_PAISE", "30") %>"
     # Customers' own domains are off while CUSTOM_DOMAIN_TARGET is empty.
     CUSTOM_DOMAIN_TARGET: "<%= ENV.fetch("CUSTOM_DOMAIN_TARGET", "") %>"
     CLOUDFLARE_ZONE_ID: "<%= ENV.fetch("CLOUDFLARE_ZONE_ID", "") %>"
@@ -115,7 +119,7 @@ env:
 # setting S3_BUCKET: kamal accessory boot clamav. It updates its own list of viruses.
 accessories:
   clamav:
-    image: clamav/clamav:1.4
+    image: clamav/clamav-debian:1.4   # made for ARM too, unlike clamav/clamav
     host: <%= ENV.fetch("KAMAL_HOST") %>
     env:
       clear:

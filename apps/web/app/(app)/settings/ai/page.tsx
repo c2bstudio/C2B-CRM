@@ -63,6 +63,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
             <CardContent>
               <ul className="grid list-disc gap-2 pl-5 text-sm">
                 <li>It reads only the conversation, lead or contact someone presses a button on: names, details, notes, tasks and messages. It does not get the email address and phone number fields, but what people wrote in messages and notes goes along as it is.</li>
+                <li>For the items of a proposal it reads your description, the title, the client’s name, and the items and prices of your last 20 sent proposals. When it finds no price there, it leaves it blank.</li>
                 <li>That text goes to Anthropic, the company behind the Claude models, outside India. Its business terms say it does not train models on it. It keeps it for 30 days for safety checks, and for up to 2 years when its checks flag something. Mention this in your privacy notice.</li>
                 <li>It never sends, saves or deletes anything. Someone on your team reads each answer and decides.</li>
                 <li>We keep who asked for what and when, not the words.</li>

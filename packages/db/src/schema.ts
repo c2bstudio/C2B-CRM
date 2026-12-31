@@ -40,6 +40,7 @@ export const users = pgTable('users', {
   mfaSecret: bytea('mfa_secret'),
   mfaEnabled: boolean('mfa_enabled').notNull().default(false),
   mfaLastStep: bigint('mfa_last_step', { mode: 'number' }),
+  mfaPhone: text('mfa_phone'),
   jobTitle: text('job_title'),
   phone: text('phone'),
   timezone: text('timezone'),
@@ -53,6 +54,8 @@ export const users = pgTable('users', {
 }, () => [
   check('users_job_title_check', sql`char_length(job_title) <= 100`),
   check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
+  check('users_mfa_phone_check', sql`mfa_phone ~ '^\\+[1-9][0-9]{6,14}$'`),
+  check('ck_users_mfa_phone', sql`mfa_phone is null or (mfa_enabled and mfa_secret is null)`),
   check('users_timezone_check', sql`char_length(timezone) <= 64`),
   check('users_date_format_check', sql`date_format = any (array['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd'])`),
 ]);
@@ -784,6 +787,22 @@ export const mfaRecoveryCodes = pgTable('mfa_recovery_codes', {
 }, (t) => [
   foreignKey({ name: 'mfa_recovery_codes_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
   unique('mfa_recovery_codes_user_id_code_hash_key').on(t.userId, t.codeHash),
+]);
+
+/** The sign-in code a person was last sent on WhatsApp (migration 0071). Only definer functions reach it. */
+export const mfaPhoneCodes = pgTable('mfa_phone_codes', {
+  userId: uuid('user_id').primaryKey(),
+  phone: text('phone').notNull(),
+  codeHash: text('code_hash'),
+  sentAt: ts('sent_at'),
+  expiresAt: ts('expires_at').notNull(),
+  sends: integer('sends').notNull().default(1),
+  firstSentAt: ts('first_sent_at').notNull().defaultNow(),
+}, (t) => [
+  foreignKey({ name: 'mfa_phone_codes_user_id_fkey', columns: [t.userId], foreignColumns: [users.id] }).onDelete('cascade'),
+  check('mfa_phone_codes_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
+  check('mfa_phone_codes_code_hash_check', sql`code_hash ~ '^[0-9a-f]{64}$'`),
+  check('mfa_phone_codes_sends_check', sql`sends >= 1`),
 ]);
 
 /** One value sealed with MFA_ENCRYPTION_KEY; the API refuses to start with a different key. */
@@ -2995,7 +3014,7 @@ export const aiUses = pgTable('ai_uses', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspace_id').notNull(),
   userId: uuid('user_id'),
-  kind: text('kind', { enum: ['draft', 'summary', 'score'] }).notNull(),
+  kind: text('kind', { enum: ['draft', 'summary', 'score', 'quote'] }).notNull(),
   aboutId: uuid('about_id').notNull(),
   asked: bytea('asked'),
   status: text('status', { enum: ['started', 'done', 'failed'] }).notNull().default('started'),
@@ -3009,7 +3028,7 @@ export const aiUses = pgTable('ai_uses', {
   // "on delete set null (user_id)" in the migration, which Drizzle cannot express.
   foreignKey({ name: 'fk_ai_uses_user', columns: [t.workspaceId, t.userId], foreignColumns: [memberships.workspaceId, memberships.userId] }),
   unique('uq_ai_uses_ws_id').on(t.workspaceId, t.id),
-  check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score'])`),
+  check('ai_uses_kind_check', sql`kind = any (array['draft', 'summary', 'score', 'quote'])`),
   check('ai_uses_asked_check', sql`octet_length(asked) = 32`),
   check('ai_uses_status_check', sql`status = any (array['started', 'done', 'failed'])`),
   check('ai_uses_tries_check', sql`tries >= 1 and tries <= 3`),
@@ -3086,7 +3105,7 @@ export const tables = {
   whatsappAccounts, whatsappTemplates, channelConsents,
   mailAddresses, savedReplies, channelEvents, mailIntake, providerTokens, whatsappHolders,
   agencies, users, agencyMembers, snapshots, workspaces, bookingPages, bookings, segments, landingPages, landingVisits, memberships, invitations, sessions, apiKeys, auditLogs, companies, contacts, leads, quotes, projects, milestones, invoices,
-  mfaRecoveryCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
+  mfaRecoveryCodes, mfaPhoneCodes, mfaKeyCheck, customFields, tags, contactTags, companyTags, leadTags, notes, activities,
   pipelines, stages, deals, tasks, notifications, documentLinks, forms, retainers, expenses,
   workflows, workflowVersions, workflowRuns, workflowRunSteps,
   chatWidgets, conversations, messages, conversationReads, sampleRecords, portalUsers, portalSessions, clientAnswers,

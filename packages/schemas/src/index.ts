@@ -47,7 +47,7 @@ export type ResetPasswordInput = z.infer<typeof resetPasswordInput>;
 
 // Email ------------------------------------------------------------------------------
 /** What this server can do; asked before signing in too. */
-export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean }
+export interface Features { email: boolean; files: boolean; payments: boolean; billing: boolean; google: boolean; mailIn: boolean; whatsapp: boolean; sms: boolean; ai: boolean; domains: boolean; pdf: boolean; /** Sign-in codes on WhatsApp. */ codes: boolean }
 /** `<email id>.<signature>`, from the foot of an email. */
 export const unsubscribeInput = z.strictObject({ token: z.string().check(z.regex(/^[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$/, 'This link is incomplete. Copy the whole link and try again.')) });
 export type UnsubscribeInput = z.infer<typeof unsubscribeInput>;
@@ -62,7 +62,9 @@ export const me = z.object({
   workspace: z.object({ id: z.uuid(), name: z.string(), slug: z.string() }),
   role,
   mfaEnabled: z.boolean(),
-  /** Owners and admins must turn on two-factor sign-in. */
+  /** The last four digits of the number their codes go to on WhatsApp; null with an authenticator app. */
+  mfaPhone: z.nullable(z.string()),
+  /** Owners and admins must use an authenticator app. */
   mfaSetupRequired: z.boolean(),
   /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
   confirmEmail: z.boolean(),
@@ -110,22 +112,24 @@ export type AcceptAsNewUserInput = z.infer<typeof acceptAsNewUserInput>;
 export interface InvitationPreview { workspaceName: string; inviterName: string | null; email: string; role: Role; expiresAt: string; accountExists: boolean }
 
 // Two-factor sign-in ------------------------------------------------------------
-/** A 6-digit authenticator code, or a recovery code such as abcde-fghij. */
+/** A 6-digit code from an authenticator app or WhatsApp, or a recovery code such as abcde-fghij. */
 export const mfaCode = z.string().check(
   z.trim(),
   z.toLowerCase(),
-  z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code from your app, or a recovery code'),
+  z.regex(/^(\d{6}|[a-z2-7]{5}-?[a-z2-7]{5})$/, 'Enter the 6-digit code, or a recovery code'),
 );
-export const mfaCodeInput = z.object({ code: mfaCode });
+export const mfaCodeInput = z.strictObject({ code: mfaCode });
 export type MfaCodeInput = z.infer<typeof mfaCodeInput>;
-export const mfaVerifyInput = z.object({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
+export const mfaVerifyInput = z.strictObject({ challenge: z.string().check(z.minLength(20), z.maxLength(500)), code: mfaCode });
 export type MfaVerifyInput = z.infer<typeof mfaVerifyInput>;
 export interface MfaSetup { otpauthUrl: string; qrSvg: string; secret: string }
 /** What happened to an invitation sent with sign-in. */
 export type InviteOutcome = 'joined' | 'already_member' | 'invalid' | 'email_mismatch';
 export interface SessionIssued { token: string; expiresAt: string; invite?: InviteOutcome }
 /** Sign-in either issues a session or asks for the second factor. */
-export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string };
+export type SignInResult = SessionIssued | { mfaRequired: true; challenge: string; /** Codes come on WhatsApp: the end of the number, and whether one is on its way. */ whatsapp?: { to: string; sent: boolean } };
+export const mfaResendInput = z.strictObject({ challenge: mfaVerifyInput.shape.challenge });
+export type MfaResendInput = z.infer<typeof mfaResendInput>;
 
 // Contacts ----------------------------------------------------------------------
 /** E.164, after removing spaces, dashes, dots and brackets people type. */
@@ -133,6 +137,10 @@ export const phone = z.string().check(
   z.overwrite((v) => v.replace(/[\s().-]/g, '')),
   z.regex(/^\+[1-9]\d{6,14}$/, 'Enter the number with its country code, like +91 98000 00000'),
 );
+/** The number to turn sign-in codes on for; left out to get a code on the one in use. */
+export const mfaPhoneInput = z.strictObject({ phone: z.optional(z.pipe(z.string().check(z.maxLength(40)), phone)) });
+export type MfaPhoneInput = z.infer<typeof mfaPhoneInput>;
+
 const contactName = z.string().check(z.trim(), z.minLength(1, 'Enter a name'), z.maxLength(200));
 /** Optional text: blank means "none". */
 const blankToNull = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
@@ -2422,7 +2430,7 @@ export interface Segment { id: string; name: string; rules: SegmentRules; revisi
 export interface SegmentPreview { count: number; sample: { id: string; name: string }[] }
 
 // AI assistant ---------------------------------------------------------------------------
-export const AI_KINDS = ['draft', 'summary', 'score'] as const;
+export const AI_KINDS = ['draft', 'summary', 'score', 'quote'] as const;
 export type AiKind = (typeof AI_KINDS)[number];
 export const saveAiInput = z.strictObject({ enabled: z.boolean(), monthlyLimit: z.number('Enter a number').check(z.int('Use a whole number'), z.minimum(1, 'Allow at least 1 answer'), z.maximum(100_000, 'At most 100,000 answers')) });
 /** `was`: what the screen showed, so that nobody undoes a change they have not seen. */
@@ -2443,11 +2451,21 @@ export const askAiInput = z.discriminatedUnion('kind', [
   z.strictObject({ ...aiAbout, kind: z.literal('draft'), about: z.literal('conversation'), hint: z.optional(z.string().check(z.trim(), z.maxLength(300, 'Keep it under 300 characters'))) }),
   z.strictObject({ ...aiAbout, kind: z.literal('summary'), about: z.enum(['conversation', 'lead', 'contact']) }),
   z.strictObject({ ...aiAbout, kind: z.literal('score'), about: z.literal('lead') }),
+  z.strictObject({ ...aiAbout, kind: z.literal('quote'), about: z.literal('quote'), brief: z.string().check(z.trim(), z.minLength(10, 'Say in a sentence what the work is'), z.maxLength(2000, 'Keep it under 2,000 characters')) }),
 ]);
 export type AskAiInput = z.infer<typeof askAiInput>;
 /** What a score has to look like when it comes back. */
 export const aiScore = z.object({ score: z.number().check(z.int(), z.minimum(0), z.maximum(100)), reasons: z.array(z.string().check(z.minLength(1), z.maxLength(500))).check(z.minLength(1), z.maxLength(8)) });
-export type AiAnswer = { text: string } | { score: number; reasons: string[] };
+/** What the items of a proposal have to look like: prices in whole currency, null where the assistant was given none. */
+export const aiQuote = z.object({
+  items: z.array(z.object({
+    description: quoteItem.shape.description, qty: quoteItem.shape.qty, taxPercent: z.number().check(z.minimum(0), z.maximum(100)),
+    price: z.nullable(z.number().check(z.minimum(0), z.maximum(1_000_000_000))),
+  })).check(z.minLength(1), z.maxLength(30)),
+  check: z.array(z.string().check(z.minLength(1), z.maxLength(500))).check(z.maxLength(8)),
+});
+export interface AiQuoteItem { description: string; qty: number; unitPaise: number | null; taxRateBp: number }
+export type AiAnswer = { text: string } | { score: number; reasons: string[] } | { items: AiQuoteItem[]; /** What the team should look at before sending. */ check: string[] };
 
 // Campaigns ------------------------------------------------------------------------------
 /** What stands for the person in a campaign. `packages/db/src/campaigns.ts` fills the same ones. */

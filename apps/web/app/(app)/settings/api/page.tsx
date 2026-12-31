@@ -1,8 +1,8 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import Link from 'next/link';
-import { BookOpen, Check, Copy, KeyRound, Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from 'lucide-react';
+import { BookOpen, Bot, Check, Copy, KeyRound, Pencil, Plus, Send, Trash2, Webhook as WebhookIcon } from 'lucide-react';
 import {
   API_RESOURCES, CONNECTOR_SCOPES, createApiKeyInput, createWebhookInput, updateWebhookInput, WEBHOOK_EVENTS,
   type ApiKey, type ApiResource, type ApiScope, type IssuedApiKey, type IssuedWebhook, type Webhook, type WebhookDelivery, type WebhookDeliveryPage, type WebhookEvent,
@@ -31,11 +31,11 @@ export default function ApiPage() {
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-semibold">API and webhooks</h1>
-          <p className="text-sm text-muted-foreground">Connect Zapier, n8n or your own tools to {me.workspace.name}.</p>
+          <p className="text-sm text-muted-foreground">Connect Claude, Zapier, n8n or your own tools to {me.workspace.name}.</p>
         </div>
         <Button asChild variant="outline"><Link href="/developers" target="_blank"><BookOpen /> How to use it</Link></Button>
       </header>
-      {manage ? <><Keys onRevoked={() => setRevoked((n) => n + 1)} /><Webhooks revoked={revoked} /></> : <Alert><AlertTitle>Only owners and admins manage these.</AlertTitle></Alert>}
+      {manage ? <><Keys onRevoked={() => setRevoked((n) => n + 1)} /><Assistant /><Webhooks revoked={revoked} /></> : <Alert><AlertTitle>Only owners and admins manage these.</AlertTitle></Alert>}
     </div>
   );
 }
@@ -66,19 +66,12 @@ function ListState({ list, empty }: { list: { items: unknown[] | null; error: st
 }
 
 function Secret({ title, value, label, children }: { title: string; value: string; label: string; children: ReactNode }) {
-  const [copied, setCopied] = useState<boolean | null>(null);
   return (
     <Alert>
       <AlertTitle>{title}</AlertTitle>
       <AlertDescription className="grid gap-2">
         <span>{children}</span>
-        <div className="flex gap-2">
-          <Input readOnly value={value} aria-label={label} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
-          <Button type="button" variant="outline" onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true), () => setCopied(false))}>
-            {copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}
-          </Button>
-        </div>
-        {copied === false && <span role="alert" className="text-destructive">Could not copy. Select it and copy it yourself.</span>}
+        <Copyable label={label} value={value} />
       </AlertDescription>
     </Alert>
   );
@@ -89,6 +82,8 @@ const NAMES: Record<ApiResource, string> = {
 };
 type Access = '' | 'read' | 'both';
 const FOR_CONNECTORS: Partial<Record<ApiResource, Access>> = Object.fromEntries(API_RESOURCES.map((r) => [r, CONNECTOR_SCOPES.includes(`${r}:write`) ? 'both' : 'read']));
+/** Webhooks decide where data is sent, so an assistant that reads other people's words gets no say in them. */
+const FOR_CLAUDE = { ...FOR_CONNECTORS, webhooks: '' as const };
 
 function Keys({ onRevoked }: { onRevoked: () => void }) {
   const list = useList<ApiKey>('/v1/api-keys');
@@ -157,7 +152,8 @@ function Keys({ onRevoked }: { onRevoked: () => void }) {
             </div>
             <div className="flex flex-wrap gap-2">
               <Button type="submit"><Plus /> {busy ? 'Making…' : 'Make key'}</Button>
-              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CONNECTORS)}>Set access for Zapier and n8n</Button>
+              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CLAUDE)}>Set the usual access for Claude</Button>
+              <Button type="button" variant="outline" onClick={() => setAccess(FOR_CONNECTORS)}>Set the usual access for Zapier or n8n</Button>
             </div>
             <p className="text-xs text-muted-foreground">API address: <code className="font-mono break-all select-all">{API_URL}</code></p>
           </fieldset>
@@ -185,6 +181,44 @@ function Keys({ onRevoked }: { onRevoked: () => void }) {
         )}
       </CardContent>
     </Card>
+  );
+}
+
+/** How to give Claude a key: its connector form, or one command for Claude Code. */
+function Assistant() {
+  const url = `${API_URL}/v1/mcp`;
+  return (
+    <Card>
+      <CardHeader>
+        <CardTitle className="flex items-center gap-2 text-base"><Bot className="size-4" aria-hidden /> Connect Claude</CardTitle>
+        <CardDescription>Ask Claude about your leads, deals and invoices, or have it add and change them. It can do what its key allows. It cannot delete anything.</CardDescription>
+      </CardHeader>
+      <CardContent className="grid gap-4 text-sm">
+        <ol className="grid list-decimal gap-2 pl-5">
+          <li>Make a key above, named Claude. Choose Read for everything it should only look at.</li>
+          <li>In Claude, add a custom connector with the address below. For the sign-in method choose API key, paste your key and send it as <code className="font-mono">Authorization: Bearer</code>. If the form has Request headers instead, add <code className="font-mono">authorization</code> with the value <code className="font-mono">Bearer</code>, a space and your key.</li>
+          <li>Ask it something, like “Which leads has nobody followed up this week?”</li>
+        </ol>
+        <Copyable label="Address for the connector" value={url} />
+        <Copyable label="Or, for Claude Code, put your key in the environment variable CRM_KEY and run this as it is" value={`claude mcp add --transport http crm ${url} --header 'Authorization: Bearer \${CRM_KEY}'`} />
+        <p className="text-xs text-muted-foreground">In a team, only its owners can add a connector, and everyone who uses it works with this one key. What Claude reads here is sent to its maker, Anthropic, so give it only what it needs. Other assistants that speak the Model Context Protocol connect the same way.</p>
+      </CardContent>
+    </Card>
+  );
+}
+
+function Copyable({ label, value }: { label: string; value: string }) {
+  const id = useId();
+  const [copied, setCopied] = useState<boolean | null>(null);
+  return (
+    <div className="grid gap-1.5">
+      <label htmlFor={id} className="font-medium">{label}</label>
+      <div className="flex gap-2">
+        <Input id={id} readOnly value={value} onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+        <Button type="button" variant="outline" onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true), () => setCopied(false))}>{copied ? <Check /> : <Copy />}{copied ? 'Copied' : 'Copy'}</Button>
+      </div>
+      {copied === false && <span role="alert" className="text-destructive">Could not copy. Select it and copy it yourself.</span>}
+    </div>
   );
 }
 

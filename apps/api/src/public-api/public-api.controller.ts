@@ -1,16 +1,19 @@
-import { Body, Controller, Delete, Get, Header, HttpCode, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, ForbiddenException, Get, Header, HttpCode, Inject, MethodNotAllowedException, Param, Patch, Post, Query, Req, Res, UseGuards } from '@nestjs/common';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   anyUuidParam, createApiKeyInput, createWebhookInput, listDeliveriesQuery, sendAgainInput, updateWebhookInput,
   type ApiKey, type CreateApiKeyInput, type CreateWebhookInput, type IssuedApiKey, type IssuedWebhook, type KeyAbout, type ListDeliveriesQuery, type SendAgainInput, type UpdateWebhookInput,
   type Webhook, type WebhookDelivery, type WebhookDeliveryPage,
 } from '@c2b/schemas';
+import type { Config } from '../config.js';
+import { CONFIG } from '../tokens.js';
 import { IdPipe, ZodPipe } from '../zod.pipe.js';
 import type { AuthContext } from '../auth/auth.service.js';
 import { Auth, SessionGuard } from '../auth/session.guard.js';
 import { requestMeta } from '../auth/session-cookie.js';
 import { ApiKeysService } from './api-keys.service.js';
 import { InApi } from './api-scope.js';
+import { McpService } from './mcp.service.js';
 import { OpenApiService } from './openapi.service.js';
 import { WebhooksService } from './webhooks.service.js';
 
@@ -51,6 +54,31 @@ export class KeyController {
   @InApi(null, 'See what your key works for')
   about(@Auth() auth: AuthContext): Promise<KeyAbout> {
     return this.keys.about(auth);
+  }
+}
+
+/** For Claude and other assistants that speak the Model Context Protocol. */
+@Controller('v1/mcp')
+export class McpController {
+  constructor(private readonly mcp: McpService, @Inject(CONFIG) private readonly config: Config) {}
+
+  @Post()
+  @UseGuards(SessionGuard)
+  @Header('cache-control', 'no-store')
+  @InApi(null, 'Connect an assistant (Model Context Protocol)')
+  async message(@Auth() auth: AuthContext, @Req() req: FastifyRequest, @Res({ passthrough: true }) res: FastifyReply): Promise<object | undefined> {
+    // No web page speaks to this, so a browser on another site has no business here.
+    if (req.headers.origin && req.headers.origin !== this.config.WEB_ORIGIN) throw new ForbiddenException({ error: { code: 'bad_origin', message: 'Not from this site' } });
+    const { status, body } = await this.mcp.handle(auth, req);
+    res.status(status);
+    return body;
+  }
+
+  /** There is no stream to listen to; older clients ask. */
+  @Get()
+  @Header('allow', 'POST')
+  listen(): never {
+    throw new MethodNotAllowedException({ error: { code: 'method_not_allowed', message: 'Send a POST request' } });
   }
 }
 

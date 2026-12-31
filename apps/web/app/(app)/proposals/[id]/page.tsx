@@ -21,7 +21,8 @@ import { errorMessage, SavedNote, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
-import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
+import { isBlank, ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
+import { DraftItems } from '../draft-items';
 import { StatusBadge } from '../status';
 import { DocumentCard } from '../../document-card';
 import { TaskPanel } from '../../task-list';
@@ -123,6 +124,9 @@ function ProposalView({ id }: { id: string }) {
     }
   }
 
+  /** Items are being drafted: moving, deleting or saving would lose the answer still on its way. */
+  const [drafting, setDrafting] = useState(false);
+
   /** Bills the accepted proposal, or opens the invoice it already has. The same id on every try. */
   const invoiceId = useRef(uuidv7());
   async function invoice() {
@@ -218,7 +222,7 @@ function ProposalView({ id }: { id: string }) {
                 <Button variant="outline" onClick={() => void contract()} disabled={writing || dirty || notesDirty}><Signature /> Make a contract</Button>
               )}
               {MOVES[quote.status].map(({ to, label, icon: Icon, variant }) => (
-                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={writing || dirty || notesDirty}><Icon /> {label}</Button>
+                <Button key={to} variant={variant} onClick={() => void move(to)} disabled={writing || drafting || dirty || notesDirty}><Icon /> {label}</Button>
               ))}
             </div>
             {(dirty || notesDirty) && <p className="text-xs text-muted-foreground">Save your changes first.</p>}
@@ -231,7 +235,7 @@ function ProposalView({ id }: { id: string }) {
       <div className="grid gap-6 lg:grid-cols-[1fr_18rem]">
         <div className="grid content-start gap-6">
           {editable
-            ? <Editor key={`editor-${version}`} quote={quote} disabled={writing} send={send} onDirty={() => setDirty(true)} onSaved={stored} />
+            ? <Editor key={`editor-${version}`} quote={quote} disabled={writing} send={send} drafting={drafting} onDrafting={setDrafting} onDirty={() => setDirty(true)} onSaved={stored} />
             : <Summary quote={quote} />}
           {/* Saving notes only refreshes the record: unsaved edits in the editor stay. */}
           <Notes quote={quote} canWrite={canWrite} locked={writing} send={send} onDirty={setNotesDirty}
@@ -263,7 +267,7 @@ function ProposalView({ id }: { id: string }) {
                 <CardDescription>Removes it from this workspace. Its number is not used again.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={writing}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={writing || drafting}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}
@@ -289,8 +293,8 @@ function Summary({ quote }: { quote: Quote }) {
 }
 
 /** Title, client, currency, valid-until and items, while the proposal is a draft. */
-function Editor({ quote, disabled, send, onDirty, onSaved }: {
-  quote: Quote; disabled: boolean; send: (body: UpdateQuoteInput) => Promise<Quote>; onDirty: () => void; onSaved: (q: Quote) => void;
+function Editor({ quote, disabled, send, drafting, onDrafting, onDirty, onSaved }: {
+  quote: Quote; disabled: boolean; send: (body: UpdateQuoteInput) => Promise<Quote>; drafting: boolean; onDrafting: (drafting: boolean) => void; onDirty: () => void; onSaved: (q: Quote) => void;
 }) {
   const { error, busy, done, run } = useSave(updateQuoteInput);
   const [rowError, setRowError] = useState<string | null>(null);
@@ -318,7 +322,7 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
         <CardDescription>A draft: change anything, then mark it as sent.</CardDescription>
       </CardHeader>
       <CardContent>
-        <form method="post" onSubmit={(e) => { e.preventDefault(); save(); }} noValidate className="grid gap-5">
+        <form method="post" onSubmit={(e) => { e.preventDefault(); if (!drafting) save(); }} noValidate className="grid gap-5">
           <fieldset disabled={disabled || busy} className="@container grid gap-4">
             <Field label="Title" htmlFor="q-title">
               <Input id="q-title" value={title} onChange={(e) => change(setTitle)(e.target.value)} autoComplete="off" />
@@ -328,7 +332,7 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
             </Field>
             <div className="grid gap-4 @md:grid-cols-[6rem_minmax(0,1fr)]">
               <Field label="Currency" htmlFor="q-currency">
-                <NativeSelect id="q-currency" value={currency} onChange={(e) => change(setCurrency)(e.target.value)}>
+                <NativeSelect id="q-currency" value={currency} disabled={disabled || busy || drafting} onChange={(e) => change(setCurrency)(e.target.value)}>
                   {CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
                 </NativeSelect>
               </Field>
@@ -338,11 +342,13 @@ function Editor({ quote, disabled, send, onDirty, onSaved }: {
             </div>
           </fieldset>
 
+          <DraftItems quoteId={quote.id} disabled={disabled || busy} otherCurrency={currency !== quote.currency} onAsking={onDrafting}
+            onItems={(items) => { setRows((rs) => [...rs.filter((r) => !isBlank(r)), ...items]); onDirty(); }} />
           <ItemRows rows={rows} setRows={setRows} currency={currency} disabled={disabled || busy} onDirty={onDirty} />
           {(rowError ?? error) && <p role="alert" className="text-sm text-destructive">{rowError ?? error}</p>}
           <div className="flex flex-wrap items-center justify-end gap-2">
             <SavedNote show={done} />
-            <Button type="submit" disabled={disabled || busy}>{busy ? 'Saving…' : 'Save draft'}</Button>
+            <Button type="submit" disabled={disabled || busy || drafting}>{busy ? 'Saving…' : 'Save draft'}</Button>
           </div>
         </form>
       </CardContent>

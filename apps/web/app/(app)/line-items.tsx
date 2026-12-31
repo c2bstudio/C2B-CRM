@@ -16,6 +16,8 @@ import { uuidv7 } from '@/lib/uuid';
 export interface Row { key: string; description: string; qty: string; price: string; hsn: string; taxRateBp: number }
 export const toRow = (i: QuoteItem): Row => ({ key: uuidv7(), description: i.description, qty: String(i.qty), price: (i.unitPaise / 100).toFixed(2), hsn: i.hsn ?? '', taxRateBp: i.taxRateBp });
 export const emptyRow = (): Row => ({ key: uuidv7(), description: '', qty: '1', price: '', hsn: '', taxRateBp: 1800 });
+/** Nothing typed yet. */
+export const isBlank = (r: Row): boolean => !(r.description.trim() || r.price.trim() || r.hsn.trim());
 export const startRows = (items: readonly QuoteItem[]): Row[] => (items.length ? items.map(toRow) : [emptyRow()]);
 
 /** The row as an item, or null while it is not a valid one (the same check the API makes). */
@@ -31,7 +33,7 @@ function toItem(r: Row): QuoteItem | null {
  * not valid stops the save with a message naming it.
  */
 export function rowsToItems(rows: readonly Row[]): { items: QuoteItem[]; error: null } | { items: null; error: string } {
-  const filled = rows.filter((r) => r.description.trim() || r.price.trim() || r.hsn.trim());
+  const filled = rows.filter((r) => !isBlank(r));
   const items = filled.map(toItem);
   const bad = items.findIndex((i) => i === null);
   if (bad >= 0) {
