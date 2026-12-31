@@ -9,7 +9,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
@@ -87,12 +87,7 @@ export function Timeline({ entity, recordId, members, canWrite }: { entity: Cust
 
   // A half-written note is not lost to a stray reload or tab close.
   const dirty = body.trim() !== '' || editing !== null;
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
+  useUnloadWarning(dirty);
 
   async function write(work: () => Promise<unknown>, after: () => void) {
     if (busy) return;

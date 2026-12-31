@@ -1,15 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useRef, useState } from 'react';
 import { Plus, Workflow as WorkflowIcon } from 'lucide-react';
 import { WORKFLOW_TEMPLATES, type WorkflowPage } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
-import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { usePages } from '@/lib/list';
 import { LiveBadge } from './live-badge';
 import { TRIGGER } from './words';
 
@@ -19,31 +17,7 @@ export default function WorkflowsPage() {
 }
 
 function Workflows({ canManage }: { canManage: boolean }) {
-  const [items, setItems] = useState<WorkflowPage['items'] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const live = useRef(true);
-
-  async function load(cursor?: string) {
-    setLoading(true);
-    setError(null);
-    try {
-      const page = await api<WorkflowPage>(`/v1/workflows${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
-      if (!live.current) return;
-      setItems((had) => (cursor ? [...(had ?? []), ...page.items] : page.items));
-      setNext(page.nextCursor);
-    } catch (err) {
-      if (live.current) setError(errorMessage(err));
-    } finally {
-      if (live.current) setLoading(false);
-    }
-  }
-  useEffect(() => {
-    live.current = true;
-    void load();
-    return () => { live.current = false; };
-  }, []);
+  const { items, next, error, loading, retry, showMore } = usePages<WorkflowPage>('/v1/workflows');
 
   const add = <Button asChild><Link href="/workflows/new"><Plus /> New workflow</Link></Button>;
   return (
@@ -58,7 +32,7 @@ function Workflows({ canManage }: { canManage: boolean }) {
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{error}</AlertTitle>
-          <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load(items ? next ?? undefined : undefined)}>Try again</Button>
+          <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button>
         </Alert>
       )}
       <Card className="gap-0 py-0">
@@ -89,7 +63,7 @@ function Workflows({ canManage }: { canManage: boolean }) {
             ))}
           </ul>
         )}
-        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={() => void load(next)}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
+        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={showMore}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
       {canManage && (
         <section className="grid gap-3" aria-labelledby="ready-made">

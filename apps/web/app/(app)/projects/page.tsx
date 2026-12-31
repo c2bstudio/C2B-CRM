@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { FolderKanban, Plus, Search } from 'lucide-react';
-import { createProjectInput, projectStatus, type Contact, type CreateProjectInput, type Project, type ProjectPage, type ProjectStatus } from '@c2b/schemas';
+import { createProjectInput, projectStatus, type CreateProjectInput, type Project, type ProjectPage, type ProjectStatus } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -13,10 +13,11 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, create } from '@/lib/api';
-import { errorMessage, useSave } from '@/lib/save';
+import { useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { useStartFor } from '@/lib/start-for';
 import { uuidv7 } from '@/lib/uuid';
+import { useClientNames, usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from './status';
 
@@ -29,66 +30,13 @@ function Projects() {
   const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [status, setStatus] = useState<ProjectStatus | ''>('');
-  const [items, setItems] = useState<Project[] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const { items, next, error, loading, retry, showMore } = usePages<ProjectPage>(`/v1/projects?${new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }) })}`);
+  const names = useClientNames(items);
   const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null)); // the new project's id while the dialog is open
   const [client, setClient] = useState(startFor);
   const close = () => { setAdding(null); setClient(''); };
-  /** Client names by contact id, looked up once each for the projects shown. */
-  const [names, setNames] = useState<Map<string, string>>(new Map());
-  const asked = useRef(new Set<string>());
-  /** Bumped by every new search and filter; older answers are dropped. */
-  const gen = useRef(0);
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
-
-  const params = (cursor?: string) =>
-    new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }), ...(cursor && { cursor }) });
-
-  useEffect(() => {
-    const g = ++gen.current;
-    // The rows shown belong to the old search; never leave them under the new one.
-    setItems(null);
-    setNext(null);
-    setMore(false);
-    api<ProjectPage>(`/v1/projects?${params()}`).then(
-      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); } },
-      (err) => { if (g === gen.current) setError(errorMessage(err)); },
-    );
-    // params() reads q and status, both listed here.
-  }, [q, status]);
-
-  useEffect(() => {
-    const ids = [...new Set((items ?? []).map((p) => p.contactId).filter((c): c is string => !!c && !asked.current.has(c)))];
-    for (const id of ids) {
-      asked.current.add(id);
-      api<Contact>(`/v1/contacts/${id}`).then((c) => setNames((m) => new Map(m).set(id, c.name)), () => {});
-    }
-  }, [items]);
-
-  async function loadMore() {
-    if (!next) return;
-    const g = gen.current;
-    setMore(true);
-    try {
-      const page = await api<ProjectPage>(`/v1/projects?${params(next)}`);
-      if (g !== gen.current) return;
-      setItems((list) => [...(list ?? []), ...page.items]);
-      setNext(page.nextCursor);
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    } finally {
-      if (g === gen.current) setMore(false);
-    }
-  }
 
   const filtered = q !== '' || status !== '';
   return (
@@ -101,7 +49,7 @@ function Projects() {
         {canWrite && <Button onClick={() => setAdding(uuidv7())}><Plus /> New project</Button>}
       </header>
 
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button></Alert>}
 
       <Card className="gap-0 py-0">
         <div className="grid gap-3 border-b p-3">
@@ -166,7 +114,7 @@ function Projects() {
 
         {next && (
           <div className="border-t p-3 text-center">
-            <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
+            <Button variant="outline" onClick={showMore} disabled={loading}>{loading ? 'Loading…' : 'Show more'}</Button>
           </div>
         )}
       </Card>

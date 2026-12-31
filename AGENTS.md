@@ -31,14 +31,14 @@ Work from a task brief (`docs/briefs/<ticket>.md`). Do only what it asks. If the
 
 ## API
 
-- Every service method: `assertCan(ctx.role, '<action>')` first (`apps/api/src/permissions.ts`; add new actions there, deny by default), then all reads and writes inside `withTenant(this.db, { workspaceId, actorId }, async (tx) => ...)`. Never query outside it.
+- Every service method: `assertCan(ctx.role, '<action>')` first (`apps/api/src/permissions.ts`; add new actions there, deny by default), then all reads and writes inside `this.inTenant(ctx, async (tx) => ...)`. Services extend `TenantService` (`apps/api/src/tenant.service.ts`); do not write another copy. Never query outside it.
 - Inputs: a zod schema in `packages/schemas/src/index.ts`, `strict` objects, length caps on strings, caps on arrays, `ZodPipe` in the controller, `IdPipe` for path ids. Never trust ids, totals, roles or owners sent by the client: look them up inside the transaction (a 404 for a record in another workspace, never 403).
-- Errors: Nest exceptions with `{ error: { code, message } }`, short `snake_case` codes (`not_found`, `stale`, `id_taken`, `stage_not_empty`). No internal details in messages.
+- Errors: `notFound('Lead')` and `conflict('stale', '...')` from `apps/api/src/errors.ts`; otherwise Nest exceptions with `{ error: { code, message } }`, short `snake_case` codes (`not_found`, `stale`, `id_taken`, `stage_not_empty`). No internal details in messages.
 - Concurrent writes: lock what you read and then change (`.for('update')`), or use an `expectedRevision` check and bump `revision`. Workspace-wide rules (counts, uniqueness by name) take `pg_advisory_xact_lock(hashtextextended('<name>:' || app_workspace_id()::text, 0))`.
 - Retried creates are safe: the client sends its own v7 id; the same id with the same content returns the existing row (200), different content returns 409 `id_taken`, or `id_reused` where the screen can open the one already saved (`assertSameCreate`).
 - Audit every write: `this.auth.audit(tx, ctx.workspaceId, ctx.userId, '<thing>.<verb>', meta, { type, id, diff: { fields } })`. Field names only, never values.
 - Drizzle quirk: inside a subquery Drizzle writes columns without the table name. In `sql` templates write table names and aliases out (`sql.identifier(...)` is fine). Never `sql.raw`.
-- Paging: `encodeCursor` / `decodeCursor` from `apps/api/src/paging.ts`. The timestamp text must be Postgres form, made with `to_char(x at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`. Order by `(timestamp desc, id desc)`. Default limit 30, max 100.
+- Paging: `encodeCursor` / `decodeCursor` from `apps/api/src/paging.ts`. Select the cursor's time with `cursorAt(table.createdAt)` from the same file. Order by `(timestamp desc, id desc)`. Default limit 30, max 100.
 - No N+1: one query per list, totals with `group by` in SQL.
 
 ## Web
@@ -49,6 +49,20 @@ Work from a task brief (`docs/briefs/<ticket>.md`). Do only what it asks. If the
 - Accessible: labelled fields, buttons with text or `aria-label`, keyboard-only path for everything (drag needs a "Move to..." menu).
 - Icons from `lucide-react`. Never emoji as icons. Never pill-shaped buttons (`rounded-full`): small radius only.
 - Works at phone width: 16px gutter, no sideways scroll.
+
+- Lists: `usePages` from `apps/web/lib/list.ts` (paging, reload, retry, older answers dropped), with `useSearch` for the search box and `useClientNames` for names. Forms: `useSave`, `useDraft`, `useDirtyGuard` and `useUnloadWarning` from `apps/web/lib/save.tsx`. Use these before writing your own.
+
+## Mistakes reviews keep finding
+
+- A person can be replaced: a new holder of a login, address or number sees nothing of the old one. Count holders, do not compare times.
+- A new kind of record is added to every "what can this person see" place: portal, `hasWork` in `portal.service.ts`, export, erasure.
+- The replay check of a create comes before availability, limits and reference checks, and compares all of the content.
+- Detect changes with `revision`, never `updated_at`. Read again after waiting for a lock.
+- A late answer (webhook, sync, old credentials) never replaces a newer state. An unknown outcome is not sent or refunded again.
+- Queued work is checked again when it goes out: consent, pause, deleted workspace, age.
+- Presets and keys get the least access that works.
+- A new environment variable goes into `.env.example`, `config/deploy*.yml`, the deploy workflow and each process that reads it.
+- Screens: every control that writes to the record waits while one write runs; a refresh or conflict never wipes typed text; related counts and lists refresh after a write; pickers reach beyond the first page.
 
 ## Tests
 

@@ -1,9 +1,9 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { IndianRupee } from 'lucide-react';
-import { PAYMENT_METHODS, type Payment, type PaymentMethod, type PaymentPage } from '@c2b/schemas';
+import { PAYMENT_METHODS, type PaymentMethod, type PaymentPage } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -11,10 +11,9 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
-import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
-import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { usePages } from '@/lib/list';
 import { day } from '../projects/status';
 import { METHOD, paidBy } from '../payment-card';
 
@@ -25,48 +24,10 @@ export default function PaymentsPage() {
 
 function Payments() {
   const [filter, setFilter] = useState({ from: '', to: '', method: '' });
-  const [items, setItems] = useState<Payment[] | null>(null);
-  const [totals, setTotals] = useState<PaymentPage['totals']>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** Bumped by every new question; older answers are dropped. */
-  const gen = useRef(0);
   const query = new URLSearchParams(Object.entries(filter).filter(([, x]) => x)).toString();
 
-  const load = useCallback(async () => {
-    const g = ++gen.current;
-    setError(null);
-    setMore(false);
-    try {
-      const page = await api<PaymentPage>(`/v1/payments?${query}`);
-      if (g === gen.current) { setItems(page.items); setTotals(page.totals); setNext(page.nextCursor); }
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    }
-  }, [query]);
-  useEffect(() => {
-    setItems(null);
-    setTotals(null);
-    setNext(null);
-    void load();
-    return () => { gen.current++; };
-  }, [load]);
-
-  async function loadMore() {
-    if (!next) return;
-    const g = gen.current;
-    setMore(true);
-    setError(null);
-    try {
-      const page = await api<PaymentPage>(`/v1/payments?${query}&cursor=${encodeURIComponent(next)}`);
-      if (g === gen.current) { setItems((had) => [...(had ?? []), ...page.items]); setNext(page.nextCursor); }
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    } finally {
-      if (g === gen.current) setMore(false);
-    }
-  }
+  const { page, items, next, error, loading, retry, showMore } = usePages<PaymentPage>(`/v1/payments?${query}`);
+  const totals = page?.totals;
 
   return (
     <div className="grid grid-cols-1 gap-6">
@@ -74,7 +35,7 @@ function Payments() {
         <h1 className="text-2xl font-semibold">Payments</h1>
         <p className="text-sm text-muted-foreground">What came in for your invoices. Add one from the invoice it is for.</p>
       </header>
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button></Alert>}
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button></Alert>}
       <Card className="gap-0 py-0">
         <div className="grid gap-3 border-b p-3 sm:grid-cols-3">
           <Field label="From" htmlFor="p-from"><Input id="p-from" type="date" value={filter.from} onChange={(e) => setFilter({ ...filter, from: e.target.value })} /></Field>
@@ -135,7 +96,7 @@ function Payments() {
             </TableBody>
           </Table>
         )}
-        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={more} onClick={() => void loadMore()}>{more ? 'Loading…' : 'Show more'}</Button></div>}
+        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={showMore}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
     </div>
   );

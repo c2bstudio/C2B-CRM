@@ -15,6 +15,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { useSearch } from '@/lib/list';
 import { CompanyForm } from './company-form';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
@@ -29,8 +30,7 @@ export default function CompaniesPage() {
 function Companies() {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   /** Rows ticked for a bulk tag change; cleared when the search changes. */
@@ -64,11 +64,6 @@ function Companies() {
   const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
 
   // Wait for a pause in typing before searching.
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
-
   useEffect(() => {
     const g = ++gen.current;
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.
