@@ -13,6 +13,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage } from '@/lib/save';
+import { useSearch } from '@/lib/list';
 import { day } from '../projects/status';
 import { DealDialog } from './deal-dialog';
 
@@ -21,8 +22,7 @@ const VARIANT = { open: 'brand', won: 'success', lost: 'secondary' } as const;
 
 /** The pipeline's deals as a table, with filters. */
 export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pipeline; members: Member[]; canWrite: boolean; reload: number }) {
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [status, setStatus] = useState('');
   const [stageId, setStageId] = useState('');
   const [ownerId, setOwnerId] = useState('');
@@ -36,11 +36,6 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
   const changed = useRef(false);
   /** Bumped by every new search and filter; older answers are dropped. */
   const gen = useRef(0);
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
 
   const params = (cursor?: string) => new URLSearchParams({
     pipelineId: pipeline.id, limit: '50',

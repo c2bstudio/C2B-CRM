@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Plus, Receipt, Search } from 'lucide-react';
-import { createInvoiceInput, invoiceStatus, type Contact, type CreateInvoiceInput, type Invoice, type InvoicePage, type InvoiceStatus } from '@c2b/schemas';
+import { createInvoiceInput, invoiceStatus, type CreateInvoiceInput, type Invoice, type InvoicePage, type InvoiceStatus } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
@@ -14,10 +14,11 @@ import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, create } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
-import { errorMessage, useSave } from '@/lib/save';
+import { useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { useStartFor } from '@/lib/start-for';
 import { useCreateId, uuidv7 } from '@/lib/uuid';
+import { useClientNames, usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, STATUS_LABEL, StatusBadge } from './status';
 
@@ -30,78 +31,14 @@ function Invoices() {
   const startFor = useStartFor();
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [status, setStatus] = useState<InvoiceStatus | ''>('');
-  const [items, setItems] = useState<Invoice[] | null>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  /** Client names by contact id, fetched for the invoices shown. */
-  const [names, setNames] = useState<Map<string, string>>(new Map());
-  const asked = useRef(new Set<string>());
+  const { items, next, error, loading, reload, retry, showMore } = usePages<InvoicePage>(`/v1/invoices?${new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }) })}`);
+  const names = useClientNames(items);
   const createId = useCreateId();
   const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null));
   const [client, setClient] = useState(startFor);
   const close = () => { setAdding(null); setClient(''); };
-  /** Bumped when a draft is made after its dialog was closed, so the list shows it. */
-  const [reload, setReload] = useState(0); // the new invoice's id while the dialog is open
-  /** Bumped by every new search and filter; older answers are dropped. */
-  const gen = useRef(0);
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
-
-  const params = (cursor?: string) =>
-    new URLSearchParams({ limit: '50', ...(q && { q }), ...(status && { status }), ...(cursor && { cursor }) });
-
-  const shownSearch = useRef<string | null>(null);
-  useEffect(() => {
-    const g = ++gen.current;
-    // The rows shown belong to the old search; never leave them under the new one.
-    // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
-    const search = JSON.stringify([q, status]);
-    if (shownSearch.current !== search) {
-      shownSearch.current = search;
-      setItems(null);
-      setNext(null);
-      setMore(false);
-    } else {
-      setMore(true);   // "Show more" waits: this refresh replaces the first page, and would drop rows appended meanwhile
-    }
-    api<InvoicePage>(`/v1/invoices?${params()}`).then(
-      (page) => { if (g === gen.current) { setItems(page.items); setNext(page.nextCursor); setError(null); setMore(false); } },
-      (err) => { if (g === gen.current) { setError(errorMessage(err)); setMore(false); } },
-    );
-    // params() reads q and status, both listed here; reload asks again.
-  }, [q, status, reload]);
-
-  // Each client is looked up once, by id, so any contact shows by name, not only recent ones.
-  useEffect(() => {
-    const ids = [...new Set((items ?? []).map((p) => p.contactId).filter((c): c is string => !!c && !asked.current.has(c)))];
-    for (const id of ids) {
-      asked.current.add(id);
-      api<Contact>(`/v1/contacts/${id}`).then((c) => setNames((m) => new Map(m).set(id, c.name)), () => {});
-    }
-  }, [items]);
-
-  async function loadMore() {
-    if (!next) return;
-    const g = gen.current;
-    setMore(true);
-    try {
-      const page = await api<InvoicePage>(`/v1/invoices?${params(next)}`);
-      if (g !== gen.current) return;
-      setItems((list) => [...(list ?? []), ...page.items]);
-      setNext(page.nextCursor);
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    } finally {
-      if (g === gen.current) setMore(false);
-    }
-  }
 
   const filtered = q !== '' || status !== '';
   return (
@@ -114,7 +51,7 @@ function Invoices() {
         {canWrite && <Button onClick={() => setAdding(createId.next())}><Plus /> New invoice</Button>}
       </header>
 
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button></Alert>}
 
       <Card className="gap-0 py-0">
         <div className="grid gap-3 border-b p-3">
@@ -183,7 +120,7 @@ function Invoices() {
 
         {next && (
           <div className="border-t p-3 text-center">
-            <Button variant="outline" onClick={() => void loadMore()} disabled={more}>{more ? 'Loading…' : 'Show more'}</Button>
+            <Button variant="outline" onClick={showMore} disabled={loading}>{loading ? 'Loading…' : 'Show more'}</Button>
           </div>
         )}
       </Card>
@@ -194,7 +131,7 @@ function Invoices() {
             <DialogTitle>New invoice</DialogTitle>
             <DialogDescription>Start with a title and the client; add the items on the next screen. It gets its number when you issue it.</DialogDescription>
           </DialogHeader>
-          {adding && <NewInvoice id={adding} createId={createId} client={client} onCancel={close} onMadeAfterClose={() => setReload((r) => r + 1)} />}
+          {adding && <NewInvoice id={adding} createId={createId} client={client} onCancel={close} onMadeAfterClose={reload} />}
         </DialogContent>
       </Dialog>
     </div>

@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import {
-  and, asc, companies, contacts, deals, desc, eq, ilike, inArray, isNull, memberships, newId, pipelines, sql, stages, withTenant,
+  and, asc, companies, contacts, deals, desc, eq, ilike, inArray, isNull, memberships, newId, pipelines, sql, stages,
   type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -12,13 +12,14 @@ import {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { bodyHash, decodeCursor, encodeCursor, likeLiteral } from '../paging.js';
+import { cursorAt, bodyHash, decodeCursor, encodeCursor, likeLiteral } from '../paging.js';
 import { ProjectsService } from '../projects/projects.service.js';
 import { QuotesService } from '../quotes/quotes.service.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 type Currency = (typeof CURRENCIES)[number];
 
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const idTaken = (what: string) => new ConflictException({ error: { code: 'id_taken', message: `Use a new id for this ${what}` } });
 const badStage = () => new BadRequestException({ error: { code: 'bad_stage', message: 'Pick a live stage in this pipeline' } });
 const badContact = () => new BadRequestException({ error: { code: 'bad_contact', message: 'That contact is not in this workspace' } });
@@ -107,13 +108,15 @@ const BOARD_PAGE_SIZE = 50;
 
 /** Deal pipelines, stages and deals (migration 0033). */
 @Injectable()
-export class DealsService {
+export class DealsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
     private readonly projects: ProjectsService,
     private readonly quotes: QuotesService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   // Pipelines -----------------------------------------------------------------
 
@@ -416,7 +419,7 @@ export class DealsService {
     const found = await this.inTenant(ctx, (tx) =>
       tx.select({
         ...dealColumns,
-        at: sql<string>`to_char(${deals.updatedAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`,
+        at: cursorAt(deals.updatedAt),
       }).from(deals)
         .where(and(...where))
         .orderBy(desc(deals.updatedAt), desc(deals.id))
@@ -708,9 +711,5 @@ export class DealsService {
       }
       throw err;
     }
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, customFields, desc, eq, forms, isNull, newId, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, customFields, desc, eq, forms, isNull, newId, sql, withoutTenant, type Db, type Tx } from '@c2b/db';
 import {
   FORM_TARGETS, intakeLeadInput, isFormTarget,
   type CreateFormInput, type CustomValue, type Form, type FormField, type FormReceipt, type PublicForm, type PublicFormField, type SubmitFormInput, type UpdateFormInput,
@@ -14,6 +14,8 @@ import { isDay, type FieldDef } from '../custom-fields/custom-values.js';
 import { leadParts } from '../intake/intake.service.js';
 import { assertCan } from '../permissions.js';
 import { MIN_FILL_MS, openedAt, signOpened } from './opened.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** Archived ones included. */
 const MAX_FORMS = 100;
@@ -24,7 +26,6 @@ const STARTER: FormField[] = [
   { target: 'message', label: 'How can we help?', required: false },
 ];
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Form not found' } });
 const closed = () => new NotFoundException({ error: { code: 'form_closed', message: 'This form is closed.' } });
 const badAnswer = (field: string, message: string) => new BadRequestException({ error: { code: 'invalid_answer', message, field } });
 
@@ -82,12 +83,14 @@ function customValue(f: PublicFormField, v: string): CustomValue {
 
 /** Forms a workspace puts on its websites, and what visitors send through them. */
 @Injectable()
-export class FormsService {
+export class FormsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Open forms first, newest first. */
   async list(ctx: AuthContext): Promise<Form[]> {
@@ -126,7 +129,7 @@ export class FormsService {
     assertCan(ctx.role, 'forms.manage');
     return this.inTenant(ctx, async (tx) => {
       const [current] = await tx.select({ revision: forms.revision, fields: forms.fields, archivedAt: forms.archivedAt }).from(forms).where(eq(forms.id, id)).for('update');
-      if (!current) throw notFound();
+      if (!current) throw notFound('Form');
       if (current.revision !== expectedRevision) throw new ConflictException({ error: { code: 'stale', message: 'Someone else changed this form. Reload to see it.' } });
       if (input.fields) await this.checkFields(tx, input.fields, current.fields as FormField[]);
       const set = {
@@ -212,11 +215,7 @@ export class FormsService {
 
   private async read(tx: Tx, id: string): Promise<Form> {
     const [row] = await tx.select({ ...columns, ...counts }).from(forms).where(eq(forms.id, id));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Form');
     return toForm(row);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

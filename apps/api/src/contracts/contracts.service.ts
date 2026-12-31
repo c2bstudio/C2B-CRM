@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, contracts, desc, documentSettings, eq, ilike, isNull, or, portalUsers, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, contacts, contracts, desc, documentSettings, eq, ilike, isNull, or, portalUsers, quotes, sql, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   CONTRACT_STARTER, fillContract, MAX_CONTRACT, type Contract, type ContractPage, type CreateContractInput, type ListContractsQuery, type QuoteItem, type RemoveContractQuery, type SendContractInput, type SentContract, type SharedContract, type UpdateContractInput,
 } from '@c2b/schemas';
@@ -9,10 +9,11 @@ import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.se
 import { webOrigin } from '../brand/host.js';
 import { EmailService } from '../email/email.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 const fail = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const notFound = (what = 'Contract') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const stale = () => fail('stale', 'This contract changed since you opened it. Reload to see the latest.');
 const locked = () => fail('contract_locked', 'Move the contract back to draft to change it');
 const signed = () => fail('contract_signed', 'A signed contract does not change. Write a new one instead.');
@@ -38,13 +39,15 @@ const toContract = ({ signedAt, signedName, signedEmail, signedDigest, signedIp,
 
 /** Contracts use the contact permissions, as proposals do. Signing them is the portal's part. */
 @Injectable()
-export class ContractsService {
+export class ContractsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly email: EmailService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, query: ListContractsQuery): Promise<ContractPage> {
     assertCan(ctx.role, 'contacts.read');
@@ -62,7 +65,7 @@ export class ContractsService {
       where.push(sql`(${contracts.createdAt}, ${contracts.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
     const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...rowColumns, at: sql<string>`to_char(${contracts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      tx.select({ ...rowColumns, at: cursorAt(contracts.createdAt) })
         .from(contracts).leftJoin(contacts, eq(contacts.id, contracts.contactId))
         .where(and(...where)).orderBy(desc(contracts.createdAt), desc(contracts.id)).limit(query.limit + 1));
     const page = found.slice(0, query.limit);
@@ -194,7 +197,7 @@ export class ContractsService {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
       const [had] = await tx.select({ status: contracts.status, revision: contracts.revision, deletedAt: contracts.deletedAt }).from(contracts).where(eq(contracts.id, id)).for('update');
-      if (!had) throw notFound();
+      if (!had) throw notFound('Contract');
       if (had.status === 'signed') throw signed();
       if (had.deletedAt) return;
       if (expectedRevision === undefined ? had.status !== 'draft' : expectedRevision !== had.revision) throw stale();
@@ -210,18 +213,14 @@ export class ContractsService {
 
   private async read(tx: Tx, id: string): Promise<Contract> {
     const row = await this.find(tx, id);
-    if (!row || row.deletedAt) throw notFound();
+    if (!row || row.deletedAt) throw notFound('Contract');
     return toContract(row);
   }
 
   private async lock(tx: Tx, id: string): Promise<NonNullable<Found>> {
     await tx.select({ id: contracts.id }).from(contracts).where(eq(contracts.id, id)).for('update');
     const row = await this.find(tx, id);
-    if (!row || row.deletedAt) throw notFound();
+    if (!row || row.deletedAt) throw notFound('Contract');
     return row;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

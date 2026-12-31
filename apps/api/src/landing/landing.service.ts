@@ -1,15 +1,15 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, bookingPages, desc, eq, forms, inArray, isNull, landingPages, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { BadRequestException, Inject, Injectable } from '@nestjs/common';
+import { and, bookingPages, desc, eq, forms, inArray, isNull, landingPages, sql, withoutTenant, type Db, type Tx } from '@c2b/db';
 import type { CreateLandingPageInput, LandingBlock, LandingPage, LandingPageSummary, PublicLandingPage, UpdateLandingPageInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { limitLandingRead, limitVisit } from '../auth/rate-limit.js';
 import { bodyHash } from '../paging.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
 const MAX_PAGES = 100;
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Page not found' } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
 
 const columns = {
   id: landingPages.id, title: landingPages.title, publishedAt: landingPages.publishedAt,
@@ -25,8 +25,10 @@ const iso = (d: Date | null) => d && d.toISOString();
 
 /** Pages built from blocks, and what their visitors see. */
 @Injectable()
-export class LandingService {
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+export class LandingService extends TenantService {
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   async list(ctx: AuthContext): Promise<LandingPageSummary[]> {
     assertCan(ctx.role, 'landing_pages.read');
@@ -49,14 +51,14 @@ export class LandingService {
       const hash = bodyHash(input);
       const [had] = await tx.select({ hash: landingPages.createHash, deletedAt: landingPages.deletedAt }).from(landingPages).where(eq(landingPages.id, input.id));
       if (had) {
-        if (had.deletedAt || !had.hash || !hash.equals(had.hash)) throw refused('id_taken', 'This id is already used');
+        if (had.deletedAt || !had.hash || !hash.equals(had.hash)) throw conflict('id_taken', 'This id is already used');
         return { page: await this.read(tx, input.id), created: false };
       }
       const [{ n }] = await tx.select({ n: sql<number>`count(*)::int` }).from(landingPages).where(isNull(landingPages.deletedAt)) as [{ n: number }];
-      if (n >= MAX_PAGES) throw refused('limit', `At most ${MAX_PAGES} landing pages`);
+      if (n >= MAX_PAGES) throw conflict('limit', `At most ${MAX_PAGES} landing pages`);
       const [made] = await tx.insert(landingPages).values({ ...input, blocks: [{ kind: 'heading', text: input.title }], workspaceId: ctx.workspaceId, createdBy: ctx.userId, createHash: hash })
         .onConflictDoNothing({ target: landingPages.id }).returning({ id: landingPages.id });
-      if (!made) throw refused('id_taken', 'This id is already used');
+      if (!made) throw conflict('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'landing_page.created', meta, { type: 'landing_page', id: input.id });
       return { page: await this.read(tx, input.id), created: true };
     });
@@ -67,7 +69,7 @@ export class LandingService {
     assertCan(ctx.role, 'landing_pages.manage');
     return this.inTenant(ctx, async (tx) => {
       const current = await this.lock(tx, id);
-      if (current.revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
+      if (current.revision !== expectedRevision) throw conflict('stale', 'Someone else changed this page. Reload to see it.');
       const blocks = input.blocks ?? (current.blocks as LandingBlock[]);
       if (input.blocks || published) await this.checkLinks(tx, blocks, published ?? false);
       if (published && !blocks.length) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Add a block before publishing' } });
@@ -86,7 +88,7 @@ export class LandingService {
   async remove(ctx: AuthContext, id: string, expectedRevision: number, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'landing_pages.manage');
     await this.inTenant(ctx, async (tx) => {
-      if ((await this.lock(tx, id)).revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
+      if ((await this.lock(tx, id)).revision !== expectedRevision) throw conflict('stale', 'Someone else changed this page. Reload to see it.');
       await tx.update(landingPages).set({ deletedAt: new Date(), live: null, publishedAt: null }).where(eq(landingPages.id, id));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'landing_page.deleted', meta, { type: 'landing_page', id });
     });
@@ -95,7 +97,7 @@ export class LandingService {
   async open(id: string, ip: string): Promise<PublicLandingPage> {
     await limitLandingRead(id.toLowerCase(), ip);
     const [found] = await withoutTenant(this.db, async (tx) => rows<{ page: PublicLandingPage | null }>(await tx.execute(sql`select public_landing_page(${id}::uuid) as page`)));
-    if (!found?.page) throw notFound();
+    if (!found?.page) throw notFound('Page');
     return found.page;
   }
 
@@ -128,17 +130,13 @@ export class LandingService {
   private async lock(tx: Tx, id: string) {
     const [row] = await tx.select({ revision: landingPages.revision, title: landingPages.title, description: landingPages.description, blocks: landingPages.blocks }).from(landingPages)
       .where(and(eq(landingPages.id, id), isNull(landingPages.deletedAt))).for('update');
-    if (!row) throw notFound();
+    if (!row) throw notFound('Page');
     return row;
   }
 
   private async read(tx: Tx, id: string): Promise<LandingPage> {
     const [row] = await tx.select(full).from(landingPages).where(and(eq(landingPages.id, id), isNull(landingPages.deletedAt)));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Page');
     return { ...row, blocks: row.blocks as LandingBlock[], publishedAt: iso(row.publishedAt), leads: (await this.leads(tx)).get(row.id) ?? 0 };
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

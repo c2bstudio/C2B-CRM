@@ -1,14 +1,15 @@
-import { ConflictException, ForbiddenException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq, isNull, notes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { ConflictException, ForbiddenException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, eq, isNull, notes, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateNoteInput, CustomEntity, Note, TimelineItem, TimelineKind, TimelinePage, TimelineQuery, UpdateNoteInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { decodeCursor, encodeCursor } from '../paging.js';
 import { LINK_SQL } from '../tags/tag-links.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Note not found' } });
-const recordNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Record not found' } });
+const recordNotFound = () => notFound('Record');
 const gone = () => new GoneException({ error: { code: 'gone', message: 'That note was deleted' } });
 const notYours = () => new ForbiddenException({ error: { code: 'forbidden', message: 'Only the person who wrote it can change or delete it' } });
 
@@ -46,11 +47,13 @@ interface Row { id: string; kind: TimelineKind; at: Date | string; actor_id: str
 
 /** Notes and logged calls on contacts, companies and leads, and the timeline that shows them with each record's history. */
 @Injectable()
-export class NotesService {
+export class NotesService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** A record's notes, calls and changes, newest first, a page at a time. */
   async timeline(ctx: AuthContext, q: TimelineQuery): Promise<TimelinePage> {
@@ -144,17 +147,13 @@ export class NotesService {
   /** Someone else's note is 403; a deleted one 410; one not there (or in another workspace) 404. */
   private async whyNot(tx: Tx, id: string, me: string): Promise<Error> {
     const [there] = await tx.select({ authorId: notes.authorId, deletedAt: notes.deletedAt }).from(notes).where(eq(notes.id, id));
-    if (!there) return notFound();
-    return there.authorId !== me ? notYours() : there.deletedAt ? gone() : notFound();
+    if (!there) return notFound('Note');
+    return there.authorId !== me ? notYours() : there.deletedAt ? gone() : notFound('Note');
   }
 
   private async liveRecord(tx: Tx, entity: CustomEntity, id: string): Promise<void> {
     const table = sql.identifier(LINK_SQL[entity].records);
     const [live] = rows<{ id: string }>(await tx.execute(sql`select r.id from ${table} r where r.id = ${id} and r.deleted_at is null`));
     if (!live) throw recordNotFound();
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

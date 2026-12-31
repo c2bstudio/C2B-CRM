@@ -1,7 +1,7 @@
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import {
   and, credentialsKey, desc, eq, invoices, isNotNull, isNull, newId, openCredential, paymentAccounts, paymentLinks, paymentRefunds, payments, razorpayCall, razorpaySigned, razorpayWebhookSecret,
-  sealCredential, sql, withTenant, withoutTenant, type Db, type SQL, type Tx,
+  sealCredential, sql, withoutTenant, type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
   invoiceNumber, type AddPaymentInput, type AddRefundInput, type CreatePaymentLinkInput, type InvoicePayments, type ListPaymentsQuery, type Payment, type PaymentAccount, type PaymentLink,
@@ -11,11 +11,11 @@ import { DB } from '../tokens.js';
 import { AuthService, pgCode, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
 import { assertCan, can } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This was already saved. Reload to see it.' } });
-const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const off = () => refuse('not_set_up', 'Online payments are not set up on this server');
+const off = () => conflict('not_set_up', 'Online payments are not set up on this server');
 
 const accountColumns = {
   id: paymentAccounts.id, keyId: paymentAccounts.keyId, autoLink: paymentAccounts.autoLink, refused: paymentAccounts.refused, closing: paymentAccounts.closing, revision: paymentAccounts.revision,
@@ -48,12 +48,14 @@ const at = (v: unknown): string => new Date((whole(v) > 946_684_800 && whole(v) 
 
 /** Razorpay links on invoices, what was paid through them, and payments written down by hand. The worker makes and checks the links. */
 @Injectable()
-export class PaymentsService {
+export class PaymentsService extends TenantService {
   /** Read at the start, so a bad key stops the API then. Null while online payments are not set up. */
   private readonly key = credentialsKey();
   /** Tests answer for Razorpay. */
   fetcher: typeof fetch = fetch;
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get on(): boolean {
     return this.key !== null;
@@ -69,7 +71,7 @@ export class PaymentsService {
     assertCan(ctx.role, 'payments.manage');
     const key = this.key;
     if (!key) throw off();
-    const stale = () => refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+    const stale = () => conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
     const { had, known } = await this.inTenant(ctx, async (tx) => {
       const account = await this.readAccount(tx, ctx);
       const [link] = account ? await tx.select({ id: paymentLinks.providerId }).from(paymentLinks).where(and(eq(paymentLinks.accountId, account.id), sql`${paymentLinks.providerId} is not null`)).orderBy(desc(paymentLinks.createdAt)).limit(1) : [];
@@ -110,7 +112,7 @@ export class PaymentsService {
         if (!saved) throw stale();
         if (!sameAccount && !had.closing) {
           const [active] = await tx.select({ id: paymentLinks.id }).from(paymentLinks).where(and(eq(paymentLinks.accountId, had.id), sql`${paymentLinks.state} = any (array['making', 'open', 'cancelling'])`)).limit(1);
-          if (active) throw refuse('links_open', 'Payment links made with the old keys are still open, and only those keys can cancel them. Disconnect Razorpay first, then connect the new account in a few minutes.');
+          if (active) throw conflict('links_open', 'Payment links made with the old keys are still open, and only those keys can cancel them. Disconnect Razorpay first, then connect the new account in a few minutes.');
         }
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, had ? 'payment_account.updated' : 'payment_account.connected', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['keyId', ...(sealed ? ['keySecret'] : []), 'autoLink'] } });
@@ -124,7 +126,7 @@ export class PaymentsService {
     await this.inTenant(ctx, async (tx) => {
       const [now] = await tx.select({ revision: paymentAccounts.revision }).from(paymentAccounts).where(and(eq(paymentAccounts.workspaceId, ctx.workspaceId), eq(paymentAccounts.closing, false))).for('update');
       if (!now) return;
-      if (now.revision !== expectedRevision) throw refuse('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+      if (now.revision !== expectedRevision) throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await tx.update(paymentAccounts).set({ closing: true, revision: now.revision + 1 }).where(eq(paymentAccounts.workspaceId, ctx.workspaceId));
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'payment_account.disconnected', meta, { type: 'workspace', id: ctx.workspaceId });
     });
@@ -172,8 +174,8 @@ export class PaymentsService {
       const i = await this.lockInvoice(tx, input.invoiceId);
       // A retry that waited for the first one finds it here.
       if (await earlier()) return { payment: await this.one(tx, input.id), created: false };
-      if (i.status === 'void') throw refuse('invoice_void', 'This invoice is void');
-      if (input.amountPaise > i.totalPaise - i.paidPaise) throw refuse('more_than_owed', 'This is more than is still owed on the invoice');
+      if (i.status === 'void') throw conflict('invoice_void', 'This invoice is void');
+      if (input.amountPaise > i.totalPaise - i.paidPaise) throw conflict('more_than_owed', 'This is more than is still owed on the invoice');
       const made = await tx.execute(sql`insert into payments (id, workspace_id, invoice_id, amount_paise, currency, method, paid_on, reference, create_hash, created_by)
         values (${input.id}, ${ctx.workspaceId}, ${input.invoiceId}, ${input.amountPaise}, ${i.currency}, ${input.method}, ${input.paidOn}, ${input.reference ?? null}, ${hash}, ${ctx.userId})
         on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
@@ -189,10 +191,10 @@ export class PaymentsService {
     await this.inTenant(ctx, async (tx) => {
       const [p] = await tx.select({ invoiceId: payments.invoiceId, method: payments.method }).from(payments).where(eq(payments.id, id));
       if (!p) throw notFound('Payment');
-      if (p.method === 'razorpay') throw refuse('from_razorpay', 'A payment made through Razorpay cannot be removed. Refund it in Razorpay instead.');
+      if (p.method === 'razorpay') throw conflict('from_razorpay', 'A payment made through Razorpay cannot be removed. Refund it in Razorpay instead.');
       await this.lockInvoice(tx, p.invoiceId);
       const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
-      if (now && now.refundedPaise !== seenRefunded) throw refuse('stale', 'A refund of this payment was added since you opened this. Look at it again before you remove it.');
+      if (now && now.refundedPaise !== seenRefunded) throw conflict('stale', 'A refund of this payment was added since you opened this. Look at it again before you remove it.');
       const [gone] = await tx.update(payments).set({ deletedAt: sql`now()` }).where(and(eq(payments.id, id), isNull(payments.deletedAt))).returning({ id: payments.id });
       if (gone) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'invoice.payment_removed', meta, { type: 'invoice', id: p.invoiceId });
     });
@@ -231,19 +233,19 @@ export class PaymentsService {
     }
     return this.inTenant(ctx, async (tx) => {
       const p = await read(tx);
-      if (!p.refundByHand) throw refuse('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
+      if (!p.refundByHand) throw conflict('from_razorpay', 'Refund this payment in Razorpay. It shows here by itself.');
       await this.lockInvoice(tx, p.invoiceId);
       if (await earlier(tx)) return this.one(tx, id);
       if (providerId) {
         // What was asked above was asked of the connection there was then. Another one may know this payment, so it is asked anew.
         const { rows: [a] } = (await tx.execute(sql`select payment_account_now() as id`)) as unknown as { rows: { id: string | null }[] };
-        if (a!.id !== (first.account?.id ?? null)) throw refuse('stale', 'The Razorpay connection was changed meanwhile. Try again.');
+        if (a!.id !== (first.account?.id ?? null)) throw conflict('stale', 'The Razorpay connection was changed meanwhile. Try again.');
       }
       // Read again: the lock may have waited for another refund, or for the payment being removed.
       const [now] = await this.read(tx, and(eq(payments.id, id), isNull(payments.deletedAt)), 1);
       if (!now) throw notFound('Payment');
-      if (input.amountPaise > now.amountPaise - now.refundedPaise) throw refuse('more_than_paid', 'This is more than is left of the payment');
-      const known = () => refuse('refund_known', 'This refund is on the invoice already.');
+      if (input.amountPaise > now.amountPaise - now.refundedPaise) throw conflict('more_than_paid', 'This is more than is left of the payment');
+      const known = () => conflict('refund_known', 'This refund is on the invoice already.');
       if (providerId && (await tx.$count(paymentRefunds, eq(paymentRefunds.providerId, providerId)))) throw known();
       const made = await tx.execute(sql`insert into payment_refunds (id, workspace_id, payment_id, amount_paise, provider_id, refunded_on, created_by)
         values (${input.id}, ${ctx.workspaceId}, ${id}, ${input.amountPaise}, ${providerId}, ${input.refundedOn}, ${ctx.userId}) on conflict do nothing returning id`) as unknown as { rows: unknown[] };
@@ -266,15 +268,15 @@ export class PaymentsService {
         return { link: toLink(link), created: false };
       }
       const account = await this.readAccount(tx, ctx);
-      if (!account || account.closing) throw refuse('not_connected', 'Connect Razorpay in Settings first');
-      if (i.status !== 'sent') throw refuse('not_owed', 'Only an issued invoice that is not paid yet can have a payment link');
-      if (input.amountPaise > i.totalPaise - i.paidPaise) throw refuse('more_than_owed', 'This is more than is still owed on the invoice');
+      if (!account || account.closing) throw conflict('not_connected', 'Connect Razorpay in Settings first');
+      if (i.status !== 'sent') throw conflict('not_owed', 'Only an issued invoice that is not paid yet can have a payment link');
+      if (input.amountPaise > i.totalPaise - i.paidPaise) throw conflict('more_than_owed', 'This is more than is still owed on the invoice');
       const [live] = await tx.select({ state: paymentLinks.state }).from(paymentLinks).where(and(eq(paymentLinks.invoiceId, invoiceId), sql`${paymentLinks.state} = any (array['making', 'open', 'cancelling', 'stuck'])`))
         .orderBy(sql`array_position(array['making', 'open', 'stuck', 'cancelling'], ${paymentLinks.state})`).limit(1);
       // With two that work a client could pay twice.
-      if (live?.state === 'cancelling') throw refuse('link_closing', 'Razorpay is still closing the last payment link. Make a new one once that is done, usually within a minute.');
-      if (live?.state === 'stuck') throw refuse('link_stuck', 'Razorpay did not let us cancel the last payment link, so the client may still pay it. Connect the Razorpay account it was made in again first.');
-      if (live) throw refuse('link_exists', 'This invoice already has a payment link. Cancel it first.');
+      if (live?.state === 'cancelling') throw conflict('link_closing', 'Razorpay is still closing the last payment link. Make a new one once that is done, usually within a minute.');
+      if (live?.state === 'stuck') throw conflict('link_stuck', 'Razorpay did not let us cancel the last payment link, so the client may still pay it. Connect the Razorpay account it was made in again first.');
+      if (live) throw conflict('link_exists', 'This invoice already has a payment link. Cancel it first.');
       const made = await tx.execute(sql`insert into payment_links (id, workspace_id, invoice_id, amount_paise, currency, created_by)
         values (${input.id}, ${ctx.workspaceId}, ${invoiceId}, ${input.amountPaise}, ${i.currency}, ${ctx.userId}) on conflict (id) do nothing returning id`) as unknown as { rows: unknown[] };
       if (!made.rows.length) throw idTaken();
@@ -282,7 +284,7 @@ export class PaymentsService {
       return { link: (await this.latestLink(tx, invoiceId))!, created: true };
     }).catch((err: unknown) => {
       // Disconnected at the same moment.
-      throw pgCode(err) === 'C2B02' ? refuse('not_connected', 'Connect Razorpay in Settings first') : err;
+      throw pgCode(err) === 'C2B02' ? conflict('not_connected', 'Connect Razorpay in Settings first') : err;
     });
   }
 
@@ -376,7 +378,7 @@ export class PaymentsService {
     const said = secret === null ? { status: 401, body: {} } : await razorpayCall(a.key_id, secret, 'GET', path, undefined, this.fetcher).catch(() => null);
     if (said?.status === 200) return said.body;
     if (said && [400, 404].includes(said.status)) return null;
-    if (said?.status === 401) throw refuse('keys_refused', 'Razorpay refuses the keys saved here. Save working ones in Settings first.');
+    if (said?.status === 401) throw conflict('keys_refused', 'Razorpay refuses the keys saved here. Save working ones in Settings first.');
     throw noAnswer();
   }
 
@@ -390,7 +392,7 @@ export class PaymentsService {
     const [i] = await tx.select({ status: invoices.status, currency: invoices.currency, totalPaise: invoices.totalPaise, paidPaise: invoices.paidPaise }).from(invoices)
       .where(and(eq(invoices.id, id), isNull(invoices.deletedAt))).for('update');
     if (!i) throw notFound('Invoice');
-    if (i.status === 'draft') throw refuse('invoice_draft', 'Issue the invoice first');
+    if (i.status === 'draft') throw conflict('invoice_draft', 'Issue the invoice first');
     return i;
   }
 
@@ -411,9 +413,5 @@ export class PaymentsService {
       // One that works first, then one Razorpay did not cancel, however old.
       .orderBy(sql`${paymentLinks.state} in ('making', 'open') desc, ${paymentLinks.state} = 'stuck' desc, ${paymentLinks.state} = 'cancelling' desc`, desc(paymentLinks.createdAt), desc(paymentLinks.id)).limit(1);
     return l ? toLink(l) : null;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

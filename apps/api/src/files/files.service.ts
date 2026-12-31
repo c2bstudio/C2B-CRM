@@ -1,14 +1,15 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
-import { and, desc, downloadLink, eq, files, isNull, or, sql, storageSetup, uploadLink, withTenant, type Db, type StorageSetup, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { and, desc, downloadLink, eq, files, isNull, or, sql, storageSetup, uploadLink, type Db, type StorageSetup, type Tx } from '@c2b/db';
 import { fileType, MAX_RECORD_FILES, type CreatedFile, type CreateFileInput, type FileEntity, type FileLink, type FilesQuery, type StoredFile, type UpdateFileInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan, type Action } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 /** What one workspace may keep. */
 export const WORKSPACE_BYTES = 5 * 1024 ** 3;
 
-const notFound = (what = 'File') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const gone = () => new GoneException({ error: { code: 'gone', message: 'That file was deleted' } });
 const off = () => new ServiceUnavailableException({ error: { code: 'files_off', message: 'Files are not set up on this server yet' } });
 export const notReady = () => new ConflictException({ error: { code: 'not_ready', message: 'This file cannot be opened' } });
@@ -33,10 +34,12 @@ const about = (f: Row): { entity: FileEntity; id: string } => {
 
 /** Files on records. The bytes never pass through here: the browser and the bucket speak through short-lived links. */
 @Injectable()
-export class FilesService {
+export class FilesService extends TenantService {
   /** Replaced in tests. */
   storage: StorageSetup | null = storageSetup();
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get on(): boolean {
     return this.storage !== null;
@@ -150,7 +153,7 @@ export class FilesService {
     // Row-level security hides a deleted file from the lock, so it is read apart, to say it is gone.
     if (act === 'write') await tx.select({ id: files.id }).from(files).where(eq(files.id, id)).for('update');
     const [f] = await tx.select().from(files).where(eq(files.id, id));
-    if (!f) throw notFound();
+    if (!f) throw notFound('File');
     if (f.deletedAt) throw gone();
     const on = about(f);
     assertCan(ctx.role, RECORD[on.entity][act]);
@@ -170,9 +173,5 @@ export class FilesService {
   private async liveRecord(tx: Tx, entity: FileEntity, id: string): Promise<void> {
     const [live] = rows<{ id: string }>(await tx.execute(sql`select r.id from ${sql.identifier(RECORD[entity].table)} r where r.id = ${id}${entity === 'conversation' ? sql`` : sql` and r.deleted_at is null`}`));
     if (!live) throw notFound('Record');
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

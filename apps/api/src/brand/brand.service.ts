@@ -1,13 +1,13 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, brands, domainProof, domains, eq, isNull, landingPages, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
+import { and, brands, domainProof, domains, eq, isNull, landingPages, sql, withoutTenant, type Db, type Tx } from '@c2b/db';
 import type { AddDomainInput, AgencyBrand, Domain, HostPage, SaveBrandInput, SetDomainInput, SiteDomain } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const notFound = (what = 'Domain') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const ACTION = { app: 'brand.manage', mail: 'brand.manage', site: 'site_domain.manage' } as const;
 const PLAN = { app: 'Your own brand and domain come with the Agency plan.', mail: 'Your own brand and domain come with the Agency plan.', site: 'A domain of your own comes with every paid plan.' };
 
@@ -18,8 +18,10 @@ const columns = {
 
 /** An agency's own look, and customers' own domains (migration 0064, whose functions check who is asking). */
 @Injectable()
-export class BrandService {
-  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService) {}
+export class BrandService extends TenantService {
+  constructor(@Inject(DB) db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get webOn(): boolean {
     return this.config.CUSTOM_DOMAIN_TARGET !== undefined;
@@ -40,9 +42,9 @@ export class BrandService {
     assertCan(ctx.role, 'brand.manage');
     await this.inTenant(ctx, async (tx) => {
       const agency = await this.agency(tx);
-      if (!(await this.allowed(tx, 'app'))) throw refused('plan_limit', PLAN.app);
+      if (!(await this.allowed(tx, 'app'))) throw conflict('plan_limit', PLAN.app);
       const [saved] = rows<{ ok: boolean }>(await tx.execute(sql`select brand_save(${input.name}, ${input.color}, ${input.logo}, ${expectedRevision}) as ok`));
-      if (!saved!.ok) throw refused('stale', 'Someone else changed the brand. Reload to see it.');
+      if (!saved!.ok) throw conflict('stale', 'Someone else changed the brand. Reload to see it.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'brand.saved', meta, { type: 'agency', id: agency, diff: { fields: Object.keys(input) } });
     });
     return this.mine(ctx);
@@ -53,7 +55,7 @@ export class BrandService {
     await this.inTenant(ctx, async (tx) => {
       const agency = await this.agency(tx);
       const [gone] = rows<{ ok: boolean | null }>(await tx.execute(sql`select brand_remove(${expectedRevision}) as ok`));
-      if (gone!.ok === null) throw refused('stale', 'Someone else changed the brand. Reload to see it.');
+      if (gone!.ok === null) throw conflict('stale', 'Someone else changed the brand. Reload to see it.');
       if (gone!.ok) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'brand.removed', meta, { type: 'agency', id: agency });
     });
   }
@@ -68,7 +70,7 @@ export class BrandService {
 
   async add(ctx: AuthContext, input: AddDomainInput, meta: RequestMeta): Promise<{ domain: Domain; created: boolean }> {
     assertCan(ctx.role, ACTION[input.kind]);
-    if (input.kind === 'mail' ? !this.config.EMAIL_FROM : !this.webOn) throw refused('domains_off', 'Domains of your own are not set up on this server yet.');
+    if (input.kind === 'mail' ? !this.config.EMAIL_FROM : !this.webOn) throw conflict('domains_off', 'Domains of your own are not set up on this server yet.');
     if (this.isOurs(input.host)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'Use a domain of your own, not one of ours' } });
     const done = await this.inTenant(ctx, async (tx) => {
       if (input.kind !== 'site') await this.agency(tx);
@@ -76,16 +78,16 @@ export class BrandService {
       const [had] = await tx.select({ id: domains.id }).from(domains).where(eq(domains.id, input.id));
       if (input.pageId && !had) await this.page(tx, input.pageId);
       const [r] = rows<{ said: string }>(await tx.execute(sql`select domain_add(${input.id}::uuid, ${input.kind}, ${input.host}, ${input.mailbox ?? null}, ${input.pageId ?? null}::uuid) as said`));
-      if (r!.said === 'plan') throw refused('plan_limit', PLAN[input.kind]);
-      if (r!.said === 'have') throw refused('have_one', 'There is a domain already. Remove it first.');
-      if (r!.said === 'other') throw refused('id_taken', 'This id is already used for another domain');
+      if (r!.said === 'plan') throw conflict('plan_limit', PLAN[input.kind]);
+      if (r!.said === 'have') throw conflict('have_one', 'There is a domain already. Remove it first.');
+      if (r!.said === 'other') throw conflict('id_taken', 'This id is already used for another domain');
       if (r!.said === 'freed') await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.reclaimed', meta, { type: 'domain', id: input.id });
       if (r!.said === 'taken' || r!.said === 'freed') return null;
       if (r!.said === 'ok') await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.added', meta, { type: 'domain', id: input.id, diff: { fields: ['host'] } });
       return { domain: await this.read(tx, input.id), created: r!.said === 'ok' };
     });
     // Only now: an error inside would also undo that someone's unused claim to the name was let go.
-    if (!done) throw refused('host_taken', 'This domain is already connected here. If it is yours, try again in ten minutes, or write to support.');
+    if (!done) throw conflict('host_taken', 'This domain is already connected here. If it is yours, try again in ten minutes, or write to support.');
     return done;
   }
 
@@ -94,7 +96,7 @@ export class BrandService {
       if (had.kind === 'app' || (had.kind === 'mail') !== (input.mailbox !== undefined)) throw new BadRequestException({ error: { code: 'invalid_input', message: 'This cannot be set for this domain' } });
       if (input.pageId && input.pageId !== had.pageId) await this.page(tx, input.pageId);
       const said = await tx.execute(sql`select domain_set(${id}::uuid, ${input.mailbox ?? null}, ${input.pageId ?? null}::uuid, ${was}) as ok`);
-      if (had.status !== 'removing' && !rows<{ ok: boolean }>(said)[0]!.ok) throw refused('stale', 'Someone changed this since you opened it. Reload to see the latest.');
+      if (had.status !== 'removing' && !rows<{ ok: boolean }>(said)[0]!.ok) throw conflict('stale', 'Someone changed this since you opened it. Reload to see the latest.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'domain.updated', meta, { type: 'domain', id, diff: { fields: Object.keys(input) } });
       return said;
     });
@@ -120,7 +122,7 @@ export class BrandService {
   async open(host: string | null, page: string | null): Promise<HostPage> {
     const at = page?.lastIndexOf('/') ?? 0;
     const [r] = await withoutTenant(this.db, async (tx) => rows<{ said: HostPage | null }>(await tx.execute(sql`select host_open(${host}, ${page?.slice(0, at) ?? null}, ${page?.slice(at + 1) ?? null}::uuid) as said`)));
-    if (!r?.said) throw notFound();
+    if (!r?.said) throw notFound('Domain');
     return r.said;
   }
 
@@ -130,14 +132,14 @@ export class BrandService {
       const had = await this.read(tx, id); // row-level security shows only those they manage
       assertCan(ctx.role, ACTION[had.kind]);
       const [done] = rows<{ ok: boolean }>(await work(tx, had) as never);
-      if (!done!.ok) throw notFound();
+      if (!done!.ok) throw notFound('Domain');
       return this.read(tx, id);
     });
   }
 
   private async read(tx: Tx, id: string): Promise<Domain> {
     const [d] = await tx.select(columns).from(domains).where(eq(domains.id, id));
-    if (!d) throw notFound();
+    if (!d) throw notFound('Domain');
     return this.view(d);
   }
 
@@ -173,9 +175,5 @@ export class BrandService {
   private async allowed(tx: Tx, kind: 'app' | 'site'): Promise<boolean> {
     const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select domain_allowed(w.agency_id, ${kind}) as ok from workspaces w where w.id = app_workspace_id()`));
     return r!.ok;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

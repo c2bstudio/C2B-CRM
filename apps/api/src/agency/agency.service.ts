@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { agencies, agencyMembers, and, asc, customFields, desc, eq, inArray, isNull, memberships, newId, pipelines, snapshots, sql, stages, tags, withTenant, workflows, workspaces, type Db, type Tx } from '@c2b/db';
 import {
   allWorkflowSteps, type AddAgencyPersonInput, type Agency, type AgencyAccount, type CreateAccountInput, type CreateSnapshotInput, type SetupContent, type Snapshot, type SnapshotPushed, type SnapshotTaken,
@@ -8,15 +8,15 @@ import { DB } from '../tokens.js';
 import { bodyHash } from '../paging.js';
 import { AuthService, pgCode, pgConstraint, rows, slugify, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { SetupService } from '../setup/setup.service.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
 /** Until plans set it. */
 const MAX_ACCOUNTS = 100;
 const MAX_SNAPSHOTS = 50;
 const forbidden = (message = 'Only the people of the agency can do this') => new ForbiddenException({ error: { code: 'forbidden', message } });
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const added = () => refused('already_added', 'This person is in the agency already. Remove them first to change their role.');
-const limit = () => refused('limit', `An agency can have up to ${MAX_ACCOUNTS} workspaces.`);
+const added = () => conflict('already_added', 'This person is in the agency already. Remove them first to change their role.');
+const limit = () => conflict('limit', `An agency can have up to ${MAX_ACCOUNTS} workspaces.`);
 
 /** Names something only this workspace has, so a copy elsewhere would point at nothing. */
 const tiedDown = (w: SetupContent['workflows'][number]) =>
@@ -35,8 +35,10 @@ interface AccountRow { id: string; name: string; created_at: string | Date; peop
  */
 // What someone may do here comes from their place in the agency (mine()), not from their role in the open workspace, so permissions.ts has no say.
 @Injectable()
-export class AgencyService {
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly setup: SetupService) {}
+export class AgencyService extends TenantService {
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService, private readonly setup: SetupService) {
+    super(db);
+  }
 
   async get(ctx: AuthContext): Promise<Agency> {
     return this.inTenant(ctx, async (tx) => {
@@ -51,9 +53,7 @@ export class AgencyService {
   }
 
   /** The client sends the id, so trying again finds the workspace already made. */
-  async createAccount(ctx: AuthContext, asked: CreateAccountInput, meta: RequestMeta): Promise<{ id: string; created: boolean }> {
-    // As the database writes them, or the same id in capitals would not be found again.
-    const input = { ...asked, id: asked.id.toLowerCase(), snapshotId: asked.snapshotId?.toLowerCase() ?? null };
+  async createAccount(ctx: AuthContext, input: CreateAccountInput, meta: RequestMeta): Promise<{ id: string; created: boolean }> {
     const { agencyId, content, had } = await this.inTenant(ctx, async (tx) => {
       const { id } = await this.mine(tx, ctx.userId);
       const accounts = await this.accounts(tx);
@@ -61,7 +61,7 @@ export class AgencyService {
       if (!same && accounts.length >= MAX_ACCOUNTS) throw limit();
       return { agencyId: id, had: same, content: input.snapshotId && !same ? await this.content(tx, input.snapshotId) : null };
     });
-    const hash = bodyHash(input);
+    const hash = bodyHash({ ...input, snapshotId: input.snapshotId ?? null });
     if (had) return this.madeBefore(ctx, agencyId, input.id, hash);
     try {
       await withTenant(this.db, { workspaceId: input.id, actorId: ctx.userId }, async (tx) => {
@@ -83,7 +83,7 @@ export class AgencyService {
 
   private async madeBefore(ctx: AuthContext, agencyId: string, id: string, hash: Buffer): Promise<{ id: string; created: boolean }> {
     const [made] = await withTenant(this.db, { workspaceId: id, actorId: ctx.userId }, (tx) => tx.select({ hash: workspaces.createHash }).from(workspaces).where(and(eq(workspaces.id, id), eq(workspaces.agencyId, agencyId))));
-    if (!made?.hash || !hash.equals(made.hash)) throw refused('id_taken', 'This workspace was just made with another name or setup. Reload to see it.');
+    if (!made?.hash || !hash.equals(made.hash)) throw conflict('id_taken', 'This workspace was just made with another name or setup. Reload to see it.');
     return { id, created: false };
   }
 
@@ -127,12 +127,12 @@ export class AgencyService {
       const all = await tx.select({ name: snapshots.name }).from(snapshots);
       const [had] = await tx.select({ it: snapshotColumns, skipped: snapshots.skipped }).from(snapshots).where(and(eq(snapshots.id, input.id), eq(snapshots.name, input.name)));
       if (had) return { snapshot: toSnapshot(had.it), skipped: had.skipped, created: false };
-      if (all.some((s) => s.name === input.name)) throw refused('name_taken', 'A snapshot with this name exists. Delete it first, or use another name.');
-      if (all.length >= MAX_SNAPSHOTS) throw refused('limit', `Keep up to ${MAX_SNAPSHOTS} snapshots. Delete one first.`);
+      if (all.some((s) => s.name === input.name)) throw conflict('name_taken', 'A snapshot with this name exists. Delete it first, or use another name.');
+      if (all.length >= MAX_SNAPSHOTS) throw conflict('limit', `Keep up to ${MAX_SNAPSHOTS} snapshots. Delete one first.`);
       const { content, skipped } = await this.read(tx);
       const [made] = await tx.insert(snapshots).values({ id: input.id, agencyId, name: input.name, content, skipped }).returning(snapshotColumns).catch((err: unknown) => {
-        if (pgCode(err) === '23505') throw refused('id_taken', 'This id is already used');
-        if (pgConstraint(err) === 'snapshots_content_check') throw refused('too_large', 'This workspace has too much setup for one snapshot.');
+        if (pgCode(err) === '23505') throw conflict('id_taken', 'This id is already used');
+        if (pgConstraint(err) === 'snapshots_content_check') throw conflict('too_large', 'This workspace has too much setup for one snapshot.');
         throw err;
       });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'agency.snapshot_taken', meta, { type: 'snapshot', id: input.id });
@@ -208,9 +208,5 @@ export class AgencyService {
       .innerJoin(agencyMembers, and(eq(agencyMembers.agencyId, agencies.id), eq(agencyMembers.userId, userId))).where(sql`${agencies.id} = my_agency()`);
     if (!row) throw forbidden();
     return row;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

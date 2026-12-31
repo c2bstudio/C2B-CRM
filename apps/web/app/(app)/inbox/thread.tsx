@@ -38,6 +38,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   const [messages, setMessages] = useState<Message[] | null>(null);
   const [older, setOlder] = useState<string | null>(null);
   const [error, setError] = useState<{ text: string; gone?: boolean } | null>(null);
+  /** Of a change; a refresh that goes well does not take it away. */
+  const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [lead, setLead] = useState<Lead | null>(null);
   const [kind, setKind] = useState<'reply' | 'note'>('reply');
@@ -117,7 +119,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       setMessages((had) => [...page.items.toReversed(), ...(had ?? [])]);
       setOlder(page.nextCursor);
     } catch (err) {
-      setError({ text: errorMessage(err) });
+      setFailed(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -138,14 +140,14 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   }, [checking, id]);
 
   async function attach(chosen: File[]) {
-    setError(null);
+    setFailed(null);
     for (const file of chosen.slice(0, (conversation?.channel === 'whatsapp' ? 1 : 10) - attached.length)) {
       setSending(file.name);
       try {
         const fileId = await uploadFile('conversation', id, file);
         setAttached((had) => [...had, { id: fileId, name: file.name, size: file.size, status: 'checking', blockedFor: null, clientVisible: false, uploadedBy: me.user.id, createdAt: new Date().toISOString() }]);
       } catch (err) {
-        setError({ text: `${file.name}: ${uploadError(err)}` });
+        setFailed(`${file.name}: ${uploadError(err)}`);
       }
     }
     setSending(null);
@@ -153,8 +155,8 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   }
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
-    setError(null);
-    try { await work(); } catch (err) { setError({ text: errorMessage(err) }); } finally { setBusy(false); }
+    setFailed(null);
+    try { await work(); } catch (err) { setFailed(errorMessage(err)); } finally { setBusy(false); }
   }
   /** Uploaded for this answer only, so it goes from the workspace's space as well. Not after a try that failed: the answer may have gone with it. */
   const takeOut = (f: StoredFile) => act(async () => {
@@ -197,7 +199,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
     if (tried.current.key !== key) tried.current = { key, id: uuidv7() };
     for (const f of fileIds) maybeSent.current.add(f);
     setBusy(true);
-    setError(null);
+    setFailed(null);
     try {
       const message = await api<Message>(`/v1/inbox/${id}/messages`, { method: 'POST', body: { id: tried.current.id, kind, body: text, mentions: named, fileIds, ...(kind === 'reply' && conversation?.channel === 'email' && writtenTo.current && { to: writtenTo.current }) } });
       if (kind === 'reply') {
@@ -213,11 +215,11 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       setMentions([]);
       onChanged();
     } catch (err) {
+      setFailed(errorMessage(err));
       if (err instanceof ApiFailure && err.code === 'stale') {
         writtenTo.current = undefined;
         await load(); // the new address, with the reason above it
       }
-      setError({ text: errorMessage(err) });
     } finally {
       setBusy(false);
     }
@@ -226,14 +228,13 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   async function change(patch: { status?: ConversationStatus; snoozedUntil?: string; assigneeId?: string | null }) {
     if (!conversation) return;
     setBusy(true);
-    setError(null);
+    setFailed(null);
     try {
       setConversation(await api<Conversation>(`/v1/inbox/${id}`, { method: 'PATCH', body: { ...patch, expectedRevision: conversation.revision } }));
       onChanged();
     } catch (err) {
-      const text = errorMessage(err);
+      setFailed(errorMessage(err));
       await load(); // show what changed meanwhile, with the reason above it
-      setError({ text });
     } finally {
       setBusy(false);
     }
@@ -243,13 +244,13 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   async function makeLead() {
     if (!conversation || busy) return;
     setBusy(true);
-    setError(null);
+    setFailed(null);
     try {
       setLead(await create<Lead>('/v1/leads', {
         id: conversation.id, name: nameOf(conversation).slice(0, 200), source: SOURCE[conversation.channel], ...(conversation.email && { email: conversation.email }), ...(conversation.phone && { phone: conversation.phone }), ...(conversation.assigneeId && { ownerId: conversation.assigneeId }),
       }));
     } catch (err) {
-      setError({ text: errorMessage(err) });
+      setFailed(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -346,7 +347,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
         ))}
       </ol>
       {assistant.error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{assistant.error}</p>}
-      {error && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{error.text}</p>}
+      {(failed ?? error) && <p role="alert" className="px-4 pb-2 text-sm text-destructive">{failed ?? error?.text}</p>}
       {canWrite && c.optedOut && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm">{c.reply === 'yes' ? 'They asked for no more messages, and wrote to you after that. Answer what they wrote, and nothing else.' : 'They asked for no more messages. You can answer once they write to you again.'}</p>}
       {canWrite && !(c.optedOut && c.reply === 'late') && c.reply !== 'yes' && kind === 'reply' && <p className="border-t px-4 pt-3 text-sm text-muted-foreground">{(c.channel === 'whatsapp' && CANNOT_WHATSAPP[c.reply]) || CANNOT[c.reply]}</p>}
       {canWrite && (
@@ -361,7 +362,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
                 const r = saved.find((x) => x.id === e.target.value);
                 if (!r) return;
                 const text = body.trim() ? `${body.trimEnd()}\n\n${r.body}` : r.body;
-                if (text.length > 20_000) setError({ text: 'With that saved answer the text gets too long.' });
+                if (text.length > 20_000) setFailed('With that saved answer the text gets too long.');
                 else setBody(text);
               }}>
                 <option value="" disabled>Use a saved answer…</option>

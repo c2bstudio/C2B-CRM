@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, companies, contacts, desc, eq, ilike, inArray, isNull, newId, or, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Company, CompanyPage, CreateCompanyInput, CustomValue, ImportCompaniesInput, ListCompaniesQuery, RecordImportResult, UpdateCompanyInput } from '@c2b/schemas';
 import { readCompanyRow, type ReadyCompany } from '../contacts/record-import.js';
 import { readCells } from '../leads/lead-import.js';
@@ -8,9 +8,10 @@ import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields }
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Company not found' } });
 
 const columns = {
   id: companies.id, name: companies.name, domain: companies.domain, phone: companies.phone, gstin: companies.gstin,
@@ -28,11 +29,13 @@ const toCompany = (r: Row): Company => ({
 
 /** Companies: same reading and writing rules as contacts (migration 0010). */
 @Injectable()
-export class CompaniesService {
+export class CompaniesService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Newest first, keyset paging; a search matches the name anywhere or the start of the domain. */
   async list(ctx: AuthContext, query: ListCompaniesQuery): Promise<CompanyPage> {
@@ -50,7 +53,7 @@ export class CompaniesService {
     }
     const found = await this.inTenant(ctx, async (tx) => {
       const custom = await customFilter(tx, 'company', companies.custom, query.field, query.value);
-      return tx.select({ ...columns, at: sql<string>`to_char(${companies.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      return tx.select({ ...columns, at: cursorAt(companies.createdAt) })
         .from(companies)
         .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(companies.createdAt), desc(companies.id))
@@ -69,7 +72,7 @@ export class CompaniesService {
     assertCan(ctx.role, 'contacts.read');
     const [row] = await this.inTenant(ctx, (tx) =>
       tx.select(columns).from(companies).where(and(eq(companies.id, id), isNull(companies.deletedAt))));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Company');
     return toCompany(row);
   }
 
@@ -117,7 +120,7 @@ export class CompaniesService {
     if (!Object.keys(changes).length) return this.get(ctx, id);
     return this.inTenant(ctx, async (tx) => {
       const [target] = await tx.select({ id: companies.id }).from(companies).where(and(eq(companies.id, id), isNull(companies.deletedAt)));
-      if (!target) throw notFound();
+      if (!target) throw notFound('Company');
       if (changes.ownerId) await lockOwner(tx, changes.ownerId);
       const { custom, ...rest } = changes;
       const set: Record<string, unknown> = rest;
@@ -126,7 +129,7 @@ export class CompaniesService {
       set.custom = checked ? customOnUpdate(companies.custom, checked) : companies.custom;
       const updated = await this.mapErrors(() => tx.update(companies).set(set as Partial<typeof companies.$inferInsert>)
         .where(and(eq(companies.id, id), isNull(companies.deletedAt))).returning({ id: companies.id }));
-      if (!updated.length) throw notFound();
+      if (!updated.length) throw notFound('Company');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'company.updated', meta, { type: 'company', id, diff: { fields: Object.keys(changes) } });
       const [row] = await tx.select(columns).from(companies).where(eq(companies.id, id));
       return toCompany(row!);
@@ -144,7 +147,7 @@ export class CompaniesService {
         .where(and(eq(companies.id, id), isNull(companies.deletedAt))).returning({ id: companies.id });
       if (!deleted.length) {
         const [exists] = await tx.select({ id: companies.id }).from(companies).where(eq(companies.id, id));
-        if (!exists) throw notFound();
+        if (!exists) throw notFound('Company');
       }
       // Also on a repeat: clears any link that slipped in, so a retry repairs it.
       await tx.update(contacts).set({ companyId: null }).where(eq(contacts.companyId, id));
@@ -233,10 +236,6 @@ export class CompaniesService {
       failed.sort((a, b) => a.index - b.index);
       return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   /** The company an earlier create with this id made; 410 if it was deleted since. */

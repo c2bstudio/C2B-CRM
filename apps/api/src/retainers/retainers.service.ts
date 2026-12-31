@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, desc, eq, isNull, retainers, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
+import { and, contacts, desc, eq, isNull, retainers, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import {
   quoteTotals,
   type CreateRetainerInput, type InvoiceItem, type ListRetainersQuery, type Retainer, type RetainerPage, type UpdateRetainerInput,
@@ -7,9 +7,10 @@ import {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { bodyHash, decodeCursor, encodeCursor, lockContact, lockLiveProject } from '../paging.js';
+import { cursorAt, bodyHash, decodeCursor, encodeCursor, lockContact, lockLiveProject } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Retainer not found' } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This retainer was already saved. Reload to see it.' } });
 const stale = () => new ConflictException({ error: { code: 'stale', message: 'This retainer changed since you opened it. Reload to see the latest.' } });
 const dayPassed = () => new BadRequestException({ error: { code: 'day_passed', message: 'Pick today or a later day for the next invoice' } });
@@ -21,7 +22,7 @@ const columns = {
   placeOfSupply: retainers.placeOfSupply, notes: retainers.notes, everyMonths: retainers.everyMonths, nextOn: retainers.nextOn, endsOn: retainers.endsOn,
   dueDays: retainers.dueDays, autoIssue: retainers.autoIssue, pausedAt: retainers.pausedAt, failedAt: retainers.failedAt,
   createdAt: retainers.createdAt, revision: retainers.revision,
-  at: sql<string>`to_char(${retainers.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`,
+  at: cursorAt(retainers.createdAt),
 };
 type Row = Pick<typeof retainers.$inferSelect, Exclude<keyof typeof columns, 'contactName' | 'at'>> & { contactName: string; at: string };
 
@@ -34,11 +35,13 @@ const totalsOf = (items: InvoiceItem[]) => (({ lines: _lines, ...t }) => t)(quot
 
 /** Retainers; the worker makes their invoices through bill_next_retainer() (migration 0039). */
 @Injectable()
-export class RetainersService {
+export class RetainersService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, q: ListRetainersQuery): Promise<RetainerPage> {
     assertCan(ctx.role, 'retainers.read');
@@ -133,14 +136,14 @@ export class RetainersService {
     assertCan(ctx.role, 'retainers.write');
     await this.inTenant(ctx, async (tx) => {
       const [gone] = await tx.update(retainers).set({ deletedAt: new Date() }).where(and(eq(retainers.id, id), isNull(retainers.deletedAt))).returning({ id: retainers.id });
-      if (!gone) throw notFound();
+      if (!gone) throw notFound('Retainer');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'retainer.deleted', meta, { type: 'retainer', id });
     });
   }
 
   private async lock(tx: Tx, id: string, expectedRevision: number) {
     const [now] = await tx.select().from(retainers).where(and(eq(retainers.id, id), isNull(retainers.deletedAt))).for('update');
-    if (!now) throw notFound();
+    if (!now) throw notFound('Retainer');
     if (now.revision !== expectedRevision) throw stale();
     return now;
   }
@@ -169,7 +172,7 @@ export class RetainersService {
 
   private async one(tx: Tx, id: string): Promise<Retainer> {
     const [row] = await this.read(tx, eq(retainers.id, id), 1);
-    if (!row) throw notFound();
+    if (!row) throw notFound('Retainer');
     return toRetainer(row);
   }
 
@@ -179,9 +182,5 @@ export class RetainersService {
     if (!had) return false;
     if (had.deletedAt || !hash.equals(had.createHash)) throw idTaken();
     return true;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,6 +1,6 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Inject, Injectable } from '@nestjs/common';
 import {
-  and, desc, emailLimit, eq, isNull, loadWorkflowRecord, newId, previewWorkflow, sql, withTenant, workflowPerson, workflowRuns, workflowRunSteps, workflows, workflowVersions,
+  and, desc, emailLimit, eq, isNull, loadWorkflowRecord, newId, previewWorkflow, sql, workflowPerson, workflowRuns, workflowRunSteps, workflows, workflowVersions,
   type Db, type SQL, type Tx,
 } from '@c2b/db';
 import {
@@ -12,22 +12,22 @@ import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { cursorAt, bodyHash, decodeCursor, encodeCursor } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = (what = 'Workflow') => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This workflow was already saved. Reload to see it.' } });
 const stale = () => new ConflictException({ error: { code: 'stale', message: 'This workflow changed since you opened it. Reload to see the latest.' } });
 const cannotPublish = (message: string) => new BadRequestException({ error: { code: 'cannot_publish', message } });
 
 const MAX_WORKFLOWS = 100;
 const RUNS_COUNTED = 1000;
-const at = (column: SQL) => sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
 /** Counted up to a cap, so a long queue costs the list nothing. */
 const count = (status: WorkflowRunStatus) => sql<number>`(select count(*)::int from (select from workflow_runs r
   where r.workspace_id = workflows.workspace_id and r.workflow_id = workflows.id and r.status = ${status} limit ${RUNS_COUNTED}) c)`;
 const columns = {
   id: workflows.id, name: workflows.name, trigger: workflows.trigger, steps: workflows.steps, liveVersion: workflows.liveVersion,
-  createdAt: workflows.createdAt, revision: workflows.revision, at: at(sql`workflows.created_at`),
+  createdAt: workflows.createdAt, revision: workflows.revision, at: cursorAt(sql`workflows.created_at`),
   waiting: count('waiting'), failed: count('failed'),
   same: sql<boolean | null>`(select v.steps = workflows.steps and v.trigger_kind = workflows.trigger ->> 'kind' and v.trigger_match is not distinct from lower(workflows.trigger ->> 'match')
     from workflow_versions v where v.workspace_id = workflows.workspace_id and v.workflow_id = workflows.id and v.version = workflows.live_version)`,
@@ -35,12 +35,14 @@ const columns = {
 
 /** Workflows and their runs. The worker carries the runs out (packages/db/src/workflow-engine.ts). */
 @Injectable()
-export class WorkflowsService {
+export class WorkflowsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, q: ListWorkflowsQuery): Promise<WorkflowPage> {
     assertCan(ctx.role, 'workflows.read');
@@ -109,7 +111,7 @@ export class WorkflowsService {
     assertCan(ctx.role, 'workflows.manage');
     await this.inTenant(ctx, async (tx) => {
       const [gone] = await tx.update(workflows).set({ deletedAt: new Date(), liveVersion: null }).where(and(eq(workflows.id, id), isNull(workflows.deletedAt))).returning({ id: workflows.id });
-      if (!gone) throw notFound();
+      if (!gone) throw notFound('Workflow');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'workflow.deleted', meta, { type: 'workflow', id });
     });
   }
@@ -135,7 +137,7 @@ export class WorkflowsService {
       const name = (table: string, column: string) => sql`(select s.${sql.identifier(column)} from ${sql.identifier(table)} s where s.workspace_id = workflow_runs.workspace_id and s.id = workflow_runs.subject_id and s.deleted_at is null)`;
       const found = await tx.select({
         id: workflowRuns.id, version: workflowRuns.version, subjectType: workflowRuns.subjectType, subjectId: workflowRuns.subjectId, status: workflowRuns.status,
-        dueAt: workflowRuns.dueAt, error: workflowRuns.error, createdAt: workflowRuns.createdAt, finishedAt: workflowRuns.finishedAt, at: at(sql`workflow_runs.created_at`),
+        dueAt: workflowRuns.dueAt, error: workflowRuns.error, createdAt: workflowRuns.createdAt, finishedAt: workflowRuns.finishedAt, at: cursorAt(sql`workflow_runs.created_at`),
         subjectName: sql<string | null>`case workflow_runs.subject_type when 'lead' then ${name('leads', 'name')} when 'contact' then ${name('contacts', 'name')}
           when 'deal' then ${name('deals', 'title')}
           when 'quote' then ${name('quotes', 'title')} when 'project' then ${name('projects', 'name')} else ${name('invoices', 'title')} end`,
@@ -205,7 +207,7 @@ export class WorkflowsService {
 
   private async lock(tx: Tx, id: string, expectedRevision: number) {
     const [now] = await tx.select().from(workflows).where(and(eq(workflows.id, id), isNull(workflows.deletedAt))).for('update');
-    if (!now) throw notFound();
+    if (!now) throw notFound('Workflow');
     if (now.revision !== expectedRevision) throw stale();
     return now;
   }
@@ -222,7 +224,7 @@ export class WorkflowsService {
 
   private async one(tx: Tx, id: string): Promise<Workflow> {
     const [row] = await this.read(tx, eq(workflows.id, id), 1);
-    if (!row) throw notFound();
+    if (!row) throw notFound('Workflow');
     return row.workflow;
   }
 
@@ -232,9 +234,5 @@ export class WorkflowsService {
     if (!had) return false;
     if (had.deletedAt || !hash.equals(had.createHash)) throw idTaken();
     return true;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

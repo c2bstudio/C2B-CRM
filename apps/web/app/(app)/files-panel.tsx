@@ -7,7 +7,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api, ApiFailure } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
-import { errorMessage } from '@/lib/save';
+import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 
 export const ACCEPT = Object.keys(FILE_TYPES).map((e) => `.${e}`).join(',');
@@ -86,12 +86,7 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
     return () => { live = false; clearTimeout(timer); };
   }, [checking, load]);
 
-  useEffect(() => {
-    if (!sending) return;
-    const warn = (e: BeforeUnloadEvent) => e.preventDefault();
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [sending]);
+  useUnloadWarning(sending !== null);
 
   async function add(e: ChangeEvent<HTMLInputElement>) {
     const chosen = [...(e.target.files ?? [])];

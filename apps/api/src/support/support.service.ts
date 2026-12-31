@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException, type MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import { newId, sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { newId, sql, type Db } from '@c2b/db';
 import type { ProductMetrics, RateSupportInput, SupportChat, SupportMessageInput, VisitorMessage } from '@c2b/schemas';
 import { assertCan } from '../permissions.js';
 import { DB } from '../tokens.js';
@@ -8,6 +8,7 @@ import { AuthService, rows, type AuthContext } from '../auth/auth.service.js';
 import { limitChat, limitChatSend } from '../auth/rate-limit.js';
 import { clean, team, visitor } from '../inbox/inbox.service.js';
 import { LiveHub } from '../inbox/live.js';
+import { TenantService } from '../tenant.service.js';
 
 const none = () => new NotFoundException({ error: { code: 'chat_off', message: 'There is no help chat here.' } });
 
@@ -19,8 +20,10 @@ interface Found { workspaceId: string; businessName: string; replyWithinHours: n
  * take the person and workspace from the session (migration 0046).
  */
 @Injectable()
-export class SupportService {
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService, private readonly live: LiveHub) {}
+export class SupportService extends TenantService {
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService, private readonly live: LiveHub) {
+    super(db);
+  }
 
   /** Every role may ask for help. */
   async open(ctx: AuthContext): Promise<{ chat: SupportChat | null }> {
@@ -81,9 +84,5 @@ export class SupportService {
 
   private async find(ctx: AuthContext): Promise<Found | null> {
     return this.inTenant(ctx, async (tx) => rows<{ c: Found | null }>(await tx.execute(sql`select support_chat() as c`))[0]!.c);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,10 +1,12 @@
 import { ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, eq, sql, withTenant, workspaces, type Db, type Tx } from '@c2b/db';
+import { and, eq, sql, workspaces, type Db, type Tx } from '@c2b/db';
 import type { BusinessProfile, UpdateBusinessInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 const columns = {
   id: workspaces.id, name: workspaces.name, legalName: workspaces.legalName, website: workspaces.website,
@@ -20,11 +22,13 @@ const toBusiness = (r: Omit<BusinessProfile, 'createdAt'> & { createdAt: Date })
  * workspace_update, enforces the same).
  */
 @Injectable()
-export class BusinessService {
+export class BusinessService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   get(ctx: AuthContext): Promise<BusinessProfile> {
     return this.inTenant(ctx, async (tx) => toBusiness(await this.read(tx, ctx.workspaceId)));
@@ -66,10 +70,6 @@ export class BusinessService {
   }
 
   private gone(): NotFoundException {
-    return new NotFoundException({ error: { code: 'not_found', message: 'Workspace not found' } });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
+    return notFound('Workspace');
   }
 }

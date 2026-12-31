@@ -1,9 +1,10 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { sql, withTenant, type Db, type Tx } from '@c2b/db';
+import { sql, type Db } from '@c2b/db';
 import type { HomeNumbers, ReportQuery, Reports } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { rows, type AuthContext } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
 
 const KEEP_MS = 60_000;
 /** Answers kept at once, across workspaces. */
@@ -19,10 +20,12 @@ const clock = sql`select w.timezone as zone, (now() at time zone w.timezone)::da
  * shortcut: kept in this process only, share it when a second API process runs.
  */
 @Injectable()
-export class ReportsService {
+export class ReportsService extends TenantService {
   private readonly kept = new Map<string, { until: number; answer: Promise<unknown> }>();
 
-  constructor(@Inject(DB) private readonly db: Db) {}
+  constructor(@Inject(DB) db: Db) {
+    super(db);
+  }
 
   home(ctx: AuthContext): Promise<HomeNumbers> {
     assertCan(ctx.role, 'reports.read');
@@ -120,9 +123,5 @@ export class ReportsService {
     this.kept.set(key, entry);
     answer.catch(() => { if (this.kept.get(key) === entry) this.kept.delete(key); });
     return answer;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,12 +1,13 @@
-import { ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, clientAnswers, desc, eq, ilike, isNull, newId, or, quotes, sql, withTenant, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
+import { ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, clientAnswers, desc, eq, ilike, isNull, newId, or, quotes, sql, workspaces, type Db, type SQL, type Tx } from '@c2b/db';
 import { quoteTotals, type CreateQuoteInput, type ListQuotesQuery, type Quote, type QuoteItem, type QuotePage, type QuoteStatus, type RemoveQuoteQuery, type UpdateQuoteInput } from '@c2b/schemas';
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Proposal not found' } });
 const locked = () => new ConflictException({ error: { code: 'quote_locked', message: 'Move the proposal back to draft to change its contents' } });
 
 const columns = {
@@ -45,11 +46,13 @@ function stepTimes(from: string, to: QuoteStatus) {
 
 /** Quotes use the contact permissions: whoever may change contacts may write proposals. */
 @Injectable()
-export class QuotesService {
+export class QuotesService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, query: ListQuotesQuery): Promise<QuotePage> {
     assertCan(ctx.role, 'contacts.read');
@@ -67,7 +70,7 @@ export class QuotesService {
       where.push(sql`(${quotes.createdAt}, ${quotes.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
     const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${quotes.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      tx.select({ ...columns, at: cursorAt(quotes.createdAt) })
         .from(quotes)
         .where(and(...where))
         .orderBy(desc(quotes.createdAt), desc(quotes.id))
@@ -84,7 +87,7 @@ export class QuotesService {
     assertCan(ctx.role, 'contacts.read');
     const [row] = await this.inTenant(ctx, (tx) =>
       tx.select(columns).from(quotes).where(and(eq(quotes.id, id), isNull(quotes.deletedAt))));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Proposal');
     return toQuote(row);
   }
 
@@ -148,7 +151,7 @@ export class QuotesService {
       if (changes.contactId) await lockContact(tx, changes.contactId);
       const [current] = await tx.select(columns).from(quotes)
         .where(and(eq(quotes.id, id), isNull(quotes.deletedAt))).for('update');
-      if (!current) throw notFound();
+      if (!current) throw notFound('Proposal');
       const status = changes.status ?? (current.status as QuoteStatus);
       // A status it already has is a retry, not a stale page.
       const moves = changes.status !== undefined && changes.status !== current.status;
@@ -188,7 +191,7 @@ export class QuotesService {
         return;
       }
       const [exists] = await tx.select({ id: quotes.id }).from(quotes).where(eq(quotes.id, id));
-      if (!exists) throw notFound();
+      if (!exists) throw notFound('Proposal');
     });
   }
 
@@ -199,10 +202,6 @@ export class QuotesService {
   /** Tells the database that whoever asks knows what the client said; without it a decision cannot be replaced. */
   private async seen(tx: Tx, id: string): Promise<void> {
     await tx.execute(sql`select set_config('app.seen_quote', ${id}, true)`);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   private async replay(tx: Tx, id: string, hash: Buffer): Promise<Quote | null> {

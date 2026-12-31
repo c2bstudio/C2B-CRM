@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, companies, contacts, contracts, desc, eq, ilike, inArray, invoices, isNull, leads, newId, or, portalUsers, projects, quotes, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, companies, contacts, contracts, desc, eq, ilike, inArray, invoices, isNull, leads, newId, or, portalUsers, projects, quotes, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type { Contact, ContactPage, CreateContactInput, CustomValue, ImportContactsInput, Journey, ListContactsQuery, ProjectStatus, QuoteStatus, RecordImportResult, UpdateContactInput } from '@c2b/schemas';
 import { readContactRow, type ReadyContact } from './record-import.js';
 import { readCells } from '../leads/lead-import.js';
@@ -9,9 +9,9 @@ import { checkCustom, customFilter, customOnCreate, customOnUpdate, liveFields }
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
-
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Contact not found' } });
+import { cursorAt, companyNotFound, decodeCursor, encodeCursor, likeLiteral, lockCompany, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 
 /** What a contact looks like to the client. */
@@ -27,11 +27,13 @@ type Row = Pick<typeof contacts.$inferSelect, Exclude<keyof typeof columns, 'tag
 const toContact = (r: Row): Contact => ({ ...r, custom: r.custom as Contact['custom'], createdAt: r.createdAt.toISOString(), updatedAt: r.updatedAt.toISOString() });
 
 @Injectable()
-export class ContactsService {
+export class ContactsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** One query: the page plus one extra row to know whether there is a next page. */
   async list(ctx: AuthContext, query: ListContactsQuery): Promise<ContactPage> {
@@ -55,7 +57,7 @@ export class ContactsService {
       const custom = await customFilter(tx, 'contact', contacts.custom, query.field, query.value);
       const rules = query.segment ? await savedRules(tx, query.segment) : null;
       if (rules) where.push(await segmentWhere(tx, rules));
-      const page = await tx.select({ ...columns, at: sql<string>`to_char(${contacts.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      const page = await tx.select({ ...columns, at: cursorAt(contacts.createdAt) })
         .from(contacts)
         .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(contacts.createdAt), desc(contacts.id))
@@ -77,7 +79,7 @@ export class ContactsService {
     assertCan(ctx.role, 'contacts.read');
     const [row] = await this.inTenant(ctx, (tx) =>
       tx.select(columns).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt))));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Contact');
     return toContact(row);
   }
 
@@ -86,7 +88,7 @@ export class ContactsService {
     assertCan(ctx.role, 'contacts.read');
     return this.inTenant(ctx, async (tx) => {
       const [found] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt)));
-      if (!found) throw notFound();
+      if (!found) throw notFound('Contact');
       const [lead] = await tx.select({ id: leads.id, createdAt: leads.createdAt }).from(leads)
         .where(and(eq(leads.contactId, id), isNull(leads.deletedAt))).orderBy(desc(leads.createdAt), desc(leads.id)).limit(1);
       const [quote] = await tx.select({ id: quotes.id, title: quotes.title, status: quotes.status }).from(quotes)
@@ -181,7 +183,7 @@ export class ContactsService {
     return this.inTenant(ctx, async (tx) => {
       // Find the contact before taking any lock: an unknown id is a 404 at no cost to others.
       const [target] = await tx.select({ id: contacts.id }).from(contacts).where(and(eq(contacts.id, id), isNull(contacts.deletedAt)));
-      if (!target) throw notFound();
+      if (!target) throw notFound('Contact');
       if (changes.ownerId) await lockOwner(tx, changes.ownerId);
       if (changes.companyId) await lockCompany(tx, changes.companyId);
       const { custom, ...rest } = changes;
@@ -191,7 +193,7 @@ export class ContactsService {
       set.custom = checked ? customOnUpdate(contacts.custom, checked) : contacts.custom;
       const [row] = await this.mapErrors(() => tx.update(contacts).set(set as Partial<typeof contacts.$inferInsert>)
         .where(and(eq(contacts.id, id), isNull(contacts.deletedAt))).returning(columns));
-      if (!row) throw notFound();
+      if (!row) throw notFound('Contact');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'contact.updated', meta, { type: 'contact', id, diff: { fields: Object.keys(changes) } });
       return toContact(row);
     });
@@ -212,7 +214,7 @@ export class ContactsService {
         return;
       }
       const [exists] = await tx.select({ id: contacts.id }).from(contacts).where(eq(contacts.id, id));
-      if (!exists) throw notFound();
+      if (!exists) throw notFound('Contact');
     });
   }
 
@@ -340,10 +342,6 @@ export class ContactsService {
       failed.sort((a, b) => a.index - b.index);
       return { created: made.length, updated, skipped: input.rows.length - failed.length - made.length - updated, failed };
     });
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   /**

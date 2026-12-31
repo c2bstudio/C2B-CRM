@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, desc, documentLinks, documentSettings, eq, gt, invoices, isNull, newId, quotes, sql, withTenant, withoutTenant, type Db, type Tx } from '@c2b/db';
+import { and, desc, documentLinks, documentSettings, eq, gt, invoices, isNull, newId, quotes, sql, withoutTenant, type Db, type Tx } from '@c2b/db';
 import { invoiceNumber, type CreateDocumentLinkInput, type DocumentLink, type DocumentLookInput, type DocumentSettings, type DocumentSettingsInput, type IssuedDocumentLink, type PrintDocument } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -8,13 +8,14 @@ import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/a
 import { EmailService } from '../email/email.service.js';
 import { linkBelongs, webOrigin } from '../brand/host.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
 export type DocumentKind = PrintDocument['kind'];
 /** Live links one document may have at a time. */
 const MAX_LINKS = 20;
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Document not found' } });
-const linkNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Link not found' } });
+const linkNotFound = () => notFound('Link');
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was turned off. Ask the sender for a new one.' } });
 
 /** `assumed`: issued before invoices kept their parties, so these are the client's details as of the upgrade. */
@@ -38,13 +39,15 @@ const toLink = (l: { id: string; createdAt: Date; expiresAt: Date }): DocumentLi
 
 /** What a proposal or invoice prints, and the expiring links that show it to a client. */
 @Injectable()
-export class DocumentsService {
+export class DocumentsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly email: EmailService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async get(ctx: AuthContext, kind: DocumentKind, id: string): Promise<PrintDocument> {
     assertCan(ctx.role, 'contacts.read');
@@ -86,7 +89,7 @@ export class DocumentsService {
       const [row] = await tx.update(table).set({ template }).where(and(it, sql`${table.template} is distinct from ${template}`)).returning({ id: table.id });
       if (!row) {
         // The same layout again writes nothing, so an open page is not made stale by it.
-        if (!(await tx.select({ id: table.id }).from(table).where(it)).length) throw notFound();
+        if (!(await tx.select({ id: table.id }).from(table).where(it)).length) throw notFound('Document');
         return;
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, `${kind}.updated`, meta, { type: kind, id, diff: { fields: ['template'] } });
@@ -184,11 +187,7 @@ export class DocumentsService {
   private async read(tx: Tx, ctx: AuthContext, kind: DocumentKind, id: string): Promise<StoredDocument> {
     const [invoice, quote] = kind === 'invoice' ? [id, null] : [null, id];
     const [found] = rows<{ doc: StoredDocument | null }>(await tx.execute(sql`select document_json(${ctx.workspaceId}::uuid, ${invoice}::uuid, ${quote}::uuid) as doc`));
-    if (!found?.doc) throw notFound();
+    if (!found?.doc) throw notFound('Document');
     return found.doc;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

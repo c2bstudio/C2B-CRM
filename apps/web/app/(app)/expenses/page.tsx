@@ -1,10 +1,10 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Plus, Receipt, Trash2 } from 'lucide-react';
 import {
   createExpenseInput, CURRENCIES, EXPENSE_CATEGORIES, updateExpenseInput,
-  type CreateExpenseInput, type Expense, type ExpenseCategory, type ExpensePage, type ProjectPage, type UpdateExpenseInput,
+  type CreateExpenseInput, type Expense, type ExpenseCategory, type ExpensePage, type UpdateExpenseInput,
 } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
@@ -21,6 +21,8 @@ import { formatMoney, parseMoney } from '@/lib/money';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { usePages } from '@/lib/list';
+import { ProjectPicker } from '../contacts/contact-picker';
 import { day } from '../projects/status';
 
 const CATEGORY: Record<ExpenseCategory, string> = {
@@ -35,50 +37,11 @@ export default function ExpensesPage() {
 
 function Expenses({ canWrite }: { canWrite: boolean }) {
   const [filter, setFilter] = useState({ from: '', to: '', category: '' });
-  const [items, setItems] = useState<Expense[] | null>(null);
-  const [totals, setTotals] = useState<ExpensePage['totals']>(null);
-  const [next, setNext] = useState<string | null>(null);
-  const [more, setMore] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<Expense | 'new' | null>(null);
-  /** Bumped by every new question; older answers are dropped. */
-  const gen = useRef(0);
   const query = new URLSearchParams(Object.entries(filter).filter(([, x]) => x)).toString();
 
-  const load = useCallback(async () => {
-    const g = ++gen.current;
-    setError(null);
-    setMore(false);
-    setNext(null); // its place in the list may be gone
-    try {
-      const page = await api<ExpensePage>(`/v1/expenses?${query}`);
-      if (g === gen.current) { setItems(page.items); setTotals(page.totals); setNext(page.nextCursor); }
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    }
-  }, [query]);
-  useEffect(() => {
-    setItems(null);
-    setTotals(null);
-    setNext(null);
-    void load();
-    return () => { gen.current++; };
-  }, [load]);
-
-  async function loadMore() {
-    if (!next) return;
-    const g = gen.current;
-    setMore(true);
-    setError(null);
-    try {
-      const page = await api<ExpensePage>(`/v1/expenses?${query}&cursor=${encodeURIComponent(next)}`);
-      if (g === gen.current) { setItems((had) => [...(had ?? []), ...page.items]); setNext(page.nextCursor); }
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    } finally {
-      if (g === gen.current) setMore(false);
-    }
-  }
+  const { page, items, next, error, loading, reload, retry, showMore } = usePages<ExpensePage>(`/v1/expenses?${query}`);
+  const totals = page?.totals;
 
   const add = <Button onClick={() => setOpen('new')}><Plus /> Add expense</Button>;
   return (
@@ -94,7 +57,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{error}</AlertTitle>
-          <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button>
+          <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button>
         </Alert>
       )}
 
@@ -158,9 +121,9 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
             </TableBody>
           </Table>
         )}
-        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={more} onClick={() => void loadMore()}>{more ? 'Loading…' : 'Show more'}</Button></div>}
+        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={showMore}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
-      {open && <ExpenseDialog key={open === 'new' ? 'new' : open.id} canWrite={canWrite} expense={open === 'new' ? null : open} onClose={() => setOpen(null)} onChanged={() => { setOpen(null); void load(); }} />}
+      {open && <ExpenseDialog key={open === 'new' ? 'new' : open.id} canWrite={canWrite} expense={open === 'new' ? null : open} onClose={() => setOpen(null)} onChanged={() => { setOpen(null); reload(); }} />}
     </div>
   );
 }
@@ -174,7 +137,6 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
   const create = useSave(createExpenseInput);
   const update = useSave(updateExpenseInput);
   const { error, busy } = e ? update : create;
-  const [projects, setProjects] = useState<{ id: string; name: string }[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [sending, setSending] = useState(false);
@@ -184,13 +146,6 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
   });
   const set = (patch: Partial<typeof v>) => { guard.touch(); setV((x) => ({ ...x, ...patch })); };
   const locked = busy || deleting || sending;
-
-  useEffect(() => {
-    let live = true;
-    // shortcut: the latest 100 projects, make it a search box when a workspace has more.
-    api<ProjectPage>('/v1/projects?limit=100').then((p) => { if (live) setProjects(p.items); }, () => { if (live) setNote('Could not load your projects, so one cannot be picked now.'); });
-    return () => { live = false; };
-  }, []);
 
   function submit(ev: FormEvent) {
     ev.preventDefault();
@@ -252,11 +207,7 @@ function ExpenseDialog({ expense: e, canWrite, onClose, onChanged }: { expense: 
               <Field label="Paid to (optional)" htmlFor="e-vendor"><Input id="e-vendor" autoComplete="off" maxLength={200} value={v.vendor} onChange={(x) => set({ vendor: x.target.value })} /></Field>
             </div>
             <Field label="Project (optional)" htmlFor="e-project">
-              <NativeSelect id="e-project" value={v.projectId} onChange={(x) => set({ projectId: x.target.value })}>
-                <option value="">None</option>
-                {e?.projectId && !projects.some((p) => p.id === e.projectId) && <option value={e.projectId}>{e.projectName ?? 'Current project'}</option>}
-                {projects.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-              </NativeSelect>
+              <ProjectPicker id="e-project" value={v.projectId} onChange={(projectId) => set({ projectId })} disabled={locked} />
             </Field>
             <Field label="Notes (optional)" htmlFor="e-notes"><Textarea id="e-notes" maxLength={5000} value={v.notes} onChange={(x) => set({ notes: x.target.value })} /></Field>
           </fieldset>

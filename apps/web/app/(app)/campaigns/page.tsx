@@ -1,15 +1,13 @@
 'use client';
 
 import Link from 'next/link';
-import { useCallback, useEffect, useRef, useState } from 'react';
 import { Megaphone, Plus } from 'lucide-react';
 import type { CampaignPage } from '@c2b/schemas';
 import { Alert, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card } from '@c2b/ui/card';
-import { api } from '@/lib/api';
-import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { usePages } from '@/lib/list';
 import { about, StatusBadge } from './words';
 
 export default function CampaignsPage() {
@@ -18,24 +16,7 @@ export default function CampaignsPage() {
 }
 
 function Campaigns({ canManage }: { canManage: boolean }) {
-  const [page, setPage] = useState<CampaignPage | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
-  const gen = useRef(0);
-  const load = useCallback(async (cursor?: string) => {
-    const g = ++gen.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const next = await api<CampaignPage>(`/v1/campaigns${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`);
-      if (g === gen.current) setPage((had) => (cursor && had ? { ...next, items: [...had.items, ...next.items] } : next));
-    } catch (err) {
-      if (g === gen.current) setError(errorMessage(err));
-    } finally {
-      if (g === gen.current) setLoading(false);
-    }
-  }, []);
-  useEffect(() => { void load(); return () => { gen.current++; }; }, [load]);
+  const { items, next, error, loading, retry, showMore } = usePages<CampaignPage>('/v1/campaigns');
 
   const add = <Button asChild><Link href="/campaigns/new"><Plus /> New campaign</Link></Button>;
   return (
@@ -47,19 +28,19 @@ function Campaigns({ canManage }: { canManage: boolean }) {
         </div>
         {canManage && add}
       </header>
-      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load(page?.nextCursor ?? undefined)}>Try again</Button></Alert>}
+      {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={retry}>Try again</Button></Alert>}
       <Card className="gap-0 py-0">
-        {!page && !error && <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading campaigns…</p>}
-        {page?.items.length === 0 && (
+        {!items && !error && <p role="status" className="p-8 text-center text-sm text-muted-foreground">Loading campaigns…</p>}
+        {items?.length === 0 && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
             <Megaphone className="size-8 text-brand-strong" aria-hidden />
             <div><p className="font-medium">No campaigns yet</p><p className="text-sm text-muted-foreground">Write to everyone in a segment, and let the next messages follow by themselves.</p></div>
             {canManage && add}
           </div>
         )}
-        {page && page.items.length > 0 && (
+        {items && items.length > 0 && (
           <ul className="divide-y">
-            {page.items.map((c) => (
+            {items.map((c) => (
               <li key={c.id} className="relative flex items-start justify-between gap-4 px-4 py-3 hover:bg-muted/40">
                 <div className="min-w-0"><Link href={`/campaigns/${c.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{c.name}</Link><p className="text-sm break-words text-muted-foreground">{about(c)}</p></div>
                 <StatusBadge status={c.status} />
@@ -67,7 +48,7 @@ function Campaigns({ canManage }: { canManage: boolean }) {
             ))}
           </ul>
         )}
-        {page?.nextCursor && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={() => void load(page.nextCursor!)}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
+        {next && <div className="border-t p-3 text-center"><Button variant="outline" disabled={loading} onClick={showMore}>{loading ? 'Loading…' : 'Show more'}</Button></div>}
       </Card>
     </div>
   );

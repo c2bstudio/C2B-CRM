@@ -1,5 +1,5 @@
 import { randomInt } from 'node:crypto';
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import { and, desc, eq, inArray, partnerEntries, partnerPayouts, partners, partnerTiers, sql, withTenant, type Db, type Tx } from '@c2b/db';
 import type {
   BillingListQuery, PartnerAccount, PartnerCourse, PartnerCourseInput, PartnerCourseResult, PartnerEntryPage, PartnerHome, PartnerPayout, PartnerPayoutInput, PartnerPayoutRow,
@@ -8,15 +8,14 @@ import type {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor } from '../paging.js';
 import { LESSONS, PASS, QUESTIONS } from './course.js';
+import { conflict, notFound } from '../errors.js';
 
 const PAGE = 30;
 const LETTERS = 'abcdefghijkmnpqrstuvwxyz23456789';
 const newCode = () => Array.from({ length: 8 }, () => LETTERS[randomInt(LETTERS.length)]).join('');
 const forbidden = () => new ForbiddenException({ error: { code: 'forbidden', message: 'Your role does not allow this' } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const missing = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const iso = (at: string | Date) => new Date(at).toISOString();
 const isoOrNull = (at: string | Date | null) => at && iso(at);
 
@@ -67,7 +66,7 @@ export class PartnersService {
   async entries(ctx: AuthContext, query: BillingListQuery): Promise<PartnerEntryPage> {
     return this.asOwner(ctx, async (tx, agencyId) => {
       const after = query.cursor ? decodeCursor(query.cursor) : null;
-      const at = sql<string>`to_char(${partnerEntries.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
+      const at = cursorAt(partnerEntries.createdAt);
       const found = await tx.select({
         id: partnerEntries.id, agencyId: partnerEntries.agencyId, kind: partnerEntries.kind, basePaise: partnerEntries.basePaise, rateBp: partnerEntries.rateBp,
         amountPaise: partnerEntries.amountPaise, payableAt: partnerEntries.payableAt, payoutId: partnerEntries.payoutId, createdAt: partnerEntries.createdAt, at,
@@ -99,7 +98,7 @@ export class PartnersService {
     const passed = QUESTIONS.length - wrong.length >= PASS;
     await this.asOwner(ctx, async (tx) => {
       const [p] = await tx.select({ certifiedAt: partners.certifiedAt }).from(partners);
-      if (!p) throw refused('not_a_partner', 'Join the partner programme first');
+      if (!p) throw conflict('not_a_partner', 'Join the partner programme first');
       if (!passed || p.certifiedAt) return;
       await tx.execute(sql`select partner_certify()`);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'partner.certified', meta, { type: 'workspace', id: ctx.workspaceId });
@@ -127,10 +126,10 @@ export class PartnersService {
   async attribute(ctx: AuthContext, { code, email }: PartnerReferralInput, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
       const said = await this.said(tx, sql`select partner_attribute(${code}, ${email}) as said`);
-      if (said === 'no_partner') throw missing('A partner with this code');
-      if (said === 'no_account') throw missing('An account owned by this person');
-      if (said === 'taken') throw refused('taken', 'This account belongs to another partner. Take it back from them first.');
-      if (said === 'self') throw refused('self_referral', 'This account is the partner’s own');
+      if (said === 'no_partner') throw notFound('A partner with this code');
+      if (said === 'no_account') throw notFound('An account owned by this person');
+      if (said === 'taken') throw conflict('taken', 'This account belongs to another partner. Take it back from them first.');
+      if (said === 'self') throw conflict('self_referral', 'This account is the partner’s own');
       if (said !== 'done') throw forbidden();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'partner_referral.added', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['code'] } });
     });
@@ -139,8 +138,8 @@ export class PartnersService {
   async detach(ctx: AuthContext, email: string, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
       const said = await this.said(tx, sql`select partner_detach(${email}) as said`);
-      if (said === 'none') throw missing('A referred account owned by this person');
-      if (said === 'paid') throw refused('paid_out', 'Commissions for this account were paid out already');
+      if (said === 'none') throw notFound('A referred account owned by this person');
+      if (said === 'paid') throw conflict('paid_out', 'Commissions for this account were paid out already');
       if (said !== 'done') throw forbidden();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'partner_referral.removed', meta, { type: 'workspace', id: ctx.workspaceId });
     });
@@ -149,9 +148,9 @@ export class PartnersService {
   async pay(ctx: AuthContext, partnerId: string, input: PartnerPayoutInput, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
       const said = await this.said(tx, sql`select partner_pay(${input.id}::uuid, ${partnerId}::uuid, ${input.amountPaise}::bigint, ${input.reference}, ${input.asOf}::timestamptz) as said`);
-      if (said === 'none') throw refused('nothing_due', 'Nothing is due to this partner');
-      if (said === 'changed') throw refused('stale', 'This is not what was due. Reload to see the amount.');
-      if (said === 'id_taken') throw refused('id_taken', 'This id is already used');
+      if (said === 'none') throw conflict('nothing_due', 'Nothing is due to this partner');
+      if (said === 'changed') throw conflict('stale', 'This is not what was due. Reload to see the amount.');
+      if (said === 'id_taken') throw conflict('id_taken', 'This id is already used');
       if (said === 'again') return;
       if (said !== 'done') throw forbidden();
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'partner_payout.recorded', meta, { type: 'partner_payout', id: input.id });
@@ -161,7 +160,7 @@ export class PartnersService {
   async stop(ctx: AuthContext, partnerId: string, stopped: boolean, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
       const [row] = rows<{ ok: boolean }>(await tx.execute(sql`select partner_stop(${partnerId}::uuid, ${stopped}) as ok`));
-      if (!row!.ok) throw missing('Partner');
+      if (!row!.ok) throw notFound('Partner');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, stopped ? 'partner.stopped' : 'partner.resumed', meta, { type: 'partner', id: partnerId });
     });
   }
@@ -173,7 +172,7 @@ export class PartnersService {
 
   private async said(tx: Tx, q: ReturnType<typeof sql>): Promise<string> {
     const { said } = rows<{ said: string }>(await tx.execute(q))[0]!;
-    if (said === 'several') throw refused('several_accounts', 'This person owns more than one account. Use the email of another owner of the one you mean.');
+    if (said === 'several') throw conflict('several_accounts', 'This person owns more than one account. Use the email of another owner of the one you mean.');
     return said;
   }
 

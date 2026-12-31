@@ -34,5 +34,5 @@ export { assertSafeConnection, connectionProblems, inspectConnection, type Conne
 // Query operators re-exported so every app uses this package's single copy of
 // drizzle-orm (two copies make column types incompatible).
 export { and, asc, desc, eq, gt, gte, ilike, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql } from 'drizzle-orm';
-export type { SQL } from 'drizzle-orm';
+export type { SQL, SQLWrapper } from 'drizzle-orm';
 export * from './domains.js';

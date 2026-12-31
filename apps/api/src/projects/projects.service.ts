@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, asc, clientAnswers, desc, eq, gt, ilike, isNull, milestones, newId, projects, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, asc, clientAnswers, desc, eq, gt, ilike, isNull, milestones, newId, projects, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   CreateMilestoneInput, CreateProjectInput, ListProjectsQuery, Milestone, Project, ProjectDetail, ProjectPage, ProjectStatus,
   RemoveProjectQuery, UpdateMilestoneInput, UpdateProjectInput,
@@ -7,10 +7,11 @@ import type {
 import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
-import { contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, contactNotFound, decodeCursor, encodeCursor, likeLiteral, lockContact, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Project not found' } });
-const milestoneNotFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Milestone not found' } });
+const milestoneNotFound = () => notFound('Milestone');
 const badDates = () => new BadRequestException({ error: { code: 'invalid_input', message: 'dueOn: The due date comes before the start' } });
 
 const columns = {
@@ -29,11 +30,13 @@ const toMilestone = (m: MRow): Milestone => ({ ...m, doneAt: m.doneAt?.toISOStri
 
 /** Projects use the contact permissions: whoever may change contacts may run projects. */
 @Injectable()
-export class ProjectsService {
+export class ProjectsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, query: ListProjectsQuery): Promise<ProjectPage> {
     assertCan(ctx.role, 'contacts.read');
@@ -45,7 +48,7 @@ export class ProjectsService {
       where.push(sql`(${projects.createdAt}, ${projects.id}) < (${at}::timestamptz, ${id}::uuid)`);
     }
     const found = await this.inTenant(ctx, (tx) =>
-      tx.select({ ...columns, at: sql<string>`to_char(${projects.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      tx.select({ ...columns, at: cursorAt(projects.createdAt) })
         .from(projects).where(and(...where)).orderBy(desc(projects.createdAt), desc(projects.id)).limit(query.limit + 1));
     const page = found.slice(0, query.limit);
     const last = page.at(-1);
@@ -119,7 +122,7 @@ export class ProjectsService {
       if (changes.contactId) await lockContact(tx, changes.contactId);
       const [row] = await this.mapErrors(() => tx.update(projects).set(changes)
         .where(and(eq(projects.id, id), isNull(projects.deletedAt))).returning({ id: projects.id }));
-      if (!row) throw notFound();
+      if (!row) throw notFound('Project');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'project.updated', meta, { type: 'project', id, diff: { fields: Object.keys(changes) } });
       return this.detail(tx, id);
     });
@@ -130,7 +133,7 @@ export class ProjectsService {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
       const [had] = await tx.select({ deletedAt: projects.deletedAt }).from(projects).where(eq(projects.id, id)).for('update');
-      if (!had) throw notFound();
+      if (!had) throw notFound('Project');
       if (had.deletedAt) return;
       await this.assertSeen(tx, id, answers);
       await tx.update(projects).set({ deletedAt: sql`now()` }).where(eq(projects.id, id));
@@ -230,7 +233,7 @@ export class ProjectsService {
   /** Milestone changes go one at a time per project, so positions and progress stay consistent. */
   private async lockProject(tx: Tx, id: string): Promise<void> {
     const [p] = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.id, id), isNull(projects.deletedAt))).for('update');
-    if (!p) throw notFound();
+    if (!p) throw notFound('Project');
   }
 
   /** Progress = done weight / all weight, as a whole percent; 0 with no milestones. */
@@ -248,12 +251,8 @@ export class ProjectsService {
    */
   private async detail(tx: Tx, id: string): Promise<ProjectDetail> {
     const found = await this.findInTx(tx, id);
-    if (!found) throw notFound();
+    if (!found) throw notFound('Project');
     return found;
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   private async replay(tx: Tx, id: string, hash: Buffer): Promise<ProjectDetail | null> {

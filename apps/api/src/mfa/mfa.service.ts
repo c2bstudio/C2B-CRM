@@ -1,6 +1,6 @@
 import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, HttpException, Inject, Injectable, Logger, UnauthorizedException } from '@nestjs/common';
 import QRCode from 'qrcode';
-import { eq, mfaRecoveryCodes, newId, sql, users, withoutTenant, withTenant, type Db, type Tx } from '@c2b/db';
+import { eq, mfaRecoveryCodes, newId, sql, users, withoutTenant, type Db, type Tx } from '@c2b/db';
 import type { MfaSetup } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
@@ -9,18 +9,21 @@ import {
   base32Encode, hashRecoveryCode, matchTotp, mfaStampOf, newRecoveryCodes, newTotpSecret, openSecret, otpauthUrl, sealSecret,
 } from './totp.js';
 import { PhoneCodesService } from './phone-codes.service.js';
+import { TenantService } from '../tenant.service.js';
 
 interface MfaState { secret: Buffer | null; enabled: boolean; phone: string | null }
 
 @Injectable()
-export class MfaService {
+export class MfaService extends TenantService {
   private readonly log = new Logger('MfaService');
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly codes: PhoneCodesService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   /** Step 1 of turning 2FA on: a new secret, stored encrypted but not yet active. */
   async setup(ctx: AuthContext): Promise<MfaSetup> {
@@ -143,10 +146,6 @@ export class MfaService {
 
   private async lockUser(tx: Tx, userId: string): Promise<void> {
     await tx.select({ id: users.id }).from(users).where(eq(users.id, userId)).for('no key update');
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   /** The stored secret stays sealed until an authenticator code needs it: recovery codes never depend on the key. */

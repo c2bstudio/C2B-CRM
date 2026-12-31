@@ -174,7 +174,7 @@ function LeadView({ id }: { id: string }) {
               key={saved}
               lead={lead}
               members={members}
-              disabled={!canWrite || noting || converting || scoring}
+              disabled={!canWrite || noting || converting || scoring || deleting}
               submitLabel="Save changes"
               onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
@@ -215,7 +215,7 @@ function LeadView({ id }: { id: string }) {
                   : <p className="text-sm text-muted-foreground">The contact has since been removed.</p>)
                 : canWrite && (
                   <div className="grid gap-2">
-                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || noting || scoring} className="justify-self-start">
+                    <Button onClick={() => void convert()} disabled={converting || dirty || saving || noting || scoring || deleting} className="justify-self-start">
                       <ArrowRightLeft /> {converting ? 'Converting…' : 'Convert'}
                     </Button>
                     {dirty && <p className="text-xs text-muted-foreground">Save your changes first, so the contact gets them.</p>}
@@ -226,7 +226,7 @@ function LeadView({ id }: { id: string }) {
           <Card>
             <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
             <CardContent>
-              <TagPicker entity="lead" recordId={lead.id} value={tags?.id === lead.id ? tags.ids : lead.tags} disabled={!canWrite}
+              <TagPicker entity="lead" recordId={lead.id} value={tags?.id === lead.id ? tags.ids : lead.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: lead.id, ids })} />
             </CardContent>
           </Card>
@@ -247,14 +247,14 @@ function LeadView({ id }: { id: string }) {
                 <CardDescription>Removes {lead.name} from this workspace. A contact made from it stays.</CardDescription>
               </CardHeader>
               <CardContent>
-                <Button variant="destructive" onClick={() => void remove()} disabled={deleting}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
+                <Button variant="destructive" onClick={() => void remove()} disabled={deleting || saving || noting || converting || scoring}><Trash2 /> {deleting ? 'Deleting…' : 'Delete'}</Button>
               </CardContent>
             </Card>
           )}
         </div>
       </div>
 
-      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || noting || converting} onScore={async (score) => {
+      <RecordAi key={`ai/${lead.id}`} about="lead" id={lead.id} canWrite={canWrite} blocked={dirty || saving || noting || converting || deleting} onScore={async (score) => {
         setScoring(true);
         try {
           const next = await api<Lead>(`/v1/leads/${lead.id}`, { method: 'PATCH', body: { score } });

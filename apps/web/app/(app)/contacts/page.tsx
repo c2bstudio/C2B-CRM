@@ -17,6 +17,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { useSearch } from '@/lib/list';
 import { ContactForm } from './contact-form';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
@@ -36,8 +37,7 @@ function FromAddress() {
 function Contacts({ asked }: { asked: string }) {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
   const [tagFilter, setTagFilter] = useState<string[]>([]);
   const [segments, setSegments] = useState<Segment[]>([]);
@@ -75,11 +75,6 @@ function Contacts({ asked }: { asked: string }) {
   const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
 
   // Wait for a pause in typing before searching.
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
-
   useEffect(() => {
     const g = ++gen.current;
     // The old search's cursor would skip matches in the new one: no paging until this page arrives.

@@ -15,6 +15,7 @@ import { initials } from '@/lib/initials';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { useSearch } from '@/lib/list';
 import { LeadBoard } from './board';
 import { LeadForm } from './lead-form';
 import { SheetSyncButton } from './sheet-sync';
@@ -32,8 +33,7 @@ function Leads() {
   const { me } = useSession();
   const canWrite = me.role !== 'viewer';
   const [view, setView] = useState<'board' | 'list'>('board');
-  const [query, setQuery] = useState('');
-  const [q, setQ] = useState('');
+  const { query, setQuery, q } = useSearch();
   const [status, setStatus] = useState<LeadStatus | ''>('');
   const [custom, setCustom] = useState<CustomFilterValue | null>(null);
   const [tagFilter, setTagFilter] = useState<string[]>([]);
@@ -56,11 +56,6 @@ function Leads() {
   const tried = useRef(new Set<string>());
   const [notice, setNotice] = useState<{ id: string; name: string } | null>(null);
   const [synced, setSynced] = useState<{ ok: boolean; text: string } | null>(null);
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(query.trim()), 250);
-    return () => clearTimeout(t);
-  }, [query]);
 
   const filters = { ...(q && { q }), ...(status && { status }), ...(custom && { field: custom.field, value: custom.value }), ...(tagFilter.length > 0 && { tags: tagFilter.join(',') }) };
   const { status: _status, ...boardFilters } = filters;

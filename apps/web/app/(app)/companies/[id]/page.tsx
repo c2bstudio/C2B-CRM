@@ -119,7 +119,7 @@ function CompanyView({ id }: { id: string }) {
               key={saved}
               company={company}
               members={members}
-              disabled={!canWrite}
+              disabled={!canWrite || deleting}
               submitLabel="Save changes"
               onSubmit={async (data) => {
                 setCompany(await api<Company>(`/v1/companies/${company.id}`, { method: 'PATCH', body: data }));
@@ -135,7 +135,7 @@ function CompanyView({ id }: { id: string }) {
           <Card>
             <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
             <CardContent>
-              <TagPicker entity="company" recordId={company.id} value={tags?.id === company.id ? tags.ids : company.tags} disabled={!canWrite}
+              <TagPicker entity="company" recordId={company.id} value={tags?.id === company.id ? tags.ids : company.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: company.id, ids })} />
             </CardContent>
           </Card>

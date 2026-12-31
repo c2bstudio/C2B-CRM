@@ -1,7 +1,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type MessageEvent } from '@nestjs/common';
 import type { Observable } from 'rxjs';
-import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, fillTemplate, memberships, messages, newId, sql, withoutTenant, withTenant, whatsappTemplates, type Db, type SQL, type Tx } from '@c2b/db';
+import { and, chatWidgets, conversationReads, conversations, desc, eq, files, inArray, isNull, fillTemplate, memberships, messages, newId, sql, withoutTenant, whatsappTemplates, type Db, type SQL, type Tx } from '@c2b/db';
 import type {
   ChatWidget, Conversation, ConversationPage, ListConversationsQuery, Message, MessagePage, PublicChat, SaveChatWidgetInput, SendMessageInput, UpdateConversationInput,
   VisitorMessage, VisitorMessageInput, VisitorReceipt,
@@ -11,15 +11,15 @@ import type { Config } from '../config.js';
 import { AuthService, rows, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { limitChat, limitChatRead, limitChatSend, limitChatStart, limitMail } from '../auth/rate-limit.js';
 import { assertCan } from '../permissions.js';
-import { decodeCursor, encodeCursor } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor } from '../paging.js';
 import { LiveHub } from './live.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Conversation not found' } });
 const chatOff = () => new NotFoundException({ error: { code: 'chat_off', message: 'This chat is not available.' } });
 const idTaken = () => new ConflictException({ error: { code: 'id_taken', message: 'This id is already used' } });
 const stale = (what: string) => new ConflictException({ error: { code: 'stale', message: `${what} changed meanwhile. Reload to see it.` } });
 
-const at = (column: SQL) => sql<string>`to_char(${column} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'`;
 /** A snooze that is over counts as open. */
 const status = sql<Conversation['status']>`case when conversations.status = 'snoozed' and conversations.snoozed_until <= now() then 'open' else conversations.status end`;
 const lastRead = sql`coalesce((select r.read_at from conversation_reads r where r.workspace_id = conversations.workspace_id and r.conversation_id = conversations.id and r.user_id = app_actor_id()), '-infinity')`;
@@ -37,7 +37,7 @@ const baseColumns = {
   subject: conversations.subject, mailbox: conversations.mailbox, phone: conversations.phone, answerUntil: conversations.answerUntil, optedOut, contact: about('contacts', 'contact_id'), lead: about('leads', 'lead_id'),
   id: conversations.id, channel: conversations.channel, name: conversations.name, email: conversations.email, status, snoozedUntil: conversations.snoozedUntil,
   assigneeId: conversations.assigneeId, preview: conversations.preview, customerWorkspace: conversations.customerWorkspace, rating: conversations.rating, lastMessageAt: conversations.lastMessageAt, createdAt: conversations.createdAt, revision: conversations.revision,
-  unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: at(sql`conversations.last_message_at`),
+  unread: sql<boolean>`coalesce(conversations.last_inbound_at > ${lastRead}, false)`, mentioned: mentioned(lastRead), at: cursorAt(sql`conversations.last_message_at`),
 };
 const messageColumns = {
   id: messages.id, direction: messages.direction, authorId: messages.authorId, body: messages.body, mentions: messages.mentions, createdAt: messages.createdAt,
@@ -81,13 +81,15 @@ interface History { id: string; email: string | null; messages: VisitorMessage[]
 
 /** The team's shared inbox, and the chat visitors write to it from. */
 @Injectable()
-export class InboxService {
+export class InboxService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     @Inject(CONFIG) private readonly config: Config,
     private readonly auth: AuthService,
     private readonly live: LiveHub,
-  ) {}
+  ) {
+    super(db);
+  }
 
   private get columns() {
     return { ...baseColumns, reply: reply(this.config.INBOUND_EMAIL_DOMAIN, this.config.EMAIL_FROM !== undefined) };
@@ -121,7 +123,7 @@ export class InboxService {
     const after = cursor ? decodeCursor(cursor) : null;
     return this.inTenant(ctx, async (tx) => {
       await this.one(tx, id);
-      const found = await tx.select({ ...messageColumns, at: at(sql`messages.created_at`) }).from(messages)
+      const found = await tx.select({ ...messageColumns, at: cursorAt(sql`messages.created_at`) }).from(messages)
         .where(and(eq(messages.conversationId, id), after ? sql`(${messages.createdAt}, ${messages.id}) < (${after[0]}::timestamptz, ${after[1]}::uuid)` : undefined))
         .orderBy(desc(messages.createdAt), desc(messages.id)).limit(limit + 1);
       const page = found.slice(0, limit);
@@ -138,7 +140,7 @@ export class InboxService {
     const mentions = [...new Set(input.mentions.map((m) => m.toLowerCase()))];
     const saved = await this.inTenant(ctx, async (tx) => {
       const [conversation] = await tx.select({ channel: conversations.channel, email: conversations.email, reply: this.columns.reply }).from(conversations).where(eq(conversations.id, id)).for('update');
-      if (!conversation) throw notFound();
+      if (!conversation) throw notFound('Conversation');
       // The chat shows it at once; the others are sent by the worker.
       const queued = direction === 'out' && conversation.channel !== 'chat';
       if (input.fileIds.length && !queued) throw new BadRequestException({ error: { code: 'no_files_here', message: 'Files can only go with an email or a WhatsApp message' } });
@@ -196,7 +198,7 @@ export class InboxService {
           const [t] = await tx.select({ body: whatsappTemplates.body, footer: whatsappTemplates.footer }).from(whatsappTemplates)
             .where(and(eq(whatsappTemplates.name, name), eq(whatsappTemplates.language, language), eq(whatsappTemplates.status, 'approved'), eq(whatsappTemplates.usable, true)));
           // Approved for this number, and still the words that are on the screen.
-          if (!t || fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '') !== had.body) throw new ConflictException({ error: { code: 'template_not_ready', message: 'Its template was changed or cannot be used any more. Send a new message instead.' } });
+          if (!t || fillTemplate(t.body, params) + (t.footer ? `\n\n${t.footer}` : '') !== had.body) throw conflict('template_not_ready', 'Its template was changed or cannot be used any more. Send a new message instead.');
         }
       }
       const [failed] = await tx.update(messages).set({ delivery: 'queued', error: null, tries: 0, nextAt: new Date() }).where(and(of, eq(messages.delivery, 'failed'))).returning(messageColumns);
@@ -205,7 +207,7 @@ export class InboxService {
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'conversation.retried', meta, { type: 'conversation', id });
       }
       const [found] = failed ? [failed] : await tx.select(messageColumns).from(messages).where(of);
-      if (!found) throw notFound();
+      if (!found) throw notFound('Conversation');
       return (await toMessages(tx, [found]))[0]!;
     });
     this.live.tell(team(ctx.workspaceId), { id });
@@ -222,7 +224,7 @@ export class InboxService {
         await tx.execute(sql`select member_lock(${input.assigneeId}::uuid)`);
       }
       const [now] = await tx.select({ revision: conversations.revision }).from(conversations).where(eq(conversations.id, id)).for('update');
-      if (!now) throw notFound();
+      if (!now) throw notFound('Conversation');
       if (now.revision !== input.expectedRevision) throw stale('This conversation');
       if (input.assigneeId) await this.checkMembers(tx, [input.assigneeId], true);
       await tx.update(conversations).set({
@@ -243,7 +245,7 @@ export class InboxService {
     assertCan(ctx.role, 'inbox.read');
     await this.inTenant(ctx, async (tx) => {
       const [seen] = await tx.select({ id: messages.id }).from(messages).where(and(eq(messages.id, messageId), eq(messages.conversationId, id)));
-      if (!seen) throw notFound();
+      if (!seen) throw notFound('Conversation');
       // Copied inside the database: a Date would drop the microseconds and leave it unread.
       const readAt = sql`(select m.created_at from messages m where m.id = ${messageId})`;
       await tx.insert(conversationReads).values({ workspaceId: ctx.workspaceId, conversationId: id, userId: ctx.userId, readAt })
@@ -319,7 +321,7 @@ export class InboxService {
   async visitorEvents(widgetId: string, token: string | undefined, ip: string): Promise<Observable<MessageEvent>> {
     await limitChatRead(ip);
     const history = await withoutTenant(this.db, (tx) => this.history(tx, widgetId, token));
-    if (!history) throw notFound();
+    if (!history) throw notFound('Conversation');
     return this.live.stream(visitor(history.id), `ip:${ip}`, 30);
   }
 
@@ -340,11 +342,7 @@ export class InboxService {
 
   private async one(tx: Tx, id: string): Promise<Conversation> {
     const [row] = await tx.select(this.columns).from(conversations).where(eq(conversations.id, id));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Conversation');
     return this.toConversation(row);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { bookingPages, bookings, eq, newId, plainName, sql, withTenant, withoutTenant, workspaces, type Db, type EmailContent, type Tx } from '@c2b/db';
+import { BadRequestException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { bookingPages, bookings, eq, newId, plainName, sql, withoutTenant, workspaces, type Db, type EmailContent, type Tx } from '@c2b/db';
 import {
   intakeLeadInput,
   type Booking, type BookingList, type BookingPage, type BookingReceipt, type BookingTimes, type BookingTimesQuery, type CreateBookingPageInput, type ListBookingsQuery,
@@ -15,6 +15,8 @@ import { leadParts } from '../intake/intake.service.js';
 import { bodyHash, decodeCursor, encodeCursor, lockOwner } from '../paging.js';
 import { GoogleService } from '../google/google.service.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
 const MAX_PAGES = 50;
 const PAGE = 30;
@@ -22,11 +24,9 @@ const PAGE = 30;
 const openedFor = (page: Omit<PublicBookingPage, 'started'>) => `booking.${page.id}.${bodyHash([page.durationMin, page.questions]).toString('base64url')}`;
 const WEEKDAYS: [number, number][][] = [1, 2, 3, 4, 5, 6, 7].map((d) => (d <= 5 ? [[600, 1080]] : []));
 
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const closed = () => new NotFoundException({ error: { code: 'page_closed', message: 'This booking page is closed.' } });
-const refused = (code: string, message: string) => new ConflictException({ error: { code, message } });
-const idTaken = () => refused('id_taken', 'This was already booked with other details. Reload the page to book another time.');
-const taken = () => refused('time_taken', 'That time was just taken. Pick another one.');
+const idTaken = () => conflict('id_taken', 'This was already booked with other details. Reload the page to book another time.');
+const taken = () => conflict('time_taken', 'That time was just taken. Pick another one.');
 
 const pageColumns = sql`p.id, p.name, p.description, p.owner_id, u.name as owner_name, p.duration_min, p.buffer_min, p.notice_min, p.days_ahead, p.max_per_day,
   p.time_zone, p.hours, p.questions, p.location, p.revision, p.archived_at is not null as archived,
@@ -54,8 +54,10 @@ const toBooking = (r: BookingRow): Booking => ({
 
 /** Pages that offer someone's free times, and the meetings visitors book on them. */
 @Injectable()
-export class BookingsService {
-  constructor(@Inject(DB) private readonly db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService, private readonly google: GoogleService) {}
+export class BookingsService extends TenantService {
+  constructor(@Inject(DB) db: Db, @Inject(CONFIG) private readonly config: Config, private readonly auth: AuthService, private readonly google: GoogleService) {
+    super(db);
+  }
 
   /** Open pages first, newest first. */
   async pages(ctx: AuthContext): Promise<BookingPage[]> {
@@ -78,11 +80,11 @@ export class BookingsService {
       const all = await tx.select({ id: bookingPages.id, hash: bookingPages.createHash }).from(bookingPages);
       const had = all.find((p) => p.id === id);
       if (had?.hash && hash.equals(had.hash)) return { page: await this.readPage(tx, id), created: false };
-      if (!had && all.length >= MAX_PAGES) throw refused('too_many_pages', `At most ${MAX_PAGES} booking pages`);
+      if (!had && all.length >= MAX_PAGES) throw conflict('too_many_pages', `At most ${MAX_PAGES} booking pages`);
       const [ws] = await tx.select({ timezone: workspaces.timezone }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
       const [made] = had ? [] : await tx.insert(bookingPages)
         .values({ id, workspaceId: ctx.workspaceId, name, ownerId: ctx.userId, createdBy: ctx.userId, timeZone: ws!.timezone, hours: WEEKDAYS, createHash: hash }).onConflictDoNothing().returning({ id: bookingPages.id });
-      if (!made) throw refused('id_taken', 'This id is already used');
+      if (!made) throw conflict('id_taken', 'This id is already used');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'booking_page.created', meta, { type: 'booking_page', id });
       return { page: await this.readPage(tx, id), created: true };
     });
@@ -95,7 +97,7 @@ export class BookingsService {
       if (input.ownerId) await lockOwner(tx, input.ownerId);
       const [current] = await tx.select({ revision: bookingPages.revision, archivedAt: bookingPages.archivedAt }).from(bookingPages).where(eq(bookingPages.id, id)).for('update');
       if (!current) throw notFound('Booking page');
-      if (current.revision !== expectedRevision) throw refused('stale', 'Someone else changed this page. Reload to see it.');
+      if (current.revision !== expectedRevision) throw conflict('stale', 'Someone else changed this page. Reload to see it.');
       const set = {
         ...Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined)),
         ...(archived !== undefined && archived !== (current.archivedAt !== null) && { archivedAt: archived ? new Date() : null }),
@@ -130,9 +132,9 @@ export class BookingsService {
       const [b] = await tx.select().from(bookings).where(eq(bookings.id, id)).for('no key update'); // connecting a calendar points at it meanwhile
       if (!b) throw notFound('Meeting');
       if (b.status !== status) {
-        if (b.revision !== expectedRevision) throw refused('stale', 'This meeting changed. Reload to see it.');
+        if (b.revision !== expectedRevision) throw conflict('stale', 'This meeting changed. Reload to see it.');
         const began = b.startsAt <= new Date();
-        if (b.status !== 'booked' || (status === 'no_show') !== began) throw refused('wrong_state', status === 'no_show' ? 'Only a meeting that has started can be marked as missed.' : 'Only a meeting still to come can be cancelled.');
+        if (b.status !== 'booked' || (status === 'no_show') !== began) throw conflict('wrong_state', status === 'no_show' ? 'Only a meeting that has started can be marked as missed.' : 'Only a meeting still to come can be cancelled.');
         await tx.update(bookings).set({ status, cancelledBy: status === 'cancelled' ? 'team' : null, revision: sql`${bookings.revision} + 1` }).where(eq(bookings.id, id));
         await this.auth.audit(tx, ctx.workspaceId, ctx.userId, status === 'cancelled' ? 'meeting.cancelled' : 'meeting.missed', meta,
           b.contactId ? { type: 'contact', id: b.contactId } : { type: 'lead', id: b.leadId! });
@@ -208,7 +210,7 @@ export class BookingsService {
       return r!.said;
     });
     if (said === 'not_found') throw notFound('Meeting');
-    if (said === 'over') throw refused('over', 'This meeting is over or was cancelled, so it cannot be changed.');
+    if (said === 'over') throw conflict('over', 'This meeting is over or was cancelled, so it cannot be changed.');
     if (said === 'taken') throw taken();
     return this.receipt(id);
   }
@@ -264,8 +266,5 @@ export class BookingsService {
         b.status = 'booked' and exists (select from bookings o where o.workspace_id = b.workspace_id and o.owner_id = b.owner_id and o.status = 'booked' and o.id <> b.id
           and o.starts_at < b.ends_at and o.starts_at > b.starts_at - interval '8 hours' and o.ends_at > b.starts_at) as overlaps, to_char(b.starts_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as key
       from bookings b join booking_pages p on p.workspace_id = b.workspace_id and p.id = b.page_id left join users u on u.id = b.owner_id where ${where}`));
-  }
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }

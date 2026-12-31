@@ -1,5 +1,5 @@
-import { BadRequestException, ConflictException, GoneException, Inject, Injectable, NotFoundException } from '@nestjs/common';
-import { and, contacts, conversations, desc, eq, ilike, isNull, leads, newId, or, sql, withTenant, type Db, type SQL, type Tx } from '@c2b/db';
+import { BadRequestException, ConflictException, GoneException, Inject, Injectable } from '@nestjs/common';
+import { and, contacts, conversations, desc, eq, ilike, isNull, leads, newId, or, sql, type Db, type SQL, type Tx } from '@c2b/db';
 import type { CreateLeadInput, CustomValue, FollowUpInput, ImportLeadsInput, ImportResult, Lead, LeadConversion, LeadPage, ListLeadsQuery, UpdateLeadInput } from '@c2b/schemas';
 import { readCells, readRow, type ReadyLead } from './lead-import.js';
 import { hasAnyTag, tagsColumn } from '../tags/tag-links.js';
@@ -8,9 +8,10 @@ import { DB } from '../tokens.js';
 import { AuthService, pgCode, pgConstraint, type AuthContext, type RequestMeta } from '../auth/auth.service.js';
 import { assertCan } from '../permissions.js';
 import { SheetSyncService } from '../sheet-sync/sheet-sync.service.js';
-import { decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
+import { cursorAt, decodeCursor, encodeCursor, likeLiteral, lockOwner, ownerNotMember, assertSameCreate, bodyHash } from '../paging.js';
+import { TenantService } from '../tenant.service.js';
+import { notFound } from '../errors.js';
 
-const notFound = () => new NotFoundException({ error: { code: 'not_found', message: 'Lead not found' } });
 const alreadyConverted = () => new ConflictException({ error: { code: 'lead_converted', message: 'This lead is converted; its status no longer changes' } });
 
 const columns = {
@@ -37,12 +38,14 @@ const toLead = (r: Row): Lead => ({
 
 /** Leads use the contact permissions: whoever may change contacts may work leads. */
 @Injectable()
-export class LeadsService {
+export class LeadsService extends TenantService {
   constructor(
-    @Inject(DB) private readonly db: Db,
+    @Inject(DB) db: Db,
     private readonly auth: AuthService,
     private readonly sheet: SheetSyncService,
-  ) {}
+  ) {
+    super(db);
+  }
 
   async list(ctx: AuthContext, query: ListLeadsQuery): Promise<LeadPage> {
     assertCan(ctx.role, 'contacts.read');
@@ -62,7 +65,7 @@ export class LeadsService {
     }
     const found = await this.inTenant(ctx, async (tx) => {
       const custom = await customFilter(tx, 'lead', leads.custom, query.field, query.value);
-      return tx.select({ ...columns, at: sql<string>`to_char(${leads.createdAt} at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00'` })
+      return tx.select({ ...columns, at: cursorAt(leads.createdAt) })
         .from(leads)
         .where(and(...where, ...(custom ? [custom] : [])))
         .orderBy(desc(leads.createdAt), desc(leads.id))
@@ -81,7 +84,7 @@ export class LeadsService {
     assertCan(ctx.role, 'contacts.read');
     const [row] = await this.inTenant(ctx, (tx) =>
       tx.select(columns).from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt))));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Lead');
     return toLead(row);
   }
 
@@ -163,7 +166,7 @@ export class LeadsService {
     if (!Object.keys(changes).length) return this.get(ctx, id);
     const lead = await this.inTenant(ctx, async (tx) => {
       const [target] = await tx.select({ status: leads.status }).from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt)));
-      if (!target) throw notFound();
+      if (!target) throw notFound('Lead');
       if (changes.status && target.status === 'converted') throw alreadyConverted();
       if (changes.ownerId) await lockOwner(tx, changes.ownerId);
       const where = [eq(leads.id, id), isNull(leads.deletedAt)];
@@ -177,7 +180,7 @@ export class LeadsService {
       const [row] = await this.mapErrors(() => tx.update(leads).set(set as Partial<typeof leads.$inferInsert>).where(and(...where)).returning(columns));
       if (!row) {
         if (changes.status) throw alreadyConverted();
-        throw notFound();
+        throw notFound('Lead');
       }
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'lead.updated', meta, { type: 'lead', id, diff: { fields: Object.keys(changes) } });
       return toLead(row);
@@ -196,7 +199,7 @@ export class LeadsService {
     const { lead, moved } = await this.inTenant(ctx, async (tx) => {
       const [had] = await tx.select({ status: leads.status, via: leads.followedUpVia, recent: sql<boolean>`coalesce(${leads.followedUpAt} > now() - interval '1 minute', false)` })
         .from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt))).for('update');
-      if (!had) throw notFound();
+      if (!had) throw notFound('Lead');
       if (had.recent && had.via === channel) return { lead: await this.read(tx, id), moved: false };
       const moved = had.status === 'new';
       const [row] = await tx.update(leads).set({ followedUpAt: sql`now()`, followedUpVia: channel, ...(moved && { status: 'contacted' }) }).where(eq(leads.id, id)).returning(columns);
@@ -224,7 +227,7 @@ export class LeadsService {
     return this.inTenant(ctx, async (tx) => {
       const [first] = await tx.select({ ownerId: leads.ownerId, status: leads.status }).from(leads)
         .where(and(eq(leads.id, id), isNull(leads.deletedAt)));
-      if (!first) throw notFound();
+      if (!first) throw notFound('Lead');
       if (first.status === 'converted') return { lead: await this.read(tx, id), contactCreated: false };
       // The owner's member lock comes before any contact or lead row lock,
       // the same order as removing a member (see lockOwner). An owner removed
@@ -239,7 +242,7 @@ export class LeadsService {
         }
       }
       const [lead] = await tx.select(columns).from(leads).where(and(eq(leads.id, id), isNull(leads.deletedAt))).for('update');
-      if (!lead) throw notFound();
+      if (!lead) throw notFound('Lead');
       if (lead.status === 'converted') return { lead: toLead(lead), contactCreated: false };
       if (lead.ownerId !== owner && lead.ownerId !== null) {
         throw new ConflictException({ error: { code: 'lead_changed', message: 'The lead changed while converting. Try again.' } });
@@ -273,7 +276,7 @@ export class LeadsService {
         return;
       }
       const [exists] = await tx.select({ id: leads.id }).from(leads).where(eq(leads.id, id));
-      if (!exists) throw notFound();
+      if (!exists) throw notFound('Lead');
     });
   }
 
@@ -290,12 +293,8 @@ export class LeadsService {
 
   private async read(tx: Tx, id: string): Promise<Lead> {
     const [row] = await tx.select(columns).from(leads).where(eq(leads.id, id));
-    if (!row) throw notFound();
+    if (!row) throw notFound('Lead');
     return toLead(row);
-  }
-
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 
   private async replay(tx: Tx, id: string, hash: Buffer): Promise<Lead | null> {

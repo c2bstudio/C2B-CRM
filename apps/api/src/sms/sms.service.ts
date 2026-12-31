@@ -1,6 +1,6 @@
-import { BadGatewayException, BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, NotFoundException } from '@nestjs/common';
+import { BadGatewayException, BadRequestException, ForbiddenException, Inject, Injectable } from '@nestjs/common';
 import {
-  and, asProvider, channelConsents, contacts, eq, isNull, keepable, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKeys, smsSenders, smsSetup, smsTemplates, sql, withTenant, type Db, type Tx,
+  and, asProvider, channelConsents, contacts, eq, isNull, keepable, leads, newId, queueSms, readSmsReport, smsBlanks, smsFill, smsMessages, SmsRefused, smsRegister, smsReportKeys, smsSenders, smsSetup, smsTemplates, sql, type Db, type Tx,
 } from '@c2b/db';
 import type { CreateSmsTemplateInput, ListSmsQuery, SaveSmsSenderInput, SendSmsInput, SmsMessage, SmsPage, SmsSenderReadyInput, SmsSettings, SmsTemplate, WaitingSmsSender } from '@c2b/schemas';
 import { DB } from '../tokens.js';
@@ -8,10 +8,10 @@ import { AuthService, pgCode, rows, type AuthContext, type RequestMeta } from '.
 import { clean } from '../inbox/inbox.service.js';
 import { decodeCursor, encodeCursor } from '../paging.js';
 import { assertCan } from '../permissions.js';
+import { TenantService } from '../tenant.service.js';
+import { conflict, notFound } from '../errors.js';
 
-const refuse = (code: string, message: string) => new ConflictException({ error: { code, message } });
 const invalid = (message: string) => new BadRequestException({ error: { code: 'invalid_input', message } });
-const notFound = (what: string) => new NotFoundException({ error: { code: 'not_found', message: `${what} not found` } });
 const templateColumns = { id: smsTemplates.id, name: smsTemplates.name, kind: smsTemplates.kind, dltId: smsTemplates.dltId, body: smsTemplates.body, blanks: smsTemplates.blanks };
 
 interface Row { id: string; phone: string; body: string; parts: number; cost_paise: number | string; status: SmsMessage['status']; error: string | null; next_at: string | Date; created_at: string | Date; author: string | null; at_text: string }
@@ -22,16 +22,18 @@ const toMessage = (r: Row): SmsMessage => ({
 
 /** SMS in India: the workspace's sender id, its registered texts, sending them, and what MSG91 tells us (migration 0061). */
 @Injectable()
-export class SmsService {
+export class SmsService extends TenantService {
   private readonly setup = smsSetup();
   private readonly reportKeys = smsReportKeys();
-  constructor(@Inject(DB) private readonly db: Db, private readonly auth: AuthService) {}
+  constructor(@Inject(DB) db: Db, private readonly auth: AuthService) {
+    super(db);
+  }
 
   get on(): boolean {
     return this.setup !== null;
   }
   private ready() {
-    if (!this.setup) throw refuse('sms_off', 'SMS is not set up on this server yet.');
+    if (!this.setup) throw conflict('sms_off', 'SMS is not set up on this server yet.');
     return this.setup;
   }
 
@@ -49,7 +51,7 @@ export class SmsService {
     this.ready();
     await this.inTenant(ctx, async (tx) => {
       const [r] = rows<{ ok: boolean | null }>(await tx.execute(sql`select sms_sender_save(${newId()}::uuid, ${input.header}, ${input.entityId}, ${input.seen?.header ?? null}, ${input.seen?.entityId ?? null}) as ok`));
-      if (r?.ok === false) throw refuse('stale', 'Someone else changed the sender id. Reload to see it.');
+      if (r?.ok === false) throw conflict('stale', 'Someone else changed the sender id. Reload to see it.');
       if (!r?.ok) throw new ForbiddenException({ error: { code: 'forbidden', message: 'Your role does not allow this' } });
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sms_sender.saved', meta, { type: 'workspace', id: ctx.workspaceId, diff: { fields: ['header', 'entity_id'] } });
     });
@@ -69,7 +71,7 @@ export class SmsService {
     await this.waiting(ctx);
     await this.inTenant(ctx, async (tx) => {
       const [r] = rows<{ ok: boolean }>(await tx.execute(sql`select sms_sender_ready(${workspaceId}::uuid, ${header}, ${entityId}) as ok`));
-      if (!r?.ok) throw refuse('stale', 'This sender id has changed or is added already. Reload to see it.');
+      if (!r?.ok) throw conflict('stale', 'This sender id has changed or is added already. Reload to see it.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sms_sender.ready', meta, { type: 'workspace', id: workspaceId });
     });
   }
@@ -84,16 +86,16 @@ export class SmsService {
     assertCan(ctx.role, 'sms.manage');
     const setup = this.ready();
     const same = (t: SmsTemplate) => t.name === input.name && t.kind === input.kind && t.dltId === input.dltId && t.body === input.body;
-    const changed = () => new ConflictException({ error: { code: 'stale', message: 'Your sender id changed meanwhile. Register this text for the new one.' } });
-    const taken = () => refuse('dlt_id_taken', 'A text with this template id is here already.');
+    const changed = () => conflict('stale', 'Your sender id changed meanwhile. Register this text for the new one.');
+    const taken = () => conflict('dlt_id_taken', 'A text with this template id is here already.');
     const { sender, had } = await this.inTenant(ctx, async (tx) => ({
       sender: (await tx.select({ id: smsSenders.id, header: smsSenders.header, entityId: smsSenders.entityId, readyAt: smsSenders.readyAt }).from(smsSenders))[0],
       had: await tx.select(templateColumns).from(smsTemplates).where(sql`${smsTemplates.id} = ${input.id} or ${smsTemplates.dltId} = ${input.dltId}`),
     }));
     const again = had.find((t) => t.id === input.id);
-    if (again) { if (same(again)) return { template: again, created: false }; throw refuse('id_taken', 'This id is already used'); }
+    if (again) { if (same(again)) return { template: again, created: false }; throw conflict('id_taken', 'This id is already used'); }
     if (had.length) throw taken();
-    if (!sender?.readyAt) throw refuse('sender_not_ready', 'Your sender id has to be ready first.');
+    if (!sender?.readyAt) throw conflict('sender_not_ready', 'Your sender id has to be ready first.');
     let providerId: string;
     try {
       // The provider has no key for a retry, so a lost answer leaves a spare copy there that nobody uses.
@@ -117,10 +119,10 @@ export class SmsService {
         // The same request, sent twice at once: the other one was first.
         const [first] = await this.inTenant(ctx, (tx) => tx.select(templateColumns).from(smsTemplates).where(eq(smsTemplates.id, input.id)));
         if (first && same(first)) return { template: first, created: false };
-        throw first ? refuse('id_taken', 'This id is already used') : taken();
+        throw first ? conflict('id_taken', 'This id is already used') : taken();
       }
       // The sender id was changed or taken away meanwhile.
-      if (pgCode(err) === '23503' || pgCode(err) === '42501') throw refuse('sender_not_ready', 'Your sender id has to be ready first.');
+      if (pgCode(err) === '23503' || pgCode(err) === '42501') throw conflict('sender_not_ready', 'Your sender id has to be ready first.');
       throw err;
     }
   }
@@ -148,21 +150,21 @@ export class SmsService {
       const [had] = await tx.select({ templateId: smsMessages.templateId, params: smsMessages.params, contactId: smsMessages.contactId, leadId: smsMessages.leadId, authorId: smsMessages.authorId }).from(smsMessages).where(eq(smsMessages.id, input.id));
       if (had) {
         // Null: the text it was made from was deleted since.
-        if ((had.templateId !== null && had.templateId !== input.templateId) || had.authorId !== ctx.userId || (contact ? had.contactId : had.leadId) !== recordId || JSON.stringify(had.params) !== JSON.stringify(params)) throw refuse('id_taken', 'This id is already used');
+        if ((had.templateId !== null && had.templateId !== input.templateId) || had.authorId !== ctx.userId || (contact ? had.contactId : had.leadId) !== recordId || JSON.stringify(had.params) !== JSON.stringify(params)) throw conflict('id_taken', 'This id is already used');
         return { message: await this.one(tx, input.id), created: false };
       }
       const [person] = await tx.select({ phone: table.phone }).from(table).where(and(eq(table.id, recordId), isNull(table.deletedAt))).for('share'); // their number stays as it is
       if (!person) throw notFound(contact ? 'Contact' : 'Lead');
-      if (!person.phone) throw refuse('no_phone', 'There is no phone number on this record.');
-      if ((input.phone ?? (input.agreed ? null : person.phone)) !== person.phone) throw refuse('stale', 'Their number has changed. Reload to see it.');
-      if (!/^\+91[6-9]\d{9}$/.test(person.phone)) throw refuse('not_indian', 'SMS go to Indian mobile numbers only.');
+      if (!person.phone) throw conflict('no_phone', 'There is no phone number on this record.');
+      if ((input.phone ?? (input.agreed ? null : person.phone)) !== person.phone) throw conflict('stale', 'Their number has changed. Reload to see it.');
+      if (!/^\+91[6-9]\d{9}$/.test(person.phone)) throw conflict('not_indian', 'SMS go to Indian mobile numbers only.');
       const [t] = await tx.select(templateColumns).from(smsTemplates).where(eq(smsTemplates.id, input.templateId));
       if (!t) throw notFound('Text');
       if (t.blanks !== params.length || params.some((p) => !p)) throw invalid('Fill in every blank');
       const [consent] = await tx.select({ state: channelConsents.state }).from(channelConsents).where(and(eq(channelConsents.channel, 'sms'), eq(channelConsents.phone, person.phone)));
-      if (consent?.state === 'out') throw refuse('opted_out', 'They asked not to get SMS from you.');
+      if (consent?.state === 'out') throw conflict('opted_out', 'They asked not to get SMS from you.');
       if (t.kind === 'promotional' && !consent) {
-        if (!input.agreed) throw refuse('consent_needed', 'Advertising by SMS may only go to people who agreed to it.');
+        if (!input.agreed) throw conflict('consent_needed', 'Advertising by SMS may only go to people who agreed to it.');
         const [noted] = await tx.insert(channelConsents).values({ id: newId(), workspaceId: ctx.workspaceId, channel: 'sms', phone: person.phone, state: 'in', source: 'team', notedBy: ctx.userId }).onConflictDoNothing().returning({ id: channelConsents.id });
         if (noted) await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'consent.given', meta, { type: contact ? 'contact' : 'lead', id: recordId, diff: { fields: ['sms'] } });
       }
@@ -171,11 +173,11 @@ export class SmsService {
       try {
         paid = await tx.transaction((sp) => queueSms(sp, setup, { id: input.id, workspaceId: ctx.workspaceId, templateId: t.id, kind: t.kind, contactId: contact ? recordId : null, leadId: contact ? null : recordId, authorId: ctx.userId, phone, body: smsFill(t.body, params), params }));
       } catch (err) {
-        if (pgCode(err) === '23505') throw refuse('id_taken', 'This id is already used');
+        if (pgCode(err) === '23505') throw conflict('id_taken', 'This id is already used');
         throw err;
       }
-      if (paid === 'capped') throw refuse('wallet_capped', 'This month’s limit on the wallet is reached. An owner can raise it under Plan and billing.');
-      if (paid !== 'ok') throw refuse('wallet_empty', 'There is not enough in the wallet for this SMS. An owner can top it up under Plan and billing.');
+      if (paid === 'capped') throw conflict('wallet_capped', 'This month’s limit on the wallet is reached. An owner can raise it under Plan and billing.');
+      if (paid !== 'ok') throw conflict('wallet_empty', 'There is not enough in the wallet for this SMS. An owner can top it up under Plan and billing.');
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'sms.sent', meta, { type: contact ? 'contact' : 'lead', id: recordId });
       return { message: await this.one(tx, input.id), created: true };
     });
@@ -213,8 +215,5 @@ export class SmsService {
     return rows<Row>(await tx.execute(sql`select m.id, m.phone, m.body, m.parts, m.cost_paise, m.status, m.error, m.next_at, m.created_at, u.name as author,
         to_char(m.created_at at time zone 'UTC', 'YYYY-MM-DD HH24:MI:SS.US') || '+00' as at_text
       from sms_messages m left join users u on u.id = m.author_id where m.workspace_id = app_workspace_id() ${where} order by m.created_at desc, m.id desc limit ${limit}`));
-  }
-  private inTenant<T>(ctx: AuthContext, fn: (tx: Tx) => Promise<T>): Promise<T> {
-    return withTenant(this.db, { workspaceId: ctx.workspaceId, actorId: ctx.userId }, fn);
   }
 }
