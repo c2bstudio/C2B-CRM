@@ -24,8 +24,8 @@ const spend = async (reason: string, n: number, paise: number, ref = newId()) =>
 const age = async () => { await all("update credit_ledger set created_at = created_at - interval '1 hour'"); await all("update rebillings set usage_from = usage_from - interval '1 hour'"); };
 /** Makes its next day come round again, then bills it. */
 const bill = async (id = retainer) => {
-  // One invoice a day: the earlier ones move out of the way.
-  await all("update invoices i set retainer_day = i.retainer_day - r.next_n from retainers r where r.id = i.retainer_id and r.id = $1 and i.retainer_day = (now() at time zone 'UTC')::date", [id]);
+  // One invoice a day: shift all earlier ones back 10 days so month-end clamping (up to 3 days) never collides.
+  await all('update invoices set retainer_day = retainer_day - 10 where retainer_id = $1 and retainer_day is not null', [id]);
   await all("update retainers set starts_on = (now() at time zone 'UTC')::date - (next_n || ' months')::interval, next_on = ((((now() at time zone 'UTC')::date - (next_n || ' months')::interval)::date) + (next_n || ' months')::interval)::date where id = $1", [id]);
   const invoice = newId();
   await asJobRunner(db, (tx) => tx.execute(sql`select bill_next_retainer(${invoice})`));
