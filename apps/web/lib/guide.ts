@@ -140,7 +140,7 @@ export const TOPICS: Topic[] = [
     steps: [
       'A new account tries the Growth plan for 14 days. No card is needed.',
       'Choose a plan in Settings, Plan and billing, and pay by card, UPI or bank account.',
-      'A larger plan starts at once. A smaller one starts when the period you paid for is over.',
+      'A larger plan starts at once. A smaller one starts when the period you paid for is over (for UPI and bank mandates, cancel the current mandate first and pick the smaller plan once it ends).',
       'You can cancel in the same place at any time. You keep the plan until the end of the period.',
     ],
     questions: [

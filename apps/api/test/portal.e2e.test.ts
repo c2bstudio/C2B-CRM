@@ -385,7 +385,8 @@ it('asks for a code too once the client turned that on', async () => {
   expect((await Promise.all([signIn({ code: now }), signIn({ code: now })])).map((r) => r.statusCode).sort()).toEqual([200, 401]);
   // A reset link sets a password but does not sign in.
   const reset = await client('POST', '/link/use', '', { token: await invite(meera.id), password: PASSWORD });
-  expect([reset.statusCode, reset.json(), reset.cookies]).toEqual([200, { workspaceId: ws }, []]);
+  expect([reset.statusCode, reset.json()]).toEqual([200, { workspaceId: ws }]);
+  expect(reset.cookies).toMatchObject([{ name: 'portal_session', value: '', maxAge: 0, path: '/' }]);
 
   const clear = (token: string) => call('DELETE', `/v1/contacts/${meera.id}/portal/2fa`, undefined, token);
   expect([(await clear(viewer)).statusCode, (await clear(other)).statusCode, (await clear(owner)).statusCode, (await clear(owner)).statusCode]).toEqual([403, 404, 204, 204]);

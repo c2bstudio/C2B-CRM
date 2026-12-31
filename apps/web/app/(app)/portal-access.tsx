@@ -61,6 +61,7 @@ export function PortalAccessCard({ contactId, email, canWrite, onChange }: { con
   const clearMfa = () => act(async () => {
     if (!confirm('Turn off their two-factor sign-in? Do this only when you are sure it is them asking. Their password alone signs them in afterwards.')) return;
     await api(`${path}/2fa`, { method: 'DELETE' });
+    setRound((n) => n + 1);
     setAccess((a) => a && { ...a, mfa: false });
   });
   async function copy() {

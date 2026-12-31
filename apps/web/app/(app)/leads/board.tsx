@@ -135,7 +135,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
       setExpanded(true);
       setCols((c) => {
         if (!c) return c;
-        const shown = new Set(c.data[status].items.map((l) => l.id));
+        const shown = new Set(Object.values(c.data).flatMap((col) => col.items.map((l) => l.id)));
         return { ...c, data: { ...c.data, [status]: { items: [...c.data[status].items, ...p.items.filter((l) => !shown.has(l.id))], next: p.next } } };
       });
     } catch (err) {

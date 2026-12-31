@@ -93,6 +93,7 @@ export class PortalSignInController {
 
   private send(res: FastifyReply, s: PortalSession): PortalEntry {
     if (s.token) res.setCookie(PORTAL_COOKIE, s.token, { httpOnly: true, secure: !isLocal(this.config), sameSite: 'lax', path: '/', maxAge: 30 * 86_400 });
+    else res.clearCookie(PORTAL_COOKIE, { path: '/' });
     return { workspaceId: s.workspaceId };
   }
 }
