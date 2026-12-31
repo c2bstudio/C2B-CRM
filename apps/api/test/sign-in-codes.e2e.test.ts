@@ -124,7 +124,7 @@ it('turns off with a code, after which an old challenge is worth nothing', async
   const lost = both.filter((r) => r.statusCode >= 300);
   expect(won).toHaveLength(1);
   expect(lost).toHaveLength(1);
-  expect(lost[0]!.statusCode).toBe(409);
+  expect(lost[0]!.statusCode).toBe(401);
   const next = await signIn('chitra@codes.test');
   expect((await verify(next.challenge, won[0]!.json().recoveryCodes[0])).statusCode).toBe(200);
 });
