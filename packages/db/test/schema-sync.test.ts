@@ -71,15 +71,25 @@ it('declares every check in Drizzle with the same expression as the database', a
 
 it('has an index for every link between tables', async () => {
   const { pg } = await testDb();
-  // The index begins with the link's columns, in any order; it may leave out rows where one of them is empty.
-  const { rows } = await pg.query<{ fk: string }>(`
+  // The index begins with the link's columns, in any order; it may leave out rows where one of them is empty, and no others.
+  const bare = async () => (await pg.query<{ fk: string }>(`
     select k.conrelid::regclass || '.' || k.conname as fk from pg_constraint k
     where k.contype = 'f' and k.connamespace = 'public'::regnamespace and not exists (
       select from pg_index i where i.indrelid = k.conrelid
-        and (i.indpred is null or pg_get_expr(i.indpred, i.indrelid) ~ '^\\(\\w+ IS NOT NULL\\)$')
+        and (i.indpred is null or exists (select from pg_attribute a where a.attrelid = k.conrelid and a.attnum = any (k.conkey)
+          and pg_get_expr(i.indpred, i.indrelid) = format('(%I IS NOT NULL)', a.attname)))
+        and i.indnkeyatts >= cardinality(k.conkey) -- what an index only carries along cannot be searched by
         and (select array_agg(x order by x) from unnest((string_to_array(i.indkey::text, ' ')::int2[])[1:cardinality(k.conkey)]) x)
           = (select array_agg(x order by x) from unnest(k.conkey) x))
-    order by 1`);
+    order by 1`)).rows.map((r) => r.fk);
   // Only a payout's own entries: idx_partner_entries_payout finds them by the payout.
-  expect(rows.map((r) => r.fk)).toEqual(['partner_entries.fk_partner_entries_payout']);
+  const known = ['partner_entries.fk_partner_entries_payout'];
+  expect(await bare()).toEqual(known);
+  // Two that look like one and do not help.
+  await pg.exec(`create table zz_to (a int, b int, primary key (a, b));
+    create table zz_from (a int, b int, other int, constraint fk_zz foreign key (a, b) references zz_to (a, b));
+    create index on zz_from (a, b) where other is not null; create index on zz_from (a) include (b);`);
+  expect(await bare()).toEqual([...known, 'zz_from.fk_zz']);
+  await pg.exec('create index on zz_from (b, a) where a is not null');
+  expect(await bare()).toEqual(known);
 });

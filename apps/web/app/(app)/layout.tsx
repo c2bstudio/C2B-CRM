@@ -20,7 +20,7 @@ import { useInstall } from '@/lib/install';
 import { renewPush, turnOffPush } from '@/lib/push';
 import { OfflineBar } from './offline-bar';
 import { api, API_URL } from '@/lib/api';
-import { startEarly } from '@/lib/early';
+import { EARLY_SCRIPT, earlyAsk } from '@/lib/early';
 import { OWN_ORIGIN } from '@/lib/host-page';
 import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
@@ -29,7 +29,7 @@ import { SessionProvider, useSession } from '@/lib/session';
 import { noteSignedIn } from '@/lib/signed-in';
 import { ApplyBrand } from './apply-brand';
 import { ConfirmEmail, PlanNotice } from './notices';
-import { InlineScript } from '../inline-script';
+import { EarlyScript } from '../early-script';
 import { LoadingApp } from './loading-parts';
 import { dueText, taskHref } from '@/lib/tasks';
 import { LoadingLines } from './loading-parts';
@@ -108,13 +108,13 @@ const VISIBLE = SECTIONS
 
 const isActive = (path: string, href: string) => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
 
-const START = startEarly(API_URL, OWN_ORIGIN);
+const ASK = earlyAsk(API_URL, OWN_ORIGIN);
 
 /** Keyed by workspace: a switch noticed without a reload must not leave the last one's data on screen. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
   return (
     <>
-      <InlineScript html={START} />
+      <EarlyScript src={EARLY_SCRIPT} ask={ASK} />
       <SessionProvider waiting={<LoadingApp />}>{(me) => <Shell key={me.workspace.id} me={me}>{children}</Shell>}</SessionProvider>
     </>
   );
