@@ -62,11 +62,11 @@ export default function BusinessPage() {
 
   return (
     <div className="grid max-w-3xl gap-6">
-      <section className="flex flex-wrap items-center gap-4 rounded-xl border bg-card p-5">
-        <div aria-hidden className="grid size-16 shrink-0 place-items-center rounded-xl bg-brand text-2xl font-semibold text-brand-foreground">
+      <header className="flex flex-wrap items-center gap-4">
+        <div aria-hidden className="grid size-11 shrink-0 place-items-center rounded-md bg-brand text-lg font-semibold text-brand-foreground">
           {business.name[0]?.toUpperCase()}
         </div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <h1 className="truncate text-2xl font-semibold">{business.name}</h1>
           <p className="truncate text-sm text-muted-foreground">
             {[business.industry, place, business.website?.replace(/^https?:\/\//, '')].filter(Boolean).join(' · ') || 'Add your details so clients see who they work with.'}
@@ -76,7 +76,7 @@ export default function BusinessPage() {
           <Badge variant={business.gstin ? 'success' : 'outline'}>{business.gstin ? 'GST registered' : 'No GSTIN'}</Badge>
           <Badge variant="outline">{business.currency}</Badge>
         </div>
-      </section>
+      </header>
 
       {!canEdit && (
         <p className="rounded-lg border bg-muted/40 px-4 py-3 text-sm text-muted-foreground">

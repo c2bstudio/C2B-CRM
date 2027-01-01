@@ -105,7 +105,7 @@ export default function CustomFieldsPage() {
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Fields</CardTitle>
+          <CardTitle>Fields</CardTitle>
           <CardDescription>Archiving hides a field and keeps the values already saved. Restore it any time.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2">
@@ -205,7 +205,7 @@ function NewField({ entity, disabled, onMade }: { entity: CustomEntity; disabled
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><ListPlus className="size-4" aria-hidden /> Add a field</CardTitle>
+        <CardTitle className="flex items-center gap-2"><ListPlus className="size-4" aria-hidden /> Add a field</CardTitle>
       </CardHeader>
       <CardContent>
         <form method="post" onSubmit={submit} noValidate className="grid gap-4">

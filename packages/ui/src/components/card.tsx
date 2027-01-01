@@ -2,7 +2,7 @@ import * as React from 'react';
 import { cn } from '../utils';
 
 export function Card({ className, ...props }: React.ComponentProps<'div'>) {
-  return <div data-slot="card" className={cn('flex flex-col gap-4 rounded-lg border bg-card py-4 text-card-foreground has-[>[data-slot=card-header]:first-child]:pt-0 has-[>[data-slot=card-header]:only-child]:pb-0', className)} {...props} />;
+  return <div data-slot="card" className={cn('flex flex-col gap-4 rounded-lg border bg-card py-4 text-card-foreground has-[>[data-slot=card-header]:first-child]:pt-0 has-[>[data-slot=card-header]:only-child]:pb-0 has-[>form>[data-slot=card-header]:first-child]:pt-0 [&>form:has(>[data-slot=card-header])]:flex [&>form:has(>[data-slot=card-header])]:flex-col [&>form:has(>[data-slot=card-header])]:gap-4', className)} {...props} />;
 }
 export function CardHeader({ className, ...props }: React.ComponentProps<'div'>) {
   return <div data-slot="card-header" className={cn('grid gap-1 rounded-t-lg border-b bg-band px-4 py-3', className)} {...props} />;

@@ -140,9 +140,9 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
       : <LoadingBoard label="Loading the board…" />;
   }
   return (
-    <div className="grid min-w-0 gap-3">
+    <div className="grid min-w-0 gap-3 -mt-3">
       {(failed ?? error) && <Alert variant="destructive"><AlertTitle>{failed ?? error}</AlertTitle></Alert>}
-      <div className="flex min-h-8 flex-wrap items-center justify-between gap-2">
+      <div className="flex min-h-5 flex-wrap items-center justify-between gap-2">
         <p role="status" className="text-sm text-muted-foreground">{saving ? 'Saving…' : note}</p>
         {expanded && <Button size="sm" variant="outline" disabled={saving || loadingMore !== null} onClick={() => void load()}><RefreshCw /> Refresh board</Button>}
       </div>

@@ -133,7 +133,7 @@ function Keys({ onRevoked }: { onRevoked: () => void }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><KeyRound className="size-4" aria-hidden /> API keys</CardTitle>
+        <CardTitle className="flex items-center gap-2"><KeyRound className="size-4" aria-hidden /> API keys</CardTitle>
         <CardDescription>One for each tool. A key works as you, so it stops if you leave, and does only what you allow here.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-5">
@@ -191,7 +191,7 @@ function Assistant() {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><Bot className="size-4" aria-hidden /> Connect Claude</CardTitle>
+        <CardTitle className="flex items-center gap-2"><Bot className="size-4" aria-hidden /> Connect Claude</CardTitle>
         <CardDescription>Ask Claude about your leads, deals and invoices, or have it add and change them. It can do what its key allows. It cannot delete anything.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 text-sm">
@@ -233,7 +233,7 @@ function Webhooks({ revoked }: { revoked: number }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><WebhookIcon className="size-4" aria-hidden /> Webhooks</CardTitle>
+        <CardTitle className="flex items-center gap-2"><WebhookIcon className="size-4" aria-hidden /> Webhooks</CardTitle>
         <CardDescription>We call your address within seconds of something happening here, and keep trying for a day if it does not answer.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

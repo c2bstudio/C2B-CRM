@@ -77,7 +77,7 @@ export default function IntakePage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base"><KeyRound className="size-4" aria-hidden /> Keys</CardTitle>
+              <CardTitle className="flex items-center gap-2"><KeyRound className="size-4" aria-hidden /> Keys</CardTitle>
               <CardDescription>Each website or tool gets its own key, so one can be revoked without touching the others.</CardDescription>
             </CardHeader>
             <CardContent>
@@ -107,7 +107,7 @@ export default function IntakePage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="flex items-center gap-2 text-base"><PlugZap className="size-4" aria-hidden /> How to send leads</CardTitle>
+              <CardTitle className="flex items-center gap-2"><PlugZap className="size-4" aria-hidden /> How to send leads</CardTitle>
               <CardDescription>From your website&apos;s server, never from the browser: the key must stay secret.</CardDescription>
             </CardHeader>
             <CardContent className="grid gap-2 text-sm">
@@ -163,7 +163,7 @@ function NewKey({ disabled, onIssued }: { disabled: boolean; onIssued: (k: Intak
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Make a key</CardTitle>
+        <CardTitle>Make a key</CardTitle>
         <CardDescription>Name it after where it will be used, like “Website” or “Landing page”.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

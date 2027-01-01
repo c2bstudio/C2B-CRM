@@ -123,7 +123,7 @@ function LeadView({ id }: { id: string }) {
       {back}
       <header className="flex flex-wrap items-center gap-4">
         <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-md bg-brand/10 text-lg font-semibold text-brand-strong">{initials(lead.name)}</span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <h1 className="truncate text-2xl font-semibold">{lead.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">
             <StatusBadge status={lead.status} />
@@ -198,7 +198,7 @@ function LeadView({ id }: { id: string }) {
         <div className="grid content-start gap-6">
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">{converted ? 'Converted' : 'Convert to contact'}</CardTitle>
+              <CardTitle>{converted ? 'Converted' : 'Convert to contact'}</CardTitle>
               <CardDescription>
                 {converted
                   ? `On ${new Date(lead.convertedAt!).toLocaleDateString()}.`
@@ -221,14 +221,14 @@ function LeadView({ id }: { id: string }) {
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Tags</CardTitle></CardHeader>
             <CardContent>
               <TagPicker entity="lead" recordId={lead.id} value={tags?.id === lead.id ? tags.ids : lead.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: lead.id, ids })} />
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Added</dt><dd>{new Date(lead.createdAt).toLocaleDateString()}</dd></div>
@@ -240,7 +240,7 @@ function LeadView({ id }: { id: string }) {
           {canWrite && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Delete lead</CardTitle>
+                <CardTitle>Delete lead</CardTitle>
                 <CardDescription>Removes {lead.name} from this workspace. A contact made from it stays.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -289,7 +289,7 @@ function FormAnswers({ lead }: { lead: Lead }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">From the enquiry form</CardTitle>
+        <CardTitle>From the enquiry form</CardTitle>
         <CardDescription>What they sent. It stays as it arrived; edit the details above.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4 text-sm">

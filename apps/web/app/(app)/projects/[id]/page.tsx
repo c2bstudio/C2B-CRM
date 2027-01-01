@@ -155,7 +155,7 @@ function ProjectView({ id }: { id: string }) {
           {canWrite && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Delete project</CardTitle>
+                <CardTitle>Delete project</CardTitle>
                 <CardDescription>Removes it, its milestones and its files from this workspace.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -191,7 +191,7 @@ function Details({ project, canWrite, saving, write, onSaved }: {
 
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Details</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Details</CardTitle></CardHeader>
       <CardContent>
         <form method="post" onSubmit={submit} noValidate className="grid gap-4">
           <fieldset disabled={!canWrite || saving || busy} className="grid gap-4">

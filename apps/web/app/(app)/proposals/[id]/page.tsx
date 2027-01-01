@@ -248,7 +248,7 @@ function ProposalView({ id }: { id: string }) {
           <DocumentCard kind="proposals" id={quote.id} sentAt={quote.sentAt} template={quote.template} draft={quote.status === 'draft'} canWrite={canWrite}
             locked={writing} onBusy={(b) => { if (here.current) setSharing(b); }} onLook={(template) => { if (here.current) setQuote((q) => q && { ...q, template }); }} />
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 {when('Created', quote.createdAt)}
@@ -265,7 +265,7 @@ function ProposalView({ id }: { id: string }) {
           {canWrite && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Delete proposal</CardTitle>
+                <CardTitle>Delete proposal</CardTitle>
                 <CardDescription>Removes it from this workspace. Its number is not used again.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -377,7 +377,7 @@ function Notes({ quote, canWrite, locked, send, onDirty, onSaved }: {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Notes</CardTitle>
+        <CardTitle>Notes</CardTitle>
         <CardDescription>For your team: follow-ups, what the client said.</CardDescription>
       </CardHeader>
       <CardContent>

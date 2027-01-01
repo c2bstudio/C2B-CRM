@@ -192,7 +192,7 @@ export default function MembersPage() {
       {manage && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex items-center gap-2 text-base"><MailPlus className="size-4" aria-hidden /> Pending invitations</CardTitle>
+            <CardTitle className="flex items-center gap-2"><MailPlus className="size-4" aria-hidden /> Pending invitations</CardTitle>
             <CardDescription>{invites.length ? 'Links that have not been used yet. Revoke one to stop it working.' : 'No invitations waiting. Invite someone above.'}</CardDescription>
           </CardHeader>
           {invites.length > 0 && (
@@ -218,7 +218,7 @@ export default function MembersPage() {
       )}
 
       <Card>
-        <CardHeader><CardTitle className="text-base">What each role can do</CardTitle></CardHeader>
+        <CardHeader><CardTitle>What each role can do</CardTitle></CardHeader>
         <CardContent>
           <dl className="grid gap-3 text-sm sm:grid-cols-2">
             {(Object.keys(ROLE_HELP) as Role[]).map((r) => (

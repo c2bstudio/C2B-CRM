@@ -129,7 +129,7 @@ function GoogleSettings() {
       {account === null && features?.google && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Connect your Google account</CardTitle>
+            <CardTitle>Connect your Google account</CardTitle>
             <CardDescription>You choose the account on Google’s own page. Tick every box there.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-4">
@@ -146,7 +146,7 @@ function GoogleSettings() {
         <>
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Connected</CardTitle>
+              <CardTitle>Connected</CardTitle>
               <CardDescription className="break-all">{account.email}</CardDescription>
             </CardHeader>
             <CardContent className="flex flex-wrap gap-2">
@@ -155,7 +155,7 @@ function GoogleSettings() {
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Calendar</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Calendar</CardTitle></CardHeader>
             <CardContent className="grid gap-4">
               <ul className="grid list-disc gap-1 pl-5 text-sm">
                 <li>When you are busy in your main calendar, your booking pages do not offer that time. We only read when you are busy, not with what.</li>
@@ -169,7 +169,7 @@ function GoogleSettings() {
           </Card>
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Gmail in the inbox</CardTitle>
+              <CardTitle>Gmail in the inbox</CardTitle>
               {account.mail && !account.broken && <CardDescription>{account.reading ? 'Bringing in your recent mail…' : `Last looked ${new Date(account.mailAt!).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}`}</CardDescription>}
             </CardHeader>
             <CardContent className="grid gap-4">

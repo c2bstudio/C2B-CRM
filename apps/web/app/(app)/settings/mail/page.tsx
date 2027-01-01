@@ -62,7 +62,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
       {settings && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">An address for the workspace</CardTitle>
+            <CardTitle>An address for the workspace</CardTitle>
             <CardDescription>Forward mail such as info@ or hello@ to it, in the settings of your mail service. The whole team can answer; answers go out in your workspace’s name.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
@@ -79,7 +79,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
       {settings && canWrite && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Your own Gmail</CardTitle>
+            <CardTitle>Your own Gmail</CardTitle>
             <CardDescription>{settings.from.mine ? <>Connected: <span className="break-all">{settings.from.mine}</span></> : 'Your mail with contacts and leads comes in, and your answers go out from your own address.'}</CardDescription>
           </CardHeader>
           <CardContent><Button asChild variant="outline"><Link href="/settings/google">{settings.from.mine ? 'Change' : 'Connect Gmail'}</Link></Button></CardContent>
@@ -88,7 +88,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
       {replies && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">Saved answers</CardTitle>
+            <CardTitle>Saved answers</CardTitle>
             <CardDescription>For what you write often. Pick one while answering, then change what you need.</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-6">

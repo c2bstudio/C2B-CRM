@@ -49,11 +49,11 @@ export default function ProfilePage() {
 
   return (
     <div className="grid max-w-3xl gap-6">
-      <section className="flex flex-wrap items-center gap-4 rounded-xl border bg-card p-5">
-        <div aria-hidden className="grid size-16 shrink-0 place-items-center rounded-md bg-brand text-xl font-semibold text-brand-foreground">
+      <header className="flex flex-wrap items-center gap-4">
+        <div aria-hidden className="grid size-11 shrink-0 place-items-center rounded-md bg-brand text-lg font-semibold text-brand-foreground">
           {initials(profile.name)}
         </div>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <h1 className="truncate text-2xl font-semibold">{profile.name}</h1>
           <p className="truncate text-sm text-muted-foreground">
             {[profile.jobTitle, profile.email].filter(Boolean).join(' · ')}
@@ -63,7 +63,7 @@ export default function ProfilePage() {
           <Badge variant={profile.mfaEnabled ? 'success' : 'outline'}>{profile.mfaEnabled ? 'Two-factor on' : 'Two-factor off'}</Badge>
           <Badge variant="outline">Since {new Date(profile.createdAt).toLocaleDateString(undefined, { month: 'short', year: 'numeric' })}</Badge>
         </div>
-      </section>
+      </header>
 
       <DetailsCard profile={profile} onSaved={saved} />
       <PreferencesCard profile={profile} onSaved={saved} />

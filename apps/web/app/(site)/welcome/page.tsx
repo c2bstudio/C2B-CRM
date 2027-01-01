@@ -74,8 +74,8 @@ export default function WelcomePage() {
           <h1 className="max-w-3xl text-4xl leading-[1.05] font-bold tracking-tight text-balance sm:text-6xl">From first enquiry to paid invoice</h1>
           <p className="mt-5 max-w-xl text-lg leading-relaxed">The CRM for agencies and service businesses in India. Every message, proposal, contract, project and GST invoice of a client in one place.</p>
           <div className="mt-7 flex flex-wrap items-center gap-3">
-            <Button asChild size="lg"><Link href="/sign-up">Start free</Link></Button>
-            <Button asChild size="lg" variant="outline" className="border-transparent text-foreground"><Link href="/pricing">See prices</Link></Button>
+            <Button asChild size="lg" variant="outline" className="border-transparent text-foreground"><Link href="/sign-up">Start free</Link></Button>
+            <Button asChild size="lg" variant="outline" className="border-brand-foreground/60 bg-transparent text-brand-foreground hover:bg-brand-foreground/10 hover:text-brand-foreground"><Link href="/pricing">See prices</Link></Button>
           </div>
           <p className="mt-3 text-sm">14 days of the Growth plan, no card needed. Then a free plan for as long as you like.</p>
           <nav aria-label="One client, step by step" className="mt-14">

@@ -88,7 +88,7 @@ function KeysForm({ account, canManage, waiting, onSaving, onSaved }: { account:
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Razorpay keys{account && ` (${account.mode === 'live' ? 'live' : 'test mode, no real money moves'})`}</CardTitle>
+        <CardTitle>Razorpay keys{account && ` (${account.mode === 'live' ? 'live' : 'test mode, no real money moves'})`}</CardTitle>
         <CardDescription>In Razorpay: Account and settings, then API keys. The secret is stored encrypted and never shown again.</CardDescription>
       </CardHeader>
       <CardContent>
@@ -112,7 +112,7 @@ function WebhookCard({ account }: { account: PaymentAccount }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Hear about payments right away</CardTitle>
+        <CardTitle>Hear about payments right away</CardTitle>
         <CardDescription>In Razorpay: Account and settings, then Webhooks. Add one with this address and secret, and tick payment_link.paid, payment_link.cancelled, payment_link.expired and refund.processed. Both change when another Razorpay account is connected, or this one is connected again. Without it, a payment can take up to 12 hours to show, and refunds do not show.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

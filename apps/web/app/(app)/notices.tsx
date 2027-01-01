@@ -32,7 +32,7 @@ export function ConfirmEmail({ email }: { email: string }) {
     } catch (err) { setSaid(errorMessage(err)); } finally { setBusy(false); }
   }
   return (
-    <Alert variant="brand" className="mb-6">
+    <Alert variant="brand" className="mb-1">
       <MailCheck />
       <AlertTitle>Confirm your email</AlertTitle>
       <AlertDescription>
@@ -63,7 +63,7 @@ export function PlanNotice({ path }: { path: string }) {
   const days = plan.trialEndsAt ? Math.ceil((new Date(plan.trialEndsAt).getTime() - Date.now()) / DAY) : null;
   if (!full.length && (days === null || days > 5 || days < 1)) return null;
   return (
-    <Alert variant="brand" className="mb-6">
+    <Alert variant="brand" className="mb-1">
       <Gauge />
       <AlertTitle>{full.length ? `Your ${PLAN_NAME[plan.plan]} plan is full: ${full.map((k) => `${plan.used[k].toLocaleString('en-IN')} of ${plan.limits[k]!.toLocaleString('en-IN')} ${LIMIT_NAME[k].toLowerCase()}`).join(', ')}` : `Your ${PLAN_NAME[plan.plan]} trial ends ${days! <= 1 ? 'within a day' : `in ${days} days`}`}</AlertTitle>
       <AlertDescription>

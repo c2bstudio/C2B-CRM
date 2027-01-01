@@ -113,7 +113,7 @@ function Builder({ form, custom, canManage, onSaved }: { form: Form; custom: Cus
       {!form.archived && <PutOnSite what="form" name={form.name} link={`/f/${form.id}`} code={`data-form="${form.id}"`} />}
       <form onSubmit={save} noValidate className="grid gap-6">
         <Card>
-          <CardHeader><CardTitle className="text-base">Questions</CardTitle><CardDescription>Each answer is kept in the lead field it is for.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Questions</CardTitle><CardDescription>Each answer is kept in the lead field it is for.</CardDescription></CardHeader>
           <CardContent className="grid gap-3">
             <ol className="grid gap-3">
               {rows.map((r, n) => {
@@ -155,7 +155,7 @@ function Builder({ form, custom, canManage, onSaved }: { form: Form; custom: Cus
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Wording</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Wording</CardTitle></CardHeader>
           <CardContent className="grid gap-4">
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label="Form name" htmlFor="form-name"><Input id="form-name" value={name} maxLength={100} disabled={locked} onChange={(e) => change(setName)(e.target.value)} /></Field>

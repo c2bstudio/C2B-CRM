@@ -63,10 +63,10 @@ export default function SecurityPage() {
 
   return (
     <div className="grid max-w-2xl gap-6">
-      <div>
+      <header>
         <h1 className="text-2xl font-semibold">Security</h1>
         <p className="text-sm text-muted-foreground">Signed in as {me.user.email}.</p>
-      </div>
+      </header>
 
       {codes && (
         <Alert variant="brand">

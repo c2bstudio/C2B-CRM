@@ -222,7 +222,7 @@ function PlanPicker({ plans, mine, current, locked, hold, onChanged }: { plans: 
             <li key={p.key}>
               <Card className={`h-full ${now || (!at && picked === p.key) ? 'border-brand-strong' : ''}`}>
                 <CardHeader>
-                  <CardTitle className="flex items-center justify-between gap-2 text-base">{PLAN_NAME[p.key]}{!at && picked === p.key && <Badge variant="outline">You picked this</Badge>}</CardTitle>
+                  <CardTitle className="flex items-center justify-between gap-2">{PLAN_NAME[p.key]}{!at && picked === p.key && <Badge variant="outline">You picked this</Badge>}</CardTitle>
                   <CardDescription><span className="text-xl font-semibold text-foreground tabular-nums">{formatMoney(period === 'yearly' ? p.yearlyPaise : p.monthlyPaise, 'INR')}</span> a {period === 'yearly' ? 'year' : 'month'}</CardDescription>
                 </CardHeader>
                 <CardContent className="flex grow flex-col gap-4">
@@ -270,7 +270,7 @@ function WalletCard({ wallet, topUp, looked, locked, hold, onLook, onPaying, onC
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base"><WalletIcon className="size-4" aria-hidden /> Usage wallet</CardTitle>
+        <CardTitle className="flex items-center gap-2"><WalletIcon className="size-4" aria-hidden /> Usage wallet</CardTitle>
         <CardDescription>For what costs money each time, such as SMS and the assistant. It stops when the wallet is empty; you are never billed later.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-6">
@@ -324,7 +324,7 @@ function Ledger() {
   if (!items?.length && !error) return null;
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Wallet history</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Wallet history</CardTitle></CardHeader>
       <CardContent>
         <ul className="divide-y text-sm">
           {items?.map((l: LedgerLine) => (
@@ -344,7 +344,7 @@ function Charges() {
   const { items, foot } = useMore<BillingChargePage['items'][number]>('/v1/billing/charges');
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Invoices from us</CardTitle><CardDescription>Made out to your business as it is in Settings, Business.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Invoices from us</CardTitle><CardDescription>Made out to your business as it is in Settings, Business.</CardDescription></CardHeader>
       <CardContent>
         {items?.length === 0 && <p className="text-sm text-muted-foreground">Nothing paid yet.</p>}
         <ul className="divide-y text-sm">

@@ -48,7 +48,7 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-base">Conversations</CardTitle>
+        <CardTitle>Conversations</CardTitle>
         <div className="flex flex-wrap gap-2">
           {canSend && <Button size="sm" variant="outline" onClick={() => setWriting('email')}><Mail /> Write an email</Button>}
           {canWrite && consents && !moved && consents.whatsapp?.state !== 'out' && <Button size="sm" variant="outline" onClick={() => setWriting('whatsapp')}><MessageSquareText /> WhatsApp</Button>}

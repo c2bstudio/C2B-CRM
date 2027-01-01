@@ -165,7 +165,7 @@ function Made({ retainerId }: { retainerId: string }) {
   }, [retainerId]);
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Invoices made</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Invoices made</CardTitle></CardHeader>
       <CardContent className="text-sm">
         {page === null && <LoadingLines />}
         {page === 'failed' && <p role="alert" className="text-destructive">Could not load its invoices. Reload the page to try again.</p>}

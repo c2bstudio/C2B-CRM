@@ -188,18 +188,18 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
           <NotificationBell {...bell} className="ml-auto hidden md:inline-flex" />
           <Button ref={closeButton} variant="ghost" size="icon" className="ml-auto md:hidden" aria-label="Close menu" onClick={() => close()}><X /></Button>
         </div>
-        <nav className="flex-1 overflow-y-auto px-3 pb-3">
+        <nav className="flex-1 overflow-y-auto px-2 pb-2 [scrollbar-width:thin]">
           {VISIBLE.map((section, i) => (
-            <div key={section.label ?? i} className="mt-4 first:mt-1">
-              {section.label && <p className="mb-1 px-2.5 text-[13px] text-muted-foreground">{section.label}</p>}
-              <ul className="grid gap-0.5">
+            <div key={section.label ?? i} className="mt-3 first:mt-0">
+              {section.label && <p className="px-2.5 text-[13px] text-muted-foreground">{section.label}</p>}
+              <ul className="grid gap-px">
                 {section.items.map(({ href, label, icon: Icon }) => {
                   const active = isActive(path, href);
                   return (
                     <li key={href}>
                       <Link href={href} aria-current={active ? 'page' : undefined}
                         className={cn(
-                          'flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm hover:bg-accent md:min-h-8',
+                          'flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm hover:bg-accent md:min-h-7.5',
                           active && 'bg-brand font-semibold text-brand-foreground hover:bg-brand',
                         )}>
                         <Icon className="size-4" aria-hidden /> {label}
@@ -217,11 +217,10 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
 
       <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
         <div className="page">
-          {/^\/settings\/[^/]+$/.test(path) && <Link href="/settings" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> All settings</Link>}
           {me.confirmEmail && <ConfirmEmail email={me.user.email} />}
           <PlanNotice key={me.workspace.id} path={path} />
           {me.mfaSetupRequired && path !== '/settings/security' && (
-            <Alert variant="brand" className="mb-6">
+            <Alert variant="brand" className="mb-1">
               <ShieldAlert />
               <AlertTitle>{me.mfaPhone ? 'Switch to an authenticator app' : 'Turn on two-factor sign-in'}</AlertTitle>
               <AlertDescription>
@@ -230,6 +229,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
               </AlertDescription>
             </Alert>
           )}
+          {/^\/settings\/[^/]+$/.test(path) && <Link href="/settings" className="mt-3 mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> All settings</Link>}
           {children}
         </div>
       </main>

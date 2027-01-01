@@ -167,7 +167,7 @@ function Editor({ segment, lists, onClose, onSaved }: { segment: Segment; lists:
 
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">{isNew ? 'New segment' : `Edit ${segment.name}`}</CardTitle></CardHeader>
+      <CardHeader><CardTitle>{isNew ? 'New segment' : `Edit ${segment.name}`}</CardTitle></CardHeader>
       <CardContent>
         <form onSubmit={(e) => void save(e)} noValidate className="grid gap-4">
           <div className="grid gap-4 sm:grid-cols-2">

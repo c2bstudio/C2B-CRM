@@ -72,7 +72,7 @@ export function PortalAccessCard({ contactId, email, canWrite, onChange }: { con
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Client portal</CardTitle>
+        <CardTitle>Client portal</CardTitle>
         <CardDescription>
           {access === undefined ? 'Checking…' : !access ? 'They can sign in to follow projects, answer proposals and see invoices.' : !access.active ? 'Their access has ended.'
             : !access.ready ? 'Invited. Waiting for them to choose a password.' : access.lastSignInAt ? `Last signed in ${when(access.lastSignInAt)}.` : 'They have access.'}
@@ -118,7 +118,7 @@ export function ClientAnswers({ kind, id, about, onShown }: { kind: 'projects' |
   if (!items.length && !error) return null;
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Client answers</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Client answers</CardTitle></CardHeader>
       <CardContent>
         {error ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => setTries((n) => n + 1)}>Try again</Button></div> : (
           <ul className="grid gap-3 text-sm">

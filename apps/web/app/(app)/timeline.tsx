@@ -139,7 +139,7 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-base">Timeline</CardTitle>
+        <CardTitle>Timeline</CardTitle>
         <NativeSelect aria-label="Show" value={filter} onChange={(e) => setFilter(e.target.value)} className="h-8 w-auto">
           {FILTERS.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
         </NativeSelect>

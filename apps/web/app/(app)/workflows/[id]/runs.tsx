@@ -62,7 +62,7 @@ export function Runs({ workflowId, canManage }: { workflowId: string; canManage:
   return (
     <Card>
       <CardHeader className="flex items-center justify-between gap-2">
-        <CardTitle className="text-base">History</CardTitle>
+        <CardTitle>History</CardTitle>
         <Button size="sm" variant="outline" disabled={busy} onClick={() => void load()}><RefreshCw /> Refresh</Button>
       </CardHeader>
       <CardContent className="grid gap-3 text-sm">

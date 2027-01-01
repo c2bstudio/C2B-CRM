@@ -12,7 +12,7 @@ export const metadata: Metadata = { title: 'Settings' };
 type Item = [page: string, label: string, what: string, icon: ComponentType<LucideProps>];
 const GROUPS: [string, Item[]][] = [
   ['You and your business', [
-    ['profile', 'Profile', 'Your name, phone and picture', UserRound],
+    ['profile', 'Profile', 'Your name, job title and phone', UserRound],
     ['security', 'Security', 'Password, passkeys and two-factor sign-in', ShieldCheck],
     ['business', 'Business', 'Legal name, address and GST', Briefcase],
     ['members', 'Team', 'Who can sign in, and what they may do', Users],

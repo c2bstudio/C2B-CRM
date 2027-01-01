@@ -92,7 +92,7 @@ export function DocumentCard({ kind, id, sentAt, draft, template, canWrite, lock
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Print and share</CardTitle>
+        <CardTitle>Print and share</CardTitle>
         <CardDescription>{draft ? (kind === 'invoices' ? 'Issue it to share it with the client.' : 'Mark it as sent to share it with the client.') : 'A link opens it without signing in, until it ends.'}</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-3">

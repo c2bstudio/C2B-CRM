@@ -157,7 +157,7 @@ function SignInSafety({ userId, on, onChanged }: { userId: string; on: boolean; 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">Two-factor sign-in <Badge variant={on ? 'success' : 'outline'}>{on ? 'On' : 'Off'}</Badge></CardTitle>
+        <CardTitle className="flex items-center gap-2">Two-factor sign-in <Badge variant={on ? 'success' : 'outline'}>{on ? 'On' : 'Off'}</Badge></CardTitle>
         <CardDescription>{on ? 'Signing in asks for a code from your authenticator app after your password.' : 'Also ask for a code from an authenticator app on your phone when you sign in.'}</CardDescription>
       </CardHeader>
       <CardContent className="grid justify-items-start gap-3">

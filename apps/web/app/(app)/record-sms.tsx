@@ -79,7 +79,7 @@ export function RecordSms({ entity, recordId, name, phone, canWrite }: { entity:
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-base">SMS</CardTitle>
+        <CardTitle>SMS</CardTitle>
         {ready && sms?.state !== 'out' && <Button size="sm" variant="outline" onClick={() => setWriting(true)}><Smartphone /> Send an SMS</Button>}
       </CardHeader>
       <CardContent className="grid gap-3">

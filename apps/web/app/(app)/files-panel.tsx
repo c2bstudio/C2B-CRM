@@ -131,7 +131,7 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
   return (
     <Card>
       <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
-        <CardTitle className="text-base">{entity === 'expense' ? 'Receipts' : 'Files'}</CardTitle>
+        <CardTitle>{entity === 'expense' ? 'Receipts' : 'Files'}</CardTitle>
         {canWrite && (
           <>
             <input ref={input} type="file" multiple accept={ACCEPT} className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void add(e)} />

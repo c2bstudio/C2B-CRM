@@ -151,7 +151,7 @@ function Builder({ page, lists, canManage, onSaved }: { page: LandingPage; lists
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Blocks</CardTitle><CardDescription>What visitors read, from top to bottom.</CardDescription></CardHeader>
+            <CardHeader><CardTitle>Blocks</CardTitle><CardDescription>What visitors read, from top to bottom.</CardDescription></CardHeader>
             <CardContent className="grid gap-3">
               <ol className="grid gap-3">
                 {rows.map(({ key, b }, n) => {
@@ -183,7 +183,7 @@ function Builder({ page, lists, canManage, onSaved }: { page: LandingPage; lists
           </Card>
         </div>
         <Card>
-          <CardHeader><CardTitle className="text-base">Preview</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Preview</CardTitle></CardHeader>
           <CardContent>{rows.length ? <Blocks blocks={rows.map((r) => r.b)} preview /> : <p className="text-sm text-muted-foreground">Add a block to start.</p>}</CardContent>
         </Card>
       </div>

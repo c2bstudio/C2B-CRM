@@ -73,7 +73,7 @@ function WidgetForm({ widget, canManage, onSaved }: { widget: ChatWidget | null;
   }
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">The chat</CardTitle></CardHeader>
+      <CardHeader><CardTitle>The chat</CardTitle></CardHeader>
       <CardContent>
         <form method="post" noValidate onSubmit={save} className="grid gap-4">
           <Field label="Greeting" htmlFor="chat-greeting"><Textarea id="chat-greeting" rows={2} maxLength={300} value={greeting} disabled={off} onChange={(e) => setGreeting(e.target.value)} /></Field>
@@ -102,7 +102,7 @@ function PutOnSite({ id }: { id: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Put it on your website</CardTitle>
+        <CardTitle>Put it on your website</CardTitle>
         <CardDescription>Paste the code before the end of every page. A site with a strict content policy must allow {origin} for scripts and frames.</CardDescription>
       </CardHeader>
       <CardContent className="flex items-end gap-2">
