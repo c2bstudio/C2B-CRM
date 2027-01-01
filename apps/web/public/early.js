@@ -11,6 +11,8 @@
     var base = given.own && location.origin !== given.own ? '/api' : given.api;
     var got = {};
     window.c2bEarly = { at: Date.now(), last: last, got: got };
+    // Another tab signed in or out: also when the same person is back by now, nothing asked before counts.
+    addEventListener('storage', function (e) { if (e.key === given.lastShown || e.key === null) delete window.c2bEarly; });
     var ask = function (path, ws, person) {
       var res = fetch(base + path, { credentials: 'include', headers: ws ? { 'x-workspace-id': ws, 'x-user-id': person } : {} })
         .then(function (r) { return r.ok ? r : null; }, function () { return null; });

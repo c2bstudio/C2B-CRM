@@ -34,7 +34,7 @@ const RECORDS: Record<string, string> = {
 const FRESH = 10_000;
 
 /** The script that asks, public/early.js. Another number when it changes: browsers keep it for a day. */
-export const EARLY_SCRIPT = '/early.js?v=1';
+export const EARLY_SCRIPT = '/early.js?v=2';
 /** What it needs to know, as the text of an attribute. */
 export const earlyAsk = (api: string, own: string | null) => JSON.stringify({ api, own, signedIn: SIGNED_IN, lastShown: LAST_SHOWN, lists: LISTS, records: RECORDS });
 
@@ -46,7 +46,9 @@ export function takeEarly(path: string, ws: string | null, person: string | null
   delete early.got[path];
   // Another tab signed out, or someone else in, since.
   if (lastShown() !== early.last) return null;
-  return hit.ws === ws && hit.person === person && Date.now() - early.at < FRESH ? hit.res : null;
+  if (hit.ws !== ws || hit.person !== person || Date.now() - early.at >= FRESH) return null;
+  // Looked at again when it arrives: the session can change while it is on its way.
+  return hit.res.then((res) => (window.c2bEarly === early && lastShown() === early.last ? res : null));
 }
 
 /** After any change, signing in and out included, what was asked before it may no longer be true. */

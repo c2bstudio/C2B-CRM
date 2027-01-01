@@ -65,8 +65,9 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
   /** Bumped by every fresh load: an older answer never replaces a newer list. */
   const gen = useRef(0);
 
+  /** The note being edited, while it is one of the rows: one that is not there is not looked for. */
   const edited = useRef<string | null>(null);
-  useEffect(() => { edited.current = editing?.id ?? null; }, [editing]);
+  useEffect(() => { edited.current = editing && items?.some((i) => i.id === editing.id) ? editing.id : null; }, [editing, items]);
   const load = useCallback(async (after: string | null, keep = false) => {
     const my = after ? gen.current : ++gen.current;
     if (!after && !keep) setItems(null);
