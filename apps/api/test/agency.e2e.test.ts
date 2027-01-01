@@ -151,7 +151,11 @@ it('hands a workspace over once the client owns it', async () => {
   await mine('admin');
   expect((await release(clientId)).statusCode).toBe(403);
   await mine('owner');
-  expect((await release(clientId, owner, [worksId])).statusCode).toBe(204);
+  const both = await Promise.all([release(clientId, owner, [worksId]), release(clientId, owner, [worksId])]);
+  expect(both.filter((r) => r.statusCode === 204)).toHaveLength(1);
+  expect(both.filter((r) => r.statusCode !== 204)).toHaveLength(1);
+  // Repeating a completed handover changes nothing and refuses cleanly.
+  expect((await release(clientId, owner, [worksId])).statusCode).toBeGreaterThanOrEqual(400);
   // Whoever the agency invited stays only when it was said they are the client's.
   expect([(await call('GET', '/v1/auth/me', undefined, works)).statusCode, (await call('GET', '/v1/auth/me', undefined, helps)).statusCode]).toEqual([200, 401]);
   expect((await go(id)).statusCode).toBe(403);
@@ -165,7 +169,10 @@ it('hands a workspace over once the client owns it', async () => {
     const no = await edit({ active: true, expectedRevision: off!.revision, ...half });
     expect([no.statusCode, no.json().error.code]).toEqual([409, 'handed_over']);
   }
-  const ready = (await edit({ url: off!.url, newSecret: true, expectedRevision: off!.revision })).json() as IssuedWebhook;
+  // Partial reconfiguration without active: true keeps handedOver true until both url and secret are replaced.
+  const halfUrl = (await edit({ url: off!.url, expectedRevision: off!.revision })).json() as Webhook;
+  expect(halfUrl).toMatchObject({ active: false, handedOver: true });
+  const ready = (await edit({ url: off!.url, newSecret: true, expectedRevision: halfUrl.revision })).json() as IssuedWebhook;
   expect(ready).toMatchObject({ active: false, handedOver: false });
   expect(ready.secret).not.toBe(hook.secret);
   expect((await pg.query('select old_secret_version from webhooks where id = $1', [hook.id])).rows).toEqual([{ old_secret_version: null }]);

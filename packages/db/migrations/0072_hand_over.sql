@@ -106,8 +106,16 @@ alter table intake_keys add column by_agency boolean not null default false, add
 -- The log has every key since the first: it is written with the key, and nobody can delete from it.
 update intake_keys k set made_by = coalesce(k.created_by, (select l.actor_id from audit_logs l
   where l.workspace_id = k.workspace_id and l.entity_id = k.id and l.action = 'intake_key.created' order by l.created_at limit 1));
-update intake_keys k set by_agency = true where exists (select from workspaces w join agency_members a on a.agency_id = w.agency_id
-  where w.id = k.workspace_id and a.user_id = k.made_by);
+update intake_keys k set by_agency = true
+where exists (
+  select from workspaces w
+  where w.id = k.workspace_id
+    and (
+      exists (select from agency_members a where a.agency_id = w.agency_id and a.user_id = k.made_by)
+      or exists (select from audit_logs l where l.action = 'agency.person_added' and l.entity_id = k.made_by
+        and l.workspace_id in (select x.id from workspaces x where x.agency_id = w.agency_id))
+    )
+);
 create index idx_intake_keys_ws_maker on intake_keys (workspace_id, made_by) where not by_agency;
 create function intake_key_by_agency() returns trigger
   language plpgsql volatile security definer
