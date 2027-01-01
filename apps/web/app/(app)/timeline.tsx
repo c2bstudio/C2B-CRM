@@ -113,7 +113,7 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
     try {
       await work();
       after();
-      await latest.current(null);
+      await latest.current(null, true);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -129,6 +129,9 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
     pendingId.current = id;
     void write(() => api<Note>('/v1/notes', { method: 'POST', body: { id, entity, recordId, kind, body: text } }), () => { pendingId.current = null; setBody(''); });
   }
+
+  /** What was typed into a note that is not in the list any more. */
+  const stray = editing && items && !loading && !items.some((i) => i.id === editing.id) ? editing : null;
 
   const name = (id: string | null) => (id ? members.find((m) => m.userId === id)?.name ?? 'A former member' : 'The system');
 
@@ -157,6 +160,17 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
         )}
 
         {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+        {stray && (
+          <div role="status" className="grid gap-2 rounded-md border p-3 text-sm">
+            <p>The note you were editing is not in this list now: it was deleted, or the filter hides it. This is what you typed:</p>
+            <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words text-muted-foreground">{stray.body}</p>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" disabled={busy || body.trim() !== ''} onClick={() => { setBody(stray.body); pendingId.current = null; setEditing(null); }}>Move to a new note</Button>
+              <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Discard</Button>
+            </div>
+            {body.trim() !== '' && <p className="text-muted-foreground">Add or clear the note above first to move this one there.</p>}
+          </div>
+        )}
         {items === null && !error && <LoadingLines label="Loading the timeline…" />}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">{filter ? 'Nothing of this kind yet.' : 'Nothing has happened here yet.'}</p>}
 

@@ -93,7 +93,7 @@ const person = [
   { key: 'email', label: 'Email', type: 'string' },
   { key: 'phone', label: 'Phone', type: 'string', helpText: 'With the country code, like +91 98000 00000.' },
 ];
-const UNIQUE = { key: 'unique', label: 'Unique value', type: 'string', helpText: 'Optional. Pick something from the trigger that is different every time, like its ID. When Zapier replays a run, nothing is added twice. Left empty, a replay adds it again.' };
+const UNIQUE = { key: 'unique', label: 'Unique value', type: 'string', helpText: 'Optional. Pick something from the trigger that is different every time, like its ID. When Zapier replays a run, nothing is added twice. Two steps that add the same kind of record each need their own, like ID-1 and ID-2. Left empty, a replay adds it again.' };
 const create = (key, noun, path, inputFields, sample, body = filled) => ({
   key, noun, display: { label: `Create ${noun}`, description: `Adds a ${noun.toLowerCase()}.` },
   operation: {
