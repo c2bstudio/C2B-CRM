@@ -19,6 +19,7 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const rows = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[]));
 
 let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 type Seed = Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let a: Seed;
 let b: Seed;
@@ -47,7 +48,7 @@ const addContact = (ws: string, actor: string, values: Partial<typeof contacts.$
 };
 
 beforeAll(async () => {
-  ({ db } = await testDb());
+  ({ db, pg } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   viewerA = await join(a.workspaceId, a.ownerId, 'viewer');
@@ -68,8 +69,8 @@ describe('roles', () => {
     expect(changed).toHaveLength(1);
     expect(await as(a.workspaceId, viewerA, (tx) => tx.select().from(quotes).where(eq(quotes.id, quote)))).toHaveLength(1);
     await expectDbError(addQuote(a.workspaceId, viewerA), /row-level security/);
-    expect(await as(a.workspaceId, memberA, (tx) => tx.delete(quotes).where(eq(quotes.id, quote)).returning({ id: quotes.id }))).toHaveLength(0);
-    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(quotes).where(eq(quotes.id, quote)).returning({ id: quotes.id }))).toHaveLength(1);
+    await expectDbError(as(a.workspaceId, memberA, (tx) => tx.delete(quotes).where(eq(quotes.id, quote)).returning({ id: quotes.id })), /permission denied/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(quotes).where(eq(quotes.id, quote)).returning({ id: quotes.id })), /permission denied/);
   });
 
   it('hides quotes from other workspaces and keeps contacts inside one', async () => {
@@ -99,7 +100,7 @@ describe('values', () => {
   it('clears the contact when it is removed, and keeps the quote', async () => {
     const contact = await addContact(a.workspaceId, a.ownerId);
     const quote = await addQuote(a.workspaceId, a.ownerId, { contactId: contact });
-    await as(a.workspaceId, a.ownerId, (tx) => tx.delete(contacts).where(eq(contacts.id, contact)));
+    await pg.query('delete from contacts where id = $1', [contact]);
     const [q] = await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(quotes).where(eq(quotes.id, quote)));
     expect(q).toMatchObject({ contactId: null });
   });

@@ -11,6 +11,7 @@ import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 // removed member's notes stay without an author, and no other workspace sees them.
 
 let db: Db;
+let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let b: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let memberA: string;
@@ -29,7 +30,7 @@ async function expectDbError(work: Promise<unknown>, pattern: RegExp): Promise<v
 }
 
 beforeAll(async () => {
-  ({ db } = await testDb());
+  ({ db, pg } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   memberA = newId();
@@ -108,7 +109,7 @@ describe('notes', () => {
       await tx.insert(auditLogs).values(audit(a.workspaceId, a.ownerId, 'contact', c, 'contact.created'));
     });
     await as(a.workspaceId, a.ownerId, (tx) => tx.insert(notes).values(note(a.workspaceId, a.ownerId, c)));
-    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(contacts).where(eq(contacts.id, c)).returning())).toHaveLength(1);
+    await pg.query('delete from contacts where id = $1', [c]);
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(notes).where(eq(notes.contactId, c)))).toHaveLength(0);
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(activities).where(eq(activities.contactId, c)))).toHaveLength(0);
   });
