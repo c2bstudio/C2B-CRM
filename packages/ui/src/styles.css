@@ -13,6 +13,7 @@
   --popover-foreground: #10172a;
   --primary: #1d3fbb;             /* the same as --brand: lib/brand.ts sets both for an agency */
   --primary-foreground: #ffffff;
+  --primary-hover: #1937a4;       /* solid, and further from the text on it */
   --secondary: #e8ecf4;
   --secondary-foreground: #10172a;
   --muted: #f2f4f8;               /* the menu, quiet blocks */
@@ -45,6 +46,7 @@
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);

@@ -55,7 +55,7 @@ export function LoadingApp() {
   return (
     <div className="min-h-dvh md:grid md:grid-cols-[13.5rem_1fr]">
       <div aria-hidden className="flex h-14 items-center gap-3 border-b bg-card px-4 md:hidden"><Skeleton className="size-6" /><Skeleton className="h-4 w-32" /></div>
-      <div aria-hidden className="hidden h-dvh content-start gap-3 border-r bg-muted p-4 md:grid"><Skeleton className="mb-4 h-8 w-40" />{some(10).map((i) => <Skeleton key={i} className="h-5 w-32" />)}</div>
+      <div aria-hidden className="hidden h-dvh content-start gap-3 border-r bg-muted p-4 md:grid"><Skeleton className="mb-4 h-8 w-40 bg-border" />{some(10).map((i) => <Skeleton key={i} className="h-5 w-32 bg-border" />)}</div>
       <main className="min-w-0 p-4 md:p-5"><LoadingPage /></main>
     </div>
   );

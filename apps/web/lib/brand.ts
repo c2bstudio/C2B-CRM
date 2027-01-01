@@ -24,8 +24,14 @@ export function textOn(color: string): string {
   return contrast(color, best) >= 4.5 ? best : '#000000'; // for the greys in between only black can be read
 }
 
+/** The colour under the pointer: an eighth further from the text on it, so that stays readable. */
+export function hoverOf(color: string): string {
+  const to = textOn(color) === '#ffffff' ? 0 : 255;
+  return `#${[1, 3, 5].map((at) => { const c = parseInt(color.slice(at, at + 2), 16); return Math.round(c + (to - c) / 8).toString(16).padStart(2, '0'); }).join('')}`;
+}
+
 /** The colours of packages/ui/src/styles.css that follow the brand. */
 export function brandVars(color: string | null): CSSProperties {
   if (!color) return {};
-  return { '--primary': color, '--primary-foreground': textOn(color), '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
+  return { '--primary': color, '--primary-foreground': textOn(color), '--primary-hover': hoverOf(color), '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
 }

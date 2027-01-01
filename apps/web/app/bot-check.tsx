@@ -27,8 +27,8 @@ function load(): Promise<Turnstile> {
   return loading;
 }
 
-/** The usual check is at least 300px wide; the compact one fits a small phone and is 140px high. */
-const narrow = (el: HTMLElement | null) => !!el && el.clientWidth < 300;
+/** The usual check is at least 300px wide; the compact one fits a small phone and is 140px high. The frame's height below goes by the same width. */
+const narrow = (el: HTMLElement) => el.clientWidth < 300;
 
 /** Gives `onToken` a proof that counts once; '' when it runs out. `onFailed` says whether it cannot give one. Mount it anew (a new key) after a failed send. */
 export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => void; onFailed?: (failed: boolean) => void }) {
@@ -40,8 +40,17 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
   const [failed, setFailed] = useState(false);
   const [silent, setSilent] = useState(false);
   useEffect(() => { tellFailed.current?.(failed); }, [failed]);
+  // Not known before the first look at the page; a turned phone can change it, and the check is then made anew.
+  const [small, setSmall] = useState<boolean>();
   useEffect(() => {
-    if (!SITE_KEY || AT_CUSTOM_HOST) return;
+    const el = box.current;
+    if (!SITE_KEY || AT_CUSTOM_HOST || !el) return;
+    const look = new ResizeObserver(() => { if (el.clientWidth) setSmall(narrow(el)); });
+    look.observe(el);
+    return () => look.disconnect();
+  }, []);
+  useEffect(() => {
+    if (!SITE_KEY || AT_CUSTOM_HOST || small === undefined) return;
     let live = true;
     let id: string | undefined;
     let there: Turnstile | undefined;
@@ -53,19 +62,19 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
       there = t;
       setFailed(false);
       id = t.render(box.current, {
-        sitekey: SITE_KEY, theme: 'light', size: narrow(box.current) ? 'compact' : 'flexible', 'response-field': false,
+        sitekey: SITE_KEY, theme: 'light', size: small ? 'compact' : 'flexible', 'response-field': false,
         callback: (token: string) => { if (live) { setFailed(false); tell.current(token); } },
         'expired-callback': () => { if (live) tell.current(''); },
         'error-callback': () => { if (live) { tell.current(''); setFailed(true); } },
       });
     }, () => { if (live) setFailed(true); });
     return () => { live = false; clearTimeout(late); if (id) there?.remove(id); };
-  }, []);
+  }, [small]);
   // Set after the first render, which has to match what the server made.
-  const [framed, setFramed] = useState<'h-20' | 'h-36'>();
+  const [framed, setFramed] = useState(false);
   useEffect(() => {
     if (!SITE_KEY || !AT_CUSTOM_HOST) return;
-    setFramed(narrow(box.current) ? 'h-36' : 'h-20');
+    setFramed(true);
     tell.current('');
     // A frame that does not load says nothing at all.
     const late = setTimeout(() => { setFailed(true); setSilent(true); }, 15_000);
@@ -82,9 +91,9 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
   }, []);
   if (!SITE_KEY) return null;
   const sorry = <p role="alert" className="text-sm text-destructive">The check that you are a person did not load. Turn off ad blockers for this page, then reload it.</p>;
-  if (framed) return <><iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className={`${framed} w-full`} />{silent && sorry}</>;
+  if (framed) return <div className="@container min-w-0"><iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className="h-20 w-full @max-[300px]:h-36" />{silent && sorry}</div>;
   return (
-    <div>
+    <div className="min-w-0">{/* else the wide check holds the box open when the page gets narrower */}
       <div ref={box} />
       {failed && sorry}
     </div>
