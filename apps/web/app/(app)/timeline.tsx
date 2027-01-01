@@ -64,23 +64,25 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
   /** Bumped by every fresh load: an older answer never replaces a newer list. */
   const gen = useRef(0);
 
-  const shown = useRef(items);
-  useEffect(() => { shown.current = items; }, [items]);
+  const edited = useRef<string | null>(null);
+  useEffect(() => { edited.current = editing?.id ?? null; }, [editing]);
   const load = useCallback(async (after: string | null, keep = false) => {
     const my = after ? gen.current : ++gen.current;
     if (!after && !keep) setItems(null);
     setLoading(true);
     setError(null);
     try {
-      const q = new URLSearchParams({ entity, id: recordId, ...(filter && { kinds: filter }), ...(after && { cursor: after }) });
-      const page = await api<TimelinePage>(`/v1/timeline?${q}`);
+      const read = (from: string | null) => api<TimelinePage>(`/v1/timeline?${new URLSearchParams({ entity, id: recordId, ...(filter && { kinds: filter }), ...(from && { cursor: from }) })}`);
+      let page = await read(after);
+      const found = page.items;
+      // A note half written further down stays in view: read on until it is there, or is gone.
+      while (keep && gen.current === my && page.nextCursor && edited.current && !found.some((i) => i.id === edited.current)) {
+        page = await read(page.nextCursor);
+        found.push(...page.items);
+      }
       if (gen.current !== my) return;
-      // A refresh keeps the older pages that join on, as a note may be half written in one of them.
-      const had = shown.current ?? [];
-      const joins = keep ? had.findIndex((i) => i.id === page.items.at(-1)?.id) : -1;
-      const older = joins >= 0 ? had.slice(joins + 1) : [];
-      setItems(after ? [...had, ...page.items] : [...page.items, ...older]);
-      if (!older.length) setCursor(page.nextCursor);
+      setItems((cur) => (after ? [...(cur ?? []), ...found] : found));
+      setCursor(page.nextCursor);
     } catch (err) {
       if (gen.current === my) setError(errorMessage(err));
     } finally {
