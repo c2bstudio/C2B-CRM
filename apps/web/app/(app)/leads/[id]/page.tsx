@@ -15,14 +15,10 @@ import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { LeadForm } from '../lead-form';
 import { forgetTags, TagPicker } from '../../tags';
-import { Timeline } from '../../timeline';
 import { StatusBadge } from '../status';
-import { FilesPanel } from '../../files-panel';
-import { RecordAi } from '../../record-ai';
-import { RecordMail } from '../../record-mail';
-import { RecordSms } from '../../record-sms';
 import { CHANNEL, firstMessage, FollowUpButton } from '../../follow-up';
-import { TaskPanel } from '../../task-list';
+import { FilesPanel, RecordAi, RecordMail, RecordSms, TaskPanel, Timeline } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function LeadPage() {
   const { id } = useParams<{ id: string }>();
@@ -117,7 +113,7 @@ function LeadView({ id }: { id: string }) {
     );
   }
   if (!lead) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const owner = lead.ownerId ? members.find((m) => m.userId === lead.ownerId)?.name : null;

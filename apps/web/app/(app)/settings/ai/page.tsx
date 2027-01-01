@@ -12,6 +12,7 @@ import { api } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 /** Settings › Assistant: on or off, and how much of it a month. */
 export default function AiSettingsPage() {
@@ -44,7 +45,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
         <p className="text-sm text-muted-foreground">Drafts answers in the inbox, sums up conversations and records, and suggests lead scores.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button></div>}
-      {!settings && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!settings && !error && <LoadingLines />}
       {settings && !settings.on && <Alert><AlertTitle>The assistant is not set up on this server yet.</AlertTitle></Alert>}
       {settings?.on && (
         <>

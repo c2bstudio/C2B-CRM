@@ -15,6 +15,7 @@ import { useSession } from '@/lib/session';
 import { ComposeDialog, useMailSettings, type Draft } from './compose';
 import { nameOf } from './names';
 import { Thread } from './thread';
+import { LoadingRows } from '../loading-parts';
 
 const VIEWS: Record<ConversationStatus | 'all', string> = { open: 'Open', pending: 'Pending', snoozed: 'Snoozed', closed: 'Closed', all: 'All' };
 const WHO = { all: 'Everyone’s', me: 'Mine', nobody: 'Nobody’s yet', mentions: 'I am mentioned' } as const;
@@ -114,7 +115,7 @@ function Inbox() {
             <NativeSelect aria-label="Whose" value={who} onChange={(e) => setWho(e.target.value as typeof who)}>{Object.entries(WHO).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</NativeSelect>
           </div>
           {error && <div role="alert" className="grid gap-2 p-4 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button></div>}
-          {!items && !error && <p className="p-6 text-center text-sm text-muted-foreground">Loading…</p>}
+          {!items && !error && <LoadingRows />}
           {items?.length === 0 && (
             <div className="grid justify-items-center gap-2 p-8 text-center text-sm text-muted-foreground">
               <MessagesSquare className="size-7 text-brand-strong" aria-hidden />

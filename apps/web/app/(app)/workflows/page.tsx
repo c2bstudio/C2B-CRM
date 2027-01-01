@@ -10,6 +10,7 @@ import { useSession } from '@/lib/session';
 import { usePages } from '@/lib/list';
 import { LiveBadge } from './live-badge';
 import { TRIGGER } from './words';
+import { LoadingRows } from '../loading-parts';
 
 export default function WorkflowsPage() {
   const { me } = useSession();
@@ -36,7 +37,7 @@ function Workflows({ canManage }: { canManage: boolean }) {
         </Alert>
       )}
       <Card className="gap-0 py-0">
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading workflows…</p>}
+        {items === null && !error && <LoadingRows label="Loading workflows…" />}
         {items?.length === 0 && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
             <WorkflowIcon className="size-8 text-brand-strong" aria-hidden />

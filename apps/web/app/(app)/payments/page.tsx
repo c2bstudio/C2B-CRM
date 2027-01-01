@@ -16,6 +16,7 @@ import { useSession } from '@/lib/session';
 import { usePages } from '@/lib/list';
 import { day } from '../projects/status';
 import { METHOD, paidBy } from '../payment-card';
+import { LoadingRows } from '../loading-parts';
 
 export default function PaymentsPage() {
   const { me } = useSession();
@@ -55,7 +56,7 @@ function Payments() {
             ))}
           </ul>
         )}
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading payments…</p>}
+        {items === null && !error && <LoadingRows label="Loading payments…" />}
         {items?.length === 0 && (query
           ? <p className="p-8 text-center text-sm text-muted-foreground">No payments match.</p>
           : (

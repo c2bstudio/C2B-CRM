@@ -23,6 +23,7 @@ import { STATUS_LABEL, StatusBadge } from './status';
 import { checkFilter, CustomFilter, useCustomFields, type CustomFilterValue } from '../custom-fields';
 import { ExportButton } from '../export-button';
 import { BulkTagBar, TagChips, TagFilter, useTags } from '../tags';
+import { LoadingRows } from '../loading-parts';
 
 export default function LeadsPage() {
   const { me } = useSession();
@@ -173,7 +174,7 @@ function Leads() {
             }} />
         )}
 
-        {view === 'list' && items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading leads…</p>}
+        {view === 'list' && items === null && !error && <LoadingRows label="Loading leads…" />}
 
         {view === 'list' && items?.length === 0 && (
           filtered

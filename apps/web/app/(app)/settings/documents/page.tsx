@@ -15,6 +15,7 @@ import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { DocumentView } from '../../../document-view';
 import { TEMPLATE_NAME } from '../../document-card';
+import { LoadingLines } from '../../loading-parts';
 
 const ABOUT: Record<DocumentTemplate, string> = {
   classic: 'Plain lines, easy to read.', modern: 'A band of your colour at the top.', minimal: 'Hardly any lines, plenty of space.',
@@ -53,7 +54,7 @@ function Documents({ canManage }: { canManage: boolean }) {
         <p className="text-sm text-muted-foreground">How your proposals and invoices look, and what they always say.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button></div>}
-      {!data && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {!data && !error && <LoadingLines />}
       {data && <Editor key={version} {...data} canManage={canManage} reload={() => void load()} onSaved={(settings) => { gen.current++; setData((d) => d && { ...d, settings }); }} />}
     </div>
   );

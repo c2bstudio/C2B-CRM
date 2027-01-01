@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { History, MessageSquareText, PhoneCall, Pencil, Trash2 } from 'lucide-react';
 import type { CustomEntity, Member, Note, NoteKind, TimelineItem, TimelinePage } from '@c2b/schemas';
-import { Alert, AlertTitle } from '@c2b/ui/alert';
+import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { NativeSelect } from '@c2b/ui/native-select';
@@ -11,6 +11,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from './loading-parts';
 
 const FILTERS: [string, string][] = [['', 'Everything'], ['note', 'Notes'], ['call', 'Calls'], ['change', 'Changes']];
 const NOUN: Record<string, string> = { contact: 'contact', company: 'company', lead: 'lead', quote: 'quote', contract: 'contract', invoice: 'invoice', project: 'project' };
@@ -64,8 +65,9 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
   /** Bumped by every fresh load: an older answer never replaces a newer list. */
   const gen = useRef(0);
 
+  /** The note being edited, while it is one of the rows: one that is not there is not looked for. */
   const edited = useRef<string | null>(null);
-  useEffect(() => { edited.current = editing?.id ?? null; }, [editing]);
+  useEffect(() => { edited.current = editing && items?.some((i) => i.id === editing.id) ? editing.id : null; }, [editing, items]);
   const load = useCallback(async (after: string | null, keep = false) => {
     const my = after ? gen.current : ++gen.current;
     if (!after && !keep) setItems(null);
@@ -112,7 +114,7 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
     try {
       await work();
       after();
-      await latest.current(null);
+      await latest.current(null, true);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -128,6 +130,9 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
     pendingId.current = id;
     void write(() => api<Note>('/v1/notes', { method: 'POST', body: { id, entity, recordId, kind, body: text } }), () => { pendingId.current = null; setBody(''); });
   }
+
+  /** What was typed into a note that is not in the list any more. */
+  const stray = editing && items && !loading && !items.some((i) => i.id === editing.id) ? editing : null;
 
   const name = (id: string | null) => (id ? members.find((m) => m.userId === id)?.name ?? 'A former member' : 'The system');
 
@@ -156,7 +161,21 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
         )}
 
         {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
-        {items === null && !error && <p className="text-sm text-muted-foreground">Loading the timeline…</p>}
+        {stray && (
+          <Alert role="status">
+            <AlertTitle>The note you were editing is not in this list now</AlertTitle>
+            <AlertDescription className="grid gap-2">
+              <p>{cursor ? 'It may be further down (Show older), hidden by the filter, or deleted.' : filter ? 'It is hidden by the filter, or deleted.' : 'It was deleted.'} This is what you typed:</p>
+              <p className="max-h-40 overflow-y-auto whitespace-pre-wrap break-words">{stray.body}</p>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" size="sm" disabled={busy || body.trim() !== ''} onClick={() => { setBody(stray.body); pendingId.current = null; setEditing(null); }}>Move to a new note</Button>
+                <Button type="button" size="sm" variant="ghost" disabled={busy} onClick={() => setEditing(null)}>Discard</Button>
+              </div>
+              {body.trim() !== '' && <p>Add or clear the note above first to move this one there.</p>}
+            </AlertDescription>
+          </Alert>
+        )}
+        {items === null && !error && <LoadingLines label="Loading the timeline…" />}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">{filter ? 'Nothing of this kind yet.' : 'Nothing has happened here yet.'}</p>}
 
         {items && items.length > 0 && (
@@ -181,7 +200,11 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
                       <form className="grid gap-2" onSubmit={(e) => {
                         e.preventDefault();
                         const text = editing.body.trim();
-                        if (text) void write(() => api(`/v1/notes/${item.id}`, { method: 'PATCH', body: { body: text } }), () => setEditing(null));
+                        if (text) void write(() => api(`/v1/notes/${item.id}`, { method: 'PATCH', body: { body: text } }), () => {
+                          // Also right when the list cannot be read again just now.
+                          setItems((cur) => cur?.map((i) => (i.id === item.id ? { ...i, body: text, edited: true } : i)) ?? cur);
+                          setEditing(null);
+                        });
                       }}>
                         <label htmlFor={`edit-${item.id}`} className="sr-only">Edit note</label>
                         <Textarea id={`edit-${item.id}`} value={editing.body} onChange={(e) => setEditing({ id: item.id, body: e.target.value })} maxLength={10000} rows={3} disabled={busy} />
@@ -197,7 +220,7 @@ export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: {
                           <Pencil className="size-3.5" aria-hidden /> Edit
                         </Button>
                         <Button size="sm" variant="ghost" className="h-7 px-2" disabled={busy}
-                          onClick={() => { if (confirm('Delete this for everyone? You cannot undo this.')) void write(() => api(`/v1/notes/${item.id}`, { method: 'DELETE' }), () => {}); }}>
+                          onClick={() => { if (confirm('Delete this for everyone? You cannot undo this.')) void write(() => api(`/v1/notes/${item.id}`, { method: 'DELETE' }), () => setItems((cur) => cur?.filter((i) => i.id !== item.id) ?? cur)); }}>
                           <Trash2 className="size-3.5" aria-hidden /> Delete
                         </Button>
                       </div>

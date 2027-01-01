@@ -9,6 +9,7 @@ import { api, ApiFailure } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from './loading-parts';
 
 export const ACCEPT = Object.keys(FILE_TYPES).map((e) => `.${e}`).join(',');
 export const BLOCKED = {
@@ -81,7 +82,7 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
     let live = true;
     let timer: ReturnType<typeof setTimeout>;
     // Four seconds after the last answer, so a slow one is not overtaken by the next question.
-    const next = () => { timer = setTimeout(() => void load().then(() => { if (live) next(); }), 4000); };
+    const next = () => { timer = setTimeout(() => void (document.visibilityState === 'visible' ? load() : Promise.resolve()).then(() => { if (live) next(); }), 4000); };
     next();
     return () => { live = false; clearTimeout(timer); };
   }, [checking, load]);
@@ -142,7 +143,7 @@ function Panel({ entity, recordId, canWrite, clientId = null, waiting = false, o
         <p role="status" className="text-sm break-words text-muted-foreground empty:hidden">{sending && `Sending ${sending}…`}</p>
         {error && <p role="alert" className="text-sm break-words whitespace-pre-line text-destructive">{error}</p>}
         {loadError && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{loadError}<Button type="button" size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}
-        {!shown ? !loadError && <p className="text-sm text-muted-foreground">Loading…</p> : !shown.length ? !sending && <p className="text-sm text-muted-foreground">{canWrite ? 'Nothing here yet. PDF, Word, Excel, images and more, up to 25 MB each.' : 'Nothing here yet.'}</p> : (
+        {!shown ? !loadError && <LoadingLines /> : !shown.length ? !sending && <p className="text-sm text-muted-foreground">{canWrite ? 'Nothing here yet. PDF, Word, Excel, images and more, up to 25 MB each.' : 'Nothing here yet.'}</p> : (
           <ul className="divide-y rounded-lg border">
             {shown.map((f) => (
               <li key={f.id} className="flex flex-wrap items-center justify-between gap-2 p-3">

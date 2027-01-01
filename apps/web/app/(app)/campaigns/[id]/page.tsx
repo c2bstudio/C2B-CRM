@@ -15,6 +15,7 @@ import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { about, CHANNEL, PAUSED, people, SKIP, StatusBadge } from '../words';
 import { Editor } from './editor';
+import { LoadingRecord } from '../../loading-parts';
 
 const back = <Link href="/campaigns" className="inline-flex w-fit items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> Campaigns</Link>;
 
@@ -73,7 +74,7 @@ function Existing({ id, canManage }: { id: string; canManage: boolean }) {
       <div className="grid gap-4">
         {back}
         {error ? <Alert variant="destructive"><AlertTitle>{error.gone ? 'This campaign was not found. It may have been deleted.' : error.text}</AlertTitle>{!error.gone && <Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button>}</Alert>
-          : <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+          : <LoadingRecord />}
       </div>
     );
   }

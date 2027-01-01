@@ -13,6 +13,7 @@ import { toLogo } from '@/lib/logo';
 import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { DomainCard } from '../domain-card';
+import { LoadingLines } from '../loading-parts';
 
 const NEEDS_PLAN = 'This comes with the Agency plan. Change your plan under Plan and billing.';
 
@@ -37,7 +38,7 @@ export function AgencyBranding() {
 
   if (!data) {
     return error ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>
-      : <p role="status" className="text-sm text-muted-foreground">Loading your brand…</p>;
+      : <LoadingLines label="Loading your brand…" />;
   }
   const off = (on: boolean) => (!data.allowed ? NEEDS_PLAN : !on ? 'This is not set up on this server yet.' : null);
   return (

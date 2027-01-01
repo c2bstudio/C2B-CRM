@@ -18,6 +18,7 @@ import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { SmsList } from '../../record-sms';
+import { LoadingLines } from '../../loading-parts';
 
 const KIND = { service: 'About something they asked for', promotional: 'Advertising' };
 
@@ -65,7 +66,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
         <p className="text-sm text-muted-foreground">To Indian mobile numbers, with texts that are registered on DLT.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{!settings && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
-      {!settings && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!settings && !error && <LoadingLines />}
       {settings && !settings.on && <Alert><AlertTitle>SMS is not set up on this server yet.</AlertTitle></Alert>}
       {settings && (settings.on || sender) && (
         <Card>

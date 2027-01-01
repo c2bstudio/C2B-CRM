@@ -13,6 +13,8 @@ import { ComposeDialog, useMailSettings } from './inbox/compose';
 import { TemplateDialog } from './inbox/template-dialog';
 import { MOVED, useConsents } from './record-consents';
 
+import { LoadingLines } from './loading-parts';
+
 const SAID = { team: 'your team noted it', person: 'they said so', provider: 'WhatsApp told us' };
 
 const hasNumber = async () => ((await api<WhatsappSettings>('/v1/whatsapp')).account ? true : null);
@@ -65,7 +67,7 @@ export function RecordMail({ entity, recordId, name, email, phone, canWrite }: {
           </div>
         )}
         {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}
-        {!page ? !error && <p className="text-sm text-muted-foreground">Loading…</p> : page.items.length === 0 ? <p className="text-sm text-muted-foreground">Nothing here yet.</p> : (
+        {!page ? !error && <LoadingLines /> : page.items.length === 0 ? <p className="text-sm text-muted-foreground">Nothing here yet.</p> : (
           <ul className="divide-y rounded-lg border">
             {page.items.map((c) => (
               <li key={c.id}>

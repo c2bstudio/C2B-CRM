@@ -11,6 +11,7 @@ import { NativeSelect } from '@c2b/ui/native-select';
 import { api } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../loading-parts';
 
 /** Sends an approved WhatsApp template. `askConsent`: nothing says yet that this person wants messages. */
 export function TemplateDialog({ to, name, phone, askConsent, onClose, onSent }: { to: SendWhatsappInput['to']; name: string; phone?: string; askConsent: boolean; onClose: () => void; onSent: (c: Conversation) => void }) {
@@ -44,7 +45,7 @@ export function TemplateDialog({ to, name, phone, askConsent, onClose, onSent }:
           <DialogDescription>A template Meta approved. Once they answer, you can write freely for 24 hours.</DialogDescription>
         </DialogHeader>
         {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}
-        {!templates && !failed && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {!templates && !failed && <LoadingLines />}
         {templates?.length === 0 && <p className="text-sm">There is no approved template yet. <Link href="/settings/whatsapp" className="underline">Go to the templates</Link></p>}
         {templates && templates.length > 0 && (
           <form onSubmit={submit} noValidate className="grid gap-4">

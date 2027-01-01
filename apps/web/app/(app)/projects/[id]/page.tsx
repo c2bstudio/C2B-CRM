@@ -22,9 +22,9 @@ import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from '../status';
-import { FilesPanel } from '../../files-panel';
-import { TaskPanel } from '../../task-list';
 import { ClientAnswers } from '../../portal-access';
+import { FilesPanel, TaskPanel } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function ProjectPage() {
   const { id } = useParams<{ id: string }>();
@@ -127,7 +127,7 @@ function ProjectView({ id }: { id: string }) {
     );
   }
   if (!project) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   return (

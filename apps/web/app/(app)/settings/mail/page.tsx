@@ -15,6 +15,7 @@ import { useFeatures } from '@/lib/features';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../../loading-parts';
 
 /** Settings › Inbox email: where mail comes in, and answers the team keeps. */
 export default function MailSettingsPage() {
@@ -57,7 +58,7 @@ function Page({ canManage, canWrite }: { canManage: boolean; canWrite: boolean }
         <p className="text-sm text-muted-foreground">Read and answer email next to your website chats. Everyone in the workspace reads the inbox.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}{!settings && <Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Try again</Button>}</div>}
-      {!settings && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {!settings && !error && <LoadingLines />}
       {settings && (
         <Card>
           <CardHeader>

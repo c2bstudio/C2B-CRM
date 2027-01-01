@@ -111,7 +111,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
     setNext(null);
   }
   function choose(o: Option | null) {
-    onChange(o?.id ?? '');
+    if ((o?.id ?? '') !== value) onChange(o?.id ?? '');
     setName(o?.name ?? null);
     close();
   }
@@ -153,6 +153,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
           placeholder={value ? `Search for another ${k.noun}` : `${emptyLabel} — search ${k.plural}`}
           onFocus={() => setOpen(true)}
           onChange={(e) => {
+            e.stopPropagation(); // searching changes nothing in the form around it
             setQuery(e.target.value);
             setOpen(true);
             // The matches shown were for the old text: never pick one of them with Enter.

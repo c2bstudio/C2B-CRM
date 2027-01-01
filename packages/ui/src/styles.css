@@ -62,6 +62,10 @@
   --color-ring: var(--ring);
 }
 
+/* A wait too short to notice shows nothing. */
+@keyframes skeleton-in { from { opacity: 0; } }
+.skeleton-late { animation: skeleton-in 0.15s ease-out 0.2s backwards; }
+
 @layer base {
   * { border-color: var(--color-border); }
   body { background: var(--color-background); color: var(--color-foreground); }

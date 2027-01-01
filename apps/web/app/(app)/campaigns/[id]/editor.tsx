@@ -17,6 +17,7 @@ import { api } from '@/lib/api';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 import { CHANNEL } from '../words';
+import { LoadingLines } from '../../loading-parts';
 
 type Channel = CampaignStep['channel'];
 interface Lists { segments: Segment[]; whatsapp: WhatsappTemplate[]; sms: SmsTemplate[]; features: Features }
@@ -69,7 +70,7 @@ export function Editor({ campaign: c, locked = false, onBusy, onDirty, onSaved }
 
   if (!lists) {
     return failed ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{failed}<Button size="sm" variant="outline" onClick={() => setAgain((n) => n + 1)}>Try again</Button></div>
-      : <p role="status" className="text-sm text-muted-foreground">Loading…</p>;
+      : <LoadingLines />;
   }
   return (
     <form onSubmit={save} noValidate>

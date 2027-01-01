@@ -25,8 +25,9 @@ import { isBlank, ItemRows, ItemsTable, rowsToItems, startRows, type Row } from 
 import { DraftItems } from '../draft-items';
 import { StatusBadge } from '../status';
 import { DocumentCard } from '../../document-card';
-import { TaskPanel } from '../../task-list';
 import { ClientAnswers } from '../../portal-access';
+import { TaskPanel } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function ProposalPage() {
   const { id } = useParams<{ id: string }>();
@@ -191,7 +192,7 @@ function ProposalView({ id }: { id: string }) {
     );
   }
   if (!quote) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const writing = moving || saving || deleting || sharing; // one at a time, so a late answer never covers a newer one

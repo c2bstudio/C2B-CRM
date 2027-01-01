@@ -15,6 +15,7 @@ import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ClientBilling } from './billing';
 import { AgencyBranding } from './brand';
+import { LoadingLines } from '../loading-parts';
 
 const count = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 const holds = (s: StarterResult) => [s.pipelines && count(s.pipelines, 'pipeline'), s.fields && count(s.fields, 'field'), s.tags && count(s.tags, 'tag'), s.workflows && count(s.workflows, 'workflow')].filter(Boolean).join(', ');
@@ -102,7 +103,7 @@ export default function AgencyPage() {
       <div className="grid grid-cols-1 gap-6">
         {header}
         {error ? <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => { setError(null); void load(); }}>Try again</Button></div>
-          : <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+          : <LoadingLines />}
       </div>
     );
   }

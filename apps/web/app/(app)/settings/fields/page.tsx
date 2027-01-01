@@ -18,6 +18,7 @@ import { errorMessage, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { forgetCustomFields } from '../../custom-fields';
+import { LoadingLines } from '../../loading-parts';
 
 const ENTITIES: { value: CustomEntity; label: string }[] = [
   { value: 'contact', label: 'Contacts' }, { value: 'company', label: 'Companies' }, { value: 'lead', label: 'Leads' },
@@ -108,7 +109,7 @@ export default function CustomFieldsPage() {
           <CardDescription>Archiving hides a field and keeps the values already saved. Restore it any time.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-2">
-          {fields === null ? <p className="text-sm text-muted-foreground">Loading…</p>
+          {fields === null ? <LoadingLines />
             : !live.length ? <p className="text-sm text-muted-foreground">No fields yet.</p>
             : live.map((f, i) => (
               <FieldRow key={f.id} field={f} manage={manage} disabled={busy}
