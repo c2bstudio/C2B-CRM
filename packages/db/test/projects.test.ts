@@ -19,7 +19,6 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const rows = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[]));
 
 let db: Db;
-let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 type Seed = Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let a: Seed;
 let b: Seed;
@@ -48,7 +47,7 @@ const addContact = (ws: string, actor: string, values: Partial<typeof contacts.$
 };
 
 beforeAll(async () => {
-  ({ db, pg } = await testDb());
+  ({ db } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   viewerA = await join(a.workspaceId, a.ownerId, 'viewer');
@@ -72,7 +71,7 @@ describe('roles', () => {
     await expectDbError(addProject(a.workspaceId, viewerA), /row-level security/);
     await expectDbError(addMilestone(a.workspaceId, viewerA, project), /row-level security/);
     expect(await as(a.workspaceId, memberA, (tx) => tx.delete(milestones).where(eq(milestones.id, milestone)).returning({ id: milestones.id }))).toHaveLength(1);
-    await expectDbError(as(a.workspaceId, memberA, (tx) => tx.delete(projects).where(eq(projects.id, project)).returning({ id: projects.id })), /permission denied/);
+    expect(await as(a.workspaceId, memberA, (tx) => tx.delete(projects).where(eq(projects.id, project)).returning({ id: projects.id }))).toHaveLength(0);
   });
 });
 
@@ -88,8 +87,8 @@ describe('links stay inside one workspace', () => {
     const contact = await addContact(a.workspaceId, a.ownerId);
     const project = await addProject(a.workspaceId, a.ownerId, { contactId: contact });
     const milestone = await addMilestone(a.workspaceId, a.ownerId, project);
-    await expectDbError(pg.query('delete from contacts where id = $1', [contact]), /fk_projects_contact/);
-    await pg.query('delete from projects where id = $1', [project]);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(contacts).where(eq(contacts.id, contact))), /fk_projects_contact/);
+    await as(a.workspaceId, a.ownerId, (tx) => tx.delete(projects).where(eq(projects.id, project)));
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(milestones).where(eq(milestones.id, milestone)))).toHaveLength(0);
   });
 });

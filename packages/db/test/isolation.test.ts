@@ -56,8 +56,8 @@ describe('workspace isolation', () => {
   it('cannot update or delete another workspace row', async () => {
     await withTenant(db, asB(), async (tx) => {
       await tx.update(contacts).set({ name: 'Hacked' }).where(eq(contacts.id, contactA));
+      await tx.delete(contacts).where(eq(contacts.id, contactA));
     });
-    await expectDbError(withTenant(db, asB(), (tx) => tx.delete(contacts).where(eq(contacts.id, contactA))), /permission denied/);
     const rows = await withTenant(db, asA(), (tx) =>
       tx.select().from(contacts).where(eq(contacts.id, contactA)),
     );

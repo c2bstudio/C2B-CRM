@@ -19,7 +19,6 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const rows = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[]));
 
 let db: Db;
-let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 type Seed = Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let a: Seed;
 let b: Seed;
@@ -51,7 +50,7 @@ const item = { description: 'Design', qty: 1, unitPaise: 10000, taxRateBp: 1800 
 let contactA: string;
 
 beforeAll(async () => {
-  ({ db, pg } = await testDb());
+  ({ db } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   viewerA = await join(a.workspaceId, a.ownerId, 'viewer');
@@ -84,8 +83,8 @@ describe('roles', () => {
     expect(await set(inv, { title: 'Brand refresh' }, memberA)).toHaveLength(1);
     expect(await as(a.workspaceId, viewerA, (tx) => tx.select().from(invoices).where(eq(invoices.id, inv)))).toHaveLength(1);
     await expectDbError(addInvoice(a.workspaceId, viewerA), /row-level security/);
-    await expectDbError(as(a.workspaceId, memberA, (tx) => tx.delete(invoices).where(eq(invoices.id, inv)).returning({ id: invoices.id })), /permission denied/);
-    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(invoices).where(eq(invoices.id, inv)).returning({ id: invoices.id })), /permission denied/);
+    expect(await as(a.workspaceId, memberA, (tx) => tx.delete(invoices).where(eq(invoices.id, inv)).returning({ id: invoices.id }))).toHaveLength(0);
+    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(invoices).where(eq(invoices.id, inv)).returning({ id: invoices.id }))).toHaveLength(1);
   });
 
   it('hides invoices from other workspaces and keeps links inside one', async () => {
@@ -148,7 +147,7 @@ describe('numbers and steps', () => {
 
   it('never deletes an issued invoice, outright or softly', async () => {
     const inv = await issued();
-    await expectDbError(pg.query('delete from invoices where id = $1', [inv]), /cannot be deleted/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(invoices).where(eq(invoices.id, inv))), /cannot be deleted/);
     await expectDbError(set(inv, { deletedAt: new Date() }), /cannot be changed|ck_invoices_deleted/);
     const draft = await addInvoice(a.workspaceId, a.ownerId);
     expect(await set(draft, { deletedAt: new Date() })).toHaveLength(1);
@@ -164,7 +163,7 @@ describe('links', () => {
     await set(inv, { status: 'void', voidedAt: new Date() });
     const again = await addInvoice(a.workspaceId, a.ownerId, { quoteId: quote });
     // Removing the quote outright clears the link, even on the void one, and keeps both invoices.
-    await pg.query('delete from quotes where id = $1', [quote]);
+    await as(a.workspaceId, a.ownerId, (tx) => tx.delete(quotes).where(eq(quotes.id, quote)));
     const left = await as(a.workspaceId, a.ownerId, (tx) =>
       tx.select({ id: invoices.id, quoteId: invoices.quoteId }).from(invoices).where(inArray(invoices.id, [inv, again])));
     expect(left).toHaveLength(2);
@@ -174,6 +173,6 @@ describe('links', () => {
   it('keeps the client: a contact with invoices cannot be removed outright', async () => {
     const contact = await addContact(a.workspaceId, a.ownerId);
     await addInvoice(a.workspaceId, a.ownerId, { contactId: contact });
-    await expectDbError(pg.query('delete from contacts where id = $1', [contact]), /fk_invoices_contact/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(contacts).where(eq(contacts.id, contact))), /fk_invoices_contact/);
   });
 });

@@ -11,7 +11,6 @@ import { seedWorkspaceWithOwner, testDb } from './helpers.js';
 // go with either side, and no other workspace sees or uses them.
 
 let db: Db;
-let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 let a: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let b: Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let memberA: string;
@@ -27,7 +26,7 @@ async function expectDbError(work: Promise<unknown>, pattern: RegExp): Promise<v
 }
 
 beforeAll(async () => {
-  ({ db, pg } = await testDb());
+  ({ db } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   memberA = newId();
@@ -70,7 +69,7 @@ describe('tags', () => {
       await tx.insert(leads).values(l);
       await tx.insert(leadTags).values({ workspaceId: a.workspaceId, recordId: l.id, tagId: t.id });
     });
-    await pg.query('delete from leads where id = $1', [l.id]);
+    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(leads).where(eq(leads.id, l.id)).returning())).toHaveLength(1);
     expect(await as(a.workspaceId, a.ownerId, (tx) => tx.select().from(leadTags).where(eq(leadTags.tagId, t.id)))).toHaveLength(0);
   });
 

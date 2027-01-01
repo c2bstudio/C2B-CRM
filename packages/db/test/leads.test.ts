@@ -19,7 +19,6 @@ const sha = (s: string) => createHash('sha256').update(s).digest('hex');
 const rows = <T>(r: unknown): T[] => ((r as { rows?: T[] }).rows ?? (r as T[]));
 
 let db: Db;
-let pg: Awaited<ReturnType<typeof testDb>>['pg'];
 type Seed = Awaited<ReturnType<typeof seedWorkspaceWithOwner>>;
 let a: Seed;
 let b: Seed;
@@ -48,7 +47,7 @@ const addContact = (ws: string, actor: string, values: Partial<typeof contacts.$
 };
 
 beforeAll(async () => {
-  ({ db, pg } = await testDb());
+  ({ db } = await testDb());
   a = await seedWorkspaceWithOwner(db, 'Alpha');
   b = await seedWorkspaceWithOwner(db, 'Beta');
   viewerA = await join(a.workspaceId, a.ownerId, 'viewer');
@@ -74,10 +73,10 @@ describe('roles', () => {
     expect(byViewer).toHaveLength(0);
   });
 
-  it('lets nobody delete outright, only mark as deleted', async () => {
+  it('lets only owners and admins delete outright', async () => {
     const lead = await addLead(a.workspaceId, a.ownerId);
-    await expectDbError(as(a.workspaceId, memberA, (tx) => tx.delete(leads).where(eq(leads.id, lead)).returning({ id: leads.id })), /permission denied/);
-    await expectDbError(as(a.workspaceId, a.ownerId, (tx) => tx.delete(leads).where(eq(leads.id, lead)).returning({ id: leads.id })), /permission denied/);
+    expect(await as(a.workspaceId, memberA, (tx) => tx.delete(leads).where(eq(leads.id, lead)).returning({ id: leads.id }))).toHaveLength(0);
+    expect(await as(a.workspaceId, a.ownerId, (tx) => tx.delete(leads).where(eq(leads.id, lead)).returning({ id: leads.id }))).toHaveLength(1);
   });
 
   it('hides leads from other workspaces', async () => {
@@ -99,7 +98,7 @@ describe('links stay inside one workspace', () => {
     const contact = await addContact(a.workspaceId, a.ownerId, { name: 'Became' });
     const lead = await addLead(a.workspaceId, a.ownerId, { ownerId: leaver, contactId: contact, status: 'converted', convertedAt: new Date() });
     await as(a.workspaceId, a.ownerId, (tx) => tx.delete(memberships).where(eq(memberships.userId, leaver)));
-    await pg.query('delete from contacts where id = $1', [contact]);
+    await as(a.workspaceId, a.ownerId, (tx) => tx.delete(contacts).where(eq(contacts.id, contact)));
     expect(await readLead(lead)).toMatchObject({ ownerId: null, contactId: null, status: 'converted' });
   });
 });
