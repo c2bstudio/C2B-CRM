@@ -78,14 +78,12 @@ describe('roles', () => {
     expect(changed).toHaveLength(0);
   });
 
-  it('lets only owners and admins delete outright', async () => {
+  it('lets nobody delete outright, only mark as deleted', async () => {
     const contact = await addContact(a.workspaceId, a.ownerId, { name: 'Delete me' });
-    const byMember = await as(a.workspaceId, memberA, (tx) =>
-      tx.delete(contacts).where(eq(contacts.id, contact)).returning({ id: contacts.id }));
-    expect(byMember).toHaveLength(0);
-    const byOwner = await as(a.workspaceId, a.ownerId, (tx) =>
-      tx.delete(contacts).where(eq(contacts.id, contact)).returning({ id: contacts.id }));
-    expect(byOwner).toHaveLength(1);
+    await expectDbError(as(a.workspaceId, memberA, (tx) =>
+      tx.delete(contacts).where(eq(contacts.id, contact)).returning({ id: contacts.id })), /permission denied/);
+    await expectDbError(as(a.workspaceId, a.ownerId, (tx) =>
+      tx.delete(contacts).where(eq(contacts.id, contact)).returning({ id: contacts.id })), /permission denied/);
   });
 
   it('shows nothing to someone who is not a member, even with the workspace set', async () => {
