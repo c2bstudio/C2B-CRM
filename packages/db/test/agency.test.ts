@@ -29,6 +29,7 @@ const open = async (by = a.ownerId) => {
 const roles = async (workspaceId: string) => Object.fromEntries((await pg.query<{ user_id: string; role: string }>(`select user_id, role from memberships where workspace_id = $1`, [workspaceId])).rows.map((r) => [r.user_id, r.role]));
 const add = async (by: string, user: string, role = 'admin') => (await one<{ ok: boolean }>(a.workspaceId, by, sql`select agency_add_person(${user}::uuid, ${role}) as ok`))[0]!.ok;
 const remove = async (by: string, user: string) => (await one<{ ok: boolean }>(a.workspaceId, by, sql`select ok from agency_remove_person(${user}::uuid)`))[0]!.ok;
+const release = async (by: string, workspace: string, to: string, from = a.workspaceId) => (await one<{ said: string }>(from, by, sql`select said from agency_release(${workspace}::uuid, ${to}::uuid)`))[0]!.said;
 
 beforeAll(async () => {
   ({ db, pg } = await testDb());
@@ -134,6 +135,35 @@ describe('an agency', () => {
     expect((await pg.query<{ action: string }>(`select action from audit_logs where workspace_id = $1 and entity_id = $2 order by created_at, id`, [later, staff])).rows.map((r) => r.action).toSorted()).toEqual(['member.added', 'member.removed']);
   });
 
+  it('puts out whoever the agency invited at a hand-over, unless they are named as the client’s', async () => {
+    const id = await open();
+    const people: Record<string, string> = {};
+    const invited = async (name: string, by: string, role = 'admin') => {
+      people[name] = await person(name);
+      await pg.query(`insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, $3, $4, $5, $6, now() + interval '1 day')`, [newId(), id, `${name}@agency.test`, role, name, by]);
+      await withoutTenant(db, (tx) => tx.execute(sql`select status from auth_accept_invitation(${name}, ${newId()})`), { actorId: people[name]! });
+      return people[name]!;
+    };
+    const heir = await invited('i-heir', a.ownerId);
+    const [works, helper] = [await invited('i-works', a.ownerId), await invited('i-helper', a.ownerId)];
+    const own = await invited('i-own', heir);
+    const raised = await invited('i-raised', a.ownerId, 'member');
+    const give = (by: string, who: string, role: 'owner' | 'admin') => as(id, by, (tx) => tx.update(memberships).set({ role }).where(eq(memberships.userId, who)));
+    await give(a.ownerId, heir, 'owner');
+    await give(heir, raised, 'admin'); // the client's from then on
+    const keyOf = async (by: string) => pg.query(`insert into intake_keys (id, workspace_id, name, prefix, key_hash, created_by) values ($1, $2, $3, 'c2bm_abcd', sha256($3::text::bytea), $4)`, [newId(), id, by, by]);
+    for (const by of [helper, works]) await keyOf(by);
+    const listed = async (who: string) => (await one<{ id: string; invited: { userId: string }[] }>(a.workspaceId, who, sql`select id, invited from agency_accounts()`)).find((w) => w.id === id)!.invited.map((p) => p.userId);
+    expect((await listed(a.ownerId)).toSorted()).toEqual([heir, works, helper].toSorted());
+    expect((await one<{ said: string }>(a.workspaceId, a.ownerId, sql`select said from agency_release(${id}::uuid, ${heir}::uuid, ${`{${works}}`}::uuid[])`))[0]!.said).toBe('done');
+    expect(await roles(id)).toEqual({ [heir]: 'owner', [works]: 'admin', [own]: 'admin', [raised]: 'admin' });
+    expect((await pg.query(`select count(*)::int as n from memberships where workspace_id = $1 and invited_by_agency`, [id])).rows).toEqual([{ n: 0 }]);
+    expect((await pg.query(`select name from intake_keys where workspace_id = $1 and revoked_at is null`, [id])).rows).toEqual([{ name: works }]);
+    const log = (await pg.query<{ action: string; entity_id: string }>(`select action, entity_id from audit_logs where workspace_id = $1 and action in ('member.removed', 'workspace.handed_over')`, [id])).rows;
+    expect(log.filter((l) => l.action === 'workspace.handed_over').map((l) => l.entity_id)).toEqual([heir]);
+    expect(log.filter((l) => l.action === 'member.removed').map((l) => l.entity_id)).toEqual(expect.arrayContaining([helper, a.ownerId]));
+  });
+
   it('notes who saves a webhook, also when an older version of the app saves it', async () => {
     const other = await person('saver');
     await join(b.workspaceId, other, 'admin');
@@ -226,6 +256,7 @@ describe('an agency', () => {
     await give(raised, 'owner');
     await give(lowered, 'member');
     await give(a.ownerId, 'admin');
+    expect(await release(a.ownerId, theirs, boss)).toBe('not_owner');
     // The agency's page lists its people whichever workspace is open.
     await pg.query(`delete from memberships where workspace_id = $1 and user_id = $2`, [theirs, lowered]);
     const listed = await one<{ user_id: string }>(theirs, a.ownerId, sql`select user_id from agency_people()`);
@@ -334,6 +365,91 @@ describe('an agency', () => {
     // Nor one that an older version of the app was still saving.
     await expect(pg.query(`insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, 'late@x.test', 'admin', 'late', $3, now() + interval '1 day')`, [newId(), b.workspaceId, lower])).rejects.toThrow('may no longer invite');
   });
+
+  it('hands a workspace over to its client, data and all', async () => {
+    const client = await person('newowner');
+    const call = newId();
+    const id = await open();
+    await pg.query(`insert into leads (id, workspace_id, name) values ($1, $2, 'Kept')`, [newId(), id]);
+    for (const to of [client, a.ownerId]) expect(await release(a.ownerId, id, to)).toBe('no_owner');
+    await join(id, client, 'owner');
+    for (const by of [a.ownerId, client]) {
+      await pg.query(`insert into invitations (id, workspace_id, email, role, token_hash, invited_by, expires_at) values ($1, $2, $3, 'admin', $5, $4, now() + interval '1 day')`, [newId(), id, `${by}@x.test`, by, newId()]);
+      await pg.query(`insert into webhooks (id, workspace_id, url, events, created_by, create_hash) values ($1, $2, 'https://x.test/h', '{lead.created}', $3, sha256('x'))`, [newId(), id, by]);
+    }
+    // One was in the agency when they made theirs and works for the client now; one worked for the client and has left.
+    // The last worked for the client, left, and joined the agency only then.
+    const [turned, gone, later] = [await person('turned'), await person('clientleaver'), await person('joinedlater')];
+    for (const p of [turned, gone, later]) await join(id, p, 'admin');
+    await pg.query(`insert into agency_members (id, agency_id, user_id, role) values ($1, $2, $3, 'admin')`, [newId(), agency, turned]);
+    for (const by of [a.ownerId, client, turned, gone, later]) {
+      await pg.query(`insert into intake_keys (id, workspace_id, name, prefix, key_hash, created_by) values ($1, $2, $3, 'c2bk_abcd', sha256($3::text::bytea), $4)`, [newId(), id, by, by]);
+    }
+    await pg.query(`delete from agency_members where user_id = $1`, [turned]);
+    await pg.query(`delete from memberships where workspace_id = $1 and user_id = any ($2)`, [id, [gone, later]]);
+    await pg.query(`insert into agency_members (id, agency_id, user_id, role) values ($1, $2, $3, 'admin')`, [newId(), agency, later]);
+    // One nobody noted the maker of.
+    await pg.query(`insert into intake_keys (id, workspace_id, name, prefix, key_hash) values ($1, $2, 'unknown', 'c2bk_abcd', sha256('unknown'))`, [newId(), id]);
+    // The agency connected the Google Sheet: it is gone with them.
+    await pg.query(`insert into sheet_connections (workspace_id, url, secret_sealed, connected_by) values ($1, 'https://script.google.com/macros/s/abcdefghijkl/exec', $2, $3)`, [id, Buffer.alloc(40), a.ownerId]);
+    // Someone booked a time with the agency's owner: the meeting is the client's now.
+    const [page, meeting] = [newId(), newId()];
+    await pg.query(`insert into booking_pages (id, workspace_id, name, owner_id, time_zone, hours) values ($1, $2, 'Call', $3, 'UTC', '[[],[],[],[],[],[],[]]')`, [page, id, a.ownerId]);
+    await pg.query(`insert into bookings (id, workspace_id, page_id, owner_id, lead_id, starts_at, ends_at, name, email, time_zone, create_hash)
+      select $1, $2, $3, $4, l.id, now() + interval '2 days', now() + interval '49 hours', 'Vera', 'v@x.test', 'UTC', sha256('x') from leads l where l.workspace_id = $2`, [meeting, id, page, a.ownerId]);
+    expect(await release(b.ownerId, id, client, b.workspaceId)).toBe('not_found');
+    expect(await release(client, id, client, id)).toBe('forbidden');
+    expect(await release(a.ownerId, id, client, id)).toBe('open_now');
+    await pg.query(`insert into webhook_deliveries (id, workspace_id, webhook_id, event_id, event, data, claim, next_at) select $1, workspace_id, id, $1, 'ping', '{}', $1, now() + interval '1 minute' from webhooks where workspace_id = $2 limit 1`, [call, id]);
+    expect(await one(a.workspaceId, a.ownerId, sql`select said, calls from agency_release(${id}::uuid, ${client}::uuid)`)).toEqual([{ said: 'done', calls: [call] }]);
+    expect(await roles(id)).toEqual({ [client]: 'owner', [turned]: 'admin' });
+    expect((await pg.query(`select owner_id from bookings where id = $1`, [meeting])).rows).toEqual([{ owner_id: client }]);
+    // What the agency's people left open is closed. Webhooks stay off until someone looks: the agency knows their secrets.
+    expect((await pg.query(`select invited_by from invitations where workspace_id = $1`, [id])).rows).toEqual([{ invited_by: client }]);
+    expect((await pg.query(`select active, handed_over, deleted_at from webhooks where workspace_id = $1`, [id])).rows).toEqual([1, 2].map(() => ({ active: false, handed_over: true, deleted_at: null })));
+    await expect(as(id, client, (tx) => tx.execute(sql`update webhooks set active = true`))).rejects.toMatchObject({ cause: { code: '23514' } });
+    // The client's intake keys go on, also one whose maker left; what the agency made does not.
+    expect((await pg.query(`select name from intake_keys where workspace_id = $1 and revoked_at is null order by id`, [id])).rows).toEqual([{ name: client }, { name: gone }]);
+    expect((await pg.query(`select 1 from sheet_connections where workspace_id = $1`, [id])).rows).toEqual([]);
+    expect(await one(id, client, sql`select name from leads`)).toEqual([{ name: 'Kept' }]);
+    expect(await one(id, client, sql`select id from agency_accounts()`)).toEqual([{ id }]);
+    expect(await release(a.ownerId, id, client)).toBe('not_found');
+  });
+
+  it('never hands a workspace to someone it has let go, and puts them out then', async () => {
+    const [former, client, second, colleague] = [await person('former'), await person('heir'), await person('second'), await person('colleague')];
+    for (const [who, role] of [[former, 'owner'], [colleague, 'admin']] as const) {
+      await join(a.workspaceId, who, 'member');
+      expect(await add(a.ownerId, who, role)).toBe(true);
+    }
+    const id = await open(former);
+    const give = (who: string, role: 'owner' | 'admin') => as(id, former, (tx) => tx.update(memberships).set({ role }).where(eq(memberships.userId, who)));
+    await give(a.ownerId, 'admin');
+    expect(await one(a.workspaceId, a.ownerId, sql`select ok, kept from agency_remove_person(${former}::uuid)`)).toEqual([{ ok: true, kept: ['Client'] }]);
+    // What they give someone of the agency now is not from the client.
+    await give(a.ownerId, 'owner');
+    await give(colleague, 'owner');
+    const owners = async () => (await one<{ id: string; owners: { userId: string }[] }>(a.workspaceId, a.ownerId, sql`select id, owners from agency_accounts()`)).find((w) => w.id === id)!.owners.map((o) => o.userId);
+    expect(await owners()).toEqual([]);
+    expect(await release(a.ownerId, id, former)).toBe('no_owner');
+    await join(id, client, 'owner');
+    await join(id, second, 'owner');
+    // Keys of someone the agency has let go end too, the client's go on.
+    const intake = async (by: string) => {
+      const key = newId();
+      await pg.query(`insert into intake_keys (id, workspace_id, name, prefix, key_hash, created_by) values ($1, $2, 'K', 'c2bl_abcd', $4, $3)`, [key, id, by, Buffer.from(key.replaceAll('-', '').repeat(2), 'hex')]);
+      return key;
+    };
+    const [old, own] = [await intake(former), await intake(client)];
+    expect(await owners()).toEqual([client, second]);
+    expect((await one<{ id: string; owners: unknown[] }>(a.workspaceId, colleague, sql`select id, owners from agency_accounts()`)).find((w) => w.id === id)!.owners).toEqual([]);
+    expect(await release(a.ownerId, id, former)).toBe('no_owner');
+    expect(await remove(a.ownerId, colleague)).toBe(true);
+    expect(await release(a.ownerId, id, second)).toBe('done');
+    expect(await roles(id)).toEqual({ [client]: 'owner', [second]: 'owner' });
+    expect((await pg.query(`select id from intake_keys where id = any ($1) and revoked_at is null`, [[old, own]])).rows).toEqual([{ id: own }]);
+    expect((await pg.query(`select m.user_id from agency_members m join workspaces w on w.agency_id = m.agency_id where w.id = $1`, [id])).rows).toEqual([{ user_id: second }]);
+  });
 });
 
 it('finds out who invited whom and who answers for the webhooks there were before', async () => {
@@ -377,6 +493,27 @@ it('finds out who invited whom and who answers for the webhooks there were befor
     expect(Object.fromEntries((await old.query<{ invited_by: string; by_agency: boolean }>(`select invited_by, by_agency from invitations where accepted_at is null`)).rows.map((r) => [r.invited_by, r.by_agency]))).toEqual({ [admin]: false });
     expect((await old.query(`select substring(url from '[a-z]+$') as name, active, created_by from webhooks order by 1`)).rows).toEqual(
       [['bykey', admin], ['left', null], ['lower', null], ['made', admin], ['saved', admin]].map(([name, by]) => ({ name, active: true, created_by: by })));
+  } finally {
+    await old.close();
+  }
+});
+
+it('finds out who made the intake keys there were before', async () => {
+  const { pg: old, up } = await ownedDb('0072_');
+  try {
+    const [agencyId, ws, owner, client] = [newId(), newId(), newId(), newId()];
+    await old.query(`insert into agencies (id, name) values ($1, 'A')`, [agencyId]);
+    await old.query(`insert into workspaces (id, agency_id, name, slug) values ($1, $2, 'W', 'w')`, [ws, agencyId]);
+    for (const p of [owner, client]) await old.query(`insert into users (id, email, name) values ($1, $2, 'P')`, [p, `${p}@old.test`]);
+    await old.query(`insert into agency_members (id, agency_id, user_id, role) values ($1, $2, $3, 'owner')`, [newId(), agencyId, owner]);
+    // Both have left the workspace, so the keys no longer say whose they were; the log does.
+    for (const [name, by] of [['agency', owner], ['client', client]] as const) {
+      const id = newId();
+      await old.query(`insert into intake_keys (id, workspace_id, name, prefix, key_hash) values ($1, $2, $3, 'c2bi_abcd', sha256($3::text::bytea))`, [id, ws, name]);
+      await old.query(`insert into audit_logs (id, workspace_id, actor_type, actor_id, action, entity_type, entity_id) values ($1, $2, 'user', $3, 'intake_key.created', 'intake_key', $4)`, [newId(), ws, by, id]);
+    }
+    await up();
+    expect((await old.query(`select name, by_agency from intake_keys order by name`)).rows).toEqual([{ name: 'agency', by_agency: true }, { name: 'client', by_agency: false }]);
   } finally {
     await old.close();
   }

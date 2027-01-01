@@ -38,20 +38,23 @@ export default function MembersPage() {
 
   /** Bumped by every load; older answers are dropped. */
   const gen = useRef(0);
-  const load = useCallback(async () => {
+  const memberGen = useRef(0);
+  const load = useCallback(async (clearError = false) => {
     const g = ++gen.current;
+    const mg = ++memberGen.current;
     try {
-      const [people, invited] = await Promise.all([api<Member[]>('/v1/members'), manage ? api<Invitation[]>('/v1/invitations') : null]);
+      const [people, invited] = await Promise.allSettled([api<Member[]>('/v1/members'), manage ? api<Invitation[]>('/v1/invitations') : Promise.resolve(null)]);
       if (g !== gen.current) return;
-      setMembers(people);
-      if (invited) setInvites(invited);
-    } catch (err) {
-      if (g === gen.current) setError(message(err));
+      if (people.status === 'fulfilled' && mg === memberGen.current) setMembers(people.value);
+      if (invited.status === 'fulfilled' && invited.value) setInvites(invited.value);
+      const firstErr = people.status === 'rejected' ? people.reason : invited.status === 'rejected' ? invited.reason : null;
+      if (firstErr) setError(message(firstErr));
+      else if (clearError) setError(null);
     } finally {
       if (g === gen.current) setLoaded(true);
     }
   }, [manage]);
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(true); }, [load]);
 
   async function changeRole(userId: string, role: Role) {
     setError(null);
@@ -59,15 +62,17 @@ export default function MembersPage() {
       await api(`/v1/members/${userId}`, { method: 'PATCH', body: { role } });
       if (userId === me.user.id) {
         // New role, new permissions: the refreshed session reloads the page's
-        // data (load depends on it); only the member list is fetched here.
+        // data (load depends on it); use a separate counter so a pending invitation refresh is not discarded.
         await refresh();
-        setMembers(await api<Member[]>('/v1/members'));
+        const mg = ++memberGen.current;
+        const people = await api<Member[]>('/v1/members');
+        if (mg === memberGen.current) setMembers(people);
       } else {
-        await load();
+        await load(true);
       }
     } catch (err) {
       setError(message(err));
-      await load();
+      await load(false);
     }
   }
 

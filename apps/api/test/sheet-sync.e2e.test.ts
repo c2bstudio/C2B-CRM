@@ -194,6 +194,44 @@ describe('Google Sheet sync', () => {
     expect((await call('GET', '/v1/sheet-sync', undefined, owner)).json().connection.lastError).toBeNull();
   });
 
+  it('says so when whoever connected it may no longer do that', async () => {
+    fakeScript();
+    const stopped = async () => (await call('GET', '/v1/sheet-sync', undefined, owner)).json().connection.stopped;
+    expect(await stopped()).toBe(false);
+    await pg.query(`update sheet_connections set connected_by = (select id from users where email = 'mani@sheet.test')`);
+    expect(await stopped()).toBe(true);
+    await pg.query(`update sheet_connections set connected_by = null`);
+    expect(await stopped()).toBe(true);
+    expect((await call('PUT', '/v1/sheet-sync', { url: URL_, secret: SECRET }, owner)).json().stopped).toBe(false);
+  });
+
+  it('stops at once when the sheet is disconnected or connected anew while it syncs', async () => {
+    let during = async () => {};
+    const { sheet, calls } = fakeScript({ duringSetStatuses: () => during() });
+    const writes = () => calls.filter((c) => c.action === 'crm.setStatuses').length;
+    await dbExec(`update leads set status = 'qualified' where name like 'Bulk %'`);
+    during = async () => { expect((await call('DELETE', '/v1/sheet-sync', undefined, owner)).statusCode).toBe(204); };
+    expect((await call('POST', '/v1/sheet-sync/run', undefined, owner)).statusCode).toBe(404);
+    expect(writes()).toBe(1);
+    // Nothing counts as written for the next sheet.
+    const waiting = async () => Number((await pg.query<{ n: string }>(`select count(*) as n from leads where name like 'Bulk %' and sheet_status is distinct from status`)).rows[0]!.n);
+    expect(await waiting()).toBe(300);
+    during = async () => {};
+    expect((await call('PUT', '/v1/sheet-sync', { url: URL_, secret: SECRET }, owner)).statusCode).toBe(200);
+    expect(await waiting()).toBe(0);
+    // A late end of the old one says nothing about the new one.
+    await dbExec(`update leads set status = 'new' where name like 'Bulk %'`);
+    let once = false;
+    during = async () => {
+      if (once) return;
+      once = true;
+      await dbExec(`update sheet_connections set secret_sealed = secret_sealed || '\\x00'::bytea, last_error = null`);
+    };
+    sheet.push(row({ name: 'Late', email: 'late@example.in' }));
+    expect((await call('POST', '/v1/sheet-sync/run', undefined, owner)).statusCode).toBe(404);
+    expect((await pg.query('select last_error from sheet_connections')).rows).toEqual([{ last_error: null }]);
+  });
+
   it('disconnects, keeping the leads', async () => {
     fakeScript();
     expect((await call('DELETE', '/v1/sheet-sync', undefined, owner)).statusCode).toBe(204);

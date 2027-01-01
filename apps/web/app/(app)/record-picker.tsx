@@ -134,7 +134,7 @@ export function RecordPicker({ kind, id, value, onChange, disabled, emptyLabel =
         <span className="min-w-0 flex-1 truncate">{name ?? 'Loading…'}</span>
         {!disabled && (
           <>
-            <Button type="button" variant="link" size="sm" className="h-auto shrink-0 px-0" onClick={() => { focusSearch.current = true; setOpen(true); }}>Change</Button>
+            <Button id={id} type="button" variant="link" size="sm" className="h-auto shrink-0 px-0" onClick={() => { focusSearch.current = true; setOpen(true); }}>Change</Button>
             <Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label={`Remove ${k.noun}`} onClick={() => choose(null)}><X /></Button>
           </>
         )}

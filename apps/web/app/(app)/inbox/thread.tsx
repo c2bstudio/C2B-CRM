@@ -113,6 +113,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
   async function showOlder() {
     if (!older) return;
     setBusy(true);
+    setFailed(null);
     atEnd.current = false;
     try {
       const page = await api<MessagePage>(`/v1/inbox/${id}/messages?limit=50&cursor=${encodeURIComponent(older)}`);
@@ -151,7 +152,7 @@ export function Thread({ id, tick, members, onChanged, onRead, onBack, onForward
       }
     }
     setSending(null);
-    if (chosen.length > 10 - attached.length) setError({ text: 'An answer takes 10 files. The others were not added.' });
+    if (chosen.length > 10 - attached.length) setFailed('An answer takes 10 files. The others were not added.');
   }
   async function act(work: () => Promise<unknown>) {
     setBusy(true);
