@@ -75,7 +75,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
           <Input id={`${id}-linkedin`} name="linkedin" defaultValue={contact?.linkedin ?? ''} autoComplete="off" placeholder="linkedin.com/in/name" />
         </Field>
         <Field label="Company" htmlFor={`${id}-company`} hint="Where they work">
-          <CompanyPicker id={`${id}-company`} value={company} onChange={setCompany} disabled={disabled || busy} emptyLabel="No company" />
+          <CompanyPicker id={`${id}-company`} value={company} onChange={(v) => { setCompany(v); onDirty?.(); }} disabled={disabled || busy} emptyLabel="No company" />
         </Field>
         <Field label="Owner" htmlFor={`${id}-owner`} hint="Who looks after this contact">
           <NativeSelect id={`${id}-owner`} name="ownerId" value={owner} onChange={(e) => setOwner(e.target.value)}>

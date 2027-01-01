@@ -160,9 +160,9 @@ function NewInvoice({ id, client, createId, guard, onMadeAfterClose }: {
       createId.sending(id);
       const made = await create<Invoice>('/v1/invoices', data);
       createId.made(id);
-      if (open.current) guard.clean(); // it is saved now
       // This id was used by an earlier try whose answer was lost: that draft exists, with its own details.
       if (open.current && (made.title !== data.title || made.contactId !== (data.contactId ?? null))) { setEarlier(made); return; }
+      if (open.current) guard.clean(); // all of it is saved now
       if (open.current) router.push(`/invoices/${id}`);
       else onMadeAfterClose();
     });

@@ -2745,6 +2745,8 @@ export const portalSignInInput = z.strictObject({
   code: z.optional(totpCode),
 });
 export type PortalSignInInput = z.infer<typeof portalSignInInput>;
+/** What the sign-in form asks for after the password: nobody is signed in yet, so it knows no `userId`. */
+export const portalSignInCodeInput = z.strictObject({ code: totpCode });
 /** `userId`: whose page it is. Another client may have signed in from a second tab since. */
 export const portalSetupInput = z.strictObject({ userId: uuid() });
 export type PortalSetupInput = z.infer<typeof portalSetupInput>;

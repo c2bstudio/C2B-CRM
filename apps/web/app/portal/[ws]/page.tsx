@@ -4,7 +4,7 @@ import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Check, Circle, Download, LogOut } from 'lucide-react';
-import { portalCodeInput, portalSignInInput, type MfaSetup, type PortalFile, type PortalSignInInput, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
+import { portalCodeInput, portalSignInCodeInput, portalSignInInput, type MfaSetup, type PortalFile, type PortalSignInInput, type PortalHome, type PortalMilestone, type PortalProject } from '@c2b/schemas';
 import { Badge } from '@c2b/ui/badge';
 import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
@@ -57,7 +57,7 @@ export default function PortalPage() {
   if (signedOut && half) {
     return (
       <AuthShell key="code" eyebrow="Client portal" title="Enter your code" intro="Open your authenticator app and type the 6-digit code it shows.">
-        <AuthForm key="code" schema={portalCodeInput} submitLabel="Sign in" fields={[{ name: 'code', label: 'Code', inputMode: 'numeric', autoComplete: 'one-time-code' }]} submit={({ code }) => enter({ ...half, code })} />
+        <AuthForm key="code" schema={portalSignInCodeInput} submitLabel="Sign in" fields={[{ name: 'code', label: 'Code', inputMode: 'numeric', autoComplete: 'one-time-code' }]} submit={({ code }) => enter({ ...half, code })} />
         <Button variant="link" className="mt-4 justify-self-start px-0" onClick={() => setHalf(null)}>Start again</Button>
         <p className="mt-4 text-sm text-muted-foreground">Lost your phone? Ask the business that invited you to turn this off.</p>
       </AuthShell>

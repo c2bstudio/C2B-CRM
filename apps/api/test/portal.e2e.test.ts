@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
 import type { ClientAnswer, IssuedPortalLink, Journey, MfaSetup, PortalHome, TaskPage } from '@c2b/schemas';
+import { portalSignInCodeInput } from '@c2b/schemas';
 import { currentStep, totpAt } from '../src/mfa/totp.js';
 import { testApp } from './helpers.js';
 
@@ -385,18 +386,20 @@ it('asks for a code too once the client turned that on', async () => {
 
   expect((await signIn({ password: 'wrong password', code: code(1) })).json().error.code).toBe('invalid_credentials');
   expect((await signIn()).json().error.code).toBe('mfa_needed');
+  expect(portalSignInCodeInput.parse({ code: code() })).toEqual({ code: code() }); // all the sign-in form has
   expect((await signIn({ code: bad })).json().error.code).toBe('mfa_invalid');
   expect((await signIn({ code: code() })).json().error.code).toBe('mfa_invalid'); // spent
   const now = code(1);
   expect((await Promise.all([signIn({ code: now }), signIn({ code: now })])).map((r) => r.statusCode).sort()).toEqual([200, 401]);
+  // The client can turn it off too, with a code that was not used yet. Before the reset below: that ends this session.
+  for (const value of [bad, now]) {
+    const said = await turn('disable', value);
+    expect([said.statusCode, said.json().error.code]).toEqual([401, 'mfa_invalid']);
+  }
   // A reset link sets a password but does not sign in.
   const reset = await client('POST', '/link/use', '', { token: await invite(meera.id), password: PASSWORD });
   expect([reset.statusCode, reset.json()]).toEqual([200, { workspaceId: ws }]);
   expect(reset.cookies).toMatchObject([{ name: 'portal_session', value: '', maxAge: 0, path: '/' }]);
-
-  // The client can turn it off too, with a code that was not used yet.
-  expect((await turn('disable', bad)).statusCode).toBe(401);
-  expect((await turn('disable', now)).statusCode).toBe(401); // spent
 
   const clear = (token: string) => call('DELETE', `/v1/contacts/${meera.id}/portal/2fa`, undefined, token);
   expect([(await clear(viewer)).statusCode, (await clear(other)).statusCode, (await clear(owner)).statusCode, (await clear(owner)).statusCode]).toEqual([403, 404, 204, 204]);
