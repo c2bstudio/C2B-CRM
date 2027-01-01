@@ -52,7 +52,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
           {!settings.answering && <Alert><AlertTitle>The assistant does not answer right now, so its buttons are switched off. They work again by themselves.</AlertTitle></Alert>}
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Use in this workspace</CardTitle>
+              <CardTitle>Use in this workspace</CardTitle>
               <CardDescription>Each answer costs {formatMoney(settings.pricePaise, 'INR')} from your <Link href="/settings/billing" className="underline">wallet</Link>. You do not pay when there is no answer.</CardDescription>
             </CardHeader>
             <CardContent>
@@ -60,7 +60,7 @@ function AiSettingsView({ manage }: { manage: boolean }) {
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">What it reads, and what it may do</CardTitle></CardHeader>
+            <CardHeader><CardTitle>What it reads, and what it may do</CardTitle></CardHeader>
             <CardContent>
               <ul className="grid list-disc gap-2 pl-5 text-sm">
                 <li>It reads only the conversation, lead or contact someone presses a button on: names, details, notes, tasks and messages. It does not get the email address and phone number fields, but what people wrote in messages and notes goes along as it is.</li>

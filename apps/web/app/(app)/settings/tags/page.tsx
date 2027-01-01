@@ -54,7 +54,7 @@ export default function TagsSettingsPage() {
         {status === 'failed' && <p className="p-8 text-center text-sm text-destructive">Could not load the tags. Reload the page to try again.</p>}
         {status === 'ready' && !tags.length && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
-            <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><TagsIcon className="size-6" aria-hidden /></span>
+            <span className="grid size-12 place-items-center rounded-md bg-brand/10 text-brand-strong"><TagsIcon className="size-6" aria-hidden /></span>
             <div>
               <p className="font-medium">No tags yet</p>
               <p className="text-sm text-muted-foreground">Open a contact, company or lead and type a tag name to make the first one.</p>

@@ -276,7 +276,7 @@ function TryIt({ workflow: w, dirty }: { workflow: Workflow; dirty: boolean }) {
   }
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Try it</CardTitle><CardDescription>See what the saved draft would do to one of your records. Nothing is changed.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Try it</CardTitle><CardDescription>See what the saved draft would do to one of your records. Nothing is changed.</CardDescription></CardHeader>
       <CardContent className="grid gap-3 text-sm">
         {records?.length === 0
           ? <p className="text-muted-foreground">Add a {subject.one} first.</p>

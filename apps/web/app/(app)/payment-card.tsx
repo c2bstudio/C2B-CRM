@@ -89,7 +89,7 @@ export function PaymentCard({ invoice, canWrite, onChanged }: { invoice: Invoice
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Payments</CardTitle>
+        <CardTitle>Payments</CardTitle>
         <CardDescription>{invoice.status === 'void' ? 'This invoice is void.' : invoice.status === 'paid' ? 'Paid.' : `${formatMoney(owed, invoice.currency)} still owed.`}</CardDescription>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-4">

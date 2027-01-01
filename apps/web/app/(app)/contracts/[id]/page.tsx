@@ -126,7 +126,7 @@ function ContractDetail({ id }: { id: string }) {
         <div className="grid content-start gap-6">
           {canWrite && k.status === 'draft' && <SendCard key={`send-${k.revision}`} contract={k} signer={signer} onSigner={setSigner} disabled={busy || dirty} dirty={dirty} send={send} />}
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-3 text-sm">
                 {row('Created', time(k.createdAt))}
@@ -188,7 +188,7 @@ function SendCard({ contract, signer, onSigner, disabled, dirty, send }: { contr
   }
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Send to sign</CardTitle><CardDescription>Your client reads and signs it in their portal. The text is fixed once it is sent.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Send to sign</CardTitle><CardDescription>Your client reads and signs it in their portal. The text is fixed once it is sent.</CardDescription></CardHeader>
       <CardContent>
         <form method="post" onSubmit={submit} noValidate>
           <fieldset disabled={disabled || busy} className="grid gap-3">

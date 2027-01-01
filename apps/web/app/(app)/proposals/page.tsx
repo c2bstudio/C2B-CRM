@@ -77,7 +77,7 @@ function Proposals() {
             ? <p className="p-8 text-center text-sm text-muted-foreground">No proposals match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
-                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><FileSignature className="size-6" aria-hidden /></span>
+                <span className="grid size-12 place-items-center rounded-md bg-brand/10 text-brand-strong"><FileSignature className="size-6" aria-hidden /></span>
                 <div>
                   <p className="font-medium">No proposals yet</p>
                   <p className="text-sm text-muted-foreground">Price up the work, send it, and track the answer here.</p>

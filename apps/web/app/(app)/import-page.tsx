@@ -189,7 +189,7 @@ export function ImportPage({ entity, noun, list, endpoint, customEndpoint = endp
 
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">1. Choose the file</CardTitle>
+          <CardTitle>1. Choose the file</CardTitle>
           <CardDescription>The first line must name the columns. Importing the same file again skips rows already in.</CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap items-center gap-3">
@@ -208,7 +208,7 @@ export function ImportPage({ entity, noun, list, endpoint, customEndpoint = endp
       {sheet && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">2. Match the columns</CardTitle>
+            <CardTitle>2. Match the columns</CardTitle>
             <CardDescription>Columns with familiar names are matched already. Rows need a {needText}.{customFields.length > 0 && " Custom dates go in as YYYY-MM-DD, and ticks as yes or no."}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
@@ -252,7 +252,7 @@ export function ImportPage({ entity, noun, list, endpoint, customEndpoint = endp
 
       {sheet && used.length > 0 && (
         <Card className="gap-0 overflow-hidden py-0">
-          <CardHeader className="py-4"><CardTitle className="text-base">3. Check the first rows, then import</CardTitle></CardHeader>
+          <CardHeader className="py-4"><CardTitle>3. Check the first rows, then import</CardTitle></CardHeader>
           <div className="overflow-x-auto border-y">
             <Table>
               <TableHeader><TableRow>{used.map(([k, label]) => <TableHead key={k} className="whitespace-nowrap">{label}</TableHead>)}</TableRow></TableHeader>

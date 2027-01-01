@@ -32,7 +32,7 @@ export function LoadingBoard({ label = 'Loading…' }: { label?: string }) {
 }
 
 const Box = ({ className }: { className?: string }) => (
-  <div className={cn('grid content-start gap-4 rounded-xl border bg-card p-6', className)}><Skeleton className="h-4 w-32" /><Skeleton className="h-9" /><Skeleton className="h-9" /></div>
+  <div className={cn('grid content-start gap-4 rounded-lg border bg-card p-4', className)}><Skeleton className="h-4 w-32" /><Skeleton className="h-9" /><Skeleton className="h-9" /></div>
 );
 
 /** In the place of one record: its name, its details and the cards beside them. */
@@ -53,10 +53,10 @@ export function LoadingPage() {
 /** The whole app before it knows who is signed in. It is in the page itself, so it shows before any script has loaded. */
 export function LoadingApp() {
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
+    <div className="min-h-dvh md:grid md:grid-cols-[13.5rem_1fr]">
       <div aria-hidden className="flex h-14 items-center gap-3 border-b bg-card px-4 md:hidden"><Skeleton className="size-6" /><Skeleton className="h-4 w-32" /></div>
-      <div aria-hidden className="hidden h-dvh content-start gap-3 border-r bg-card p-4 md:grid"><Skeleton className="mb-4 h-8 w-40" />{some(10).map((i) => <Skeleton key={i} className="h-5 w-32" />)}</div>
-      <main className="min-w-0 px-4 py-6 md:px-8 md:py-8"><div className="mx-auto max-w-6xl"><LoadingPage /></div></main>
+      <div aria-hidden className="hidden h-dvh content-start gap-3 border-r bg-muted p-4 md:grid"><Skeleton className="mb-4 h-8 w-40 bg-border" />{some(10).map((i) => <Skeleton key={i} className="h-5 w-32 bg-border" />)}</div>
+      <main className="min-w-0 p-4 md:p-5"><LoadingPage /></main>
     </div>
   );
 }

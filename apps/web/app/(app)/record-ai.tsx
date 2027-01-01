@@ -39,7 +39,7 @@ export function RecordAi({ about, id, canWrite, onScore, blocked = false }: { ab
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Assistant</CardTitle>
+        <CardTitle>Assistant</CardTitle>
         <CardDescription>It reads the details, notes, tasks and messages here, and can be wrong. Each answer costs {formatMoney(pricePaise, 'INR')} from the wallet.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

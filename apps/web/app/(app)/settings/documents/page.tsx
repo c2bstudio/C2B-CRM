@@ -112,7 +112,7 @@ function Editor({ settings, business, canManage, reload, onSaved }: { settings: 
     <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-[24rem_minmax(0,1fr)]">
       <form method="post" noValidate onSubmit={save} className="grid gap-6">
         <Card>
-          <CardHeader><CardTitle className="text-base">Look</CardTitle><CardDescription>Changes every proposal and invoice, also ones already sent.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Look</CardTitle><CardDescription>Changes every proposal and invoice, also ones already sent.</CardDescription></CardHeader>
           <CardContent className="grid gap-4">
             <Field label="Layout" htmlFor="doc-template">
               <NativeSelect id="doc-template" value={v.template} disabled={off} onChange={(e) => set({ template: e.target.value as DocumentTemplate })}>
@@ -139,7 +139,7 @@ function Editor({ settings, business, canManage, reload, onSaved }: { settings: 
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Words</CardTitle><CardDescription>A document keeps these from the day it is issued or sent. Changes are for the next ones.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Words</CardTitle><CardDescription>A document keeps these from the day it is issued or sent. Changes are for the next ones.</CardDescription></CardHeader>
           <CardContent className="grid gap-4">
             <Field label="Bank details, on invoices" htmlFor="doc-bank"><Textarea id="doc-bank" rows={4} maxLength={1000} value={v.bankDetails} disabled={off} onChange={(e) => set({ bankDetails: e.target.value })} /></Field>
             <Field label="Terms, on invoices" htmlFor="doc-invoice-terms"><Textarea id="doc-invoice-terms" rows={4} maxLength={5000} value={v.invoiceTerms} disabled={off} onChange={(e) => set({ invoiceTerms: e.target.value })} /></Field>

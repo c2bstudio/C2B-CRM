@@ -10,8 +10,8 @@ const light = (hex: string) => {
 };
 /** WCAG contrast between two colours, from 1 to 21. */
 export const contrast = (a: string, b: string) => { const [x, y] = [light(a), light(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-const PAGE = '#f6f4ef';
-const INK = '#141414';
+const PAGE = '#f2f4f8';
+const INK = '#10172a';
 
 /** The colour as text on our pages: darkened until it can be read. */
 export function readable(color: string): string {
@@ -24,8 +24,14 @@ export function textOn(color: string): string {
   return contrast(color, best) >= 4.5 ? best : '#000000'; // for the greys in between only black can be read
 }
 
+/** The colour under the pointer: an eighth further from the text on it, so that stays readable. */
+export function hoverOf(color: string): string {
+  const to = textOn(color) === '#ffffff' ? 0 : 255;
+  return `#${[1, 3, 5].map((at) => { const c = parseInt(color.slice(at, at + 2), 16); return Math.round(c + (to - c) / 8).toString(16).padStart(2, '0'); }).join('')}`;
+}
+
 /** The colours of packages/ui/src/styles.css that follow the brand. */
 export function brandVars(color: string | null): CSSProperties {
   if (!color) return {};
-  return { '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
+  return { '--primary': color, '--primary-foreground': textOn(color), '--primary-hover': hoverOf(color), '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
 }

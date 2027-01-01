@@ -151,7 +151,7 @@ function Start({ campaign: c, busy, dirty, onStart }: { campaign: Campaign; busy
   }
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Start</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Start</CardTitle></CardHeader>
       <CardContent>
         <form onSubmit={submit} noValidate className="grid gap-4">
           <p role="status" className="text-sm text-muted-foreground">{!found ? 'Counting…' : 'count' in found ? `${people(found.count)} in ${c.segment.name} now. Who is in it when the campaign starts gets it.` : found.failed}</p>
@@ -182,7 +182,7 @@ function Report({ campaign: c }: { campaign: Campaign }) {
         </dl>
       )}
       <Card>
-        <CardHeader><CardTitle className="text-base">Messages</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Messages</CardTitle></CardHeader>
         <CardContent>
           <ol className="grid gap-3">
             {c.steps.map((s, i) => {

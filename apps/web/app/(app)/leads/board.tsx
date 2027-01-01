@@ -206,7 +206,7 @@ export function LeadBoard({ search, members, canWrite, reload, onBusy }: { searc
                         : <span />}
                       <span className="flex items-center gap-1.5">
                         {l.score !== null && <Badge variant="outline"><span className="sr-only">Score </span>{l.score}</Badge>}
-                        {owner && <span title={owner} className="grid size-6 place-items-center rounded-full bg-muted text-[0.625rem] font-semibold"><span className="sr-only">Owner: {owner}</span><span aria-hidden>{initials(owner)}</span></span>}
+                        {owner && <span title={owner} className="grid size-6 place-items-center rounded-md bg-muted text-[0.625rem] font-semibold"><span className="sr-only">Owner: {owner}</span><span aria-hidden>{initials(owner)}</span></span>}
                       </span>
                     </div>
                     {l.followedUpAt && <p className="text-xs text-muted-foreground">Last follow-up: {CHANNEL[l.followedUpVia!].label}, {new Date(l.followedUpAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' })}</p>}

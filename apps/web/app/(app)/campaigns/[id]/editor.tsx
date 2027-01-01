@@ -76,7 +76,7 @@ export function Editor({ campaign: c, locked = false, onBusy, onDirty, onSaved }
     <form onSubmit={save} noValidate>
       <fieldset disabled={off} className="grid min-w-0 gap-6">
         <Card>
-          <CardHeader><CardTitle className="text-base">Who gets it</CardTitle></CardHeader>
+          <CardHeader><CardTitle>Who gets it</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Name, for your team" htmlFor="c-name"><Input id="c-name" value={name} maxLength={100} placeholder="Such as Diwali offer" onChange={(e) => { touch(); setName(e.target.value); }} /></Field>
             <Field label="Segment" htmlFor="c-segment">
@@ -89,7 +89,7 @@ export function Editor({ campaign: c, locked = false, onBusy, onDirty, onSaved }
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Messages</CardTitle><p className="text-sm text-muted-foreground">Write {FIELDS} where the person&rsquo;s own details go. Whoever opts out gets no more of them.</p></CardHeader>
+          <CardHeader><CardTitle>Messages</CardTitle><p className="text-sm text-muted-foreground">Write {FIELDS} where the person&rsquo;s own details go. Whoever opts out gets no more of them.</p></CardHeader>
           <CardContent className="grid gap-4">
             <ol className="grid gap-4">
               {steps.map((s, i) => <Step key={s.key} n={i} step={s} lists={lists} only={steps.length === 1} onChange={(change) => set(s.key, change)} onRemove={() => { touch(); setSteps((all) => all.filter((x) => x.key !== s.key)); }} />)}

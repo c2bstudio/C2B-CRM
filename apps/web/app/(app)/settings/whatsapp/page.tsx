@@ -79,7 +79,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
       {settings && (
         <Card>
           <CardHeader>
-            <CardTitle className="text-base">{account ? account.name : 'Your number'}</CardTitle>
+            <CardTitle>{account ? account.name : 'Your number'}</CardTitle>
             <CardDescription>{account ? account.phone : 'No number is connected.'}</CardDescription>
           </CardHeader>
           <CardContent className="grid gap-3">
@@ -98,7 +98,7 @@ function WhatsappSettingsView({ manage }: { manage: boolean }) {
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
             <div className="grid gap-1.5">
-              <CardTitle className="text-base">Templates</CardTitle>
+              <CardTitle>Templates</CardTitle>
               <CardDescription>For writing first, or more than 24 hours after someone last wrote. Meta approves each one.</CardDescription>
             </div>
             <div className="flex flex-wrap gap-2">

@@ -107,8 +107,8 @@ function ContactView({ id }: { id: string }) {
     <div className="grid gap-6">
       {back}
       <header className="flex flex-wrap items-center gap-4">
-        <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-brand/10 text-lg font-semibold text-brand-strong">{initials(contact.name)}</span>
-        <div className="min-w-0 flex-1">
+        <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-md bg-brand/10 text-lg font-semibold text-brand-strong">{initials(contact.name)}</span>
+        <div className="min-w-0 flex-1 basis-40">
           <h1 className="truncate text-2xl font-semibold">{contact.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">
             {contact.companyId && (
@@ -158,7 +158,7 @@ function ContactView({ id }: { id: string }) {
 
         <div className="grid content-start gap-6">
           <Card>
-            <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Tags</CardTitle></CardHeader>
             <CardContent>
               <TagPicker entity="contact" recordId={contact.id} value={tags?.id === contact.id ? tags.ids : contact.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: contact.id, ids })} />
@@ -166,7 +166,7 @@ function ContactView({ id }: { id: string }) {
           </Card>
           <div id="portal" className="scroll-mt-20"><PortalAccessCard key={`${contact.id}/${contact.email}`} contactId={contact.id} email={contact.email} canWrite={canWrite} onChange={() => setMoved((n) => n + 1)} /></div>
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Added</dt><dd>{new Date(contact.createdAt).toLocaleDateString()}</dd></div>
@@ -177,7 +177,7 @@ function ContactView({ id }: { id: string }) {
           {canWrite && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Delete contact</CardTitle>
+                <CardTitle>Delete contact</CardTitle>
                 <CardDescription>Removes {contact.name} from this workspace.</CardDescription>
               </CardHeader>
               <CardContent>

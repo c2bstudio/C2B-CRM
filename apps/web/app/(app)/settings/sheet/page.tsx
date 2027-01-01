@@ -107,7 +107,7 @@ export default function SheetPage() {
           {conn && !editing && (
             <Card>
               <CardHeader>
-                <CardTitle className="flex items-center gap-2 text-base">
+                <CardTitle className="flex items-center gap-2">
                   <Sheet className="size-4" aria-hidden /> Leads sheet
                   {conn.lastError || conn.stopped ? <Badge variant="outline">Needs attention</Badge> : <Badge variant="success">Connected</Badge>}
                 </CardTitle>
@@ -147,7 +147,7 @@ export default function SheetPage() {
           {(conn === null || editing) && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">{editing ? 'Change the connection' : 'Connect your Leads sheet'}</CardTitle>
+                <CardTitle>{editing ? 'Change the connection' : 'Connect your Leads sheet'}</CardTitle>
                 <CardDescription>The CRM checks the script answers before saving. The secret is stored encrypted and never shown again.</CardDescription>
               </CardHeader>
               <CardContent>
@@ -169,7 +169,7 @@ export default function SheetPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-base">Set up the script</CardTitle>
+              <CardTitle>Set up the script</CardTitle>
               <CardDescription>Once, in the Apps Script attached to your Leads sheet.</CardDescription>
             </CardHeader>
             <CardContent>

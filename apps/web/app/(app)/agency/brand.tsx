@@ -112,7 +112,7 @@ function Look({ data, onSaved, reload }: { data: AgencyBrand; onSaved: (d: Agenc
 
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Your brand</CardTitle><CardDescription>Your name, logo and colour instead of ours, on every page and email of your client workspaces.</CardDescription></CardHeader>
+      <CardHeader><CardTitle>Your brand</CardTitle><CardDescription>Your name, logo and colour instead of ours, on every page and email of your client workspaces.</CardDescription></CardHeader>
       <CardContent>
         {!data.allowed && <p className="mb-4 text-sm text-muted-foreground">{NEEDS_PLAN}</p>}
         <form noValidate onSubmit={(e) => void save(e)} className="grid gap-4">

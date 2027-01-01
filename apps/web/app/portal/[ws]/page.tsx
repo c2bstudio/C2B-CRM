@@ -157,7 +157,7 @@ function SignInSafety({ userId, on, onChanged }: { userId: string; on: boolean; 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex items-center gap-2 text-base">Two-factor sign-in <Badge variant={on ? 'success' : 'outline'}>{on ? 'On' : 'Off'}</Badge></CardTitle>
+        <CardTitle className="flex items-center gap-2">Two-factor sign-in <Badge variant={on ? 'success' : 'outline'}>{on ? 'On' : 'Off'}</Badge></CardTitle>
         <CardDescription>{on ? 'Signing in asks for a code from your authenticator app after your password.' : 'Also ask for a code from an authenticator app on your phone when you sign in.'}</CardDescription>
       </CardHeader>
       <CardContent className="grid justify-items-start gap-3">
@@ -205,7 +205,7 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
       <CardHeader>
         <CardTitle className="break-words">{p.name}</CardTitle>
         <CardDescription>{[PROJECT[p.status], `${p.progress}% done`, p.dueOn && `due ${day(p.dueOn)}`].filter(Boolean).join(' · ')}</CardDescription>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${p.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.progress}>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-md bg-muted" role="progressbar" aria-label={`${p.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.progress}>
           <div className="h-full bg-brand" style={{ width: `${p.progress}%` }} />
         </div>
       </CardHeader>

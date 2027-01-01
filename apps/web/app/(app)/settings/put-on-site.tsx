@@ -23,7 +23,7 @@ export function PutOnSite({ what, name, link: path, code }: { what: string; name
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Put it on your website</CardTitle>
+        <CardTitle>Put it on your website</CardTitle>
         <CardDescription>Paste the code where the {what} should appear. A site with a strict content policy must allow {origin} for scripts and frames.</CardDescription>
       </CardHeader>
       <CardContent className="grid gap-4">

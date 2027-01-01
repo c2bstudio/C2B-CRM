@@ -94,7 +94,7 @@ function CompanyView({ id }: { id: string }) {
       {back}
       <header className="flex flex-wrap items-center gap-4">
         <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-lg bg-brand/10 text-lg font-semibold text-brand-strong">{initials(company.name)}</span>
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 basis-40">
           <h1 className="truncate text-2xl font-semibold">{company.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">
             {company.gstin && <Badge variant="secondary">GSTIN {company.gstin}</Badge>}
@@ -136,14 +136,14 @@ function CompanyView({ id }: { id: string }) {
 
         <div className="grid content-start gap-6">
           <Card>
-            <CardHeader><CardTitle className="text-base">Tags</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Tags</CardTitle></CardHeader>
             <CardContent>
               <TagPicker entity="company" recordId={company.id} value={tags?.id === company.id ? tags.ids : company.tags} disabled={!canWrite || deleting}
                 onChange={(ids) => setTags({ id: company.id, ids })} />
             </CardContent>
           </Card>
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Contacts</dt><dd className="tabular-nums">{company.contactCount}</dd></div>
@@ -155,7 +155,7 @@ function CompanyView({ id }: { id: string }) {
           {canWrite && (
             <Card>
               <CardHeader>
-                <CardTitle className="text-base">Delete company</CardTitle>
+                <CardTitle>Delete company</CardTitle>
                 <CardDescription>Removes {company.name}; its contacts stay, without the link.</CardDescription>
               </CardHeader>
               <CardContent>

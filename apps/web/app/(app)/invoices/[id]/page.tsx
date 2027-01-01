@@ -310,7 +310,7 @@ function InvoiceView({ id }: { id: string }) {
           <DocumentCard kind="invoices" id={invoice.id} template={invoice.template} draft={invoice.status === 'draft'} canWrite={canWrite}
             locked={busy} onBusy={(b) => { if (here.current) setSharing(b); }} onLook={(template) => { if (here.current) setInvoice((i) => i && { ...i, template }); }} />
           <Card>
-            <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
+            <CardHeader><CardTitle>Record</CardTitle></CardHeader>
             <CardContent>
               <dl className="grid gap-2 text-sm">
                 {row('Created', when(invoice.createdAt))}
@@ -328,7 +328,7 @@ function InvoiceView({ id }: { id: string }) {
             ? (
               <Card>
                 <CardHeader>
-                  <CardTitle className="text-base">Delete draft</CardTitle>
+                  <CardTitle>Delete draft</CardTitle>
                   <CardDescription>Drafts have no number yet, so nothing is skipped.</CardDescription>
                 </CardHeader>
                 <CardContent>
@@ -426,7 +426,7 @@ function Notes({ invoice, canWrite, locked, send, onDirty, onSaved }: {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-base">Notes</CardTitle>
+        <CardTitle>Notes</CardTitle>
         <CardDescription>For your team: reminders sent, what the client said.</CardDescription>
       </CardHeader>
       <CardContent>

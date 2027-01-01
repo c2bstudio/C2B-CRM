@@ -112,7 +112,7 @@ function Editor({ page, members, canManage, onSaved }: { page: BookingPage; memb
       {!page.archived && <PutOnSite what="booking page" name={page.name} link={`/f/meet/${page.id}`} code={`data-booking="${page.id}"`} />}
       <form onSubmit={save} noValidate className="grid grid-cols-1 gap-6">
         <Card>
-          <CardHeader><CardTitle className="text-base">The meeting</CardTitle></CardHeader>
+          <CardHeader><CardTitle>The meeting</CardTitle></CardHeader>
           <CardContent className="grid gap-4 sm:grid-cols-2">
             <Field label="Name" htmlFor="p-name"><Input id="p-name" value={d.name} maxLength={100} disabled={locked} onChange={(e) => set({ name: e.target.value })} /></Field>
             <Field label="With" htmlFor="p-owner"><NativeSelect id="p-owner" value={d.ownerId} disabled={locked} onChange={(e) => set({ ownerId: e.target.value })}>{!d.ownerId && <option value="">Choose a person</option>}{members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}</NativeSelect></Field>
@@ -122,7 +122,7 @@ function Editor({ page, members, canManage, onSaved }: { page: BookingPage; memb
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Free times</CardTitle><CardDescription>Times already booked with the same person are never offered. Calendars outside the CRM are not checked.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Free times</CardTitle><CardDescription>Times already booked with the same person are never offered. Calendars outside the CRM are not checked.</CardDescription></CardHeader>
           <CardContent className="grid gap-4">
             <Field label="Time zone" htmlFor="p-zone"><NativeSelect id="p-zone" value={d.timeZone} disabled={locked} onChange={(e) => set({ timeZone: e.target.value })}>{zones.map((z) => <option key={z} value={z}>{z.replaceAll('_', ' ')}</option>)}</NativeSelect></Field>
             <ul className="grid divide-y rounded-md border">
@@ -155,7 +155,7 @@ function Editor({ page, members, canManage, onSaved }: { page: BookingPage; memb
           </CardContent>
         </Card>
         <Card>
-          <CardHeader><CardTitle className="text-base">Questions</CardTitle><CardDescription>Name, email and phone are always asked.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Questions</CardTitle><CardDescription>Name, email and phone are always asked.</CardDescription></CardHeader>
           <CardContent className="grid gap-3">
             {d.questions.map((q, n) => (
               <div key={n} className="flex flex-wrap items-center gap-3">

@@ -71,7 +71,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
       {settings && (settings.on || sender) && (
         <Card>
           <CardHeader>
-            <CardTitle className="flex flex-wrap items-center gap-2 text-base">{sender ? sender.header : 'Your sender id'}{sender && <Badge variant={sender.ready ? 'secondary' : 'outline'}>{sender.ready ? 'Ready' : 'Being added'}</Badge>}</CardTitle>
+            <CardTitle className="flex flex-wrap items-center gap-2">{sender ? sender.header : 'Your sender id'}{sender && <Badge variant={sender.ready ? 'secondary' : 'outline'}>{sender.ready ? 'Ready' : 'Being added'}</Badge>}</CardTitle>
             <CardDescription>
               {!sender ? 'India wants every business registered with a telecom operator before it sends SMS. Register on a DLT portal such as Jio, Airtel or Vi, get a sender id approved there, and enter it here.'
                 : sender.ready ? `Entity id ${sender.entityId}. Each SMS of up to 160 letters costs ${formatMoney(settings.pricePaise, 'INR')} from your wallet; longer ones, and Hindi or Tamil from 71 letters, count as more.`
@@ -87,7 +87,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
         <Card>
           <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-2">
             <div className="grid gap-1.5">
-              <CardTitle className="text-base">Texts</CardTitle>
+              <CardTitle>Texts</CardTitle>
               <CardDescription>Only texts that are approved on DLT get through, word for word.</CardDescription>
             </div>
             {manage && settings?.on && <Button size="sm" disabled={busy} onClick={() => setOpen('text')}>Add a text</Button>}
@@ -112,7 +112,7 @@ function SmsSettingsView({ manage }: { manage: boolean }) {
       )}
       {sender && (
         <Card>
-          <CardHeader><CardTitle className="text-base">Sent</CardTitle><CardDescription>What does not go out is paid back, within three days where MSG91 does not tell us, to the <Link href="/settings/billing" className="underline">wallet</Link>.</CardDescription></CardHeader>
+          <CardHeader><CardTitle>Sent</CardTitle><CardDescription>What does not go out is paid back, within three days where MSG91 does not tell us, to the <Link href="/settings/billing" className="underline">wallet</Link>.</CardDescription></CardHeader>
           <CardContent><SmsList query="" version={history} /></CardContent>
         </Card>
       )}

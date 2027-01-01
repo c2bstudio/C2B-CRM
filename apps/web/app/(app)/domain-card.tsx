@@ -113,7 +113,7 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="flex flex-wrap items-center gap-2 text-base">{title}{domain && <Badge variant={domain.status === 'active' && !stopped ? 'brand' : 'outline'}>{domain.status === 'active' && stopped ? 'Paused' : STATUS[domain.status]}</Badge>}</CardTitle>
+        <CardTitle className="flex flex-wrap items-center gap-2">{title}{domain && <Badge variant={domain.status === 'active' && !stopped ? 'brand' : 'outline'}>{domain.status === 'active' && stopped ? 'Paused' : STATUS[domain.status]}</Badge>}</CardTitle>
         <CardDescription>{about}</CardDescription>
       </CardHeader>
       <CardContent className="grid grid-cols-1 gap-4">

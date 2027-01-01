@@ -332,7 +332,7 @@ export function TaskPanel({ entity, recordId, canWrite }: { entity: TaskEntity; 
   const tasks = useTasks(`entity=${entity}&recordId=${recordId}`);
   return (
     <Card>
-      <CardHeader><CardTitle className="text-base">Tasks</CardTitle></CardHeader>
+      <CardHeader><CardTitle>Tasks</CardTitle></CardHeader>
       <CardContent className="grid gap-4">
         {canWrite && <QuickAdd entity={entity} recordId={recordId} onAdded={() => void tasks.load()} />}
         <TaskList tasks={tasks} canWrite={canWrite} empty="No open tasks here." about={recordId} />

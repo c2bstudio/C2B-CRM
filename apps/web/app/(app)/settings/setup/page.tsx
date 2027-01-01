@@ -64,7 +64,7 @@ function Setup({ canManage }: { canManage: boolean }) {
           return (
             <li key={key}>
               <Card className="h-full">
-                <CardHeader><CardTitle className="text-base">{s.name}</CardTitle><CardDescription>{s.about}</CardDescription></CardHeader>
+                <CardHeader><CardTitle>{s.name}</CardTitle><CardDescription>{s.about}</CardDescription></CardHeader>
                 <CardContent className="flex grow flex-col gap-4">
                   <dl className="grid grow content-start gap-1 text-sm">
                     <div><dt className="inline text-muted-foreground">Pipeline: </dt><dd className="inline">{s.pipeline.stages.map(([name]) => name).join(', ')}</dd></div>
@@ -83,7 +83,7 @@ function Setup({ canManage }: { canManage: boolean }) {
       </ul>
       <Card>
         <CardHeader>
-          <CardTitle className="text-base">Sample data</CardTitle>
+          <CardTitle>Sample data</CardTitle>
           <CardDescription>Made-up leads, contacts, deals, a project and tasks to look around with. Each is marked “sample”, and removing them leaves your own records alone.</CardDescription>
         </CardHeader>
         <CardContent className="grid gap-3">
