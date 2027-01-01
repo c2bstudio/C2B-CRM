@@ -1,15 +1,15 @@
 /** Says that someone signed in on this device, so our address opens the app and not the website. It lets nobody in. */
 export const SIGNED_IN = 'c2b_in';
 export const noteSignedIn = (yes: boolean) => {
-  if (!yes) noteWorkspace(null);
+  if (!yes) noteShown(null);
   document.cookie = `${SIGNED_IN}=1; Path=/; Max-Age=${yes ? 400 * 24 * 60 * 60 : 0}; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}`;
 };
 
-/** The workspace this browser showed last, so its first screen can be asked for early (see early.ts). It lets nobody in either. */
-export const WORKSPACE = 'c2b_ws';
-export function noteWorkspace(id: string | null): void {
+/** The ids of the workspace and the person this browser showed last, so the first screen can be asked for early (see early.ts). They let nobody in either. */
+export const LAST_SHOWN = 'c2b_last';
+export function noteShown(last: { workspaceId: string; userId: string } | null): void {
   try {
-    if (id) localStorage.setItem(WORKSPACE, id);
-    else localStorage.removeItem(WORKSPACE);
+    if (last) localStorage.setItem(LAST_SHOWN, `${last.workspaceId} ${last.userId}`);
+    else localStorage.removeItem(LAST_SHOWN);
   } catch { /* storage is off: the first screen is asked for a moment later */ }
 }

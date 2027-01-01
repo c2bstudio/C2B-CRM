@@ -61,7 +61,7 @@ async function ask(path: string, init: Init): Promise<Response> {
     body: init.body ? JSON.stringify(init.body) : undefined,
     signal: init.signal,
   });
-  const res = (reads && !init.headers && await takeEarly(path, shownWorkspace))
+  const res = (reads && !init.headers && !init.signal && await takeEarly(path, shownWorkspace, shownPerson))
     || await (reads || path === '/v1/auth/sign-out' ? send() : inTurn(send, init.signal));
   if (!res.ok) {
     const err = ((await res.json().catch((e: unknown) => { if (init.signal?.aborted) throw e; return {}; })) as Partial<ApiError>).error ?? { code: 'error', message: 'Something went wrong' };

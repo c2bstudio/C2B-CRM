@@ -4,7 +4,7 @@ import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Me } from '@c2b/schemas';
 import { api, ApiFailure, setShownPerson, setShownWorkspace } from './api';
-import { noteSignedIn, noteWorkspace } from './signed-in';
+import { noteShown, noteSignedIn } from './signed-in';
 
 interface SessionValue { me: Me; refresh: () => Promise<void> }
 const SessionContext = createContext<SessionValue | null>(null);
@@ -21,7 +21,7 @@ export function SessionProvider({ waiting, children }: { waiting: React.ReactNod
       setShownWorkspace(next.workspace.id);
       setShownPerson(next.user.id);
       noteSignedIn(true);
-      noteWorkspace(next.workspace.id);
+      noteShown({ workspaceId: next.workspace.id, userId: next.user.id });
       setMe(next);
       setError(null);
     } catch (err) {
