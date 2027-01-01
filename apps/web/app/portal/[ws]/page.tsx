@@ -205,7 +205,7 @@ function Project({ project: p, onAnswered }: { project: PortalProject; onAnswere
       <CardHeader>
         <CardTitle className="break-words">{p.name}</CardTitle>
         <CardDescription>{[PROJECT[p.status], `${p.progress}% done`, p.dueOn && `due ${day(p.dueOn)}`].filter(Boolean).join(' · ')}</CardDescription>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label={`${p.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.progress}>
+        <div className="mt-2 h-1.5 overflow-hidden rounded-md bg-muted" role="progressbar" aria-label={`${p.name} progress`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={p.progress}>
           <div className="h-full bg-brand" style={{ width: `${p.progress}%` }} />
         </div>
       </CardHeader>

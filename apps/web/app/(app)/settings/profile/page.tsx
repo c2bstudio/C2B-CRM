@@ -50,7 +50,7 @@ export default function ProfilePage() {
   return (
     <div className="grid max-w-3xl gap-6">
       <section className="flex flex-wrap items-center gap-4 rounded-xl border bg-card p-5">
-        <div aria-hidden className="grid size-16 shrink-0 place-items-center rounded-full bg-brand text-xl font-semibold text-brand-foreground">
+        <div aria-hidden className="grid size-16 shrink-0 place-items-center rounded-md bg-brand text-xl font-semibold text-brand-foreground">
           {initials(profile.name)}
         </div>
         <div className="min-w-0 flex-1">

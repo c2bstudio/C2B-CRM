@@ -181,7 +181,7 @@ function Leads() {
             ? <p className="p-8 text-center text-sm text-muted-foreground">No leads match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}{custom && <> that custom filter</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
-                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><Target className="size-6" aria-hidden /></span>
+                <span className="grid size-12 place-items-center rounded-md bg-brand/10 text-brand-strong"><Target className="size-6" aria-hidden /></span>
                 <div>
                   <p className="font-medium">No leads yet</p>
                   <p className="text-sm text-muted-foreground">Add enquiries as they come in, then follow them up from here.</p>
@@ -221,7 +221,7 @@ function Leads() {
                   )}
                   <TableCell>
                     <div className="flex items-center gap-3">
-                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-muted text-sm font-semibold">{initials(l.name)}</span>
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-md bg-muted text-sm font-semibold">{initials(l.name)}</span>
                       <div className="min-w-0">
                         <Link href={`/leads/${l.id}`} className="block truncate font-medium after:absolute after:inset-0 hover:underline">{l.name}</Link>
                         {l.tags.length > 0 && <div className="mt-1"><TagChips ids={l.tags} byId={tagsById} max={3} /></div>}

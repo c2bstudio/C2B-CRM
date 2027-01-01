@@ -4,9 +4,9 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
-  BadgeIndianRupee, CalendarSync, CreditCard, IndianRupee, FileText, BarChart3, Bell, Briefcase, Building2, CalendarClock, CalendarDays, Check, ChevronsUpDown, FileSignature, Signature, FolderKanban, LayoutDashboard, ListPlus, ListTodo, LogOut, Menu,
-  PlugZap, Receipt, Repeat, Sheet, ShieldAlert, ShieldCheck, Smartphone, Sparkles, SquareKanban, Tags, TextCursorInput, PanelsTopLeft, Target, UserRound, Users, UsersRound, Wallet, X, type LucideProps, Blocks, Mail, MessageCircle, MessageSquareText, MessagesSquare, Workflow,
-  Download, Webhook, Gauge, Handshake, LifeBuoy, Network, Megaphone
+  IndianRupee, BarChart3, Bell, Building2, CalendarDays, Check, ChevronsUpDown, FileSignature, Signature, FolderKanban, LayoutDashboard, ListTodo, LogOut, Menu, Receipt,
+  Repeat, ShieldAlert, ShieldCheck, SquareKanban, Target, UserRound, UsersRound, Wallet, X, type LucideProps, MessagesSquare, Workflow, Download, Gauge, Handshake,
+  LifeBuoy, Network, Megaphone, ArrowLeft, Settings,
 } from 'lucide-react';
 import type { Me, Notification, NotificationList } from '@c2b/schemas';
 import { Alert, AlertDescription, AlertTitle } from '@c2b/ui/alert';
@@ -73,34 +73,7 @@ const SECTIONS: NavSection[] = [
     ],
   },
   { items: [{ href: '/campaigns', label: 'Campaigns', icon: Megaphone, ready: true }, { href: '/workflows', label: 'Workflows', icon: Workflow, ready: true }, { href: '/reports', label: 'Reports', icon: BarChart3, ready: true }] },
-  {
-    label: 'Settings',
-    items: [
-      { href: '/settings/profile', label: 'Profile', icon: UserRound, ready: true },
-      { href: '/settings/business', label: 'Business', icon: Briefcase, ready: true },
-      { href: '/settings/documents', label: 'Documents', icon: FileText, ready: true },
-      { href: '/settings/payments', label: 'Online payments', icon: CreditCard, ready: true },
-      { href: '/settings/google', label: 'Google account', icon: CalendarSync, ready: true },
-      { href: '/settings/billing', label: 'Plan and billing', icon: BadgeIndianRupee, ready: true },
-      { href: '/settings/members', label: 'Team', icon: Users, ready: true },
-      { href: '/settings/setup', label: 'Starter sets', icon: Blocks, ready: true },
-      { href: '/settings/pipelines', label: 'Pipelines', icon: SquareKanban, ready: true },
-      { href: '/settings/fields', label: 'Custom fields', icon: ListPlus, ready: true },
-      { href: '/settings/tags', label: 'Tags', icon: Tags, ready: true },
-      { href: '/settings/forms', label: 'Forms', icon: TextCursorInput, ready: true },
-      { href: '/settings/pages', label: 'Landing pages', icon: PanelsTopLeft, ready: true },
-      { href: '/settings/booking', label: 'Booking pages', icon: CalendarClock, ready: true },
-      { href: '/settings/chat', label: 'Website chat', icon: MessageCircle, ready: true },
-      { href: '/settings/mail', label: 'Inbox email', icon: Mail, ready: true },
-      { href: '/settings/whatsapp', label: 'WhatsApp', icon: MessageSquareText, ready: true },
-      { href: '/settings/sms', label: 'SMS', icon: Smartphone, ready: true },
-      { href: '/settings/ai', label: 'Assistant', icon: Sparkles, ready: true },
-      { href: '/settings/intake', label: 'Lead intake', icon: PlugZap, ready: true },
-      { href: '/settings/api', label: 'API and webhooks', icon: Webhook, ready: true },
-      { href: '/settings/sheet', label: 'Google Sheet', icon: Sheet, ready: true },
-      { href: '/settings/security', label: 'Security', icon: ShieldCheck, ready: true },
-    ],
-  },
+  { items: [{ href: '/settings', label: 'Settings', icon: Settings, ready: true }] },
 ];
 const VISIBLE = SECTIONS
   .map((s) => ({ ...s, items: s.items.filter((i) => i.ready) }))
@@ -177,7 +150,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
   }, [open, close]);
 
   return (
-    <div className="min-h-dvh md:grid md:grid-cols-[15rem_1fr]">
+    <div className="min-h-dvh md:grid md:grid-cols-[13.5rem_1fr]">
       <ApplyBrand me={me} />
       <OfflineBar />
       {/* Phone: a top bar, and the same sidebar as a drawer. While it is open
@@ -187,13 +160,13 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <span className="truncate font-semibold">{me.workspace.name}</span>
         <NotificationBell {...bell} className="ml-auto" />
       </header>
-      {open && <div className="fixed inset-0 z-40 bg-black/40 md:hidden" aria-hidden onClick={() => close()} />}
+      {open && <div className="fixed inset-0 z-40 bg-overlay md:hidden" aria-hidden onClick={() => close()} />}
 
       <aside
         ref={nav}
         id="main-nav"
         className={cn(
-          'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r bg-card transition-transform md:sticky md:top-0 md:z-auto md:h-dvh md:w-auto md:translate-x-0',
+          'fixed inset-y-0 left-0 z-50 flex w-64 flex-col border-r bg-muted transition-transform md:sticky md:top-0 md:z-auto md:h-dvh md:w-auto md:translate-x-0',
           // Closed on a phone: off screen and invisible, so Tab cannot reach its links.
           open ? 'translate-x-0' : 'invisible -translate-x-full md:visible',
         )}
@@ -218,7 +191,7 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <nav className="flex-1 overflow-y-auto px-3 pb-3">
           {VISIBLE.map((section, i) => (
             <div key={section.label ?? i} className="mt-4 first:mt-1">
-              {section.label && <p className="mb-1 px-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">{section.label}</p>}
+              {section.label && <p className="mb-1 px-2.5 text-[13px] text-muted-foreground">{section.label}</p>}
               <ul className="grid gap-0.5">
                 {section.items.map(({ href, label, icon: Icon }) => {
                   const active = isActive(path, href);
@@ -226,11 +199,11 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
                     <li key={href}>
                       <Link href={href} aria-current={active ? 'page' : undefined}
                         className={cn(
-                          'flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm text-muted-foreground hover:bg-accent hover:text-foreground',
-                          active && 'bg-brand/10 font-medium text-brand-strong hover:bg-brand/10 hover:text-brand-strong',
+                          'flex min-h-9 items-center gap-2.5 rounded-md px-2.5 text-sm hover:bg-accent md:min-h-8',
+                          active && 'bg-brand font-semibold text-brand-foreground hover:bg-brand',
                         )}>
                         <Icon className="size-4" aria-hidden /> {label}
-                        {href === '/inbox' && chats > 0 && <Badge variant="brand" className="ml-auto">{chats > 99 ? '99+' : chats}<span className="sr-only"> unread</span></Badge>}
+                        {href === '/inbox' && chats > 0 && <Badge variant="brand" className="ml-auto bg-card">{chats > 99 ? '99+' : chats}<span className="sr-only"> unread</span></Badge>}
                       </Link>
                     </li>
                   );
@@ -242,8 +215,9 @@ function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
         <div className="border-t p-3"><UserMenu /></div>
       </aside>
 
-      <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset px-4 py-6 md:px-8 md:py-8">
-        <div className="mx-auto max-w-6xl">
+      <main ref={mainRef} tabIndex={-1} inert={open} className="min-w-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset">
+        <div className="page">
+          {/^\/settings\/[^/]+$/.test(path) && <Link href="/settings" className="mb-3 inline-flex items-center gap-1 text-sm text-muted-foreground hover:text-foreground"><ArrowLeft className="size-4" aria-hidden /> All settings</Link>}
           {me.confirmEmail && <ConfirmEmail email={me.user.email} />}
           <PlanNotice key={me.workspace.id} path={path} />
           {me.mfaSetupRequired && path !== '/settings/security' && (
@@ -407,7 +381,7 @@ function UserMenu() {
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button variant="ghost" className="h-auto w-full justify-start gap-2 px-1 py-1" aria-label="Account menu">
-          <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold">{initials(me.user.name)}</span>
+          <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-xs font-semibold">{initials(me.user.name)}</span>
           <span className="grid min-w-0 text-left leading-tight">
             <span className="truncate text-sm font-medium">{me.user.name}</span>
             <span className="truncate text-xs text-muted-foreground">{me.user.email}</span>

@@ -11,8 +11,8 @@ export default async function manifest(): Promise<MetadataRoute.Manifest> {
     id: '/',
     start_url: '/',
     display: 'standalone',
-    background_color: '#f6f4ef',
-    theme_color: brand.color ?? '#d93800',
+    background_color: '#ffffff',
+    theme_color: brand.color ?? '#1d3fbb',
     icons: brand.icon ? [192, 512].map((size) => ({ src: `${brand.icon}?size=${size}`, sizes: `${size}x${size}`, type: 'image/png' })) : [
       { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml' },
       { src: '/icon-192.png', sizes: '192x192', type: 'image/png' },

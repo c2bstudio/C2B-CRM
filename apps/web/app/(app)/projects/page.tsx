@@ -75,7 +75,7 @@ function Projects() {
             ? <p className="p-8 text-center text-sm text-muted-foreground">No projects match{q && <> “{q}”</>}{status && <> in {STATUS_LABEL[status]}</>}.</p>
             : (
               <div className="grid justify-items-center gap-3 p-10 text-center">
-                <span className="grid size-12 place-items-center rounded-full bg-brand/10 text-brand-strong"><FolderKanban className="size-6" aria-hidden /></span>
+                <span className="grid size-12 place-items-center rounded-md bg-brand/10 text-brand-strong"><FolderKanban className="size-6" aria-hidden /></span>
                 <div>
                   <p className="font-medium">No projects yet</p>
                   <p className="text-sm text-muted-foreground">Start one when a client says yes, and track it to done.</p>

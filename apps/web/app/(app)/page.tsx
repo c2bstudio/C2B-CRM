@@ -86,20 +86,18 @@ export default function Home() {
   return (
     <div className="grid gap-6">
       <header>
-        <p className="text-sm text-muted-foreground">
-          {now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })} · {me.workspace.name}
-        </p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight">{greeting(now.getHours())}, {me.user.name.split(' ')[0]}</h1>
+        <h1>{greeting(now.getHours())}, {me.user.name.split(' ')[0]}</h1>
+        <p className="text-sm text-muted-foreground">{now.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</p>
       </header>
 
-      <section aria-label="At a glance" className="grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-3">
-        <Tile icon={ListTodo} label="Tasks due" value={data.tasks ? data.tasks.overdue + data.tasks.today : undefined} href="/tasks"
+      <section aria-label="At a glance" className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border bg-border lg:grid-cols-3">
+        <Tile icon={ListTodo} label="Tasks due" value={data.tasks ? data.tasks.overdue + data.tasks.today : undefined} href="/tasks" late={!!data.tasks?.overdue}
           note={data.tasks ? (data.tasks.overdue ? `${data.tasks.overdue} overdue` : 'Nothing overdue') : undefined} />
         <Tile icon={Target} label="New leads" value={n?.newLeads} href="/leads" note={n ? `Last 30 days, ${n.newLeadsBefore} in the 30 before` : undefined} />
         <Tile icon={Timer} label="First follow-up" value={n ? (n.responseMinutes === null ? 'None yet' : waitText(n.responseMinutes)) : undefined} note="Typical wait until someone calls, notes or changes a lead that came in, last 30 days" />
         <Tile icon={FilePen} label="Proposals sent" value={n?.proposalsSent} href="/proposals" note={n ? `${n.proposalsAccepted} accepted, last 30 days` : undefined} />
         <Tile icon={SquareKanban} label="Open deals" value={n?.pipeline.reduce((t, p) => t + p.deals, 0)} href="/deals" note={n ? moneyByCurrency(n.pipeline.map((p) => [p.currency, p.valuePaise])) : undefined} />
-        <Tile icon={Receipt} label="Unpaid invoices" value={n?.invoices.reduce((t, i) => t + i.due + i.overdue, 0)} href="/invoices"
+        <Tile icon={Receipt} label="Unpaid invoices" value={n?.invoices.reduce((t, i) => t + i.due + i.overdue, 0)} href="/invoices" late={overdue > 0}
           note={n ? (overdue ? `${overdue} overdue: ${moneyByCurrency(n.invoices.map((i) => [i.currency, i.overduePaise]))}` : 'Nothing overdue') : undefined} />
       </section>
 
@@ -160,22 +158,17 @@ function DueNow({ canWrite }: { canWrite: boolean }) {
   );
 }
 
-function Tile({ icon: Icon, label, value, note, href }: {
-  icon: ComponentType<LucideProps>; label: string; value: React.ReactNode; note?: string; href?: string;
+function Tile({ icon: Icon, label, value, note, late, href }: {
+  icon: ComponentType<LucideProps>; label: string; value: React.ReactNode; note?: string; late?: boolean; href?: string;
 }) {
   const body = (
-    <Card className={cn('h-full gap-2 py-4', href && 'transition-colors hover:border-brand/40')}>
-      <CardContent className="grid gap-2 px-4">
-        <span className="flex items-center gap-2 text-sm text-muted-foreground">
-          <span className="grid size-7 place-items-center rounded-md bg-brand/10 text-brand-strong"><Icon className="size-4" aria-hidden /></span>
-          {label}
-        </span>
-        <span className="text-2xl font-semibold">{value ?? '—'}</span>
-        {note && value !== undefined && <span className="text-xs text-muted-foreground">{note}</span>}
-      </CardContent>
-    </Card>
+    <span className={cn('grid h-full content-start gap-1 bg-card p-4', href && 'group-hover:bg-accent')}>
+      <span className="flex items-center gap-2 text-sm text-muted-foreground"><Icon className="size-4" aria-hidden /> {label}</span>
+      <span className="text-2xl font-semibold tabular-nums">{value ?? '—'}</span>
+      {note && value !== undefined && <span className={cn('text-xs', late ? 'font-semibold text-destructive' : 'text-muted-foreground')}>{note}</span>}
+    </span>
   );
-  return href ? <Link href={href} className="rounded-xl focus-visible:outline-2 focus-visible:outline-brand">{body}</Link> : body;
+  return href ? <Link href={href} className="group focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">{body}</Link> : body;
 }
 
 /** `done` is undefined while that step's data is still loading, null if it could not be checked. */
@@ -194,9 +187,9 @@ function GettingStarted({ steps, onRetry }: { steps: Step[]; onRetry: () => void
             ? <>Some steps could not be checked. <Button type="button" variant="link" className="h-auto p-0 font-medium text-brand-strong underline" onClick={onRetry}>Try again</Button></>
             : known ? `${done} of ${steps.length} done` : 'Checking your setup…'}
         </CardDescription>
-        <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-muted" role="progressbar" aria-label="Setup progress"
+        <div className="mt-2 h-1.5 overflow-hidden rounded-md bg-muted" role="progressbar" aria-label="Setup progress"
           aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={done}>
-          <div className="h-full rounded-full bg-brand transition-[width]" style={{ width: `${(done / steps.length) * 100}%` }} />
+          <div className="h-full rounded-md bg-brand transition-[width]" style={{ width: `${(done / steps.length) * 100}%` }} />
         </div>
       </CardHeader>
       <CardContent>
@@ -236,7 +229,7 @@ function TeamCard({ members }: { members: Member[] | null | undefined }) {
         <ul className="grid gap-3">
           {shown.map((m) => (
             <li key={m.userId} className="flex items-center gap-3">
-              <span className="grid size-8 shrink-0 place-items-center rounded-full bg-secondary text-xs font-semibold" aria-hidden>{initials(m.name)}</span>
+              <span className="grid size-8 shrink-0 place-items-center rounded-md bg-secondary text-xs font-semibold" aria-hidden>{initials(m.name)}</span>
               <span className="grid min-w-0 flex-1 leading-tight">
                 <span className="truncate text-sm font-medium">{m.name}</span>
                 <span className="truncate text-xs text-muted-foreground">{m.email}</span>

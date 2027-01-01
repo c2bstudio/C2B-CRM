@@ -153,7 +153,7 @@ export default function MembersPage() {
                 <TableRow key={m.userId}>
                   <TableCell>
                     <div className="flex items-center gap-3">
-                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-full bg-brand/10 text-sm font-semibold text-brand-strong">{initials(m.name)}</span>
+                      <span aria-hidden className="grid size-9 shrink-0 place-items-center rounded-md bg-brand/10 text-sm font-semibold text-brand-strong">{initials(m.name)}</span>
                       <div className="min-w-0">
                         <div className="truncate font-medium">{m.name}{you && <span className="font-normal text-muted-foreground"> (you)</span>}</div>
                         <div className="truncate text-xs text-muted-foreground">{m.jobTitle ? `${m.jobTitle} · ${m.email}` : m.email}</div>

@@ -10,8 +10,8 @@ const light = (hex: string) => {
 };
 /** WCAG contrast between two colours, from 1 to 21. */
 export const contrast = (a: string, b: string) => { const [x, y] = [light(a), light(b)]; return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-const PAGE = '#f6f4ef';
-const INK = '#141414';
+const PAGE = '#f2f4f8';
+const INK = '#10172a';
 
 /** The colour as text on our pages: darkened until it can be read. */
 export function readable(color: string): string {
@@ -27,5 +27,5 @@ export function textOn(color: string): string {
 /** The colours of packages/ui/src/styles.css that follow the brand. */
 export function brandVars(color: string | null): CSSProperties {
   if (!color) return {};
-  return { '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
+  return { '--primary': color, '--primary-foreground': textOn(color), '--brand': color, '--brand-strong': readable(color), '--brand-foreground': textOn(color), '--ring': readable(color) } as CSSProperties;
 }

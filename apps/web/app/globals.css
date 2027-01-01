@@ -5,7 +5,22 @@
 @source '../../../packages/ui/src';
 
 @theme {
-  --font-sans: var(--font-montserrat), system-ui, sans-serif;
+  --font-sans: var(--font-plex), system-ui, sans-serif;
+}
+
+/*
+ * A signed-in screen. Its <header> is a bar across the top with a line under
+ * it; everything else sits below. Not in a layer, so it wins over the
+ * text size and margins a screen gives its own heading.
+ */
+.page { padding: 0 1rem 2rem; }
+.page > * > :not(header) { max-width: 90rem; }
+.page > :first-child:not(:has(> header:first-child)) { margin-top: 1rem; }
+.page > * > header { margin-inline: -1rem; padding: 0.625rem 1rem; min-height: 3.5rem; border-bottom: 1px solid var(--border); align-content: center; }
+.page > * > header h1 { margin-top: 0; font-size: 1.25rem; line-height: 1.75rem; font-weight: 700; letter-spacing: 0; }
+@media (min-width: 48rem) {
+  .page { padding-inline: 1.25rem; }
+  .page > * > header { margin-inline: -1.25rem; padding-inline: 1.25rem; }
 }
 
 /* Printed proposals and invoices. */

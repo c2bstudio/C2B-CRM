@@ -13,8 +13,8 @@ export function Progress({ value, className = '' }: { value: number; className?:
   return (
     <div className={`flex items-center gap-2 ${className}`}>
       <div role="progressbar" aria-valuenow={value} aria-valuemin={0} aria-valuemax={100} aria-label="Progress"
-        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-full bg-muted">
-        <div className="h-full rounded-full bg-brand transition-[width]" style={{ width: `${value}%` }} />
+        className="h-1.5 min-w-16 flex-1 overflow-hidden rounded-md bg-muted">
+        <div className="h-full rounded-md bg-brand transition-[width]" style={{ width: `${value}%` }} />
       </div>
       <span className="w-9 text-right text-xs tabular-nums text-muted-foreground">{value}%</span>
     </div>

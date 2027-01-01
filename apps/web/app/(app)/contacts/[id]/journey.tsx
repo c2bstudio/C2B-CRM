@@ -56,7 +56,7 @@ export function JourneyCard({ contactId, canWrite, version }: { contactId: strin
             {steps(contactId, journey).map((s, i, all) => (
               <li key={s.name} className="relative flex flex-1 gap-3 pb-5 last:pb-0 sm:flex-col sm:gap-2 sm:pr-3 sm:pb-0">
                 {i < all.length - 1 && <span aria-hidden className={`absolute top-6 bottom-0 left-3 w-0.5 -translate-x-1/2 sm:top-3 sm:right-0 sm:bottom-auto sm:left-6 sm:h-0.5 sm:w-auto sm:translate-x-0 sm:-translate-y-1/2 ${s.state === 'done' ? 'bg-success' : 'bg-border'}`} />}
-                <span aria-hidden className={`relative grid size-6 shrink-0 place-items-center rounded-full border-2 text-xs font-semibold ${s.state === 'done' ? 'border-success bg-success text-white' : s.state === 'doing' ? 'border-brand bg-card text-brand-strong' : 'border-border bg-card text-muted-foreground'}`}>
+                <span aria-hidden className={`relative grid size-6 shrink-0 place-items-center rounded-md border-2 text-xs font-semibold ${s.state === 'done' ? 'border-success bg-success text-white' : s.state === 'doing' ? 'border-brand bg-card text-brand-strong' : 'border-border bg-card text-muted-foreground'}`}>
                   {s.state === 'done' ? <Check className="size-3.5" /> : i + 1}
                 </span>
                 <span className="min-w-0 text-sm">

@@ -122,7 +122,7 @@ function LeadView({ id }: { id: string }) {
     <div className="grid gap-6">
       {back}
       <header className="flex flex-wrap items-center gap-4">
-        <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-full bg-brand/10 text-lg font-semibold text-brand-strong">{initials(lead.name)}</span>
+        <span aria-hidden className="grid size-14 shrink-0 place-items-center rounded-md bg-brand/10 text-lg font-semibold text-brand-strong">{initials(lead.name)}</span>
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-semibold">{lead.name}</h1>
           <div className="mt-1 flex flex-wrap gap-2">

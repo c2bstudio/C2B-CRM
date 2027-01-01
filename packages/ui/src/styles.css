@@ -1,41 +1,42 @@
 /*
- * C2B design tokens for shadcn/ui components (docs/src/template.css).
+ * Design tokens for shadcn/ui components: flat white, thin lines, one blue.
  * Apps import this after `@import 'tailwindcss'` and add
  * `@source "<path>/packages/ui/src"` so component classes are generated.
  */
 :root {
-  --radius: 0.5rem;
-  --background: #f6f4ef;          /* tint */
-  --foreground: #141414;          /* ink */
+  --radius: 0.25rem;
+  --background: #ffffff;
+  --foreground: #10172a;
   --card: #ffffff;
-  --card-foreground: #141414;
+  --card-foreground: #10172a;
   --popover: #ffffff;
-  --popover-foreground: #141414;
-  --primary: #141414;             /* buttons are ink; accent is reserved for emphasis */
+  --popover-foreground: #10172a;
+  --primary: #1d3fbb;             /* the same as --brand: lib/brand.ts sets both for an agency */
   --primary-foreground: #ffffff;
-  --secondary: #ece9e2;
-  --secondary-foreground: #141414;
-  --muted: #ece9e2;
-  --muted-foreground: #6b665d;
-  --accent: #f1ede5;              /* shadcn "accent" = hover surface */
-  --accent-foreground: #141414;
-  --brand: #d93800;               /* C2B orange */
-  --brand-strong: #cc3500;
+  --secondary: #e8ecf4;
+  --secondary-foreground: #10172a;
+  --muted: #f2f4f8;               /* the menu, quiet blocks */
+  --muted-foreground: #535d72;
+  --band: #f8f9fb;                /* behind the titles of cards and tables */
+  --accent: #e8ecf4;              /* shadcn "accent" = hover surface */
+  --accent-foreground: #10172a;
+  --brand: #1d3fbb;
+  --brand-strong: #1d3fbb;        /* the brand as text */
   --brand-foreground: #ffffff;
-  --destructive: #b42318;
+  --destructive: #b4231a;
   --destructive-foreground: #ffffff;
-  --overlay: rgb(20 20 20 / 0.4);  /* behind dialogs: ink at 40% */
+  --overlay: rgb(16 23 42 / 0.4);  /* behind dialogs: ink at 40% */
   --success: #1f7a4d;
-  --border: #e4e1da;
-  --input: #d9d5cc;
-  --ring: #d93800;
+  --border: #dfe3ea;
+  --input: #8a93a6;               /* 3:1 on white, so a field can be seen */
+  --ring: #1d3fbb;
 }
 
 @theme inline {
-  --radius-sm: calc(var(--radius) - 4px);
-  --radius-md: calc(var(--radius) - 2px);
+  --radius-sm: calc(var(--radius) - 1px);
+  --radius-md: var(--radius);
   --radius-lg: var(--radius);
-  --radius-xl: calc(var(--radius) + 4px);
+  --radius-xl: calc(var(--radius) + 2px);
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -48,6 +49,7 @@
   --color-secondary-foreground: var(--secondary-foreground);
   --color-muted: var(--muted);
   --color-muted-foreground: var(--muted-foreground);
+  --color-band: var(--band);
   --color-accent: var(--accent);
   --color-accent-foreground: var(--accent-foreground);
   --color-brand: var(--brand);
