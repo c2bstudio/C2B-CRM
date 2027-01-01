@@ -1,33 +1,28 @@
 'use strict';
 
-const { randomBytes } = require('node:crypto');
+const { createHmac, randomBytes } = require('node:crypto');
 
 const address = (bundle) => String(bundle.authData.apiUrl || '').trim().replace(/\/+$/, '');
-function newId() {
-  const b = randomBytes(16);
-  b.writeUIntBE(Date.now(), 0, 6);
+const asId = (b) => {
   b[6] = (b[6] & 0x0f) | 0x70;
   b[8] = (b[8] & 0x3f) | 0x80;
   return b.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
+};
+function newId() {
+  const b = randomBytes(16);
+  b.writeUIntBE(Date.now(), 0, 6);
+  return asId(b);
 }
-// Keep one creation ID per logical action execution so replays hit the same record while separate executions stay distinct.
-const requestIds = new WeakMap();
-const executionIds = new Map();
-function createIdFor(bundle) {
-  const meta = bundle && bundle.meta;
-  const key = meta && (meta.requestId || meta.id || (meta.zap && meta.attemptId && `${meta.zap.id}:${meta.attemptId}`));
-  if (typeof key === 'string' && key) {
-    if (!executionIds.has(key)) {
-      if (executionIds.size >= 500) executionIds.delete(executionIds.keys().next().value);
-      executionIds.set(key, newId());
-    }
-    return executionIds.get(key);
-  }
-  if (bundle && typeof bundle === 'object') {
-    if (!requestIds.has(bundle)) requestIds.set(bundle, newId());
-    return requestIds.get(bundle);
-  }
-  return newId();
+/**
+ * Zapier does not tell a step which run it is in, so a replay looks like a new run. Only a value the
+ * person picked from the trigger can tell them apart: the same value makes the same id, and so one record.
+ * The API key keeps others from working out the id.
+ */
+function createIdFor(bundle, step) {
+  const unique = String(bundle.inputData.unique ?? '').trim();
+  if (!unique) return newId();
+  const zap = (bundle.meta && bundle.meta.zap && bundle.meta.zap.id) || '';
+  return asId(createHmac('sha256', bundle.authData.apiKey).update(JSON.stringify([String(zap), step, unique])).digest().subarray(0, 16));
 }
 const call = async (z, bundle, method, path, more = {}) => (await z.request({ method, url: `${address(bundle)}${path}`, ...more })).data;
 const filled = (input) => Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== null && v !== ''));
@@ -98,9 +93,16 @@ const person = [
   { key: 'email', label: 'Email', type: 'string' },
   { key: 'phone', label: 'Phone', type: 'string', helpText: 'With the country code, like +91 98000 00000.' },
 ];
+const UNIQUE = { key: 'unique', label: 'Unique value', type: 'string', helpText: 'Optional. Pick something from the trigger that is different every time, like its ID. When Zapier replays a run, nothing is added twice. Left empty, a replay adds it again.' };
 const create = (key, noun, path, inputFields, sample, body = filled) => ({
   key, noun, display: { label: `Create ${noun}`, description: `Adds a ${noun.toLowerCase()}.` },
-  operation: { inputFields, sample, perform: async (z, bundle) => call(z, bundle, 'POST', path, { body: { id: createIdFor(bundle), ...body(bundle.inputData) } }) },
+  operation: {
+    inputFields: [...inputFields, UNIQUE], sample,
+    perform: async (z, bundle) => {
+      const { unique: _unique, ...input } = bundle.inputData;
+      return call(z, bundle, 'POST', path, { body: { id: createIdFor(bundle, key), ...body(input) } });
+    },
+  },
 });
 const find = (key, noun, path, sample) => ({
   key, noun, display: { label: `Find ${noun}`, description: `Finds a ${noun.toLowerCase()} by name, email or phone.` },

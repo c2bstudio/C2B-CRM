@@ -15,9 +15,9 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
-import { api, ApiFailure } from '@/lib/api';
+import { api, ApiFailure, create } from '@/lib/api';
 import { proposalNumber } from '@/lib/money';
-import { errorMessage, SavedNote, useSave } from '@/lib/save';
+import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../../contacts/contact-picker';
@@ -126,6 +126,7 @@ function ProposalView({ id }: { id: string }) {
 
   /** Items are being drafted: moving, deleting or saving would lose the answer still on its way. */
   const [drafting, setDrafting] = useState(false);
+  useUnloadWarning(dirty || notesDirty || drafting);
 
   /** Bills the accepted proposal, or opens the invoice it already has. The same id on every try. */
   const invoiceId = useRef(uuidv7());
@@ -134,7 +135,7 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      const inv = await api<Invoice>('/v1/invoices', { method: 'POST', body: { id: invoiceId.current, quoteId: quote.id, quoteRevision: quote.revision } });
+      const inv = await create<Invoice>('/v1/invoices', { id: invoiceId.current, quoteId: quote.id, quoteRevision: quote.revision });
       if (here.current) router.push(`/invoices/${inv.id}`);
     } catch (err) {
       if (!here.current) return;
@@ -154,7 +155,7 @@ function ProposalView({ id }: { id: string }) {
     setMoving(true);
     setError(null);
     try {
-      const made = await api<Contract>('/v1/contracts', { method: 'POST', body: { id: contractId.current, quoteId: quote.id, quoteRevision: quote.revision } });
+      const made = await create<Contract>('/v1/contracts', { id: contractId.current, quoteId: quote.id, quoteRevision: quote.revision });
       if (here.current) router.push(`/contracts/${made.id}`);
     } catch (err) {
       if (err instanceof ApiFailure && err.code === 'stale') await api<Quote>(`/v1/quotes/${quote.id}`).then(stored, () => {});
@@ -342,7 +343,7 @@ function Editor({ quote, disabled, send, drafting, onDrafting, onDirty, onSaved 
             </div>
           </fieldset>
 
-          <DraftItems quoteId={quote.id} disabled={disabled || busy} otherCurrency={currency !== quote.currency} onAsking={onDrafting}
+          <DraftItems quoteId={quote.id} currency={quote.currency} disabled={disabled || busy} otherCurrency={currency !== quote.currency} onAsking={onDrafting}
             onItems={(items) => { setRows((rs) => [...rs.filter((r) => !isBlank(r)), ...items]); onDirty(); }} />
           <ItemRows rows={rows} setRows={setRows} currency={currency} disabled={disabled || busy} onDirty={onDirty} />
           {(rowError ?? error) && <p role="alert" className="text-sm text-destructive">{rowError ?? error}</p>}

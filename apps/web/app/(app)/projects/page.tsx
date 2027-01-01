@@ -13,7 +13,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, create } from '@/lib/api';
-import { useSave } from '@/lib/save';
+import { useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { useStartFor } from '@/lib/start-for';
 import { uuidv7 } from '@/lib/uuid';
@@ -36,7 +36,7 @@ function Projects() {
   const names = useClientNames(items);
   const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null)); // the new project's id while the dialog is open
   const [client, setClient] = useState(startFor);
-  const close = () => { setAdding(null); setClient(''); };
+  const guard = useDirtyGuard(() => { guard.clean(); setAdding(null); setClient(''); });
 
   const filtered = q !== '' || status !== '';
   return (
@@ -119,13 +119,13 @@ function Projects() {
         )}
       </Card>
 
-      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) close(); }}>
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) guard.close(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New project</DialogTitle>
             <DialogDescription>Name it and pick the client; plan the milestones on the next screen.</DialogDescription>
           </DialogHeader>
-          {adding && <NewProject id={adding} client={client} onCancel={close} />}
+          {adding && <NewProject id={adding} client={client} guard={guard} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -133,7 +133,7 @@ function Projects() {
 }
 
 /** Makes the project and opens it. The same id on every try: a retry finds the project already made. */
-function NewProject({ id, client, onCancel }: { id: string; client: string; onCancel: () => void }) {
+function NewProject({ id, client, guard }: { id: string; client: string; guard: ReturnType<typeof useDirtyGuard> }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createProjectInput);
   const [contactId, setContactId] = useState(client);
@@ -150,18 +150,19 @@ function NewProject({ id, client, onCancel }: { id: string; client: string; onCa
     void run({ id, name: f.get('name'), contactId: contactId || null, startOn: f.get('startOn') || null, dueOn: f.get('dueOn') || null },
       async (data: CreateProjectInput) => {
         await create<Project>('/v1/projects', data);
+        if (open.current) guard.clean();
         if (open.current) router.push(`/projects/${id}`);
       });
   }
 
   return (
-    <form method="post" onSubmit={submit} noValidate className="grid gap-4">
+    <form method="post" onSubmit={submit} onChange={guard.touch} noValidate className="grid gap-4">
       <fieldset disabled={busy} className="grid gap-4">
         <Field label="Name" htmlFor="new-name">
           <Input id="new-name" name="name" required autoComplete="off" placeholder="Website build" />
         </Field>
         <Field label="Client" htmlFor="new-contact">
-          <ContactPicker id="new-contact" value={contactId} onChange={setContactId} disabled={busy} emptyLabel="Choose later" />
+          <ContactPicker id="new-contact" value={contactId} onChange={(v) => { setContactId(v); guard.touch(); }} disabled={busy} emptyLabel="Choose later" />
         </Field>
         <div className="grid grid-cols-2 gap-4">
           <Field label="Starts" htmlFor="new-start"><Input id="new-start" name="startOn" type="date" /></Field>
@@ -170,7 +171,7 @@ function NewProject({ id, client, onCancel }: { id: string; client: string; onCa
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={guard.close}>Cancel</Button>
         <Button type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create project'}</Button>
       </div>
     </form>

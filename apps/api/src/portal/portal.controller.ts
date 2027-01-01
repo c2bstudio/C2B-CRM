@@ -2,9 +2,9 @@ import { Body, Controller, Delete, Get, Header, HttpCode, Inject, Param, Post, R
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import {
   signContractInput, type PortalContractView, type SignContractInput,
-  portalAnswerInput, portalCodeInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSignInInput,
+  portalAnswerInput, portalCodeInput, portalInviteInput, portalLinkInput, portalPasswordInput, portalSetupInput, portalSignInInput,
   type ClientAnswer, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalCodeInput, type PortalEntry, type PortalHome, type PortalInviteInput, type PortalLinkInput, type PortalLinkPreview,
-  type PortalPasswordInput, type PortalSignInInput, type PrintDocument,
+  type PortalPasswordInput, type PortalSetupInput, type PortalSignInInput, type PrintDocument,
 } from '@c2b/schemas';
 import { askedHost } from '../brand/host.js';
 import { CONFIG } from '../tokens.js';
@@ -144,9 +144,9 @@ export class PortalController {
   @Post('2fa/setup')
   @HttpCode(200)
   @Header('cache-control', 'no-store')
-  async startMfa(@Portal() client: PortalContext, @Req() req: FastifyRequest): Promise<MfaSetup> {
+  async startMfa(@Portal() client: PortalContext, @Body(new ZodPipe(portalSetupInput)) body: PortalSetupInput, @Req() req: FastifyRequest): Promise<MfaSetup> {
     await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
-    return this.portal.startMfa(client);
+    return this.portal.startMfa(client, body.userId);
   }
 
   /** Both ways need a code, so a stolen session cannot turn it off. */
@@ -154,7 +154,7 @@ export class PortalController {
   @HttpCode(204)
   async turnMfa(@Portal() client: PortalContext, @Param('to') to: string, @Body(new ZodPipe(portalCodeInput)) body: PortalCodeInput, @Req() req: FastifyRequest): Promise<void> {
     await limitPortalSignIn(req.ip, `2fa:${client.portalUserId}`);
-    await this.portal.turnMfa(client, to === 'enable', body.code);
+    await this.portal.turnMfa(client, to === 'enable', body);
   }
 
   @Post('answers')

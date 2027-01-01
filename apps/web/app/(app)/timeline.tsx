@@ -40,14 +40,15 @@ function describe(item: TimelineItem, entity: CustomEntity, recordId: string): s
   const self = type === entity && item.subject?.id === recordId;
   const noun = NOUN[type] ?? type;
   const what = self ? `this ${noun}` : `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`;
-  if (verb === 'followed_up') return `followed up ${what} ${HOW[item.fields?.[0] ?? ''] ?? ''}`.trim();
+  // The channel ends the action's name; entries from before that had it as their first field.
+  if (verb.startsWith('followed_up')) return `followed up ${what} ${HOW[verb.slice('followed_up_'.length) || (item.fields?.[0] ?? '')] ?? ''}`.trim();
   if (verb.startsWith('file_')) return `${FILE_VERB[verb] ?? 'changed a file on'} ${what}`;
   const done = VERB[verb] ?? verb.replace(/_/g, ' ');
   return `${done} ${what}${item.fields?.length ? `: ${item.fields.join(', ')}` : ''}`;
 }
 
 /** A record's notes, calls and history, newest first, with adding and editing your own notes. */
-export function Timeline({ entity, recordId, members, canWrite }: { entity: CustomEntity; recordId: string; members: Member[]; canWrite: boolean }) {
+export function Timeline({ entity, recordId, members, canWrite, changes = 0 }: { entity: CustomEntity; recordId: string; members: Member[]; canWrite: boolean; /** Goes up when the record was changed on the page: the list is read again. */ changes?: number }) {
   const [filter, setFilter] = useState('');
   const [items, setItems] = useState<TimelineItem[] | null>(null);
   const [cursor, setCursor] = useState<string | null>(null);
@@ -63,9 +64,9 @@ export function Timeline({ entity, recordId, members, canWrite }: { entity: Cust
   /** Bumped by every fresh load: an older answer never replaces a newer list. */
   const gen = useRef(0);
 
-  const load = useCallback(async (after: string | null) => {
+  const load = useCallback(async (after: string | null, keep = false) => {
     const my = after ? gen.current : ++gen.current;
-    if (!after) setItems(null);
+    if (!after && !keep) setItems(null);
     setLoading(true);
     setError(null);
     try {
@@ -84,6 +85,13 @@ export function Timeline({ entity, recordId, members, canWrite }: { entity: Cust
   /** The load for the filter shown now, so a write's refresh follows a filter changed meanwhile. */
   const latest = useRef(load);
   useEffect(() => { latest.current = load; }, [load]);
+  /** The rows stay while it looks, and so does a note half written in one of them. */
+  const seen = useRef(changes);
+  useEffect(() => {
+    if (seen.current === changes) return;
+    seen.current = changes;
+    void latest.current(null, true);
+  }, [changes]);
 
   // A half-written note is not lost to a stray reload or tab close.
   const dirty = body.trim() !== '' || editing !== null;

@@ -114,12 +114,12 @@ export class AuthService {
     const challenge = async () => {
       // Ties the challenge to this 2FA setup: after a reset or a new setup it is refused.
       const [mfa] = await withoutTenant(this.db, async (tx) =>
-        rows<{ secret: Buffer | Uint8Array | null; phone: string | null }>(await tx.execute(sql`select secret, phone from auth_mfa_state()`)), { actorId: user.id });
+        rows<{ secret: Buffer | Uint8Array | null; phone: string | null; phone_setup: string | null }>(await tx.execute(sql`select secret, phone, phone_setup from auth_mfa_state()`)), { actorId: user.id });
       if (mfa?.phone) {
         const outcome = await this.codes.send(user.id);
         return {
           // As long as the code lasts: a message can take a while.
-          challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp, mfaStamp: this.codes.stamp(mfa.phone) }, this.config.SESSION_SECRET, 10 * 60_000),
+          challenge: signChallenge({ userId: user.id, invite: inviteHash, passwordStamp, mfaStamp: this.codes.stamp(mfa.phone_setup!) }, this.config.SESSION_SECRET, 10 * 60_000),
           whatsapp: { to: mfa.phone.slice(-4), sent: outcome === 'sent' || outcome === 'wait' },
         };
       }
@@ -325,6 +325,7 @@ export class AuthService {
           workspace: { id: workspaces.id, name: workspaces.name, slug: workspaces.slug },
           mfaEnabled: users.mfaEnabled,
           mfaPhone: sql<string | null>`(select right(phone, 4) from auth_mfa_state())`,
+          needsApp: sql<boolean>`auth_needs_app()`,
           emailVerifiedAt: users.emailVerifiedAt,
           mustConfirm: users.mustConfirm,
           operator: sql<boolean>`is_operator()`,
@@ -348,6 +349,7 @@ export class AuthService {
         mfaEnabled: row.mfaEnabled,
         mfaPhone: row.mfaPhone,
         mfaSetupRequired: (!row.mfaEnabled || row.mfaPhone !== null) && (auth.role === 'owner' || auth.role === 'admin'),
+        needsApp: row.needsApp,
         confirmEmail: !!this.config.EMAIL_FROM && row.mustConfirm && !row.emailVerifiedAt && auth.role === 'owner',
         workspaces: list.map((w) => ({ id: w.workspace_id, name: w.name, role: w.role })),
       };

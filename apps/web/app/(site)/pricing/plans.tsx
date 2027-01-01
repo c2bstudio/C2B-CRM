@@ -7,7 +7,7 @@ import { Button } from '@c2b/ui/button';
 import { formatMoney } from '@/lib/money';
 import { LIMIT_NAME, PLAN_NAME } from '@/lib/plans';
 
-const rupees = (paise: number) => formatMoney(paise, 'INR').replace(/\.00$/, '');
+const rupees = (paise: number) => formatMoney(paise, 'INR', 'en-IN').replace(/\.00$/, '');
 const shown = (v: number | null) => (v === null ? 'Unlimited' : v === 0 ? 'None' : v.toLocaleString('en-IN'));
 const LIMITS: Record<keyof PlanLimits, string> = { ...LIMIT_NAME, workspaces: 'Client workspaces' };
 const FOR: Record<Plan['key'], string> = { free: 'One person, starting out', starter: 'A small team', growth: 'A team that automates its work', pro: 'A larger business', agency: 'Agencies that run it for clients' };

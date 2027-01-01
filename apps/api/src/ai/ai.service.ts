@@ -96,7 +96,7 @@ export class AiService extends TenantService {
     if (Date.now() < this.restUntil) throw resting();
     const { attempt, charge, ...question } = await this.inTenant(ctx, async (tx): Promise<AiQuestion & { attempt: number; charge: string }> => {
       const data = input.about === 'conversation' ? await this.conversation(tx, input.aboutId, input.kind === 'summary')
-        : input.kind === 'quote' ? { brief: input.brief, ...await this.quote(tx, input.aboutId) } : await this.record(tx, input.about, input.aboutId);
+        : input.kind === 'quote' ? { brief: input.brief, ...await this.quote(tx, input.aboutId, input.currency) } : await this.record(tx, input.about, input.aboutId);
       const [r] = rows<{ said: string; attempt: number; charge: string }>(await tx.execute(sql`select * from ai_begin(${input.id}::uuid, ${input.kind}, ${input.aboutId}::uuid, ${setup.pricePaise}, ${bodyHash(input)})`));
       const why = WHY[r!.said];
       if (why) throw conflict(...why);
@@ -138,12 +138,13 @@ export class AiService extends TenantService {
   }
 
   /** A draft proposal's title and client, and what this business charged before in the same currency. */
-  private async quote(tx: Tx, id: string): Promise<object> {
+  private async quote(tx: Tx, id: string, shown?: string): Promise<object> {
     const [q] = rows<{ title: string; currency: string; status: string; client: string | null; business: string }>(await tx.execute(sql`select q.title, q.currency, q.status, c.name as client, w.name as business
       from quotes q join workspaces w on w.id = q.workspace_id left join contacts c on c.workspace_id = q.workspace_id and c.id = q.contact_id and c.deleted_at is null where q.id = ${id} and q.deleted_at is null`));
     if (!q) throw notFound('Proposal');
     const { status, ...head } = q;
     if (status !== 'draft') throw new BadRequestException({ error: { code: 'quote_sent', message: 'Move the proposal back to draft first' } });
+    if (shown && shown !== q.currency) throw conflict('stale', 'The currency of this proposal was changed meanwhile. Reload the page first.');
     const earlierItems = rows<object>(await tx.execute(sql`select q.sent_at::date as date, left(i ->> 'description', 300) as description, (i ->> 'qty')::numeric::float8 as qty, (i ->> 'unitPaise')::numeric::float8 / 100 as price, (i ->> 'taxRateBp')::numeric::float8 / 100 as "taxPercent"
       from (select x.sent_at, x.items from quotes x where x.id <> ${id} and x.currency = ${q.currency} and x.sent_at is not null and x.deleted_at is null order by x.sent_at desc limit 20) q
         cross join lateral jsonb_array_elements(q.items) i order by q.sent_at desc limit 60`));

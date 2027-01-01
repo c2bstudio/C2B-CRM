@@ -52,10 +52,10 @@ export async function lockCompany(tx: Tx, companyId: string): Promise<void> {
 export const contactNotFound = () => new BadRequestException({ error: { code: 'contact_not_found', message: 'That contact is not in this workspace' } });
 
 /** Like lockCompany, for links to a live contact. */
-export async function lockContact(tx: Tx, contactId: string): Promise<void> {
+export async function lockContact(tx: Tx, contactId: string, missing: () => Error = contactNotFound): Promise<void> {
   const [live] = await tx.select({ id: contacts.id }).from(contacts)
     .where(and(eq(contacts.id, contactId), isNull(contacts.deletedAt))).for('share');
-  if (!live) throw contactNotFound();
+  if (!live) throw missing();
 }
 
 export const projectNotFound = () => new BadRequestException({ error: { code: 'project_not_found', message: 'That project is not in this workspace' } });

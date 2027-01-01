@@ -71,6 +71,7 @@ it('is not for owners and admins, not even when they became one in between', asy
   expect(await put(p, '1')).toBe('sent');
   await pg.query(`update memberships set role = 'admin' where user_id = $1`, [p]);
   expect(await on(p, '1')).toBe(false);
+  expect(await as(p, sql`select auth_phone_turn_on(${sha('1')}) as said`)).toEqual({ said: 'admin' });
 });
 
 it('keeps codes and numbers from the app role, and one kind of second step at a time', async () => {
@@ -87,6 +88,24 @@ it('keeps codes and numbers from the app role, and one kind of second step at a 
   await expect(pg.query(`update mfa_phone_codes set sends = 0 where user_id = $1`, [p])).rejects.toThrow(/mfa_phone_codes_sends_check/);
   await expect(pg.query(`update users set mfa_phone = '98' where id = $1`, [p])).rejects.toThrow(/users_mfa_phone_check/);
   expect(await as(p, sql`select auth_mfa_install_secret('\\x00') as ok`)).toEqual({ ok: false });
+});
+
+it('names every setup anew, also with the same number', async () => {
+  const p = await person();
+  const state = () => as<{ phone_setup: string | null }>(p, sql`select phone_setup from auth_mfa_state()`);
+  expect((await state()).phone_setup).toBeNull();
+  await put(p, '1');
+  await on(p, '1');
+  const first = (await state()).phone_setup;
+  expect(first).toMatch(/^[0-9a-f-]{36}$/);
+  await pg.query('update users set mfa_phone = mfa_phone where id = $1', [p]);
+  expect((await state()).phone_setup).toBe(first);
+  expect(await as(p, sql`select auth_phone_turn_on(${sha('1')}) as said`)).toEqual({ said: 'on' });
+  await pg.query('update users set mfa_enabled = false, mfa_phone = null where id = $1', [p]);
+  expect((await state()).phone_setup).toBeNull();
+  await pg.query('update users set mfa_enabled = true, mfa_phone = $2 where id = $1', [p, PHONE]);
+  expect((await state()).phone_setup).not.toBe(first);
+  await expect(pg.query('update users set mfa_phone_setup = null where id = $1', [p])).rejects.toThrow(/ck_users_mfa_phone_setup/);
 });
 
 it('goes when an owner resets the person’s second step', async () => {

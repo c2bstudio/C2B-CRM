@@ -78,22 +78,28 @@ describe('an assistant (Model Context Protocol)', () => {
     expect(paths['/v1/mcp']).toBeUndefined();
     expect(all.filter((t) => /delete|webhook/.test(t.name))).toEqual([]);
     for (const t of all) expect(Object.keys(t.inputSchema.properties).length, t.name).toBeGreaterThan(0);
-    expect(all.find((t) => t.name === 'add_lead')!.inputSchema.required).toEqual(['name']);
+    expect(all.find((t) => t.name === 'add_lead')!.inputSchema.required).toEqual(['requestKey', 'name']);
+    expect(all.find((t) => t.name === 'add_lead')!.inputSchema.properties).not.toHaveProperty('id');
   });
 
   it('adds, changes and finds records as the key\'s person, and explains a refusal', async () => {
     const key = (await makeKey(['leads:read', 'leads:write'])).secret;
-    const added = await use(key, 'add_lead', { name: 'Meera', email: 'meera@lead.test' });
+    const added = await use(key, 'add_lead', { requestKey: 'lead Meera 1', name: 'Meera', email: 'meera@lead.test' });
     expect(added.isError, added.text).toBe(false);
     const { id } = JSON.parse(added.text) as { id: string };
     expect(JSON.parse((await use(key, 'change_lead', { id, name: 'Meera K' })).text)).toMatchObject({ id, name: 'Meera K' });
     expect(JSON.parse((await use(key, 'list_leads', { q: 'Meera', limit: 5 })).text).items).toMatchObject([{ id }]);
-    const again = { id: newId(), name: 'Once' };
+    const again = { requestKey: 'lead Once 1', name: 'Once' };
     const twice = await Promise.all([1, 2].map(() => use(key, 'add_lead', again)));
-    for (const r of [...twice, await use(key, 'add_lead', again)]) expect(JSON.parse(r.text), r.text).toMatchObject({ id: again.id });
+    for (const r of [...twice, await use(key, 'add_lead', again)]) expect(JSON.parse(r.text), r.text).toMatchObject({ id: JSON.parse(twice[0]!.text).id, name: 'Once' });
     expect(JSON.parse((await use(key, 'list_leads', { q: 'Once' })).text).items).toHaveLength(1);
-    expect(await use(key, 'add_lead', { name: '' })).toMatchObject({ isError: true, text: expect.stringContaining('invalid_input') });
-    expect(await use(key, 'add_lead', { name: 'A', role: 'admin' })).toMatchObject({ isError: true, text: expect.stringContaining('Unknown fields: role') });
+    // The same text in another workspace is another record; without one nothing is added.
+    const elsewhere = JSON.parse((await use((await makeKey(['leads:read', 'leads:write'], other)).secret, 'add_lead', again)).text);
+    expect(elsewhere).toMatchObject({ name: 'Once' });
+    expect(elsewhere.id).not.toBe(JSON.parse(twice[0]!.text).id);
+    for (const requestKey of [undefined, 'short', 7, 'x'.repeat(201)]) expect(await use(key, 'add_lead', { requestKey, name: 'No key' })).toMatchObject({ isError: true, text: expect.stringContaining('requestKey') });
+    expect(await use(key, 'add_lead', { requestKey: 'lead empty 1', name: '' })).toMatchObject({ isError: true, text: expect.stringContaining('invalid_input') });
+    expect(await use(key, 'add_lead', { requestKey: 'lead admin 1', name: 'A', role: 'admin' })).toMatchObject({ isError: true, text: expect.stringContaining('Unknown fields: role') });
     expect(await use(key, 'get_lead', { id: '..' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
     expect(await use(key, 'get_lead', { id: '../contacts' })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });
     expect(await use((await makeKey(['leads:read'], other)).secret, 'get_lead', { id })).toMatchObject({ isError: true, text: expect.stringContaining('not_found') });

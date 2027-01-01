@@ -99,7 +99,7 @@ export class ContractsService extends TenantService {
       if (quote && input.quoteRevision !== undefined && input.quoteRevision !== quote.revision) throw fail('stale', 'This proposal changed since you opened it. Look at the latest first.');
       const title = input.title ?? quote!.title;
       const contactId = input.contactId ?? quote?.contactId ?? null;
-      if (contactId) await lockContact(tx, contactId);
+      if (contactId) await lockContact(tx, contactId, () => notFound('Contact'));
       const [client] = contactId ? await tx.select({ name: contacts.name }).from(contacts).where(eq(contacts.id, contactId)) : [];
       const [ws] = await tx.select({ name: workspaces.name, legalName: workspaces.legalName, timezone: workspaces.timezone }).from(workspaces).where(eq(workspaces.id, ctx.workspaceId));
       const [own] = await tx.select({ text: documentSettings.contractText }).from(documentSettings).where(eq(documentSettings.workspaceId, ctx.workspaceId));
@@ -127,7 +127,7 @@ export class ContractsService extends TenantService {
     assertCan(ctx.role, 'contacts.write');
     const changes = Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined));
     return this.inTenant(ctx, async (tx) => {
-      if (input.contactId) await lockContact(tx, input.contactId);
+      if (input.contactId) await lockContact(tx, input.contactId, () => notFound('Contact'));
       const had = await this.lock(tx, id);
       if (had.status === 'signed') throw signed();
       if (had.status !== 'draft') throw locked();

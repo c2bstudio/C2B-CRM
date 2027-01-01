@@ -119,14 +119,14 @@ export default function PortalPage() {
             about: [i.number, formatMoney(i.totalPaise, i.currency), i.status === 'sent' && i.dueOn && `due ${day(i.dueOn)}`],
           }))} />
         </Section>
-        <SignInSafety on={home.mfa} onChanged={load} />
+        <SignInSafety userId={home.userId} on={home.mfa} onChanged={load} />
       </main>
     </div>
   );
 }
 
 /** Two-factor sign-in, when the client wants it. */
-function SignInSafety({ on, onChanged }: { on: boolean; onChanged: () => Promise<void> }) {
+function SignInSafety({ userId, on, onChanged }: { userId: string; on: boolean; onChanged: () => Promise<void> }) {
   const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -138,7 +138,7 @@ function SignInSafety({ on, onChanged }: { on: boolean; onChanged: () => Promise
   }
   function turn(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    const parsed = portalCodeInput.safeParse(Object.fromEntries(new FormData(e.currentTarget)));
+    const parsed = portalCodeInput.safeParse({ ...Object.fromEntries(new FormData(e.currentTarget)), userId });
     if (!parsed.success) return setError(parsed.error.issues[0]!.message);
     void act(async () => {
       await api(`/v1/portal/2fa/${on ? 'disable' : 'enable'}`, { method: 'POST', body: parsed.data });
@@ -172,7 +172,7 @@ function SignInSafety({ on, onChanged }: { on: boolean; onChanged: () => Promise
             </div>
           </div>
         ) : on && asking ? form : (
-          <Button variant="outline" size="sm" disabled={busy} onClick={() => (on ? setAsking(true) : void act(async () => { setSetup(await api<MfaSetup>('/v1/portal/2fa/setup', { method: 'POST' })); }))}>{on ? 'Turn off' : busy ? 'Starting…' : 'Set it up'}</Button>
+          <Button variant="outline" size="sm" disabled={busy} onClick={() => (on ? setAsking(true) : void act(async () => { setSetup(await api<MfaSetup>('/v1/portal/2fa/setup', { method: 'POST', body: { userId } })); }))}>{on ? 'Turn off' : busy ? 'Starting…' : 'Set it up'}</Button>
         )}
         {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
       </CardContent>

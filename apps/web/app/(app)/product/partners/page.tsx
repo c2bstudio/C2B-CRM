@@ -189,7 +189,7 @@ function PayDialog({ partner: p, onClose, onDone }: { partner: PartnerRow; onClo
         <DialogHeader><DialogTitle>Payout to {p.name}</DialogTitle><DialogDescription>Transfer {rupees(p.duePaise)} at your bank first. This only notes it, and the partner sees it.</DialogDescription></DialogHeader>
         <form method="post" noValidate className="grid gap-4" onSubmit={(e) => {
           e.preventDefault();
-          void run({ id, amountPaise: p.duePaise, asOf: p.asOf, reference }, async (body) => { await api(`/v1/partners/${p.id}/payouts`, { method: 'POST', body }); onDone(); });
+          void run({ id, amountPaise: p.duePaise, asOf: p.asOf, through: p.through, reference }, async (body) => { await api(`/v1/partners/${p.id}/payouts`, { method: 'POST', body }); onDone(); });
         }}>
           <Field label="Bank reference (UTR)" htmlFor="p-ref"><Input id="p-ref" autoComplete="off" maxLength={100} disabled={busy} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

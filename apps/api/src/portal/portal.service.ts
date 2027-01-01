@@ -4,7 +4,7 @@ import { hash, verify } from '@node-rs/argon2';
 import QRCode from 'qrcode';
 import { and, clientAnswers, contacts, contracts, desc, eq, invoices, isNull, ne, newId, portalUsers, projects, quotes, sql, withTenant, withoutTenant, workspaces, type Db, type Tx } from '@c2b/db';
 import {
-  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalContract, type PortalContractView, type PortalHome, type PortalInvoice, type PortalLinkPreview,
+  invoiceNumber, MAX_RECORD_FILES, type ClientAnswer, type ClientAnswerKind, type FileLink, type IssuedPortalLink, type MfaSetup, type PortalAccess, type PortalAnswerInput, type PortalCodeInput, type PortalContract, type PortalContractView, type PortalHome, type PortalInvoice, type PortalLinkPreview,
   type PortalProject, type PortalQuote, type PortalSignInInput, type PrintDocument, type SharedContract, type SignContractInput,
 } from '@c2b/schemas';
 import { CONFIG, DB } from '../tokens.js';
@@ -28,6 +28,7 @@ const DUMMY_HASH = hash('not-a-real-password', ARGON);
 const sha = (token: string) => createHash('sha256').update(token).digest();
 const newToken = () => randomBytes(32).toString('base64url');
 const invalid = () => new UnauthorizedException({ error: { code: 'invalid_credentials', message: 'Email or password is incorrect' } });
+const someoneElse = () => new ConflictException({ error: { code: 'other_client', message: 'Someone else signed in here since this page was opened. Reload it first.' } });
 const wrongCode = () => new UnauthorizedException({ error: { code: 'mfa_invalid', message: 'That code is not valid. Check the time on your phone and try again.' } });
 const linkClosed = () => new NotFoundException({ error: { code: 'link_closed', message: 'This link has expired or was already used. Ask for a new one.' } });
 const proposalNumber = (n: number) => `P-${String(n).padStart(4, '0')}`;
@@ -89,7 +90,8 @@ export class PortalService extends TenantService {
   }
 
   /** A new secret for the client's authenticator app, in use once a code from it comes back. */
-  async startMfa(ctx: PortalContext): Promise<MfaSetup> {
+  async startMfa(ctx: PortalContext, userId: string): Promise<MfaSetup> {
+    if (userId !== ctx.portalUserId) throw someoneElse();
     const secret = newTotpSecret();
     const [me] = await this.asClient(ctx, async (tx) => {
       const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select portal_mfa_start(${sealSecret(secret, this.config.MFA_ENCRYPTION_KEY)}) as ok`));
@@ -100,7 +102,8 @@ export class PortalService extends TenantService {
     return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
   }
 
-  async turnMfa(ctx: PortalContext, on: boolean, code: string): Promise<void> {
+  async turnMfa(ctx: PortalContext, on: boolean, { userId, code }: PortalCodeInput): Promise<void> {
+    if (userId !== ctx.portalUserId) throw someoneElse();
     await this.asClient(ctx, async (tx) => {
       const [had] = rows<{ secret: Uint8Array | null; on_at: unknown }>(await tx.execute(sql`select secret, on_at from portal_mfa()`));
       if (!!had?.on_at === on) return; // asked twice
@@ -153,7 +156,7 @@ export class PortalService extends TenantService {
       const bills = rows<{ id: string; fy: number; seq: number; title: string; status: PortalInvoice['status']; currency: string; total: string | number; dueOn: string | null }>(await tx.execute(sql`
         select id, fy, seq, title, status, currency, total_paise as total, due_on::text as "dueOn" from invoices order by issued_at desc, id desc limit ${LIST}`));
       return {
-        workspaceId: ctx.workspaceId, ...me,
+        workspaceId: ctx.workspaceId, userId: ctx.portalUserId, ...me,
         projects: list.map((p) => ({
           ...p,
           files: shared.filter((f) => f.projectId === p.id).map((f) => ({ id: f.id, name: f.name, size: Number(f.size), createdAt: iso(f.at)! })),
@@ -307,7 +310,7 @@ export class PortalService extends TenantService {
   async clearMfa(ctx: AuthContext, contactId: string, meta: RequestMeta): Promise<void> {
     assertCan(ctx.role, 'contacts.write');
     await this.inTenant(ctx, async (tx) => {
-      const [had] = await tx.select({ on: portalUsers.mfaOnAt }).from(portalUsers).where(eq(portalUsers.contactId, contactId));
+      const [had] = await tx.select({ on: portalUsers.mfaOnAt }).from(portalUsers).where(eq(portalUsers.contactId, contactId)).for('update');
       if (!had) throw notFound('Contact');
       if (!had.on) return;
       await tx.update(portalUsers).set({ mfaSecret: null, mfaOnAt: null, mfaLastStep: null }).where(eq(portalUsers.contactId, contactId));

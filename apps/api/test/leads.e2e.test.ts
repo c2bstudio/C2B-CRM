@@ -74,7 +74,7 @@ describe('leads', () => {
     await call('PATCH', `/v1/leads/${id}`, { status: 'qualified' }, member);
     expect((await call('POST', url, { channel: 'whatsapp' }, member)).json()).toMatchObject({ status: 'qualified', followedUpVia: 'whatsapp' });
     const { items } = (await call('GET', `/v1/timeline?entity=lead&id=${id}`, undefined, member)).json() as { items: { action?: string; fields?: string[] }[] };
-    expect(items.filter((i) => i.action === 'lead.followed_up').map((i) => i.fields)).toEqual([['followedUpAt', 'followedUpVia'], ['followedUpAt', 'followedUpVia', 'status']]);
+    expect(items.filter((i) => i.action?.startsWith('lead.followed_up')).map((i) => [i.action, i.fields])).toEqual([['lead.followed_up_whatsapp', ['followedUpAt', 'followedUpVia']], ['lead.followed_up_linkedin', ['followedUpAt', 'followedUpVia', 'status']]]);
     expect((await call('POST', url, { channel: 'fax' }, member)).statusCode).toBe(400);
     expect((await call('POST', url, { channel: 'email' }, viewer)).statusCode).toBe(403);
     expect((await call('POST', url, { channel: 'email' }, other)).statusCode).toBe(404);

@@ -110,10 +110,10 @@ export class PartnersService {
 
   async list(ctx: AuthContext): Promise<PartnerRow[]> {
     type Row = { id: string; name: string; code: string; email: string; gstin: string | null; tier: PartnerTierKey; rate_bp: number; accounts: number; paying: number;
-      certified_at: string | null; stopped_at: string | null; earned_paise: string; due_paise: string; paid_paise: string; joined_at: string; as_of: string };
+      certified_at: string | null; stopped_at: string | null; earned_paise: string; due_paise: string; paid_paise: string; joined_at: string; as_of: string; through: string };
     return this.asUs(ctx, async (tx) => rows<Row>(await tx.execute(sql`select * from partner_list()`)).map((p) => ({
       id: p.id, name: p.name, code: p.code, email: p.email, gstin: p.gstin, tier: p.tier, rateBp: p.rate_bp, accounts: p.accounts, paying: p.paying, certifiedAt: isoOrNull(p.certified_at),
-      stoppedAt: isoOrNull(p.stopped_at), earnedPaise: Number(p.earned_paise), duePaise: Number(p.due_paise), paidPaise: Number(p.paid_paise), joinedAt: iso(p.joined_at), asOf: iso(p.as_of),
+      stoppedAt: isoOrNull(p.stopped_at), earnedPaise: Number(p.earned_paise), duePaise: Number(p.due_paise), paidPaise: Number(p.paid_paise), joinedAt: iso(p.joined_at), asOf: iso(p.as_of), through: Number(p.through),
     })));
   }
 
@@ -147,7 +147,7 @@ export class PartnersService {
 
   async pay(ctx: AuthContext, partnerId: string, input: PartnerPayoutInput, meta: RequestMeta): Promise<void> {
     await this.asUs(ctx, async (tx) => {
-      const said = await this.said(tx, sql`select partner_pay(${input.id}::uuid, ${partnerId}::uuid, ${input.amountPaise}::bigint, ${input.reference}, ${input.asOf}::timestamptz) as said`);
+      const said = await this.said(tx, sql`select partner_pay(${input.id}::uuid, ${partnerId}::uuid, ${input.amountPaise}::bigint, ${input.reference}, ${input.asOf}::timestamptz, ${input.through ?? null}::bigint) as said`);
       if (said === 'none') throw conflict('nothing_due', 'Nothing is due to this partner');
       if (said === 'changed') throw conflict('stale', 'This is not what was due. Reload to see the amount.');
       if (said === 'id_taken') throw conflict('id_taken', 'This id is already used');

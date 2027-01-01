@@ -13,13 +13,18 @@ const perEmail = new RateLimiterMemory({ keyPrefix: 'signin_email', points: 20, 
 
 /** Second-factor codes: five tries per account per 15 minutes, from any address. */
 const perMfaUser = new RateLimiterMemory({ keyPrefix: 'mfa_user', points: 5, duration: 15 * 60 });
-/** Sign-in codes on WhatsApp cost money and ring someone's phone. The database holds each person to five an hour; this holds one number to that, whoever asks. */
+/**
+ * Sign-in codes on WhatsApp cost money and ring someone's phone. The database holds each person to five an
+ * hour; this holds one number to that, whoever asks. Codes to a number someone only typed are counted apart,
+ * so a stranger typing yours does not use up the ones you sign in with.
+ */
 const perIpCodes = new RateLimiterMemory({ keyPrefix: 'code_ip', points: 20, duration: 60 * 60 });
 const perCodePhone = new RateLimiterMemory({ keyPrefix: 'code_phone', points: 5, duration: 60 * 60 });
-export const limitCodeSends = (ip: string, phone?: string) => guard(async () => {
-  await perIpCodes.consume(ip);
-  if (phone) await perCodePhone.consume(phone);
-});
+export const limitCodeSends = (ip: string) => guard(() => perIpCodes.consume(ip));
+const codeKey = (phone: string, typed: boolean) => `${typed ? 'typed' : 'used'}:${phone}`;
+/** False when the number has had its five. Give it back when nothing was sent. */
+export const takeCodeSend = (phone: string, typed: boolean) => perCodePhone.consume(codeKey(phone, typed)).then(() => true, () => false);
+export const giveBackCodeSend = (phone: string, typed: boolean) => perCodePhone.reward(codeKey(phone, typed));
 /** Invitation lookups: tokens are unguessable, this only stops scanning. */
 const perIpInvites = new RateLimiterMemory({ keyPrefix: 'invite_ip', points: 30, duration: 15 * 60 });
 

@@ -360,21 +360,27 @@ describe('answers', () => {
 it('asks for a code too once the client turned that on', async () => {
   const meera = await contact('Meera');
   const cookie = await join(meera.id);
-  const setup = (await client('POST', '/2fa/setup', cookie)).json() as MfaSetup;
+  const { userId } = await home(cookie);
+  const setup = (await client('POST', '/2fa/setup', cookie, { userId })).json() as MfaSetup;
   expect(setup.qrSvg).toContain('<svg');
   const bits = [...setup.secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
   const secret = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
   // A code works once, so each use takes the next one. The clock is read once: it may move on halfway, and a step early or late still counts.
   const start = currentStep();
   const code = (ahead = 0) => totpAt(secret, start + ahead);
-  const turn = (to: string, value: string, by = cookie) => client('POST', `/2fa/${to}`, by, { code: value });
+  const turn = (to: string, value: string, by = cookie) => client('POST', `/2fa/${to}`, by, { userId, code: value });
   const signIn = (over: object = {}) => client('POST', '/sign-in', '', { workspaceId: ws, email: meera.email, password: PASSWORD, ...over });
   const bad = code() === '000000' ? '000001' : '000000';
   expect([(await turn('enable', 'abc')).statusCode, (await turn('enable', bad)).statusCode, (await turn('enable', code(), '')).statusCode]).toEqual([400, 401, 401]);
   expect((await signIn()).statusCode).toBe(200);
   expect((await turn('enable', code())).statusCode).toBe(204);
   expect((await home(cookie)).mfa).toBe(true);
-  expect((await client('POST', '/2fa/setup', cookie)).statusCode).toBe(409);
+  expect((await client('POST', '/2fa/setup', cookie, { userId })).json().error.code).toBe('mfa_enabled');
+  // Someone else signed in from a second tab: the page of the first changes nothing for them.
+  const second = await join((await contact('Second')).id);
+  expect((await client('POST', '/2fa/setup', second, { userId })).json().error.code).toBe('other_client');
+  for (const to of ['enable', 'disable']) expect((await turn(to, code(), second)).json().error.code).toBe('other_client');
+  expect((await client('POST', '/2fa/setup', cookie)).statusCode).toBe(400);
   expect((await call('GET', `/v1/contacts/${meera.id}/portal`, undefined, viewer)).json().access.mfa).toBe(true);
 
   expect((await signIn({ password: 'wrong password', code: code(1) })).json().error.code).toBe('invalid_credentials');
@@ -387,6 +393,10 @@ it('asks for a code too once the client turned that on', async () => {
   const reset = await client('POST', '/link/use', '', { token: await invite(meera.id), password: PASSWORD });
   expect([reset.statusCode, reset.json()]).toEqual([200, { workspaceId: ws }]);
   expect(reset.cookies).toMatchObject([{ name: 'portal_session', value: '', maxAge: 0, path: '/' }]);
+
+  // The client can turn it off too, with a code that was not used yet.
+  expect((await turn('disable', bad)).statusCode).toBe(401);
+  expect((await turn('disable', now)).statusCode).toBe(401); // spent
 
   const clear = (token: string) => call('DELETE', `/v1/contacts/${meera.id}/portal/2fa`, undefined, token);
   expect([(await clear(viewer)).statusCode, (await clear(other)).statusCode, (await clear(owner)).statusCode, (await clear(owner)).statusCode]).toEqual([403, 404, 204, 204]);

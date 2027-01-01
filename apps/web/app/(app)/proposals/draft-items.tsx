@@ -13,8 +13,8 @@ import { AssistantNote } from '../assistant-note';
 import type { Row } from '../line-items';
 
 /** Suggests items from a short description. They land in the form, unsaved, for a person to check. */
-export function DraftItems({ quoteId, disabled, otherCurrency, onAsking, onItems }: {
-  quoteId: string; disabled: boolean; /** The currency was changed and not saved: earlier prices would be read in the old one. */ otherCurrency: boolean;
+export function DraftItems({ quoteId, currency, disabled, otherCurrency, onAsking, onItems }: {
+  quoteId: string; currency: string; disabled: boolean; /** The currency was changed and not saved: earlier prices would be read in the old one. */ otherCurrency: boolean;
   onAsking: (asking: boolean) => void; onItems: (rows: Row[]) => void;
 }) {
   const ai = useAssistant(true);
@@ -24,7 +24,7 @@ export function DraftItems({ quoteId, disabled, otherCurrency, onAsking, onItems
   if (!ai.on && !check) return null;
 
   async function draft() {
-    const question = { kind: 'quote' as const, about: 'quote' as const, aboutId: quoteId, brief: brief.trim() };
+    const question = { kind: 'quote' as const, about: 'quote' as const, aboutId: quoteId, currency, brief: brief.trim() };
     const parsed = askAiInput.safeParse({ ...question, id: uuidv7() });
     setError(!parsed.success ? parsed.error.issues[0]!.message : otherCurrency ? 'You changed the currency. Save the draft first.' : null);
     if (!parsed.success || otherCurrency) return;

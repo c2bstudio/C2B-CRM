@@ -22,11 +22,13 @@ interface Props {
   disabled?: boolean;
   /** Gets the checked values; throws to show an error. */
   onSubmit: (data: CreateContactInput) => Promise<void>;
+  /** Something was typed or picked. */
+  onDirty?: () => void;
   /** Extra buttons beside Save, such as Cancel. */
   children?: React.ReactNode;
 }
 
-export function ContactForm({ contact, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
+export function ContactForm({ contact, members, defaultOwner, submitLabel, disabled, onSubmit, onDirty, children }: Props) {
   const { error, busy, run } = useSave(createContactInput);
   const { fields, touched } = useCustomFields('contact');
   const id = contact?.id ?? 'new';
@@ -53,7 +55,7 @@ export function ContactForm({ contact, members, defaultOwner, submitLabel, disab
   }
 
   return (
-    <form method="post" onSubmit={submit} noValidate className="grid gap-4">
+    <form method="post" onSubmit={submit} onChange={onDirty} noValidate className="grid gap-4">
       <fieldset disabled={disabled || busy} className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <Field label="Name" htmlFor={`${id}-name`}>

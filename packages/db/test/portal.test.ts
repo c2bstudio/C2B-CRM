@@ -147,6 +147,7 @@ describe('the portal role', () => {
     expect(await left()).toEqual([{ password_hash: null, code: true }]); // the same person, so the code app stays
     await app(`update portal_users set email = 'someone-else@client.test' where id = '${user}'`);
     expect(await left()).toEqual([{ password_hash: null, code: false }]);
+    expect((await pg.query('select mfa_secret, mfa_on_at, mfa_last_step from portal_users where id = $1', [user])).rows).toEqual([{ mfa_secret: null, mfa_on_at: null, mfa_last_step: null }]);
     await app(`update portal_users set mfa_secret = null, mfa_on_at = null, mfa_last_step = null where id = '${user}'`);
     await signedIn();
     expect(await portal('select on_at from portal_mfa()')).toEqual([{ on_at: null }]);

@@ -1,7 +1,7 @@
-/** Paise (1/100 of the unit) as money in the given currency, e.g. ₹73,145.84. */
-export function formatMoney(paise: number, currency: string): string {
+/** Paise (1/100 of the unit) as money in the given currency, e.g. ₹73,145.84. Name the locale where the server writes it too: the visitor's may differ. */
+export function formatMoney(paise: number, currency: string, locale?: string): string {
   try {
-    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).format(paise / 100);
+    return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(paise / 100);
   } catch {
     return `${currency} ${(paise / 100).toFixed(2)}`;
   }

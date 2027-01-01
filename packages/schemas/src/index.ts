@@ -69,6 +69,8 @@ export const me = z.object({
   mfaPhone: z.nullable(z.string()),
   /** Owners and admins must use an authenticator app. */
   mfaSetupRequired: z.boolean(),
+  /** So here too when they are one of those anywhere else: codes on WhatsApp are not for them. */
+  needsApp: z.boolean(),
   /** They own a workspace here and have not confirmed their email yet: it writes to nobody until then. */
   confirmEmail: z.boolean(),
   /** The agency's own name and look, in place of ours. */
@@ -2456,7 +2458,7 @@ export const askAiInput = z.discriminatedUnion('kind', [
   z.strictObject({ ...aiAbout, kind: z.literal('draft'), about: z.literal('conversation'), hint: z.optional(z.string().check(z.trim(), z.maxLength(300, 'Keep it under 300 characters'))) }),
   z.strictObject({ ...aiAbout, kind: z.literal('summary'), about: z.enum(['conversation', 'lead', 'contact']) }),
   z.strictObject({ ...aiAbout, kind: z.literal('score'), about: z.literal('lead') }),
-  z.strictObject({ ...aiAbout, kind: z.literal('quote'), about: z.literal('quote'), brief: z.string().check(z.trim(), z.minLength(10, 'Say in a sentence what the work is'), z.maxLength(2000, 'Keep it under 2,000 characters')) }),
+  z.strictObject({ ...aiAbout, kind: z.literal('quote'), about: z.literal('quote'), /** What the editor shows: prices in another one would be read wrong. */ currency: z.optional(z.string().check(z.length(3))), brief: z.string().check(z.trim(), z.minLength(10, 'Say in a sentence what the work is'), z.maxLength(2000, 'Keep it under 2,000 characters')) }),
 ]);
 export type AskAiInput = z.infer<typeof askAiInput>;
 /** What a score has to look like when it comes back. */
@@ -2743,7 +2745,10 @@ export const portalSignInInput = z.strictObject({
   code: z.optional(totpCode),
 });
 export type PortalSignInInput = z.infer<typeof portalSignInInput>;
-export const portalCodeInput = z.strictObject({ code: totpCode });
+/** `userId`: whose page it is. Another client may have signed in from a second tab since. */
+export const portalSetupInput = z.strictObject({ userId: uuid() });
+export type PortalSetupInput = z.infer<typeof portalSetupInput>;
+export const portalCodeInput = z.strictObject({ userId: uuid(), code: totpCode });
 export type PortalCodeInput = z.infer<typeof portalCodeInput>;
 export const portalLinkInput = z.strictObject({ token: portalToken });
 export type PortalLinkInput = z.infer<typeof portalLinkInput>;
@@ -2776,7 +2781,7 @@ export interface PortalInvoice { id: string; number: string; title: string; stat
 export interface PortalContract { id: string; number: string; title: string; status: Exclude<ContractStatus, 'draft'>; sentAt: string }
 /** `version` goes back with the signature, so nobody signs a text they did not see. */
 export interface PortalContractView { contract: SharedContract; version: string }
-export interface PortalHome { contracts: PortalContract[]; workspaceId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
+export interface PortalHome { contracts: PortalContract[]; workspaceId: string; userId: string; /** Whether signing in needs a code too. */ mfa: boolean; name: string; email: string; business: string; projects: PortalProject[]; quotes: PortalQuote[]; invoices: PortalInvoice[] }
 
 /** Seen by the team: a contact's portal access, or null when never invited. */
 export interface PortalAccess { email: string; active: boolean; ready: boolean; linkExpiresAt: string | null; lastSignInAt: string | null; mfa: boolean }
@@ -3028,8 +3033,8 @@ export interface PartnerCourseResult { passed: boolean; wrong: number[] }
 export interface PartnerRow {
   id: string; name: string; code: string; email: string; gstin: string | null; tier: PartnerTierKey; rateBp: number; accounts: number; paying: number;
   certifiedAt: string | null; stoppedAt: string | null; earnedPaise: number; duePaise: number; paidPaise: number; joinedAt: string;
-  /** When these amounts were read. */
-  asOf: string;
+  /** When these amounts were read, and the last entry among them. */
+  asOf: string; through: number;
 }
 export const partnerReferralInput = z.strictObject({ email, code: z.string().check(z.trim(), z.toLowerCase(), z.regex(PARTNER_CODE, 'A partner code has 8 letters and digits')) });
 export type PartnerReferralInput = z.infer<typeof partnerReferralInput>;
@@ -3040,6 +3045,8 @@ export const partnerPayoutInput = z.strictObject({
   /** What the screen showed and when it was read. Later refunds and commissions go into the next payout. */
   amountPaise: z.number().check(z.int(), z.minimum(1)),
   asOf: z.iso.datetime(),
+  /** Optional for a page opened before this was sent. */
+  through: z.optional(z.number().check(z.int(), z.minimum(0))),
   reference: z.string().check(z.trim(), z.minLength(1, 'Enter the bank’s reference for the transfer'), z.maxLength(100), z.refine(noNullChar, 'Remove the null character')),
 });
 export type PartnerPayoutInput = z.infer<typeof partnerPayoutInput>;

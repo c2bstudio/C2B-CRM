@@ -33,6 +33,8 @@ function ContractDetail({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
+  /** Kept here, so saving the draft does not put the old name back. */
+  const [signer, setSigner] = useState(me.user.name);
   /** One write at a time, so the last answer shown is what is stored. */
   const [busy, setBusy] = useState(false);
   const here = useRef(true);
@@ -121,7 +123,7 @@ function ContractDetail({ id }: { id: string }) {
           ? <Editor key={`editor-${k.revision}`} contract={k} disabled={busy} save={save} onDirty={() => setDirty(true)} />
           : <Card className="overflow-hidden py-0"><ContractView contract={k} /></Card>}
         <div className="grid content-start gap-6">
-          {canWrite && k.status === 'draft' && <SendCard key={`send-${k.revision}`} contract={k} signer={me.user.name} disabled={busy || dirty} dirty={dirty} send={send} />}
+          {canWrite && k.status === 'draft' && <SendCard key={`send-${k.revision}`} contract={k} signer={signer} onSigner={setSigner} disabled={busy || dirty} dirty={dirty} send={send} />}
           <Card>
             <CardHeader><CardTitle className="text-base">Record</CardTitle></CardHeader>
             <CardContent>
@@ -175,14 +177,13 @@ function Editor({ contract, disabled, save, onDirty }: { contract: Contract; dis
 }
 
 /** Your side signs by sending: the name typed here goes on the contract. */
-function SendCard({ contract, signer, disabled, dirty, send }: { contract: Contract; signer: string; disabled: boolean; dirty: boolean; send: (body: SendContractInput) => Promise<void> }) {
+function SendCard({ contract, signer, onSigner, disabled, dirty, send }: { contract: Contract; signer: string; onSigner: (name: string) => void; disabled: boolean; dirty: boolean; send: (body: SendContractInput) => Promise<void> }) {
   const { error, busy, run } = useSave(sendContractInput);
   const gaps = contractGaps(contract.body);
-  function submit(e: FormEvent<HTMLFormElement>) {
+  function submit(e: FormEvent) {
     e.preventDefault();
-    const senderName = new FormData(e.currentTarget).get('senderName');
     if (gaps.length && !confirm(`These places are still to be filled in: ${gaps.join(', ')}. Send it anyway?`)) return;
-    void run({ expectedRevision: contract.revision, senderName }, send);
+    void run({ expectedRevision: contract.revision, senderName: signer }, send);
   }
   return (
     <Card>
@@ -190,7 +191,7 @@ function SendCard({ contract, signer, disabled, dirty, send }: { contract: Contr
       <CardContent>
         <form method="post" onSubmit={submit} noValidate>
           <fieldset disabled={disabled || busy} className="grid gap-3">
-            <Field label="Who signs for you" htmlFor="k-sender" hint="Sending puts this name on the contract as your signature."><Input id="k-sender" name="senderName" defaultValue={signer} maxLength={200} autoComplete="name" /></Field>
+            <Field label="Who signs for you" htmlFor="k-sender" hint="Sending puts this name on the contract as your signature."><Input id="k-sender" name="senderName" value={signer} onChange={(e) => onSigner(e.target.value)} maxLength={200} autoComplete="name" /></Field>
             {!!gaps.length && <p className="text-sm break-words text-muted-foreground">Still to fill in: {gaps.join(', ')}</p>}
             {dirty && <p className="text-sm text-muted-foreground">Save your changes first.</p>}
             {error && <p role="alert" className="text-sm text-destructive">{error}</p>}

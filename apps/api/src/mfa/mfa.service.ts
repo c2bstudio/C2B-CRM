@@ -11,7 +11,10 @@ import {
 import { PhoneCodesService } from './phone-codes.service.js';
 import { TenantService } from '../tenant.service.js';
 
-interface MfaState { secret: Buffer | null; enabled: boolean; phone: string | null }
+interface MfaState { secret: Buffer | null; enabled: boolean; phone: string | null; phoneSetup: string | null }
+
+const alreadyOn = () => new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+const appRequired = () => new ForbiddenException({ error: { code: 'app_required', message: 'Owners and admins need an authenticator app' } });
 
 @Injectable()
 export class MfaService extends TenantService {
@@ -32,11 +35,11 @@ export class MfaService extends TenantService {
       // never activates a secret other than the one its code was checked against.
       const [u] = await tx.select({ email: users.email, enabled: users.mfaEnabled }).from(users).where(eq(users.id, ctx.userId)).for('no key update');
       if (!u) throw this.auth.invalid();
-      if (u.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      if (u.enabled) throw alreadyOn();
       const secret = newTotpSecret();
       // Also resets the replay step, so a quick re-enrolment's first code works.
       const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select auth_mfa_install_secret(${sealSecret(secret, this.config.MFA_ENCRYPTION_KEY)}) as ok`));
-      if (!ok?.ok) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      if (!ok?.ok) throw alreadyOn();
       const [by] = rows<{ name: string | null }>(await tx.execute(sql`select my_brand() ->> 'name' as name`));
       const url = otpauthUrl(secret, u.email, by?.name ?? undefined);
       return { otpauthUrl: url, qrSvg: await QRCode.toString(url, { type: 'svg', margin: 1, errorCorrectionLevel: 'M' }), secret: base32Encode(secret) };
@@ -48,7 +51,7 @@ export class MfaService extends TenantService {
     return this.inTenant(ctx, async (tx) => {
       await this.lockUser(tx, ctx.userId);
       const state = await this.state(tx);
-      if (state?.enabled) throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      if (state?.enabled) throw alreadyOn();
       if (!state?.secret) throw new BadRequestException({ error: { code: 'mfa_not_started', message: 'Start two-factor setup first' } });
       if (!(await this.checkTotp(tx, state.secret, code))) throw this.wrongCode();
       await tx.update(users).set({ mfaEnabled: true }).where(eq(users.id, ctx.userId));
@@ -65,8 +68,8 @@ export class MfaService extends TenantService {
       case 'sent': return;
       case 'wait': throw new HttpException({ error: { code: 'code_wait', message: 'A code is on its way. Wait a minute before you ask for another.' } }, 429);
       case 'limit': throw new HttpException({ error: { code: 'code_limit', message: 'That is a lot of codes. Try again in an hour, or use a recovery code if you have one.' } }, 429);
-      case 'admin': throw new ForbiddenException({ error: { code: 'app_required', message: 'Owners and admins need an authenticator app' } });
-      case 'on': throw new ConflictException({ error: { code: 'mfa_enabled', message: 'Two-factor sign-in is already on' } });
+      case 'admin': throw appRequired();
+      case 'on': throw alreadyOn();
       case 'off': throw new BadRequestException({ error: { code: 'mfa_off', message: 'Codes on WhatsApp are not on' } });
       case 'failed': throw new BadGatewayException({ error: { code: 'whatsapp_failed', message: 'WhatsApp did not take the message. Check that the number is on WhatsApp, or try again shortly.' } });
     }
@@ -75,15 +78,17 @@ export class MfaService extends TenantService {
   /** Another code for a half-finished sign-in, while its number is still the one in use. */
   async resend(userId: string, mfaStamp?: string): Promise<void> {
     const state = await withoutTenant(this.db, (tx) => this.state(tx), { actorId: userId });
-    if (!state?.phone || mfaStamp !== this.codes.stamp(state.phone)) throw this.startAgain();
+    if (!state?.phoneSetup || mfaStamp !== this.codes.stamp(state.phoneSetup)) throw this.startAgain();
     await this.sendCode(userId);
   }
 
   /** Turns codes on WhatsApp on, with the code sent to the new number. */
   async enablePhone(ctx: AuthContext, code: string, meta: RequestMeta): Promise<{ recoveryCodes: string[] }> {
     return this.inTenant(ctx, async (tx) => {
-      const [ok] = rows<{ ok: boolean }>(await tx.execute(sql`select auth_phone_on(${this.codes.hash(ctx.userId, code)}) as ok`));
-      if (!ok?.ok) throw this.wrongCode(true);
+      const [said] = rows<{ said: string }>(await tx.execute(sql`select auth_phone_turn_on(${this.codes.hash(ctx.userId, code)}) as said`));
+      if (said?.said === 'on') throw alreadyOn();
+      if (said?.said === 'admin') throw appRequired();
+      if (said?.said !== 'done') throw this.wrongCode(true);
       const codes = await this.newCodes(tx, ctx.userId);
       await this.auth.audit(tx, ctx.workspaceId, ctx.userId, 'auth.mfa_enabled', meta);
       return { recoveryCodes: codes };
@@ -131,7 +136,7 @@ export class MfaService extends TenantService {
     const state = await this.state(tx);
     // 2FA was turned off, reset or set up anew since the challenge was issued: start sign-in again.
     // shortcut: challenges from before stamps existed (none outlive 5 minutes) carry no stamp and skip this check.
-    const stamp = state?.phone ? this.codes.stamp(state.phone) : state?.secret ? mfaStampOf(state.secret) : null;
+    const stamp = state?.phoneSetup ? this.codes.stamp(state.phoneSetup) : state?.secret ? mfaStampOf(state.secret) : null;
     if (!state?.enabled || !stamp || (mfaStamp !== undefined && mfaStamp !== stamp)) throw this.startAgain();
     if (!(await this.checkCode(tx, userId, state, code))) throw this.wrongCode(!!state.phone);
   }
@@ -150,9 +155,9 @@ export class MfaService extends TenantService {
 
   /** The stored secret stays sealed until an authenticator code needs it: recovery codes never depend on the key. */
   private async state(tx: Tx): Promise<MfaState | undefined> {
-    const [s] = rows<{ secret: Buffer | Uint8Array | null; enabled: boolean; phone: string | null }>(await tx.execute(sql`select secret, enabled, phone from auth_mfa_state()`));
+    const [s] = rows<{ secret: Buffer | Uint8Array | null; enabled: boolean; phone: string | null; phone_setup: string | null }>(await tx.execute(sql`select secret, enabled, phone, phone_setup from auth_mfa_state()`));
     if (!s) return undefined;
-    return { enabled: s.enabled, phone: s.phone, secret: s.secret ? Buffer.from(s.secret) : null };
+    return { enabled: s.enabled, phone: s.phone, phoneSetup: s.phone_setup, secret: s.secret ? Buffer.from(s.secret) : null };
   }
 
   /** Fails closed (the code is refused) if the key cannot open the secret, and says so in the log. */

@@ -18,10 +18,12 @@ interface Props {
   disabled?: boolean;
   /** Gets the checked values; throws to show an error. */
   onSubmit: (data: CreateCompanyInput) => Promise<void>;
+  /** Something was typed or picked. */
+  onDirty?: () => void;
   children?: React.ReactNode;
 }
 
-export function CompanyForm({ company, members, defaultOwner, submitLabel, disabled, onSubmit, children }: Props) {
+export function CompanyForm({ company, members, defaultOwner, submitLabel, disabled, onSubmit, onDirty, children }: Props) {
   const { error, busy, run } = useSave(createCompanyInput);
   const { fields, touched } = useCustomFields('company');
   const id = company?.id ?? 'new-company';
@@ -45,7 +47,7 @@ export function CompanyForm({ company, members, defaultOwner, submitLabel, disab
 
   const a = company?.address ?? {};
   return (
-    <form method="post" onSubmit={submit} noValidate className="grid gap-4">
+    <form method="post" onSubmit={submit} onChange={onDirty} noValidate className="grid gap-4">
       <fieldset disabled={disabled || busy} className="grid gap-4 sm:grid-cols-2">
         <div className="sm:col-span-2">
           <Field label="Company name" htmlFor={`${id}-name`}>
