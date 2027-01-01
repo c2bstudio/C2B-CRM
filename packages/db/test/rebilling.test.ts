@@ -140,17 +140,27 @@ it('bills what is left to charge after something is given back, also below or wi
   expect(await next()).toEqual({ line: 1000, cost: 1100, price: 1000, left: 0 });
 });
 
-it('rounds each usage row before summing so a later refund reverses its exact price', async () => {
+it('rounds once for the whole bill, so small uses keep their markup and what comes back is never more than was charged', async () => {
   await as(home, sql`update rebillings set next_markup_bp = 2500`);
   await bill();
   const a = await spend('sms', 1, 1);
   await spend('sms', 1, 1);
   await age();
-  expect((await bill())!.items[1]?.unitPaise).toBe(2);
+  expect((await bill())!.items[1]?.unitPaise).toBe(3); // 2.5
   await all('select wallet_return($1, $2)', ['sms', a]);
   await age();
   const [left] = await as<{ price: string }>(home, sql`select price from rebill_so_far()`);
   expect(Number(left!.price)).toBe(-1);
+  for (const [bp, want] of [[100, 303], [500, 315], [2500, 375]] as const) {
+    await as(home, sql`update rebillings set next_markup_bp = ${bp}`);
+    await age();
+    await bill();
+    const before = await as<{ price: string }>(home, sql`select price from rebill_so_far()`);
+    for (let i = 0; i < 10; i++) await spend('sms', 1, 30);
+    await new Promise((r) => setTimeout(r, 5)); // usage counts up to now, and this database counts whole milliseconds
+    const [after] = await as<{ price: string }>(home, sql`select price from rebill_so_far()`);
+    expect(Math.abs(Number(after!.price) - Number(before[0]!.price) - want), `${bp}`).toBeLessThanOrEqual(1);
+  }
 });
 
 it('compares retries against the original markup even after a promotion', async () => {

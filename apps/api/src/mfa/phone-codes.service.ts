@@ -3,6 +3,7 @@ import { Inject, Injectable, Logger } from '@nestjs/common';
 import { MetaSaid, MetaTrouble, sql, whatsappSignInCode, withoutTenant, type Db } from '@c2b/db';
 import { CONFIG, DB } from '../tokens.js';
 import type { Config } from '../config.js';
+import { giveBackCodeSend, takeCodeSend } from '../auth/rate-limit.js';
 
 /** `sent`: on its way. `wait`: the last one is under a minute old and still works. `limit`: five in an hour. `failed`: WhatsApp did not take it. `admin`, `on`, `off`: not for this person. */
 export type PhoneCodeOutcome = 'sent' | 'wait' | 'limit' | 'failed' | 'admin' | 'on' | 'off';
@@ -24,15 +25,28 @@ export class PhoneCodesService {
     return createHmac('sha256', this.config.SESSION_SECRET).update(`phone-code.${userId}.${code}`).digest('hex');
   }
 
-  /** Names the number a challenge was made for, without revealing it. */
-  stamp(phone: string): string {
-    return createHmac('sha256', this.config.SESSION_SECRET).update(`mfa-phone.${phone}`).digest('base64url').slice(0, 22);
+  /** Names the setup a challenge was made for: a new one, also for the same number, has another name. */
+  stamp(setup: string): string {
+    return createHmac('sha256', this.config.SESSION_SECRET).update(`mfa-phone.${setup}`).digest('base64url').slice(0, 22);
   }
 
   /** Sends a code to the number in use, or to `phone` while turning this on. */
   async send(userId: string, phone: string | null = null): Promise<PhoneCodeOutcome> {
     const { SIGNIN_WHATSAPP_TOKEN: token, SIGNIN_WHATSAPP_NUMBER_ID: number, SIGNIN_WHATSAPP_TEMPLATE: template } = this.config;
     if (!token || !number) return 'failed';
+    const to = phone ?? await this.inUse(userId);
+    if (to && !(await takeCodeSend(to, phone !== null))) return 'limit';
+    const outcome = await this.put(userId, phone, { token, number, template });
+    if (to && outcome !== 'sent' && outcome !== 'failed') await giveBackCodeSend(to, phone !== null);
+    return outcome;
+  }
+
+  private async inUse(userId: string): Promise<string | null> {
+    const res = await withoutTenant(this.db, (tx) => tx.execute(sql`select phone from auth_mfa_state()`), { actorId: userId }) as unknown as { phone: string | null }[] | { rows: { phone: string | null }[] };
+    return (Array.isArray(res) ? res : res.rows)[0]?.phone ?? null;
+  }
+
+  private async put(userId: string, phone: string | null, { token, number, template }: { token: string; number: string; template: string }): Promise<PhoneCodeOutcome> {
     const code = String(randomInt(1_000_000)).padStart(6, '0');
     const hash = this.hash(userId, code);
     // Kept before it is sent: the message can arrive before Meta answers us.

@@ -71,8 +71,8 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
       }
     } finally { changing.current = false; setBusy(false); setAsking(false); }
   }
-  // Ends by itself: the card looks again only after an answer.
-  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand', { signal: AbortSignal.timeout(10_000) })
+  // Ends by itself: the card looks again only after an answer. The server asks Cloudflare for up to 15 seconds.
+  const look = () => api<{ app?: Domain | null; mail?: Domain | null; domain?: Domain | null }>(kind === 'site' ? '/v1/domains/site' : '/v1/brand', { signal: AbortSignal.timeout(20_000) })
     .then((r) => (kind === 'site' ? r.domain : kind === 'mail' ? r.mail : r.app) ?? null);
   useUnloadWarning(!domain && !off && (host.trim() !== '' || mailbox !== 'hello'));
   function add(e: FormEvent) {
@@ -151,7 +151,7 @@ export function DomainCard({ kind, title, about, example, off, stopped, domain, 
             {domain.status !== 'removing' && children?.(busy, act)}
             {domain.status !== 'removing' && (
               <div className="flex flex-wrap gap-2">
-                {domain.status !== 'active' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api<Domain>(`/v1/domains/${domain.id}/check`, { method: 'POST', signal: AbortSignal.timeout(10_000) }))}>Check again</Button>}
+                {domain.status !== 'active' && <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void act(() => api<Domain>(`/v1/domains/${domain.id}/check`, { method: 'POST', signal: AbortSignal.timeout(20_000) }))}>Check again</Button>}
                 <Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => setAsking(true)}>Remove</Button>
               </div>
             )}

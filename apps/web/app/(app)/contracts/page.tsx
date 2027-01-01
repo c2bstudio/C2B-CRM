@@ -13,7 +13,7 @@ import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@c2b/ui/table';
 import { api, create } from '@/lib/api';
-import { useSave } from '@/lib/save';
+import { useDirtyGuard, useSave } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { useStartFor } from '@/lib/start-for';
 import { useCreateId, uuidv7 } from '@/lib/uuid';
@@ -36,7 +36,7 @@ function Contracts() {
   const createId = useCreateId();
   const [adding, setAdding] = useState<string | null>(() => (startFor && canWrite ? uuidv7() : null));
   const [client, setClient] = useState(startFor);
-  const close = () => { setAdding(null); setClient(''); };
+  const guard = useDirtyGuard(() => { guard.clean(); setAdding(null); setClient(''); });
 
   const filtered = q !== '' || status !== '';
   return (
@@ -121,13 +121,13 @@ function Contracts() {
         )}
       </Card>
 
-      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) close(); }}>
+      <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) guard.close(); }}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>New contract</DialogTitle>
             <DialogDescription>Start with a title and the client. To fill in the work and price too, open an accepted proposal and choose Make a contract.</DialogDescription>
           </DialogHeader>
-          {adding && <NewContract id={adding} createId={createId} client={client} onCancel={close} onMadeAfterClose={reload} />}
+          {adding && <NewContract id={adding} createId={createId} client={client} guard={guard} onMadeAfterClose={reload} />}
         </DialogContent>
       </Dialog>
     </div>
@@ -135,8 +135,8 @@ function Contracts() {
 }
 
 /** Makes a draft and opens it. The same id on every try: a retry finds the draft already made. */
-function NewContract({ id, client, createId, onCancel, onMadeAfterClose }: {
-  id: string; client: string; createId: ReturnType<typeof useCreateId>; onCancel: () => void; onMadeAfterClose: () => void;
+function NewContract({ id, client, createId, guard, onMadeAfterClose }: {
+  id: string; client: string; createId: ReturnType<typeof useCreateId>; guard: ReturnType<typeof useDirtyGuard>; onMadeAfterClose: () => void;
 }) {
   const router = useRouter();
   const { error, busy, run } = useSave(createContractInput);
@@ -158,19 +158,20 @@ function NewContract({ id, client, createId, onCancel, onMadeAfterClose }: {
       createId.made(id);
       // This id was used by an earlier try whose answer was lost: that draft exists, with its own details.
       if (open.current && (made.title !== data.title || made.contactId !== (data.contactId ?? null))) { setEarlier(made); return; }
+      if (open.current) guard.clean(); // all of it is saved now
       if (open.current) router.push(`/contracts/${id}`);
       else onMadeAfterClose();
     });
   }
 
   return (
-    <form method="post" onSubmit={submit} noValidate className="grid gap-4">
+    <form method="post" onSubmit={submit} onChange={guard.touch} noValidate className="grid gap-4">
       <fieldset disabled={busy} className="grid gap-4">
         <Field label="Title" htmlFor="new-title">
           <Input id="new-title" name="title" required autoComplete="off" placeholder="Website redesign" />
         </Field>
         <Field label="Client" htmlFor="new-contact" hint="Who will sign it">
-          <ContactPicker id="new-contact" value={contactId} onChange={setContactId} disabled={busy} emptyLabel="Choose later" />
+          <ContactPicker id="new-contact" value={contactId} onChange={(v) => { setContactId(v); guard.touch(); }} disabled={busy} emptyLabel="Choose later" />
         </Field>
       </fieldset>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -180,7 +181,7 @@ function NewContract({ id, client, createId, onCancel, onMadeAfterClose }: {
         </p>
       )}
       <div className="flex flex-wrap justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onCancel}>Cancel</Button>
+        <Button type="button" variant="ghost" onClick={guard.close}>Cancel</Button>
         <Button type="submit" disabled={busy}>{busy ? 'Creating…' : 'Create draft'}</Button>
       </div>
     </form>

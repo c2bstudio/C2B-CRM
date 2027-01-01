@@ -11,7 +11,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api, ApiFailure } from '@/lib/api';
 import { initials } from '@/lib/initials';
-import { errorMessage, SavedNote } from '@/lib/save';
+import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
@@ -43,6 +43,8 @@ function ContactView({ id }: { id: string }) {
   const [members, setMembers] = useState<Member[]>([]);
   const [companyName, setCompanyName] = useState<string | null>(null);
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
+  const [dirty, setDirty] = useState(false);
+  useUnloadWarning(dirty);
   const [moved, setMoved] = useState(0); // bumps when portal access changes, for the progress line
   const [deleting, setDeleting] = useState(false);
   // False once the user has left this page: a late delete must not pull them back to the list.
@@ -146,9 +148,11 @@ function ContactView({ id }: { id: string }) {
               members={members}
               disabled={!canWrite || deleting}
               submitLabel="Save changes"
+              onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
                 setContact(await api<Contact>(`/v1/contacts/${contact.id}`, { method: 'PATCH', body: data }));
                 setSaved((n) => n + 1);
+                setDirty(false);
               }}
             >
               <SavedNote show={saved > 0} />
@@ -193,7 +197,7 @@ function ContactView({ id }: { id: string }) {
       <RecordMail key={`mail/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} email={contact.email} phone={contact.phone} canWrite={canWrite} />
       <RecordSms key={`sms/${contact.id}`} entity="contact" recordId={contact.id} name={contact.name} phone={contact.phone} canWrite={canWrite} />
       <FilesPanel key={`files/${contact.id}`} entity="contact" recordId={contact.id} canWrite={canWrite} />
-      <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} />
+      <Timeline key={contact.id} entity="contact" recordId={contact.id} members={members} canWrite={canWrite} changes={saved} />
     </div>
   );
 }

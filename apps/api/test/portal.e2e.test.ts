@@ -3,6 +3,7 @@ import type { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { newId } from '@c2b/db';
 import type { ClientAnswer, IssuedPortalLink, Journey, MfaSetup, PortalHome, TaskPage } from '@c2b/schemas';
+import { portalSignInCodeInput } from '@c2b/schemas';
 import { currentStep, totpAt } from '../src/mfa/totp.js';
 import { testApp } from './helpers.js';
 
@@ -360,29 +361,41 @@ describe('answers', () => {
 it('asks for a code too once the client turned that on', async () => {
   const meera = await contact('Meera');
   const cookie = await join(meera.id);
-  const setup = (await client('POST', '/2fa/setup', cookie)).json() as MfaSetup;
+  const { userId } = await home(cookie);
+  const setup = (await client('POST', '/2fa/setup', cookie, { userId })).json() as MfaSetup;
   expect(setup.qrSvg).toContain('<svg');
   const bits = [...setup.secret].map((c) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
   const secret = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
   // A code works once, so each use takes the next one. The clock is read once: it may move on halfway, and a step early or late still counts.
   const start = currentStep();
   const code = (ahead = 0) => totpAt(secret, start + ahead);
-  const turn = (to: string, value: string, by = cookie) => client('POST', `/2fa/${to}`, by, { code: value });
+  const turn = (to: string, value: string, by = cookie) => client('POST', `/2fa/${to}`, by, { userId, code: value });
   const signIn = (over: object = {}) => client('POST', '/sign-in', '', { workspaceId: ws, email: meera.email, password: PASSWORD, ...over });
   const bad = code() === '000000' ? '000001' : '000000';
   expect([(await turn('enable', 'abc')).statusCode, (await turn('enable', bad)).statusCode, (await turn('enable', code(), '')).statusCode]).toEqual([400, 401, 401]);
   expect((await signIn()).statusCode).toBe(200);
   expect((await turn('enable', code())).statusCode).toBe(204);
   expect((await home(cookie)).mfa).toBe(true);
-  expect((await client('POST', '/2fa/setup', cookie)).statusCode).toBe(409);
+  expect((await client('POST', '/2fa/setup', cookie, { userId })).json().error.code).toBe('mfa_enabled');
+  // Someone else signed in from a second tab: the page of the first changes nothing for them.
+  const second = await join((await contact('Second')).id);
+  expect((await client('POST', '/2fa/setup', second, { userId })).json().error.code).toBe('other_client');
+  for (const to of ['enable', 'disable']) expect((await turn(to, code(), second)).json().error.code).toBe('other_client');
+  expect((await client('POST', '/2fa/setup', cookie)).statusCode).toBe(400);
   expect((await call('GET', `/v1/contacts/${meera.id}/portal`, undefined, viewer)).json().access.mfa).toBe(true);
 
   expect((await signIn({ password: 'wrong password', code: code(1) })).json().error.code).toBe('invalid_credentials');
   expect((await signIn()).json().error.code).toBe('mfa_needed');
+  expect(portalSignInCodeInput.parse({ code: code() })).toEqual({ code: code() }); // all the sign-in form has
   expect((await signIn({ code: bad })).json().error.code).toBe('mfa_invalid');
   expect((await signIn({ code: code() })).json().error.code).toBe('mfa_invalid'); // spent
   const now = code(1);
   expect((await Promise.all([signIn({ code: now }), signIn({ code: now })])).map((r) => r.statusCode).sort()).toEqual([200, 401]);
+  // The client can turn it off too, with a code that was not used yet. Before the reset below: that ends this session.
+  for (const value of [bad, now]) {
+    const said = await turn('disable', value);
+    expect([said.statusCode, said.json().error.code]).toEqual([401, 'mfa_invalid']);
+  }
   // A reset link sets a password but does not sign in.
   const reset = await client('POST', '/link/use', '', { token: await invite(meera.id), password: PASSWORD });
   expect([reset.statusCode, reset.json()]).toEqual([200, { workspaceId: ws }]);

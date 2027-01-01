@@ -75,5 +75,29 @@ describe('PDF downloads', () => {
     const shared = await call('POST', '/v1/shared-documents/pdf', { token: url.split('#')[1] });
     expect([shared.statusCode, shared.body]).toEqual([200, '%PDF Website']);
     expect((await call('POST', '/v1/shared-documents/pdf', { token: 'A'.repeat(43) })).statusCode).toBe(404);
+    const [link] = (await call('GET', `/v1/invoices/${id}/links`, undefined, owner)).json();
+    await app.inject({ method: 'DELETE', url: `/v1/invoices/${id}/links/${link.id}`, headers: { authorization: `Bearer ${owner}` } });
+    expect((await call('POST', '/v1/shared-documents/pdf', { token: url.split('#')[1] })).statusCode).toBe(404);
+  });
+
+  it('go to the client in their own portal, and to no other client', async () => {
+    const owner = await signUp('mira');
+    const join = async (name: string) => {
+      const c = (await call('POST', '/v1/contacts', { name, email: `${name}@client.test` }, owner)).json();
+      const { url } = (await call('POST', `/v1/contacts/${c.id}/portal`, { checkedEmail: c.email }, owner)).json();
+      const used = await call('POST', '/v1/portal/link/use', { token: url.split('#')[1], password: 'long enough pass' });
+      return { id: c.id as string, cookie: used.cookies.find((k) => k.name === 'portal_session')!.value };
+    };
+    const [asha, bala] = [await join('asha'), await join('bala')];
+    const items = [{ description: 'x', qty: 1, unitPaise: 100, taxRateBp: 0 }];
+    for (const kind of ['invoices', 'quotes']) {
+      const { id } = (await call('POST', `/v1/${kind}`, { title: `Site ${kind}`, contactId: asha.id, items }, owner)).json();
+      const pdf = (cookie: string) => app.inject({ method: 'GET', url: `/v1/portal/${kind}/${id}/pdf`, remoteAddress: `10.37.0.${++ip}`, cookies: { portal_session: cookie } });
+      expect((await pdf(asha.cookie)).statusCode, kind).toBe(404); // a draft
+      await call('PATCH', `/v1/${kind}/${id}`, { status: 'sent' }, owner);
+      const got = await pdf(asha.cookie);
+      expect([got.statusCode, got.headers['content-type'], got.body]).toEqual([200, 'application/pdf', `%PDF Site ${kind}`]);
+      expect((await pdf(bala.cookie)).statusCode, kind).toBe(404);
+    }
   });
 });

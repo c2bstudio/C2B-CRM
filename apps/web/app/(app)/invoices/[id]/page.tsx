@@ -17,7 +17,7 @@ import { NativeSelect } from '@c2b/ui/native-select';
 import { Textarea } from '@c2b/ui/textarea';
 import { api, ApiFailure } from '@/lib/api';
 import { formatMoney } from '@/lib/money';
-import { errorMessage, SavedNote, useSave } from '@/lib/save';
+import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../line-items';
@@ -78,6 +78,7 @@ function InvoiceView({ id }: { id: string }) {
   const loads = useRef(0);
   const [dirty, setDirty] = useState(false);
   const [notesDirty, setNotesDirty] = useState(false);
+  useUnloadWarning(dirty || notesDirty);
   /**
    * One write at a time: while a save or status change is in flight, the
    * other controls wait, so the last answer shown is the stored invoice.

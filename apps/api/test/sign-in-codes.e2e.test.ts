@@ -124,7 +124,10 @@ it('turns off with a code, after which an old challenge is worth nothing', async
   const lost = both.filter((r) => r.statusCode >= 300);
   expect(won).toHaveLength(1);
   expect(lost).toHaveLength(1);
-  expect(lost[0]!.statusCode).toBe(401);
+  expect([lost[0]!.statusCode, lost[0]!.json().error.code]).toEqual([409, 'mfa_enabled']);
+  // The same number, set up again: a sign-in begun under the first setup stays worth nothing.
+  await later();
+  expect((await call('POST', '/v1/auth/2fa/resend', { challenge: step.challenge })).json().error.code).toBe('challenge_expired');
   const next = await signIn('chitra@codes.test');
   expect((await verify(next.challenge, won[0]!.json().recoveryCodes[0])).statusCode).toBe(200);
 });
@@ -134,6 +137,14 @@ it('keeps owners and admins to an authenticator app', async () => {
     const res = await call('POST', '/v1/auth/2fa/phone', { phone: '+919800000044' }, token);
     expect([res.statusCode, res.json().error.code]).toEqual([403, 'app_required']);
   }
+  // Became one between the code and typing it in.
+  const raised = await member('fay@codes.test');
+  expect(await me(raised)).toMatchObject({ needsApp: false });
+  expect((await call('POST', '/v1/auth/2fa/phone', { phone: '+919800000045' }, raised)).statusCode).toBe(204);
+  await pg.query(`update memberships set role = 'admin' where user_id = (select id from users where email = 'fay@codes.test')`);
+  const late = await call('POST', '/v1/auth/2fa/phone/enable', { code: last() }, raised);
+  expect([late.statusCode, late.json().error.code]).toEqual([403, 'app_required']);
+  expect(await me(raised)).toMatchObject({ needsApp: true });
   const token = await member('esha@codes.test');
   await turnOn(token, '+919800000055');
   await pg.query(`update memberships set role = 'admin' where user_id = (select id from users where email = 'esha@codes.test')`);
@@ -147,6 +158,20 @@ it('sends one number at most five an hour, whoever asks', async () => {
   const got = [];
   for (const p of people) got.push((await call('POST', '/v1/auth/2fa/phone', { phone: '+919800000066' }, p)).statusCode);
   expect(got).toEqual([204, 204, 204, 204, 204, 429]);
+});
+
+it('strangers asking for codes to a number do not keep its owner out', async () => {
+  const token = await member('gita@codes.test');
+  await turnOn(token, '+919800000077');
+  for (let i = 0; i < 6; i++) await call('POST', '/v1/auth/2fa/phone', { phone: '+919800000077' }, await member(`s${i}@codes.test`));
+  expect((await signIn('gita@codes.test')).whatsapp).toEqual({ to: '0077', sent: true });
+  // Two people who share a number share its five.
+  const both = await member('hari@codes.test');
+  await pg.query(`update users set mfa_enabled = true, mfa_phone = '+919800000077' where email = 'hari@codes.test'`);
+  const got = [];
+  for (let i = 0; i < 5; i++) { await later(); got.push((await signIn(i % 2 ? 'gita@codes.test' : 'hari@codes.test')).whatsapp!.sent); }
+  expect(got).toEqual([true, true, true, true, false]);
+  expect(both).toBeTruthy();
 });
 
 it('needs the number and the token together', () => {

@@ -92,6 +92,13 @@ describe('the team', () => {
     expect(await refused(send(await draft(null)))).toMatch(/sent to someone/);
     expect(await refused(send(await draft(mine, '  ')))).toMatch(/ck_contracts_text/);
     const id = await draft();
+    // On their own: on a draft the rules about its status would answer first.
+    for (const [column, value] of [['sender_name', ' '], ['sender_name', 'x'.repeat(201)], ['decline_reason', ' '], ['decline_reason', 'x'.repeat(2001)]] as const) {
+      await pg.exec('begin; alter table contracts disable trigger user, drop constraint ck_contracts_sent, drop constraint ck_contracts_declined');
+      const said = await refused(pg.query(`insert into contracts (id, workspace_id, number, title, body, create_hash, ${column}) select $1, workspace_id, 99999, title, body, create_hash, $3 from contracts where id = $2`, [newId(), id, value]));
+      await pg.exec('rollback');
+      expect(said, column).toMatch(new RegExp(`contracts_${column}_check`));
+    }
     expect(await refused(as(a.ownerId, (tx) => tx.update(contracts).set({ status: 'sent' }).where(eq(contracts.id, id))))).toMatch(/ck_contracts_sent/);
     await send(id);
     expect(await row(id)).toMatchObject({ sender_name: 'Kiran', parties: { seller: { name: 'Alpha' }, buyer: { name: 'Asha' } } });

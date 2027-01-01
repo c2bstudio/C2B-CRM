@@ -34,7 +34,7 @@ export class MfaController {
   @Post('phone')
   @HttpCode(204)
   async phone(@Auth() auth: AuthContext, @Body(new ZodPipe(mfaPhoneInput)) body: MfaPhoneInput, @Req() req: FastifyRequest): Promise<void> {
-    await limitCodeSends(clientIp(req), body.phone);
+    await limitCodeSends(clientIp(req));
     await this.mfa.sendCode(auth.userId, body.phone);
   }
 

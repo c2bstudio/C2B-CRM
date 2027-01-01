@@ -5,7 +5,7 @@ import { Check, Circle, MessageCircle } from 'lucide-react';
 import { Button } from '@c2b/ui/button';
 import { formatMoney } from '@/lib/money';
 
-const inr = (paise: number) => formatMoney(paise, 'INR').replace(/\.00$/, '');
+const inr = (paise: number) => formatMoney(paise, 'INR', 'en-IN').replace(/\.00$/, '');
 
 export const metadata: Metadata = {
   title: { absolute: 'C2B CRM for agencies in India: from first enquiry to paid GST invoice' },

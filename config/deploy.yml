@@ -13,6 +13,7 @@ servers:
     cmd: node --import ./api/dist/instrument.js api/dist/main.js
     options:
       network-alias: c2b-crm-api   # where the web app reaches it, whatever the container is called
+      init: true                   # clears up after the browser that prints PDFs
     # Only the API signs 2FA challenges and opens TOTP secrets; the worker never gets these.
     env:
       secret:

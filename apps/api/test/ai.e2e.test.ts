@@ -139,6 +139,8 @@ it('drafts the items of a proposal from a description, and leaves unknown prices
 
   for (const bad of [{ brief: 'Shop' }, { brief: undefined }, { about: 'lead', aboutId: lead }, { brief: 'x'.repeat(2001) }]) expect((await draft(bad)).statusCode).toBe(400);
   expect((await draft({}, viewer)).statusCode).toBe(403);
+  // Another tab changed the currency: these prices would be read in the one on the screen.
+  expect((await draft({ currency: 'USD' })).json().error.code).toBe('stale');
   await call('PUT', '/v1/ai', { enabled: true, monthlyLimit: 50 }, other);
   expect((await draft({}, other)).statusCode).toBe(404);
   expect((await draft({ aboutId: old })).json().error.code).toBe('quote_sent');

@@ -11,7 +11,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api, ApiFailure } from '@/lib/api';
 import { initials } from '@/lib/initials';
-import { errorMessage, SavedNote } from '@/lib/save';
+import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { LeadForm } from '../lead-form';
 import { forgetTags, TagPicker } from '../../tags';
@@ -45,6 +45,7 @@ function LeadView({ id }: { id: string }) {
   const [converting, setConverting] = useState(false);
   /** Edits in the form not saved yet: converting would use the stored details, so it waits. */
   const [dirty, setDirty] = useState(false);
+  useUnloadWarning(dirty);
   /** A save in flight: converting now would use the details from before it. */
   const [saving, setSaving] = useState(false);
   const [scoring, setScoring] = useState(false);
@@ -267,7 +268,7 @@ function LeadView({ id }: { id: string }) {
       <RecordMail key={`mail/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} email={lead.email} phone={lead.phone} canWrite={canWrite} />
       <RecordSms key={`sms/${lead.id}`} entity="lead" recordId={lead.id} name={lead.name} phone={lead.phone} canWrite={canWrite} />
       <FilesPanel key={`files/${lead.id}`} entity="lead" recordId={lead.id} canWrite={canWrite} />
-      <Timeline key={lead.id} entity="lead" recordId={lead.id} members={members} canWrite={canWrite} />
+      <Timeline key={lead.id} entity="lead" recordId={lead.id} members={members} canWrite={canWrite} changes={saved} />
     </div>
   );
 }

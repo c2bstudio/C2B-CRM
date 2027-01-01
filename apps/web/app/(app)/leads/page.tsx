@@ -47,6 +47,10 @@ function Leads() {
   const [next, setNext] = useState<string | null>(null);
   const [more, setMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Of the export; the list reading well again does not take it away. */
+  const [exportError, setExportError] = useState<string | null>(null);
+  /** The board is moving a lead: leaving it now would hide how that ended. */
+  const [boardBusy, setBoardBusy] = useState(false);
   const [members, setMembers] = useState<Member[]>([]);
   const [adding, setAdding] = useState<string | null>(null); // the new lead's id while the dialog is open
   const [reload, setReload] = useState(0);
@@ -63,7 +67,7 @@ function Leads() {
 
   const shownSearch = useRef<string | null>(null);
   useEffect(() => {
-    if (view === 'board') return; // it loads its own cards
+    if (view === 'board') { gen.current++; setError(null); setMore(false); return; } // it loads its own cards, and what the list still waited for is not shown over them
     const g = ++gen.current;
     // The rows shown belong to the old search; never leave them under the new one.
     // A plain reload keeps them, so a failed background refresh shows its error over the list, not instead of it.
@@ -115,12 +119,12 @@ function Leads() {
         </div>
         <div className="flex flex-wrap gap-2">
           <div role="group" aria-label="View" className="flex gap-1">
-            <Button variant={view === 'board' ? 'default' : 'outline'} aria-pressed={view === 'board'} onClick={() => { setView('board'); setStatus(''); setSelected(new Set()); }}><SquareKanban /> Board</Button>
-            <Button variant={view === 'list' ? 'default' : 'outline'} aria-pressed={view === 'list'} onClick={() => setView('list')}><List /> List</Button>
+            <Button variant={view === 'board' ? 'default' : 'outline'} aria-pressed={view === 'board'} disabled={boardBusy} onClick={() => { setView('board'); setStatus(''); setSelected(new Set()); }}><SquareKanban /> Board</Button>
+            <Button variant={view === 'list' ? 'default' : 'outline'} aria-pressed={view === 'list'} disabled={boardBusy} onClick={() => setView('list')}><List /> List</Button>
           </div>
           {(me.role === 'owner' || me.role === 'admin') && <SheetSyncButton onDone={(note) => { setSynced(note); if (note.ok) setReload((r) => r + 1); }} />}
           {(me.role === 'owner' || me.role === 'admin') && <Button variant="outline" asChild><Link href="/leads/import"><Upload /> Import</Link></Button>}
-          <ExportButton<Lead> path="/v1/leads" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="leads" onError={setError}
+          <ExportButton<Lead> path="/v1/leads" params={filters} fields={customFields} ready={fieldsStatus === 'ready' && membersLoaded} filename="leads" onError={setExportError}
             header={['Name', 'Email', 'Phone', 'Instagram', 'LinkedIn', 'Company', 'Source', 'Status', 'Score', 'Owner', 'Added']}
             rows={(page) => page.map((l) => [l.name, l.email ?? '', l.phone ?? '', l.instagram ?? '', l.linkedin ?? '', l.companyName ?? '', l.source ?? '', STATUS_LABEL[l.status],
               l.score === null ? '' : String(l.score), (l.ownerId && owners.get(l.ownerId)) || '', l.createdAt.slice(0, 10)])} />
@@ -129,6 +133,7 @@ function Leads() {
       </header>
 
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert>}
+      {exportError && <Alert variant="destructive"><AlertTitle>{exportError}</AlertTitle></Alert>}
       {bulk && <Alert variant={bulk.ok ? 'brand' : 'destructive'}><AlertTitle>{bulk.text}</AlertTitle></Alert>}
       {synced && <Alert variant={synced.ok ? 'default' : 'destructive'}><AlertTitle>{synced.text}</AlertTitle></Alert>}
       {notice && (
@@ -241,7 +246,7 @@ function Leads() {
           </div>
         )}
       </Card>
-      {view === 'board' && <LeadBoard search={String(new URLSearchParams(boardFilters))} members={members} canWrite={canWrite} reload={reload} />}
+      {view === 'board' && <LeadBoard search={String(new URLSearchParams(boardFilters))} members={members} canWrite={canWrite} reload={reload} onBusy={setBoardBusy} />}
 
       <Dialog open={adding !== null} onOpenChange={(open) => { if (!open) setAdding(null); }}>
         <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">

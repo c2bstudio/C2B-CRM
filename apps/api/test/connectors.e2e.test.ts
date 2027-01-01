@@ -91,6 +91,15 @@ describe('Zapier', () => {
     await expect(run(creates.create_contact.operation.perform, { inputData: { name: 'X', email: 'not an email' } })).rejects.toThrow();
   });
 
+  it('adds a record once for the same unique value, and each time without one', async () => {
+    const add = (step: string, inputData: object, more: object = {}) => run(zapier.creates[step].operation.perform, { inputData, meta: { zap: { id: '1' } }, ...more });
+    const first = await add('create_company', { name: 'Kiran', unique: 'order-1' });
+    expect((await add('create_company', { name: 'Kiran', unique: 'order-1' })).id).toBe(first.id);
+    const others = [await add('create_company', { name: 'Kiran', unique: 'order-2' }), await add('create_contact', { name: 'Kiran', unique: 'order-1' }), await add('create_company', { name: 'Kiran', unique: '' }), await add('create_company', { name: 'Kiran' })];
+    expect(new Set([first, ...others].map((r) => r.id)).size).toBe(5);
+    for (const c of Object.values<any>(zapier.creates)) expect(c.operation.inputFields.at(-1)).toMatchObject({ key: 'unique' });
+  });
+
   it('shows examples for every trigger, shaped like the real event', async () => {
     for (const [name, trigger] of Object.entries<any>(zapier.triggers)) {
       if (name === 'stage_choices') continue;
@@ -126,6 +135,8 @@ describe('n8n', () => {
     getNodeParameter: (name: string, _i?: number, fallback?: unknown) => params[name] ?? fallback,
     getCredentials: async () => ({ apiUrl: `${API}/`, apiKey: key }),
     continueOnFail: () => false,
+    getExecutionId: () => 'e1',
+    runIndex: 0,
     getWorkflowStaticData: () => saved,
     getNodeWebhookUrl: () => URL,
     helpers: {
@@ -170,8 +181,19 @@ describe('n8n', () => {
     const count = async () => (await run({ resource: 'company', operation: 'getAll', q: 'Once', limit: 50 })).length;
     await new C2bCrm().execute.call(c);
     expect(await count()).toBe(2);
-    await run(params);
+    await run(params, { runIndex: 1 });
     expect(await count()).toBe(3);
+  });
+
+  it('a round that went on past an error does not lend its ids to the next one', async () => {
+    const go = { continueOnFail: () => true };
+    const params = { resource: 'company', operation: 'create', name: 'Round one', fields: {} };
+    const first = context(params, { ...go, runIndex: 5 });
+    const real = first.helpers.httpRequestWithAuthentication;
+    first.helpers.httpRequestWithAuthentication = async (name: string, o: any) => { await real(name, o); throw new Error('no answer'); };
+    expect((await new C2bCrm().execute.call(first))[0][0].json.error).toBe('no answer');
+    expect(await run({ ...params, name: 'Round two' }, { ...go, runIndex: 6 })).toMatchObject([{ name: 'Round two' }]);
+    expect(await run({ ...params, name: 'Round three' }, { ...go, getExecutionId: () => 'e2', runIndex: 6 })).toMatchObject([{ name: 'Round three' }]);
   });
 
   it('sends the key over https only', async () => {

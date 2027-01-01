@@ -62,7 +62,7 @@ class C2bCrm {
   async execute() {
     const input = this.getInputData();
     const kept = this.getContext('node');
-    const run = this.getExecutionId ? `${this.getExecutionId()}:${this.currentRunIndex ?? 0}` : `run:${this.currentRunIndex ?? 0}`;
+    const run = `${this.getExecutionId()}:${this.runIndex}`;
     // Scope IDs to this logical run so retries (including error items) keep them, while a new loop round starts fresh.
     if (kept.run !== run) { kept.run = run; kept.ids = {}; }
     const out = [];

@@ -36,7 +36,7 @@ const refresh = (cols: Columns, lead: Lead): Columns => (cols[lead.status].items
  * Leads as cards in a column per status. Drag a card to another column, or use its
  * Move menu (keyboard and touch). Dropping one on Converted makes it a contact.
  */
-export function LeadBoard({ search, members, canWrite, reload }: { search: string; members: Member[]; canWrite: boolean; reload: number }) {
+export function LeadBoard({ search, members, canWrite, reload, onBusy }: { search: string; members: Member[]; canWrite: boolean; reload: number; onBusy: (busy: boolean) => void }) {
   const { me } = useSession();
   const { byId } = useTags();
   const [cols, setCols] = useState<{ search: string; data: Columns } | null>(null);
@@ -45,6 +45,7 @@ export function LeadBoard({ search, members, canWrite, reload }: { search: strin
   const [failed, setFailed] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  useEffect(() => { onBusy(busy); return () => onBusy(false); }, [busy, onBusy]);
   const [dragging, setDragging] = useState<Lead | null>(null);
   const [over, setOver] = useState<LeadStatus | null>(null);
   /** Someone paged through a column: a refresh would fold it. */

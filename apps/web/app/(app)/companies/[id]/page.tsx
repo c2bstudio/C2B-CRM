@@ -11,7 +11,7 @@ import { Button } from '@c2b/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api, ApiFailure } from '@/lib/api';
 import { initials } from '@/lib/initials';
-import { errorMessage, SavedNote } from '@/lib/save';
+import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
 import { forgetTags, TagPicker } from '../../tags';
@@ -36,6 +36,8 @@ function CompanyView({ id }: { id: string }) {
   const [error, setError] = useState<string | null>(null);
   const [members, setMembers] = useState<Member[]>([]);
   const [saved, setSaved] = useState(0); // bumps on each save, so the form shows the new values
+  const [dirty, setDirty] = useState(false);
+  useUnloadWarning(dirty);
   const [deleting, setDeleting] = useState(false);
   // False once the user has left this page: a late delete must not pull them back to the list.
   const here = useRef(true);
@@ -121,9 +123,11 @@ function CompanyView({ id }: { id: string }) {
               members={members}
               disabled={!canWrite || deleting}
               submitLabel="Save changes"
+              onDirty={() => setDirty(true)}
               onSubmit={async (data) => {
                 setCompany(await api<Company>(`/v1/companies/${company.id}`, { method: 'PATCH', body: data }));
                 setSaved((n) => n + 1);
+                setDirty(false);
               }}
             >
               <SavedNote show={saved > 0} />
@@ -165,7 +169,7 @@ function CompanyView({ id }: { id: string }) {
 
       <TaskPanel key={`tasks/${company.id}`} entity="company" recordId={company.id} canWrite={canWrite} />
       <FilesPanel key={`files/${company.id}`} entity="company" recordId={company.id} canWrite={canWrite} />
-      <Timeline key={company.id} entity="company" recordId={company.id} members={members} canWrite={canWrite} />
+      <Timeline key={company.id} entity="company" recordId={company.id} members={members} canWrite={canWrite} changes={saved} />
     </div>
   );
 }

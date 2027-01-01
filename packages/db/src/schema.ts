@@ -41,6 +41,7 @@ export const users = pgTable('users', {
   mfaEnabled: boolean('mfa_enabled').notNull().default(false),
   mfaLastStep: bigint('mfa_last_step', { mode: 'number' }),
   mfaPhone: text('mfa_phone'),
+  mfaPhoneSetup: uuid('mfa_phone_setup'),
   jobTitle: text('job_title'),
   phone: text('phone'),
   timezone: text('timezone'),
@@ -56,6 +57,7 @@ export const users = pgTable('users', {
   check('users_phone_check', sql`phone ~ '^\\+[1-9][0-9]{6,14}$'`),
   check('users_mfa_phone_check', sql`mfa_phone ~ '^\\+[1-9][0-9]{6,14}$'`),
   check('ck_users_mfa_phone', sql`mfa_phone is null or (mfa_enabled and mfa_secret is null)`),
+  check('ck_users_mfa_phone_setup', sql`(mfa_phone is null) = (mfa_phone_setup is null)`),
   check('users_timezone_check', sql`char_length(timezone) <= 64`),
   check('users_date_format_check', sql`date_format = any (array['dd/mm/yyyy', 'mm/dd/yyyy', 'yyyy-mm-dd'])`),
 ]);
@@ -2382,6 +2384,7 @@ export const partnerEntries = pgTable('partner_entries', {
   payableAt: ts('payable_at').notNull(),
   payoutId: uuid('payout_id'),
   createdAt: created(),
+  seq: bigint('seq', { mode: 'number' }).generatedAlwaysAsIdentity(),
 }, (t) => [
   foreignKey({ name: 'partner_entries_partner_id_fkey', columns: [t.partnerId], foreignColumns: [partners.agencyId] }).onDelete('restrict'),
   foreignKey({ name: 'partner_entries_agency_id_fkey', columns: [t.agencyId], foreignColumns: [agencies.id] }).onDelete('restrict'),

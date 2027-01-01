@@ -85,7 +85,12 @@ describe('writing one', () => {
     for (const bad of [{ id: newId() }, { id: newId(), title: ' ' }, { id: newId(), title: 'x', status: 'signed' }, { id: 'x', title: 'x' }]) expect((await call('POST', '/v1/contracts', bad)).statusCode).toBe(400);
     expect((await call('PATCH', `/v1/contracts/${k.id}`, { expectedRevision: 0, body: 'x'.repeat(30_001) })).statusCode).toBe(400);
     const c = await contact('Mine');
-    expect((await call('POST', '/v1/contracts', { id: newId(), title: 'x', contactId: c.id }, other)).statusCode).toBe(400); // as for any client that is not theirs
+    expect((await call('POST', '/v1/contracts', { id: newId(), title: 'x', contactId: c.id }, other)).statusCode).toBe(404);
+    const theirs = (await call('POST', '/v1/contracts', { id: newId(), title: 'x' }, other)).json();
+    expect((await call('PATCH', `/v1/contracts/${theirs.id}`, { expectedRevision: 0, contactId: c.id }, other)).statusCode).toBe(404);
+    for (const [url, body] of [['send', {}], ['send', { expectedRevision: 0 }], ['send', { expectedRevision: 0, senderName: ' ' }], ['send', { expectedRevision: 0, senderName: 'x'.repeat(201) }], ['send', { expectedRevision: -1, senderName: 'x' }], ['reopen', {}], ['reopen', { expectedRevision: '0' }], ['reopen', { expectedRevision: 0, status: 'signed' }]] as const) {
+      expect((await call('POST', `/v1/contracts/${k.id}/${url}`, body)).statusCode, `${url} ${JSON.stringify(body)}`).toBe(400);
+    }
     for (const [method, url, body] of [
       ['GET', '', undefined], ['PATCH', '', { expectedRevision: 0, title: 'x' }], ['POST', '/send', { expectedRevision: 0, senderName: 'x' }], ['POST', '/reopen', { expectedRevision: 0 }], ['DELETE', '', undefined],
     ] as const) {
@@ -110,7 +115,8 @@ describe('writing one', () => {
     expect(await list(`q=${k.number}`)).toEqual([k.id]);
     expect(await list('q=findab&status=sent')).toEqual([]);
     const first = (await call('GET', '/v1/contracts?limit=1')).json() as ContractPage;
-    expect((await list(`limit=1&cursor=${encodeURIComponent(first.nextCursor!)}`))[0]).not.toBe(first.items[0]!.id);
+    const all = await list('limit=100');
+    expect([first.items[0]!.id, ...await list(`limit=100&cursor=${encodeURIComponent(first.nextCursor!)}`)]).toEqual(all); // nothing twice, nothing left out
     for (let i = 0; i < 2; i++) expect((await call('DELETE', `/v1/contracts/${k.id}`)).statusCode).toBe(204);
     expect((await call('GET', `/v1/contracts/${k.id}`)).statusCode).toBe(404);
     expect(code(await call('POST', '/v1/contracts', { id: k.id, title: 'Findable' }))).toBe('contract_deleted');

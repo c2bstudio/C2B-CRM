@@ -18,7 +18,7 @@ const message = (err: unknown) => (err instanceof ApiFailure ? err.message : 'Co
 
 export default function SecurityPage() {
   const { me, refresh } = useSession();
-  const byWhatsapp = useFeatures()?.codes && me.role !== 'owner' && me.role !== 'admin';
+  const byWhatsapp = useFeatures()?.codes && !me.needsApp;
   const [setup, setSetup] = useState<MfaSetup | null>(null);
   const [codes, setCodes] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);

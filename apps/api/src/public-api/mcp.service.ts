@@ -1,8 +1,8 @@
+import { createHash } from 'node:crypto';
 import { ForbiddenException, Injectable } from '@nestjs/common';
 import { HttpAdapterHost } from '@nestjs/core';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { newId } from '@c2b/db';
 import type { AuthContext } from '../auth/auth.service.js';
 import { clientIp } from '../client-ip.js';
 import { OpenApiService, type ApiRoute } from './openapi.service.js';
@@ -75,7 +75,7 @@ export class McpService {
         const wanted = toolCall.safeParse(params);
         const entry = wanted.success ? this.allowed(ctx).find((e) => e.tool.name === wanted.data.name) : undefined;
         if (!wanted.success || !entry) return fail(200, -32602, 'No such tool, or this key does not allow it');
-        const { ok, text } = await this.run(entry, wanted.data.arguments, req);
+        const { ok, text } = await this.run(ctx, entry, wanted.data.arguments, req);
         return answer({ content: [{ type: 'text', text }], isError: !ok });
       }
       // An older client reads 404 as its session having ended.
@@ -88,22 +88,32 @@ export class McpService {
     return [...this.entries.values()].filter((e) => ctx.scopes!.includes(e.route.scope!));
   }
 
-  private async run({ route, fields }: Entry, args: Record<string, unknown>, req: FastifyRequest): Promise<{ ok: boolean; text: string }> {
+  private async run(ctx: AuthContext, { route, fields }: Entry, args: Record<string, unknown>, req: FastifyRequest): Promise<{ ok: boolean; text: string }> {
     const unknown = Object.keys(args).filter((k) => !fields.has(k));
     if (unknown.length) return { ok: false, text: `Unknown fields: ${unknown.join(', ').slice(0, 200)}. Use: ${[...fields].join(', ')}` };
     // Checked before it goes into an address: ".." would lead to another route.
     if ([...route.path.matchAll(/\{(\w+)\}/g)].some(([, name]) => !UUID.test(String(args[name!])))) return { ok: false, text: 'Not found (not_found)' };
-    const rest = { ...args };
+    const { requestKey, ...rest } = args;
+    const made = fields.has('requestKey');
+    if (made && (typeof requestKey !== 'string' || requestKey.trim().length < 8 || requestKey.length > 200)) return { ok: false, text: 'Send requestKey: a text of 8 to 200 characters of your own for this one record (invalid_input)' };
     const url = route.path.replace(/\{(\w+)\}/g, (_, name: string) => { const v = rest[name]; delete rest[name]; return encodeURIComponent(String(v)); });
     const reads = route.method === 'get';
     const res = await this.host.httpAdapter.getInstance<FastifyInstance>().inject({
       method: route.method.toUpperCase() as 'GET', url, remoteAddress: clientIp(req), headers: { authorization: req.headers.authorization! },
-      ...(reads ? { query: Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) } : { payload: route.method === 'post' && route.body?.properties?.id ? { id: newId(), ...rest } : rest }),
+      ...(reads ? { query: Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, String(v)])) } : { payload: made ? { ...rest, id: idFor(ctx.workspaceId, route.path, requestKey as string) } : rest }),
     });
     if (res.statusCode < 400) return { ok: true, text: res.body };
     const error = (res.json() as { error?: { code?: string; message?: string } }).error;
     return { ok: false, text: `${error?.message ?? 'That did not work'} (${error?.code ?? res.statusCode})` };
   }
+}
+
+/** The same text makes the same id, so a call repeated without an answer finds the record of the first. Assistants make up poor ids: two customers would get the same one. */
+function idFor(workspaceId: string, path: string, requestKey: string): string {
+  const b = createHash('sha256').update(JSON.stringify([workspaceId, path, requestKey.trim()])).digest().subarray(0, 16);
+  b[6] = (b[6]! & 0x0f) | 0x70;
+  b[8] = (b[8]! & 0x3f) | 0x80;
+  return b.toString('hex').replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5');
 }
 
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -114,10 +124,10 @@ function toEntry(route: ApiRoute): Entry | null {
   if (!scope || scope.startsWith('webhooks:') || method === 'delete') return null;
   const ids = [...path.matchAll(/\{(\w+)\}/g)].map(([, name]) => name!);
   const made = method === 'post' && body?.properties?.id;
+  const { id: _id, ...given } = body?.properties ?? {};
   const properties = {
-    ...query?.properties, ...body?.properties,
-    // Left out, the server makes one; sent, a repeated call finds the record of the first.
-    ...(made && { id: { ...made, description: 'Optional. A UUID version 7 of your own for the new record. Send the same one again when you repeat a call that got no answer, so nothing is added twice.' } }),
+    ...query?.properties, ...(made ? given : body?.properties),
+    ...(made && { requestKey: { type: 'string', minLength: 8, maxLength: 200, description: 'A text of your own for this one record, such as "lead Asha Rao 2026-01-05 10:42". A new one for every new record. Send the same one again only when you repeat a call that got no answer, so nothing is added twice.' } }),
     ...Object.fromEntries(ids.map((name) => [name, { type: 'string', format: 'uuid' }])),
   };
   return {
@@ -126,7 +136,7 @@ function toEntry(route: ApiRoute): Entry | null {
       name: summary.toLowerCase().replace(/\b(a|an) /g, '').replace(/[^a-z]+/g, '_'), title: summary, description: `${summary}.`,
       inputSchema: {
         ...(body?.$defs ? { $defs: body.$defs } : {}), type: 'object', properties, additionalProperties: false,
-        required: [...ids, ...(body?.required ?? []), ...(query?.required ?? [])].filter((r, i, all) => (r !== 'id' || ids.includes('id')) && all.indexOf(r) === i),
+        required: [...ids, ...(made ? ['requestKey'] : []), ...(body?.required ?? []), ...(query?.required ?? [])].filter((r, i, all) => (r !== 'id' || ids.includes('id')) && all.indexOf(r) === i),
       },
       annotations: { title: summary, readOnlyHint: method === 'get', destructiveHint: method === 'patch', idempotentHint: method !== 'post', openWorldHint: false },
     },

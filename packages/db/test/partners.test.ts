@@ -143,16 +143,19 @@ it('pays out what is thirty days old, once, and takes a late refund off the next
   // shop's cancel out but wait; of cafe's only the older one is due.
   expect(await due()).toBe(10_585);
   const id = newId();
-  const transfer = (amount: number, over: { id?: string; w?: W; reference?: string; asOf?: string } = {}) => said(over.w ?? us, sql`partner_pay(${over.id ?? id}::uuid, ${partner.agency}::uuid, ${amount}::bigint, ${over.reference ?? 'UTR1'}, ${over.asOf ?? new Date().toISOString()}::timestamptz)`);
+  const transfer = (amount: number, over: { id?: string; w?: W; reference?: string; asOf?: string; through?: number } = {}) => said(over.w ?? us, sql`partner_pay(${over.id ?? id}::uuid, ${partner.agency}::uuid, ${amount}::bigint, ${over.reference ?? 'UTR1'}, ${over.asOf ?? new Date().toISOString()}::timestamptz, ${over.through ?? null}::bigint)`);
   expect(await transfer(10_585, { w: partner })).toBe('refused');
   expect(await transfer(999)).toBe('changed');
   // Money given back after they read the amount and paid it: the payout is noted, and the rest comes off the next.
-  const [{ as_of: asOf }] = (await as<{ as_of: Date }>(us, sql`select as_of from partner_list() where code = ${CODE}`)) as [{ as_of: Date }];
+  const [{ as_of: asOf, through }] = (await as<{ as_of: Date; through: string }>(us, sql`select as_of, through from partner_list() where code = ${CODE}`)) as [{ as_of: Date; through: string }];
   await new Promise((r) => setTimeout(r, 5));
   await refund('cafe_1', 62_450);
+  // It was being saved while the list was read, so its own time is the earlier one: only its number tells.
+  await all("update partner_entries set created_at = $2::timestamptz - interval '1 minute' where agency_id = $1 and kind = 'reversal'", [cafe, asOf]);
   expect(await due()).toBeLessThan(10_585);
   expect(await transfer(10_585)).toBe('changed');
-  expect(await transfer(10_585, { asOf: new Date(asOf).toISOString() })).toBe('done');
+  expect(await transfer(10_585, { asOf: new Date(asOf).toISOString() })).toBe('changed');
+  expect(await transfer(10_585, { asOf: new Date(asOf).toISOString(), through: Number(through) })).toBe('done');
   expect(await transfer(10_585)).toBe('again');
   expect(await transfer(10_585, { reference: 'UTR2' })).toBe('id_taken');
   expect(await transfer(10_585, { id: newId() })).toBe('none');
