@@ -27,6 +27,9 @@ function load(): Promise<Turnstile> {
   return loading;
 }
 
+/** The usual check is at least 300px wide; the compact one fits a small phone and is 140px high. */
+const narrow = (el: HTMLElement | null) => !!el && el.clientWidth < 300;
+
 /** Gives `onToken` a proof that counts once; '' when it runs out. `onFailed` says whether it cannot give one. Mount it anew (a new key) after a failed send. */
 export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => void; onFailed?: (failed: boolean) => void }) {
   const box = useRef<HTMLDivElement>(null);
@@ -50,7 +53,7 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
       there = t;
       setFailed(false);
       id = t.render(box.current, {
-        sitekey: SITE_KEY, theme: 'light', size: 'flexible', 'response-field': false,
+        sitekey: SITE_KEY, theme: 'light', size: narrow(box.current) ? 'compact' : 'flexible', 'response-field': false,
         callback: (token: string) => { if (live) { setFailed(false); tell.current(token); } },
         'expired-callback': () => { if (live) tell.current(''); },
         'error-callback': () => { if (live) { tell.current(''); setFailed(true); } },
@@ -59,10 +62,10 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
     return () => { live = false; clearTimeout(late); if (id) there?.remove(id); };
   }, []);
   // Set after the first render, which has to match what the server made.
-  const [framed, setFramed] = useState(false);
+  const [framed, setFramed] = useState<'h-20' | 'h-36'>();
   useEffect(() => {
     if (!SITE_KEY || !AT_CUSTOM_HOST) return;
-    setFramed(true);
+    setFramed(narrow(box.current) ? 'h-36' : 'h-20');
     tell.current('');
     // A frame that does not load says nothing at all.
     const late = setTimeout(() => { setFailed(true); setSilent(true); }, 15_000);
@@ -79,7 +82,7 @@ export function BotCheck({ onToken, onFailed }: { onToken: (token: string) => vo
   }, []);
   if (!SITE_KEY) return null;
   const sorry = <p role="alert" className="text-sm text-destructive">The check that you are a person did not load. Turn off ad blockers for this page, then reload it.</p>;
-  if (framed) return <><iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className="h-20 w-full" />{silent && sorry}</>;
+  if (framed) return <><iframe ref={frame} title="Check that you are a person" src={`${OWN_ORIGIN}/f/bot-check?at=${encodeURIComponent(window.location.origin)}`} className={`${framed} w-full`} />{silent && sorry}</>;
   return (
     <div>
       <div ref={box} />

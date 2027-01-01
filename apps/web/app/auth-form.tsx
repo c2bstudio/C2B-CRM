@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { useEffect, useState, type FormEvent } from 'react';
 import type { Validator } from '@c2b/schemas';
 import { Button } from '@c2b/ui/button';
+import { Card } from '@c2b/ui/card';
 import { Field } from '@c2b/ui/field';
 import { Input } from '@c2b/ui/input';
 import { useBrand } from './brand-provider';
@@ -22,7 +23,7 @@ export function AuthShell({ eyebrow, title, intro, children }: {
   const brand = useBrand();
   return (
     <main className="grid min-h-dvh place-items-center bg-muted p-4">
-      <div className="flex w-full max-w-sm flex-col rounded-lg border bg-card p-6">
+      <Card className="w-full max-w-sm gap-0 p-5 sm:p-6">
         {brand.logo && (
           // eslint-disable-next-line @next/next/no-img-element
           <img src={brand.logo} alt={brand.name} className="mb-6 max-h-12 max-w-48 self-start object-contain" />
@@ -31,7 +32,7 @@ export function AuthShell({ eyebrow, title, intro, children }: {
         <h1 className="mt-2 text-2xl font-semibold [overflow-wrap:anywhere]">{title}</h1>
         {intro && <div className="mt-2 text-sm text-muted-foreground">{intro}</div>}
         {children}
-      </div>
+      </Card>
     </main>
   );
 }

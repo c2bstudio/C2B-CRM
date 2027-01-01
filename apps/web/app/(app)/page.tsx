@@ -162,11 +162,11 @@ function Tile({ icon: Icon, label, value, note, late, href }: {
   icon: ComponentType<LucideProps>; label: string; value: React.ReactNode; note?: string; late?: boolean; href?: string;
 }) {
   const body = (
-    <span className={cn('grid h-full content-start gap-1 bg-card p-4', href && 'group-hover:bg-accent')}>
+    <Card className={cn('h-full gap-1 rounded-none border-0 p-4', href && 'group-hover:bg-accent')}>
       <span className="flex items-center gap-2 text-sm text-muted-foreground"><Icon className="size-4" aria-hidden /> {label}</span>
       <span className="text-2xl font-semibold tabular-nums">{value ?? '—'}</span>
       {note && value !== undefined && <span className={cn('text-xs', late ? 'font-semibold text-destructive' : 'text-muted-foreground')}>{note}</span>}
-    </span>
+    </Card>
   );
   return href ? <Link href={href} className="group focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">{body}</Link> : body;
 }
