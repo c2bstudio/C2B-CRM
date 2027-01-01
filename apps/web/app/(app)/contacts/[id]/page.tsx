@@ -15,15 +15,11 @@ import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { ContactForm } from '../contact-form';
 import { forgetTags, TagPicker } from '../../tags';
-import { Timeline } from '../../timeline';
-import { FilesPanel } from '../../files-panel';
-import { RecordAi } from '../../record-ai';
 import { FollowUpButton } from '../../follow-up';
-import { RecordMail } from '../../record-mail';
-import { RecordSms } from '../../record-sms';
-import { TaskPanel } from '../../task-list';
 import { PortalAccessCard } from '../../portal-access';
 import { JourneyCard } from './journey';
+import { FilesPanel, RecordAi, RecordMail, RecordSms, TaskPanel, Timeline } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function ContactPage() {
   const { id } = useParams<{ id: string }>();
@@ -103,7 +99,7 @@ function ContactView({ id }: { id: string }) {
     );
   }
   if (!contact) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const owner = contact.ownerId ? members.find((m) => m.userId === contact.ownerId)?.name : null;

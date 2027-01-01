@@ -11,6 +11,7 @@ import { formatMoney } from '@/lib/money';
 import { errorMessage } from '@/lib/save';
 import { day } from '../projects/status';
 import { DealDialog, LostDialog } from './deal-dialog';
+import { LoadingBoard } from '../loading-parts';
 
 const REFRESH_MS = 30_000;
 
@@ -136,7 +137,7 @@ export function Board({ pipeline, members, canWrite, reload }: { pipeline: Pipel
   if (!board) {
     return error
       ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button></Alert>
-      : <p className="p-8 text-center text-sm text-muted-foreground">Loading the board…</p>;
+      : <LoadingBoard label="Loading the board…" />;
   }
   return (
     <div className="grid min-w-0 gap-3">

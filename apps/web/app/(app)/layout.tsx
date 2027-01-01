@@ -19,7 +19,9 @@ import { cn } from '@c2b/ui/utils';
 import { useInstall } from '@/lib/install';
 import { renewPush, turnOffPush } from '@/lib/push';
 import { OfflineBar } from './offline-bar';
-import { api } from '@/lib/api';
+import { api, API_URL } from '@/lib/api';
+import { EARLY_SCRIPT, earlyAsk } from '@/lib/early';
+import { OWN_ORIGIN } from '@/lib/host-page';
 import { NOTICES_CHANGED } from '@/lib/live';
 import { initials } from '@/lib/initials';
 import { moveSession, useLeaveQuestion } from '@/lib/save';
@@ -27,7 +29,10 @@ import { SessionProvider, useSession } from '@/lib/session';
 import { noteSignedIn } from '@/lib/signed-in';
 import { ApplyBrand } from './apply-brand';
 import { ConfirmEmail, PlanNotice } from './notices';
-import { dueText, taskHref } from './task-list';
+import { EarlyScript } from '../early-script';
+import { LoadingApp } from './loading-parts';
+import { dueText, taskHref } from '@/lib/tasks';
+import { LoadingLines } from './loading-parts';
 
 interface NavItem { href: string; label: string; icon: ComponentType<LucideProps>; ready: boolean }
 interface NavSection { label?: string; items: NavItem[] }
@@ -103,9 +108,16 @@ const VISIBLE = SECTIONS
 
 const isActive = (path: string, href: string) => (href === '/' ? path === '/' : path === href || path.startsWith(`${href}/`));
 
+const ASK = earlyAsk(API_URL, OWN_ORIGIN);
+
 /** Keyed by workspace: a switch noticed without a reload must not leave the last one's data on screen. */
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  return <SessionProvider>{(me) => <Shell key={me.workspace.id} me={me}>{children}</Shell>}</SessionProvider>;
+  return (
+    <>
+      <EarlyScript src={EARLY_SCRIPT} ask={ASK} />
+      <SessionProvider waiting={<LoadingApp />}>{(me) => <Shell key={me.workspace.id} me={me}>{children}</Shell>}</SessionProvider>
+    </>
+  );
 }
 
 function Shell({ me, children }: { me: Me; children: React.ReactNode }) {
@@ -308,7 +320,7 @@ function NotificationBell({ list, markRead, className }: Omit<ReturnType<typeof 
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="max-h-96 w-72 overflow-y-auto">
         <DropdownMenuLabel>Notifications</DropdownMenuLabel>
-        {!list && <p className="px-2 pb-2 text-sm text-muted-foreground">Loading…</p>}
+        {!list && <LoadingLines />}
         {list?.items.length === 0 && <p className="px-2 pb-2 text-sm text-muted-foreground">None yet. You get one when a task of yours is due, a lead comes in, or a visitor writes or books a meeting.</p>}
         {list?.items.map((n) => (
           <DropdownMenuItem key={n.id} asChild>

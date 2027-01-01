@@ -16,6 +16,7 @@ import { errorMessage } from '@/lib/save';
 import { useSearch } from '@/lib/list';
 import { day } from '../projects/status';
 import { DealDialog } from './deal-dialog';
+import { LoadingRows } from '../loading-parts';
 
 const LABEL: Record<DealStatus, string> = { open: 'Open', won: 'Won', lost: 'Lost' };
 const VARIANT = { open: 'brand', won: 'success', lost: 'secondary' } as const;
@@ -100,7 +101,7 @@ export function DealList({ pipeline, members, canWrite, reload }: { pipeline: Pi
             {members.map((m) => <option key={m.userId} value={m.userId}>{m.name}</option>)}
           </NativeSelect>
         </div>
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading deals…</p>}
+        {items === null && !error && <LoadingRows label="Loading deals…" />}
         {items?.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">{filtered ? 'No deals match these filters.' : 'No deals in this pipeline yet.'}</p>}
         {items && items.length > 0 && (
           <Table>

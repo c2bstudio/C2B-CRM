@@ -16,6 +16,8 @@ import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 import { MOVED, useConsents } from './record-consents';
 
+import { LoadingLines } from './loading-parts';
+
 const STATUS = { queued: 'Waiting', sent: 'Sent', delivered: 'Delivered', failed: 'Not delivered' };
 const SAID = { team: 'your team noted it', person: 'they said so', provider: 'their operator told us' };
 const when = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -47,7 +49,7 @@ export function SmsList({ query, version }: { query: string; version: number }) 
   return (
     <div className="grid gap-3">
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error}<Button size="sm" variant="outline" onClick={() => void load()}>Try again</Button></div>}
-      {!page ? !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p> : page.items.length === 0 ? <p className="text-sm text-muted-foreground">No SMS yet.</p> : (
+      {!page ? !error && <LoadingLines /> : page.items.length === 0 ? <p className="text-sm text-muted-foreground">No SMS yet.</p> : (
         <ul className="divide-y rounded-lg border">
           {page.items.map((m) => (
             <li key={m.id} className="grid gap-1 p-3 text-sm">
@@ -130,7 +132,7 @@ function SmsDialog({ to, name, phone, asked, pricePaise, onClose, onSent }: { to
           <DialogDescription>{formatMoney(pricePaise, 'INR')} from the wallet for each SMS of up to 160 letters, 70 in Hindi, Tamil and the like.</DialogDescription>
         </DialogHeader>
         {failed && <p role="alert" className="text-sm text-destructive">{failed}</p>}
-        {!templates && !failed && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+        {!templates && !failed && <LoadingLines />}
         {templates?.length === 0 && <p className="text-sm">There are no texts yet. <Link href="/settings/sms" className="underline">Go to the SMS settings</Link></p>}
         {templates && templates.length > 0 && (
           <form onSubmit={submit} noValidate className="grid gap-4">

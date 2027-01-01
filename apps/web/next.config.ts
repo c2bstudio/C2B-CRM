@@ -68,6 +68,8 @@ const nextConfig: NextConfig = {
       { source: '/((?!f/).*)', headers: rest.filter((h) => h.key === 'X-Frame-Options') },
       // A visitor's form is the one page other websites may show in a frame. The later policy wins.
       { source: '/f/:path*', headers: [{ key: policy!.key, value: csp.replace("frame-ancestors 'none'", 'frame-ancestors *') }] },
+      // Asked for by its version, so a day old is fine and no screen waits for it twice.
+      { source: '/early.js', headers: [{ key: 'Cache-Control', value: 'public, max-age=86400' }] },
       { source: '/settings/whatsapp/connect', headers: [{ key: policy!.key, value: metaCsp }] },
     ];
   },

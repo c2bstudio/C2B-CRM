@@ -10,6 +10,7 @@ import { errorMessage } from '@/lib/save';
 import { STATUS_LABEL as CONTRACT } from '../../contracts/status';
 import { STATUS_LABEL as PROJECT } from '../../projects/status';
 import { STATUS_LABEL as QUOTE } from '../../proposals/status';
+import { LoadingLines } from '../../loading-parts';
 
 type State = 'done' | 'doing' | 'todo';
 interface Step { name: string; state: State; text: string; href?: string; start?: { href: string; label: string } }
@@ -50,7 +51,7 @@ export function JourneyCard({ contactId, canWrite, version }: { contactId: strin
     <Card>
       <CardHeader><CardTitle>From enquiry to payment</CardTitle></CardHeader>
       <CardContent>
-        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : !journey ? <p className="min-h-16 text-sm text-muted-foreground">Loading…</p> : (
+        {error ? <p role="alert" className="text-sm text-destructive">{error}</p> : !journey ? <LoadingLines /> : (
           <ol className="flex flex-col sm:flex-row">
             {steps(contactId, journey).map((s, i, all) => (
               <li key={s.name} className="relative flex flex-1 gap-3 pb-5 last:pb-0 sm:flex-col sm:gap-2 sm:pr-3 sm:pb-0">

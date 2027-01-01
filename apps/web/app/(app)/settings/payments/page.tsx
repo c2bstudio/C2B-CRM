@@ -13,6 +13,7 @@ import { api, API_URL } from '@/lib/api';
 import { useFeatures } from '@/lib/features';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
+import { LoadingLines } from '../../loading-parts';
 
 /** Settings › Payments: everyone sees whether it is connected; owners and admins change it. */
 export default function PaymentSettingsPage() {
@@ -54,7 +55,7 @@ function PaymentSettings({ canManage }: { canManage: boolean }) {
         <p className="text-sm text-muted-foreground">Let clients pay invoices online with your own Razorpay account. The money goes straight to you.</p>
       </header>
       {error && <div role="alert" className="grid gap-2 text-sm text-destructive">{error}<Button size="sm" variant="outline" className="w-fit" onClick={() => void load()}>Load the latest</Button></div>}
-      {account === undefined && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {account === undefined && !error && <LoadingLines />}
       {features && !features.payments && <Alert><AlertTitle>Online payments are not set up on this server yet. You can still record payments on invoices by hand.</AlertTitle></Alert>}
       {account?.refused && <Alert variant="destructive"><AlertTitle>Razorpay refused these keys. Make new ones in Razorpay and enter them here.</AlertTitle></Alert>}
       {account?.closing && <Alert><AlertTitle>Disconnecting: open payment links are being cancelled first. Connecting again starts a new connection, with a new webhook address and secret to enter in Razorpay.</AlertTitle></Alert>}

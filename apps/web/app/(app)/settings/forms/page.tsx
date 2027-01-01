@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingRows } from '../../loading-parts';
 
 /** Settings › Forms: everyone sees them; owners and admins build them. */
 export default function FormsPage() {
@@ -65,7 +66,7 @@ function Forms({ canManage }: { canManage: boolean }) {
         </form>
       )}
       <Card className="gap-0 py-0">
-        {!forms && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading forms…</p>}
+        {!forms && !error && <LoadingRows label="Loading forms…" />}
         {forms?.length === 0 && <p className="p-8 text-center text-sm text-muted-foreground">No forms yet.{canManage && ' Name the first one above.'}</p>}
         {!!forms?.length && (
           <ul className="divide-y">

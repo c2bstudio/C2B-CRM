@@ -21,6 +21,7 @@ import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day as shown } from '../projects/status';
+import { LoadingLines } from '../loading-parts';
 
 const rupees = (paise: number) => formatMoney(paise, 'INR');
 const percent = (bp: number) => `${bp / 100}%`;
@@ -54,7 +55,7 @@ export function ClientBilling({ accounts, home }: { accounts: AgencyAccount[]; h
       </CardHeader>
       <CardContent className="grid min-w-0 gap-4">
         {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
-        {!items && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+        {!items && !error && <LoadingLines />}
         {items?.length === 0 && <p className="text-sm text-muted-foreground">You do not bill any client for their workspace from here yet.</p>}
         {items && items.length > 0 && <p className="text-sm text-muted-foreground">When you stop billing a client, what they used since the last bill is not charged any more.</p>}
         {items && items.length > 0 && (
@@ -199,7 +200,7 @@ function Margin() {
         <Field label="Bills of" htmlFor="b-period"><NativeSelect id="b-period" value={preset} onChange={(e) => setPreset(e.target.value as typeof preset)}>{Object.entries(presets).map(([k, [label]]) => <option key={k} value={k}>{label}</option>)}</NativeSelect></Field>
       </div>
       {now?.error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{now.error} <Button variant="outline" size="sm" onClick={() => setAttempt((a) => a + 1)}>Try again</Button></div>}
-      {!now && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!now && <LoadingLines />}
       {now?.data && rows.length === 0 && <p className="text-sm text-muted-foreground">No client bills in this period.</p>}
       {rows.length > 0 && (
         <Table>

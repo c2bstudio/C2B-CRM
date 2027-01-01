@@ -10,6 +10,7 @@ import { api } from '@/lib/api';
 import { useLive } from '@/lib/live';
 import { errorMessage, useUnloadWarning } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../loading-parts';
 
 const hours = (n: number) => (n === 1 ? '1 hour' : n % 24 ? `${n} hours` : n === 24 ? '1 day' : `${n / 24} days`);
 
@@ -72,7 +73,7 @@ export default function HelpPage() {
       </header>
       {chat === undefined && (error
         ? <div className="flex flex-wrap items-center gap-3">{problem}<Button size="sm" variant="outline" onClick={() => { setError(null); void load(); }}>Try again</Button></div>
-        : <p role="status" className="text-sm text-muted-foreground">Loading…</p>)}
+        : <LoadingLines />)}
       {chat === null && <p className="rounded-lg border bg-card p-4 text-sm">There is no help chat for this workspace.</p>}
       {chat && (
         <section aria-label={`Chat with ${chat.businessName}`} className="flex h-[min(38rem,75dvh)] max-w-2xl min-w-0 flex-col rounded-lg border bg-card">

@@ -20,6 +20,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { useClientNames, usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, Progress, STATUS_LABEL, StatusBadge } from './status';
+import { LoadingRows } from '../loading-parts';
 
 export default function ProjectsPage() {
   const { me } = useSession();
@@ -67,7 +68,7 @@ function Projects() {
           </div>
         </div>
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading projects…</p>}
+        {items === null && !error && <LoadingRows label="Loading projects…" />}
 
         {items?.length === 0 && (
           filtered

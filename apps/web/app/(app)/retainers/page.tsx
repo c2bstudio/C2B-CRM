@@ -12,6 +12,7 @@ import { formatMoney } from '@/lib/money';
 import { useSession } from '@/lib/session';
 import { usePages } from '@/lib/list';
 import { day } from '../projects/status';
+import { LoadingRows } from '../loading-parts';
 
 export default function RetainersPage() {
   const { me } = useSession();
@@ -38,7 +39,7 @@ function Retainers({ canWrite }: { canWrite: boolean }) {
         </Alert>
       )}
       <Card className="gap-0 py-0">
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading retainers…</p>}
+        {items === null && !error && <LoadingRows label="Loading retainers…" />}
         {items?.length === 0 && (
           <div className="grid justify-items-center gap-3 p-10 text-center">
             <Repeat className="size-8 text-brand-strong" aria-hidden />

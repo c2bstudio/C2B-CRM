@@ -17,6 +17,7 @@ import { useSession } from '@/lib/session';
 import { ContactPicker } from '../../contacts/contact-picker';
 import { ContractView } from '../../../contract-view';
 import { StatusBadge } from '../status';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function ContractPage() {
   const { id } = useParams<{ id: string }>();
@@ -89,7 +90,7 @@ function ContractDetail({ id }: { id: string }) {
     return <div className="grid gap-4">{back}<Card><CardHeader><CardTitle>Contract not found</CardTitle><CardDescription>It may have been deleted, or it belongs to another workspace.</CardDescription></CardHeader></Card></div>;
   }
   if (!contract) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const k = contract;

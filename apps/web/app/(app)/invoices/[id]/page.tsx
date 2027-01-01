@@ -24,7 +24,8 @@ import { ItemRows, ItemsTable, rowsToItems, startRows, type Row } from '../../li
 import { day, isOverdue, StatusBadge } from '../status';
 import { PaymentCard } from '../../payment-card';
 import { DocumentCard } from '../../document-card';
-import { TaskPanel } from '../../task-list';
+import { TaskPanel } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function InvoicePage() {
   const { id } = useParams<{ id: string }>();
@@ -238,7 +239,7 @@ function InvoiceView({ id }: { id: string }) {
     );
   }
   if (!invoice) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const editable = canWrite && invoice.status === 'draft';

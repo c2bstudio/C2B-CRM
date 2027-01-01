@@ -21,6 +21,7 @@ import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { useClientNames, usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { day, STATUS_LABEL, StatusBadge } from './status';
+import { LoadingRows } from '../loading-parts';
 
 export default function InvoicesPage() {
   const { me } = useSession();
@@ -69,7 +70,7 @@ function Invoices() {
           </div>
         </div>
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading invoices…</p>}
+        {items === null && !error && <LoadingRows label="Loading invoices…" />}
 
         {items?.length === 0 && (
           filtered

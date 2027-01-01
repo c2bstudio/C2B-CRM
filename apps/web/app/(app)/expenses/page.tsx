@@ -24,6 +24,7 @@ import { uuidv7 } from '@/lib/uuid';
 import { usePages } from '@/lib/list';
 import { ProjectPicker } from '../contacts/contact-picker';
 import { day } from '../projects/status';
+import { LoadingRows } from '../loading-parts';
 
 const CATEGORY: Record<ExpenseCategory, string> = {
   software: 'Software', advertising: 'Advertising', contractors: 'Contractors', salaries: 'Salaries', travel: 'Travel', rent: 'Rent and office',
@@ -80,7 +81,7 @@ function Expenses({ canWrite }: { canWrite: boolean }) {
             ))}
           </ul>
         )}
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading expenses…</p>}
+        {items === null && !error && <LoadingRows label="Loading expenses…" />}
         {items?.length === 0 && (query
           ? <p className="p-8 text-center text-sm text-muted-foreground">No expenses match.</p>
           : (

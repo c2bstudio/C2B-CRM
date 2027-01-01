@@ -1,4 +1,5 @@
 import type { ApiError } from '@c2b/schemas';
+import { dropEarly, takeEarly } from './early';
 import { OWN_ORIGIN } from './host-page';
 import { inTurn, setReach } from './offline';
 
@@ -51,6 +52,8 @@ async function ask(path: string, init: Init): Promise<Response> {
   if (shownWorkspace) headers['x-workspace-id'] = shownWorkspace;
   if (shownPerson) headers['x-user-id'] = shownPerson;
   // The workspace and person above are those the change was made by, however long it waits. Never replay sign-out against a replacement session.
+  const reads = !init.method || init.method === 'GET';
+  if (!reads) dropEarly();
   const send = () => fetch(`${API_BASE}${path}`, {
     method: init.method ?? 'GET',
     credentials: 'include',
@@ -58,7 +61,8 @@ async function ask(path: string, init: Init): Promise<Response> {
     body: init.body ? JSON.stringify(init.body) : undefined,
     signal: init.signal,
   });
-  const res = await (init.method && init.method !== 'GET' && path !== '/v1/auth/sign-out' ? inTurn(send, init.signal) : send());
+  const res = (reads && !init.headers && !init.signal && await takeEarly(path, shownWorkspace, shownPerson))
+    || await (reads || path === '/v1/auth/sign-out' ? send() : inTurn(send, init.signal));
   if (!res.ok) {
     const err = ((await res.json().catch((e: unknown) => { if (init.signal?.aborted) throw e; return {}; })) as Partial<ApiError>).error ?? { code: 'error', message: 'Something went wrong' };
     // Another tab moved the session: show this tab the workspace it is really in.

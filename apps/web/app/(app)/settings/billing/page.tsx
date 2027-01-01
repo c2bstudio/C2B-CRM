@@ -21,6 +21,7 @@ import { LEDGER_REASON, LIMIT_NAME, PLAN_NAME, planLines } from '@/lib/plans';
 import { errorMessage, SavedNote, useSave, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../../loading-parts';
 
 const when = (iso: string) => new Date(iso).toLocaleDateString(undefined, { dateStyle: 'medium' });
 const typed = (paise: number) => (paise / 100).toFixed(2);
@@ -85,7 +86,7 @@ function Billing() {
         <p className="text-sm text-muted-foreground">Your plan, what is used of it, and what you paid.</p>
       </header>
       {error && <Alert variant="destructive"><AlertTitle>{error}</AlertTitle><Button size="sm" variant="outline" className="mt-2 w-fit" onClick={() => void load()}>Try again</Button></Alert>}
-      {!status && !error && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {!status && !error && <LoadingLines />}
       {features && !features.billing && <Alert><AlertTitle>Paid plans are not set up on this server yet, so nothing is limited.</AlertTitle></Alert>}
       {mine?.testMode && <Alert><AlertTitle>Test mode: no real money moves.</AlertTitle></Alert>}
       {status && <UsageCard status={status} mine={mine ?? null} looked={looked} locked={writing} hold={hold} onChanged={load} />}

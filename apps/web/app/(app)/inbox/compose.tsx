@@ -13,6 +13,7 @@ import { Textarea } from '@c2b/ui/textarea';
 import { api } from '@/lib/api';
 import { errorMessage, useDirtyGuard, useSave } from '@/lib/save';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../loading-parts';
 
 /** `about`: the contact or lead whose page it was begun on. */
 export interface Draft { to?: string; subject?: string; body?: string; files?: MessageFile[]; about?: { contactId: string } | { leadId: string } }
@@ -61,7 +62,7 @@ export function ComposeDialog({ start = {}, onClose, onSent }: { start?: Draft; 
           <DialogDescription>The answer comes back to this inbox, where the whole team reads it.</DialogDescription>
         </DialogHeader>
         {!settings && failed && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{failed}<Button type="button" size="sm" variant="outline" onClick={retry}>Try again</Button></div>}
-        {!settings && !failed && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {!settings && !failed && <LoadingLines />}
         {none && <p className="text-sm">There is no mailbox to send from yet. <Link href="/settings/mail" className="underline">Set up email</Link></p>}
         {settings && !none && (
           <form onSubmit={submit} noValidate className="grid gap-4">

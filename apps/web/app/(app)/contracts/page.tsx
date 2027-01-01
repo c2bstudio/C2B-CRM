@@ -20,6 +20,7 @@ import { useCreateId, uuidv7 } from '@/lib/uuid';
 import { usePages, useSearch } from '@/lib/list';
 import { ContactPicker } from '../contacts/contact-picker';
 import { STATUS_LABEL, StatusBadge } from './status';
+import { LoadingRows } from '../loading-parts';
 
 export default function ContractsPage() {
   const { me } = useSession();
@@ -67,7 +68,7 @@ function Contracts() {
           </div>
         </div>
 
-        {items === null && !error && <p className="p-8 text-center text-sm text-muted-foreground">Loading contracts…</p>}
+        {items === null && !error && <LoadingRows label="Loading contracts…" />}
 
         {items?.length === 0 && (
           filtered

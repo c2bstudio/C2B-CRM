@@ -4,13 +4,13 @@ import { useRouter } from 'next/navigation';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import type { Me } from '@c2b/schemas';
 import { api, ApiFailure, setShownPerson, setShownWorkspace } from './api';
-import { noteSignedIn } from './signed-in';
+import { noteShown, noteSignedIn } from './signed-in';
 
 interface SessionValue { me: Me; refresh: () => Promise<void> }
 const SessionContext = createContext<SessionValue | null>(null);
 
 /** Loads /me once for every signed-in page; sends signed-out visitors to sign-in. */
-export function SessionProvider({ children }: { children: (me: Me) => React.ReactNode }) {
+export function SessionProvider({ waiting, children }: { waiting: React.ReactNode; children: (me: Me) => React.ReactNode }) {
   const router = useRouter();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -21,6 +21,7 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
       setShownWorkspace(next.workspace.id);
       setShownPerson(next.user.id);
       noteSignedIn(true);
+      noteShown({ workspaceId: next.workspace.id, userId: next.user.id });
       setMe(next);
       setError(null);
     } catch (err) {
@@ -36,7 +37,7 @@ export function SessionProvider({ children }: { children: (me: Me) => React.Reac
 
   useEffect(() => { void refresh(); }, [refresh]);
 
-  if (!me) return <main className="p-8 text-muted-foreground" role={error ? 'alert' : undefined}>{error ?? 'Loading…'}</main>;
+  if (!me) return error ? <main className="p-8 text-muted-foreground" role="alert">{error}</main> : waiting;
   // Once loaded, a failed refresh never unmounts the page: it would throw away
   // state that cannot be shown again, such as new recovery codes.
   return (

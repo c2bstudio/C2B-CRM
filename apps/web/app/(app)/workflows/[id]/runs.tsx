@@ -10,6 +10,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@c2b/ui/card';
 import { api } from '@/lib/api';
 import { errorMessage } from '@/lib/save';
 import { RUN, STEP, SUBJECT } from '../words';
+import { LoadingLines } from '../../loading-parts';
 
 const VARIANT = { waiting: 'brand', done: 'success', failed: 'outline', stopped: 'secondary' } as const;
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -66,7 +67,7 @@ export function Runs({ workflowId, canManage }: { workflowId: string; canManage:
       </CardHeader>
       <CardContent className="grid gap-3 text-sm">
         {error && <p role="alert" className="text-destructive">{error}</p>}
-        {!items && !error && <p className="text-muted-foreground">Loading…</p>}
+        {!items && !error && <LoadingLines />}
         {items?.length === 0 && <p className="text-muted-foreground">It has not run yet.</p>}
         {items && items.length > 0 && (
           <ul className="divide-y">
@@ -108,7 +109,7 @@ function Steps({ path }: { path: string }) {
     return () => { live = false; };
   }, [path]);
   if (error) return <p role="alert" className="text-destructive">{error}</p>;
-  if (!steps) return <p className="text-muted-foreground">Loading…</p>;
+  if (!steps) return <LoadingLines />;
   if (!steps.length) return <p className="text-muted-foreground">No step taken yet. The first is taken within a minute.</p>;
   return (
     <ol className="grid gap-1 border-l-2 pl-3">

@@ -15,9 +15,8 @@ import { errorMessage, SavedNote, useUnloadWarning } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { CompanyForm } from '../company-form';
 import { forgetTags, TagPicker } from '../../tags';
-import { Timeline } from '../../timeline';
-import { FilesPanel } from '../../files-panel';
-import { TaskPanel } from '../../task-list';
+import { FilesPanel, TaskPanel, Timeline } from '../../record-parts';
+import { LoadingRecord } from '../../loading-parts';
 
 export default function CompanyPage() {
   const { id } = useParams<{ id: string }>();
@@ -86,7 +85,7 @@ function CompanyView({ id }: { id: string }) {
     );
   }
   if (!company) {
-    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <p className="text-sm text-muted-foreground">Loading…</p>}</div>;
+    return <div className="grid gap-4">{back}{error ? <Alert variant="destructive"><AlertTitle>{error}</AlertTitle></Alert> : <LoadingRecord />}</div>;
   }
 
   const owner = company.ownerId ? members.find((m) => m.userId === company.ownerId)?.name : null;

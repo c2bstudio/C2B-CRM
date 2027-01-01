@@ -13,6 +13,7 @@ import { api } from '@/lib/api';
 import { errorMessage, useDirtyGuard } from '@/lib/save';
 import { useSession } from '@/lib/session';
 import { uuidv7 } from '@/lib/uuid';
+import { LoadingLines } from '../../loading-parts';
 
 interface Lists { tags: Tag[]; members: Member[]; fields: CustomField[] }
 type Kind = SegmentCondition['kind'];
@@ -71,7 +72,7 @@ function Segments({ canWrite }: { canWrite: boolean }) {
         {canWrite && lists && !editing && <Button disabled={busy} onClick={() => setEditing({ id: uuidv7(), name: '', rules: { match: 'all', conditions: [] }, revision: -1 })}><Plus /> New segment</Button>}
       </header>
       {error && <div role="alert" className="flex flex-wrap items-center gap-3 text-sm text-destructive">{error} <Button variant="outline" size="sm" onClick={() => void load()}>Try again</Button></div>}
-      {!segments && !error && <p role="status" className="text-sm text-muted-foreground">Loading…</p>}
+      {!segments && !error && <LoadingLines />}
       {editing && lists && <Editor key={editing.id} segment={editing} lists={lists} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void load(); }} />}
       {segments && lists && (
         <Card className="gap-0 py-0">
