@@ -15,7 +15,7 @@ COPY packages/db/package.json packages/db/
 COPY packages/log/package.json packages/log/
 COPY packages/schemas/package.json packages/schemas/
 COPY packages/ui/package.json packages/ui/
-RUN --mount=type=cache,id=pnpm,target=/pnpm/store pnpm install --frozen-lockfile --filter "@c2b/api..." --filter "@c2b/worker..."
+RUN pnpm install --frozen-lockfile --filter "@c2b/api..." --filter "@c2b/worker..."
 COPY packages/db packages/db
 COPY packages/log packages/log
 COPY packages/schemas packages/schemas
